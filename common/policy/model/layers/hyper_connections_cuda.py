@@ -1,4 +1,4 @@
-"""训练专用系数核；由 CUDA 路径延迟导入，CPU 与导出不依赖 Triton。"""
+"""训练专用残差混合核；由 CUDA 路径延迟导入，CPU 与导出不依赖 Triton。"""
 
 from __future__ import annotations
 
@@ -164,3 +164,70 @@ def _backward(ctx, grad_pre, grad_post, grad_comb):
 
 
 register_autograd("ffxiv_ccg::hc_coefficients", _backward, setup_context=_setup_context)
+
+
+@triton.jit
+def _combine_backward(
+    dy, x, out, comb, post, dx, dout, dcomb, dpost,
+    D: tl.constexpr, BLOCK: tl.constexpr, EXPANDED: tl.constexpr,
+):
+    token = tl.program_id(0)
+    col = tl.arange(0, BLOCK)
+    valid = col < D
+    base = token * 4 * D + col
+    g0 = tl.load(dy + base, valid, 0.).to(tl.float32)
+    g1 = tl.load(dy + base + D, valid, 0.).to(tl.float32)
+    g2 = tl.load(dy + base + 2 * D, valid, 0.).to(tl.float32)
+    g3 = tl.load(dy + base + 3 * D, valid, 0.).to(tl.float32)
+
+    # 子层输出与四路旧残差共享同一个雅可比矩阵的计算，差别仅是权重和地址。
+    for i in tl.static_range(5):
+        if i == 4:
+            weights = post + token * 4
+            dweights = dpost + token * 4
+            values = tl.load(out + token * D + col, valid, 0.).to(tl.float32)
+        else:
+            weights = comb + token * 16 + i * 4
+            dweights = dcomb + token * 16 + i * 4
+            if EXPANDED:
+                values = tl.load(x + token * D + col, valid, 0.).to(tl.float32)
+            else:
+                values = tl.load(x + base + i * D, valid, 0.).to(tl.float32)
+        grad = g0 * tl.load(weights) + g1 * tl.load(weights + 1)
+        grad += g2 * tl.load(weights + 2)
+        grad += g3 * tl.load(weights + 3)
+        if i == 4:
+            tl.store(dout + token * D + col, grad, valid)
+        else:
+            # 首层 x 虽然是零步长，但其四路梯度独立，交给 ExpandBackward 聚合。
+            tl.store(dx + base + i * D, grad, valid)
+        tl.store(dweights, tl.sum(values * g0, axis=0))
+        tl.store(dweights + 1, tl.sum(values * g1, axis=0))
+        tl.store(dweights + 2, tl.sum(values * g2, axis=0))
+        tl.store(dweights + 3, tl.sum(values * g3, axis=0))
+
+
+class CombineStreams(torch.autograd.Function):
+    """一次读入四路上游梯度，同时求子层输出、残差和两组混合系数的梯度。"""
+
+    @staticmethod
+    def forward(ctx, layer, output, residual, post, comb):
+        ctx.save_for_backward(output, residual, post, comb)
+        with torch.autocast("cuda", enabled=False, cache_enabled=False):
+            return layer._compiled_combine(output, residual, post, comb)
+
+    @staticmethod
+    def backward(ctx, dy):
+        output, residual, post, comb = ctx.saved_tensors
+        width = output.shape[-1]
+        count = output.numel() // width
+        dout = torch.empty_like(output)
+        dres = torch.empty_like(residual, memory_format=torch.contiguous_format)
+        dpost = torch.empty_like(post)
+        dcomb = torch.empty_like(comb)
+        expanded = residual.stride(-2) == 0
+        _combine_backward[(count,)](
+            dy.contiguous(), residual, output, comb, post, dres, dout, dcomb, dpost,
+            width, triton.next_power_of_2(width), expanded, num_warps=2 if expanded else 4,
+        )
+        return None, dout, dres, dpost, dcomb

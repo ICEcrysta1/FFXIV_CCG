@@ -64,14 +64,16 @@ class HyperConnections(nn.Module):
         if self.training and torch.is_grad_enabled() and not torch.onnx.is_in_onnx_export():
             if inputs[0].is_cuda:
                 # 编译入口也关闭 AMP，确保 AOT 反向的投影矩阵乘继续使用 FP32。
-                with torch.autocast(device_type=inputs[0].device.type, enabled=False):
+                with torch.autocast(device_type=inputs[0].device.type, enabled=False, cache_enabled=False):
                     return compiled_operation(*inputs)
             return checkpoint(operation, *inputs, use_reentrant=False, preserve_rng_state=False)
         return operation(*inputs)
 
     @torch.compile(fullgraph=True, dynamic=True)
     def _compiled_mixes(self, streams: torch.Tensor):
-        # 编译范围包含重算，反向可将重算与求导融合，投影参数仍参与 autograd。
+        # 流数和通道宽度固定，仅批次和长度随输入变化。
+        torch._dynamo.mark_static(streams, -2)
+        torch._dynamo.mark_static(streams, -1)
         return checkpoint(self._mixes, streams, True, use_reentrant=False, preserve_rng_state=False)
 
     def _mixes(self, streams: torch.Tensor, fused: bool = False) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -106,6 +108,8 @@ class HyperConnections(nn.Module):
     @torch.compile(fullgraph=True, dynamic=True,
                    options={"emulate_precision_casts": True, "use_joint_graph_passes": False})
     def _compiled_collapse(self, streams: torch.Tensor, pre_mix: torch.Tensor, norm, norm_dtype):
+        torch._dynamo.mark_static(streams, -2)
+        torch._dynamo.mark_static(streams, -1)
         return checkpoint(self._collapse, streams, pre_mix, norm, norm_dtype, True,
                           use_reentrant=False, preserve_rng_state=False)
 
@@ -135,10 +139,22 @@ class HyperConnections(nn.Module):
 
     def combine(self, output: torch.Tensor, residual: torch.Tensor, post: torch.Tensor, comb: torch.Tensor) -> torch.Tensor:
         """重算 FP32 混合副本，训练只保存原始流、子层输出和系数。"""
+        if (
+            self.hc_mult == 4 and output.is_cuda and self.training and torch.is_grad_enabled()
+            and not torch.onnx.is_in_onnx_export() and output.is_contiguous()
+            and post.is_contiguous() and comb.is_contiguous()
+            and (residual.is_contiguous() or
+                 (residual.stride(-2) == 0 and residual.select(-2, 0).is_contiguous()))
+        ):
+            from .hyper_connections_cuda import CombineStreams
+
+            return CombineStreams.apply(self, output, residual, post, comb)
         return self._recompute(self._combine, self._compiled_combine, output, residual, post, comb)
 
     @torch.compile(fullgraph=True, dynamic=True)
     def _compiled_combine(self, output: torch.Tensor, residual: torch.Tensor, post: torch.Tensor, comb: torch.Tensor):
+        torch._dynamo.mark_static(residual, -2)
+        torch._dynamo.mark_static(residual, -1)
         return checkpoint(self._combine, output, residual, post, comb, True, use_reentrant=False, preserve_rng_state=False)
 
     def _combine(

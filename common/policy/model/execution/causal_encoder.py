@@ -17,6 +17,19 @@ from ..attention.attention_utils import (
 from ..attention.attention_variants import run_head_attention
 
 
+def _rotate_normalize_qk(rotary, query_heads, key_heads, position_ids, cosine_sine, scale):
+    query_heads, key_heads = rotate_qk(
+        rotary, query_heads, key_heads, position_ids, position_ids, cosine_sine,
+    )
+    # 只归一化本次投影的新 K，缓存中的 K 已经归一化。
+    return normalize_qk(query_heads, key_heads, scale=scale)
+
+
+_compiled_rotate_normalize_qk = torch.compile(
+    _rotate_normalize_qk, fullgraph=True, dynamic=True, options={"emulate_precision_casts": True},
+)
+
+
 def run_causal_layer(
     layer,
     hidden: torch.Tensor,
@@ -37,6 +50,7 @@ def run_causal_layer(
     force_explicit_mask: bool = False,
     segment_mask=None,
     readout_indices: torch.Tensor | None = None,
+    recompute_gate: bool = False,
 ):
     """编码完整序列或新增因果后缀，返回残差流、新 K/V、注意力和下个 pre。
 
@@ -61,17 +75,15 @@ def run_causal_layer(
     def attend(attention_hidden):
         attention_input = layer.norm1(attention_hidden) if layer.norm_first and residual_mix is None else attention_hidden
         query, key, value = project_qkv(layer.self_attn, attention_input)
-        query_heads, key_heads = rotate_qk(
+        packed = segment_mask is not None and segment_mask.cu_seqlens is not None
+        rotate_normalize = _compiled_rotate_normalize_qk if packed else _rotate_normalize_qk
+        query_heads, key_heads = rotate_normalize(
             rotary_position_encoding,
             split_heads(query, layer.self_attn.num_heads),
             split_heads(key, kv_head_count(layer.self_attn)),
             position_ids,
-            position_ids,
             rotary_cosine_sine,
-        )
-        # 只归一化本次投影的新 K；缓存已保存归一化后的 K，拼接时不再处理。
-        query_heads, key_heads = normalize_qk(
-            query_heads, key_heads, scale=layer.qk_norm_scale,
+            layer.qk_norm_scale,
         )
         value_heads = split_heads(value, kv_head_count(layer.self_attn))
         if existing_key is None:
@@ -121,7 +133,8 @@ def run_causal_layer(
         hidden = attn_mix.combine(layer.dropout1(attended), hidden, attn_post, attn_comb)
         pre_mix, ffn_post, ffn_comb = ffn_mix.mixes(hidden)
         ffn_input = ffn_mix.collapse(hidden, attn_pre, layer.norm2)
-        hidden = ffn_mix.combine(layer._ff_block(ffn_input), hidden, ffn_post, ffn_comb)
+        output = layer._ff_block(ffn_input, recompute_gate=recompute_gate)
+        hidden = ffn_mix.combine(output, hidden, ffn_post, ffn_comb)
     elif attention_residual is not None:
         sources.append(layer.dropout1(attended))
         sources.append(layer._ff_block(layer.norm2(attention_residual(sources, 2 * layer_index + 1))))
@@ -151,6 +164,15 @@ def collapse_encoder_state(encoder, hidden: torch.Tensor, pre_mix: torch.Tensor 
     return norm(hidden) if norm is not None else hidden
 
 
+def _can_pack(encoder, device):
+    head_dim = encoder.rotary_position_encoding.head_dim
+    return (
+        device.type == "cuda" and torch.backends.cuda.flash_sdp_enabled()
+        and torch.backends.cuda.is_flash_attention_available() and torch.cuda.get_device_capability(device)[0] >= 8
+        and head_dim % 8 == 0 and head_dim <= 128 and encoder.layers[0].self_attn.dropout < 1.0
+    )
+
+
 def run_causal_encoder(
     encoder,
     encoded: dict[str, torch.Tensor],
@@ -158,6 +180,7 @@ def run_causal_encoder(
     collect_attention: bool = False,
     force_explicit_mask: bool = False,
     current_only: bool = False,
+    training_graph=None,
 ):
     """按样本做因果编码，current_only 只返回各样本末尾的当前状态。"""
     tokens = encoded["tokens"]
@@ -172,26 +195,32 @@ def run_causal_encoder(
     rotary = getattr(encoder, "rotary_position_encoding", None)
     if rotary is None:
         raise ValueError("encoder is missing the required RotaryPositionEncoding module")
-    residual = getattr(encoder, "attention_residual", None)
-    residual_mix = getattr(encoder, "residual_mix", None)
     readout = None
     if (
         current_only and encoder.training and not collect_attention and not force_explicit_mask
         and tokens.is_cuda and torch.is_autocast_enabled("cuda")
         and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
-        and torch.backends.cuda.flash_sdp_enabled() and torch.backends.cuda.is_flash_attention_available()
-        and torch.cuda.get_device_capability(tokens.device)[0] >= 8
-        and rotary.head_dim % 8 == 0 and rotary.head_dim <= 128
-        and encoder.layers[0].self_attn.dropout < 1.0
+        and _can_pack(encoder, tokens.device)
     ):
         # 当前状态位于补齐区之后，必须按 valid 收集，保留每条序列原有的位置编号。
-        indices = valid.flatten().nonzero().flatten()
         lengths = valid.sum(dim=1, dtype=torch.int32)
         cu = torch.nn.functional.pad(lengths.cumsum(0, dtype=torch.int32), (1, 0))
-        mask = SegmentAttentionMask(None, None, None, True, cu_seqlens=cu, max_seqlen=tokens.shape[1])
-        readout = cu[1:] - 1
+        count = encoded.get("_packed_count")
+        if count is None:
+            indices = valid.flatten().nonzero().flatten()
+        else:
+            # 组批时已知有效数，避免 nonzero 为确定输出尺寸而等待前一批反向结束。
+            torch._assert_async(cu[-1] == count, "packed token count does not match the valid mask")
+            indices = torch.nonzero_static(valid.flatten(), size=count).flatten()
+        max_length = tokens.shape[1]
         tokens = tokens.flatten(0, 1).index_select(0, indices).unsqueeze(0)
         position_ids = position_ids.flatten().index_select(0, indices).unsqueeze(0)
+        if training_graph is not None and torch.is_grad_enabled():
+            result = training_graph(tokens, position_ids, cu)
+            if result is not None:
+                return result, (), ()
+        mask = SegmentAttentionMask(None, None, None, True, cu_seqlens=cu, max_seqlen=max_length)
+        readout = cu[1:] - 1
     else:
         mask = build_segment_mask(
             valid,
@@ -200,7 +229,20 @@ def run_causal_encoder(
             causal=True,
             force_explicit_mask=force_explicit_mask,
         )
+    return _run_encoder_layers(
+        encoder, tokens, position_ids, mask, readout, valid=valid, current_only=current_only,
+        collect_attention=collect_attention, force_explicit_mask=force_explicit_mask,
+    )
+
+
+def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=None, current_only=True,
+                        collect_attention=False, force_explicit_mask=False, recompute_gate=False):
+    rotary = encoder.rotary_position_encoding
+    residual = getattr(encoder, "attention_residual", None)
+    residual_mix = getattr(encoder, "residual_mix", None)
     rotary_cosine_sine = rotary._cos_sin(position_ids)
+    if readout is not None:
+        rotary_cosine_sine = tuple(t.to(torch.get_autocast_dtype("cuda")) for t in rotary_cosine_sine)
 
     hidden, pre_mix, sources = initialize_encoder_state(encoder, tokens)
     layer_hidden, attentions = [], []
@@ -221,6 +263,7 @@ def run_causal_encoder(
             force_explicit_mask=force_explicit_mask,
             segment_mask=mask,
             readout_indices=readout if index == len(encoder.layers) - 1 else None,
+            recompute_gate=recompute_gate and index < len(encoder.layers) - 1,
         )
         if collect_attention:
             layer_hidden.append(collapse_encoder_state(encoder, hidden, pre_mix))
@@ -231,3 +274,77 @@ def run_causal_encoder(
     elif current_only:
         hidden = hidden[:, -1]
     return hidden, tuple(layer_hidden), tuple(attentions)
+
+
+class _PackedEncoder(torch.nn.Module):
+    """仅捕获固定形状的训练主干，输入编码、损失和优化器仍逐批执行。"""
+
+    def __init__(self, encoder, batch_size, capacity, dtype):
+        super().__init__()
+        self.encoder = encoder
+        self.capacity = capacity
+        self.dtype = dtype
+        self.batch_size = batch_size
+
+    def forward(self, tokens, positions, cu):
+        # 将补齐区划为独立序列，绝不延长最后一条样本，也不参与读出。
+        readout = cu[1:] - 1
+        tail = torch.arange(1, self.batch_size + 1, dtype=cu.dtype, device=cu.device)
+        ends = (cu[-1] + tail * self.capacity).clamp_max(tokens.shape[1])
+        mask = SegmentAttentionMask(None, None, None, True, torch.cat((cu, ends)), self.capacity)
+        with torch.autocast("cuda", dtype=self.dtype, cache_enabled=False):
+            return _run_encoder_layers(
+                self.encoder, tokens, positions, mask, readout,
+                recompute_gate=tokens.shape[1] == self.batch_size * self.capacity,
+            )[0]
+
+
+def capture_training_graph(encoder, batch_size, capacity, dtype):
+    """按有效 token 总数捕获 BC 前反向。每批必须在下一次重放前完成反向。"""
+    device = next(encoder.parameters()).device
+    if not _can_pack(encoder, device):
+        return None
+    width = encoder.layers[0].self_attn.embed_dim
+    module = _PackedEncoder(encoder, batch_size, capacity, dtype)
+    names, parameters = zip(*module.named_parameters(), strict=True)
+
+    def run(tokens, positions, cu, *weights):
+        return torch.func.functional_call(module, dict(zip(names, weights, strict=True)), (tokens, positions, cu))
+
+    graphs = {}
+    # 每批只选一张图，完成反向再进入下一批，最大档先捕获，后续复用临时显存。
+    pool = torch.cuda.graph_pool_handle()
+    # 常用档集中在半满附近，满长档通过重算门控限制整个池的峰值。
+    for length in sorted({capacity * n // 16 for n in (7, 8, 9, 10, 16)}, reverse=True):
+        if not length or torch.cuda.mem_get_info(device)[0] < torch.cuda.max_memory_allocated(device):
+            break
+        size = length * batch_size
+        tokens = torch.randn(1, size, width, device=device, requires_grad=True)
+        positions = torch.arange(size, device=device).remainder(length).unsqueeze(0)
+        cu = torch.arange(batch_size + 1, device=device, dtype=torch.int32) * length
+        # 共享权重存储，捕获流只保留自己的梯度节点，训练流每步向原参数回传。
+        views = tuple(p.detach().requires_grad_(p.requires_grad) for p in parameters)
+        torch.autograd.grad(run(tokens, positions, cu, *views).sum(), (tokens, *views))
+        graphs[size] = torch.cuda.make_graphed_callables(
+            run, (tokens, positions, cu, *views), num_warmup_iters=0, pool=pool,
+        )
+
+    def replay(tokens, positions, cu):
+        actual = cu.numel() - 1
+        if actual > batch_size or torch.get_autocast_dtype("cuda") != dtype:
+            return None
+        for size, graph in reversed(graphs.items()):
+            padding = size - tokens.shape[1]
+            if padding >= batch_size - actual:
+                if actual < batch_size:
+                    # 尾批每个空位补一条独立的单 token 序列，读出后丢弃。
+                    ends = torch.arange(tokens.shape[1] + 1, tokens.shape[1] + batch_size - actual + 1,
+                                        device=cu.device, dtype=cu.dtype)
+                    cu = torch.cat((cu, ends))
+                return graph(
+                    torch.nn.functional.pad(tokens, (0, 0, 0, padding)),
+                    torch.nn.functional.pad(positions, (0, padding)), cu, *parameters,
+                )[:actual]
+        return None
+
+    return replay

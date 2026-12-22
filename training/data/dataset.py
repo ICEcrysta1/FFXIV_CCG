@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from functools import cached_property
 from pathlib import Path
 
 try:  # pragma: no cover - 缺依赖时由调用方感知
@@ -11,7 +12,6 @@ except ModuleNotFoundError:  # pragma: no cover
     class Dataset:  # type: ignore[no-redef]
         pass
 
-from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.cache.compiled_cache import (
     DEFAULT_CACHE_MAX_SHARDS,
     DEFAULT_CACHE_SHARD_SIZE,
@@ -20,17 +20,18 @@ from common.policy.data.cache.compiled_cache import (
     build_cache_signature,
     load_compiled_cache_for_source,
 )
+from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.contracts.context_fields import (
     HISTORY_BANK_FIELDS,
     HISTORY_BANK_METADATA_NAMES,
     RAW_SCENE_FIELDS,
 )
+from common.policy.data.contracts.skill_vocab import SkillVocab
 from common.policy.data.encoding.history_window import (
     history_window_length,
     scene_window_end_times,
 )
 from common.policy.data.encoding.normalizer import Normalizer
-from common.policy.data.contracts.skill_vocab import SkillVocab
 
 
 class TrainingDataset(Dataset):
@@ -135,7 +136,7 @@ class TrainingDataset(Dataset):
         """训练数据定义的状态向量维度。"""
         return self.state_layout.state_dim
 
-    @property
+    @cached_property
     def state_layout(self):
         return self._schema.state_layout(self.action_keys)
 
@@ -171,16 +172,13 @@ class TrainingDataset(Dataset):
     def __len__(self) -> int:
         return self._sample_offsets[-1]
 
-    def compiled_shard_indices(self) -> tuple[tuple[int, ...], ...]:
+    def compiled_shard_indices(self) -> tuple[range, ...]:
         """返回按源缓存 shard 分组的全局样本索引。"""
-        groups: list[tuple[int, ...]] = []
-        for reader_index, reader in enumerate(self._readers):
-            base_index = self._sample_offsets[reader_index]
-            for shard_index in range((reader.num_samples + reader.shard_size - 1) // reader.shard_size):
-                start = shard_index * reader.shard_size
-                stop = min(start + reader.shard_size, reader.num_samples)
-                groups.append(tuple(base_index + index for index in range(start, stop)))
-        return tuple(groups)
+        return tuple(
+            range(start, min(start + reader.shard_size, indices.stop))
+            for reader, indices in zip(self._readers, self.iter_source_index_ranges(), strict=True)
+            for start in range(indices.start, indices.stop, reader.shard_size)
+        )
 
     def iter_source_index_ranges(self):
         """按 raw source 依次返回连续全局样本索引，供序列级采样规则使用。"""
@@ -282,15 +280,16 @@ class TrainingDataset(Dataset):
         bank_id = sample["history_bank_id"]
         time_index = self.state_layout.request_time_index
         ends = scene_window_end_times(sample["scene_abs_values"], sample["scene_types"], self.schema)
-        if bank_id not in self._context_request_times:
-            self._context_request_times[bank_id] = tuple(
-                sample["history_bank_state_abs_values"][1:, time_index].tolist()
-            )
+        request_times = self._context_request_times.get(bank_id)
+        if request_times is None:
+            # 分片顺序读取只需缓存当前源，已发出的样本仍持有各自的时间序列。
+            request_times = tuple(sample["history_bank_state_abs_values"][1:, time_index].tolist())
+            self._context_request_times = {bank_id: request_times}
         # 正式窗口只在这里规划；随机裁短只需具名预算与缓存时间，不接触 bank 布局。
         budget = {
             "context_capacity": self._context_capacity,
             "total_history": int(sample["history_end"]) - 1,
-            "request_times": self._context_request_times[bank_id],
+            "request_times": request_times,
             "scene_end_times": ends,
             "current_request_time": float(sample["current_state_abs_values"][time_index]),
             "history_markers": sample["_history_markers"],

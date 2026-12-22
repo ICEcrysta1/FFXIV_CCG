@@ -141,7 +141,7 @@ class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
             f"encoder.layer.{self._runtime_debug_layer_index}.{operation}"
         )
 
-    def _ff_block(self, x: torch.Tensor) -> torch.Tensor:
+    def _ff_block(self, x: torch.Tensor, *, recompute_gate: bool = False) -> torch.Tensor:
         """执行 FFN；训练 checkpoint 模式下只保存输入并在反向时重算。"""
         if (
             self.activation_checkpoint_ffn
@@ -150,7 +150,16 @@ class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
             and torch.is_grad_enabled()
         ):
             return checkpoint(self._ff_block_without_checkpoint, x, use_reentrant=False)
+        if recompute_gate and self.gate_proj is not None:
+            # 只重算两路投影与门控，随机 dropout 始终在重算区外。
+            hidden = checkpoint(self._project_gate, x, use_reentrant=False, preserve_rng_state=False)
+            return self.dropout2(self.linear2(self.dropout(hidden)))
         return self._ff_block_without_checkpoint(x)
+
+    def _project_gate(self, x):
+        return _compiled_activation_hidden(
+            self.activation, self.linear1(x), gate=self.gate_proj(x), limit=self.swiglu_limit,
+        )
 
     def _ff_block_without_checkpoint(self, x: torch.Tensor) -> torch.Tensor:
         """共用 FFN 入口；SwiGLU 为 down(SiLU(gate(x)) * up(x))。"""

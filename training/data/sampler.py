@@ -24,7 +24,7 @@ class ShardBatchSampler(Sampler[list[int]]):
             raise ValueError("batch_size must be >= 1")
         if not shard_indices:
             raise ValueError("shard_indices must not be empty")
-        self._shard_indices = tuple(tuple(indices) for indices in shard_indices)
+        self._shard_indices = tuple(indices if isinstance(indices, range) else tuple(indices) for indices in shard_indices)
         if any(not indices for indices in self._shard_indices):
             raise ValueError("shard_indices must not contain empty shards")
         self._batch_size = int(batch_size)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from bisect import bisect_right
 from collections.abc import Mapping
 
 from common.policy.data.contracts.context_fields import (
@@ -25,6 +26,7 @@ class TrainingCollator:
         history_truncation_probability: float = 0.0,
         history_min_recent: int = 1,
         require_quality_percentile: bool = False,
+        plan_packing: bool = False,
         int_dtype=None,
         index_dtype=None,
         float_dtype=None,
@@ -38,6 +40,7 @@ class TrainingCollator:
         self.history_truncation_probability = float(history_truncation_probability)
         self.history_min_recent = int(history_min_recent)
         self._require_quality_percentile = bool(require_quality_percentile)
+        self._plan_packing = plan_packing
         self._rng = rng or random
         precision = load_precision_config() if (int_dtype is None or index_dtype is None or float_dtype is None) else None
         self._int_dtype = int_dtype if int_dtype is not None else precision.resolve_int_dtype()
@@ -102,6 +105,17 @@ class TrainingCollator:
         )
         batch["history_dead_mask"] = _build_length_mask([len(positions) for positions in dead_positions], torch=torch)
         batch["scene_mask"] = _build_length_mask(scene_lengths, torch=torch)
+        if self._plan_packing:
+            # 在随机裁短后按实际锚点重算可见数，供 CUDA 直接分配紧凑输出。
+            visible = []
+            for sample, length in zip(samples, history_lengths, strict=True):
+                budget = sample["_history_budget"]
+                anchor = (budget["request_times"][budget["total_history"] - length]
+                          if length else budget["current_request_time"])
+                ends = budget["scene_end_times"]
+                visible.append(len(ends) - bisect_right(ends, anchor))
+            batch["_scene_width"] = max(visible)
+            batch["_packed_count"] = sum(visible) + 2 * sum(history_lengths) + sum(map(len, dead_positions)) + len(samples)
 
         pad_sequence = torch.nn.utils.rnn.pad_sequence
         for field in RAW_SCENE_FIELDS:
@@ -133,10 +147,8 @@ def _collate_quality_supervision(
     samples: list[dict[str, object]], *, torch, int_dtype, float_dtype,
 ) -> dict[str, object]:
     """统一组装可变长质量标签、标注可用性和来源排名。"""
-    quality_levels = [
-        sample.get("quality_label_levels", torch.empty(0, dtype=int_dtype))
-        for sample in samples
-    ]
+    empty = torch.empty(0, dtype=int_dtype)
+    quality_levels = [sample.get("quality_label_levels", empty) for sample in samples]
     quality_lengths = [int(levels.numel()) for levels in quality_levels]
     padded_quality_levels = torch.nn.utils.rnn.pad_sequence(
         # 保留切片赋值对标量和前导单例维度的广播规则，以及目标 dtype/默认设备。

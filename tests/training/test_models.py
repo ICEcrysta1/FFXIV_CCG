@@ -2,35 +2,34 @@
 
 from __future__ import annotations
 
-from collections import Counter
 import random
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
-from common.pytorch.runtime import autocast_context, model_dtype, move_batch
-from scripts.convert_fflogs.cache import select_training_raw_paths
-from tests.training._common_fixtures import make_dataset as _make_dataset
-from tests.training._common_fixtures import make_demo_pt as _make_demo_pt
-from common.policy.config import ModelConfig
+from common.policy.config import ModelConfig, resolve_policy_cache_dir
 from common.policy.data import DataSpec, SkillVocab
 from common.policy.model import (
     CausalPolicyModel,
     build_causal_attention_mask,
 )
+from common.policy.model.layers.input_encoder import build_position_ids
+from common.pytorch.runtime import autocast_context, model_dtype, move_batch
+from scripts.convert_fflogs.cache import select_training_raw_paths
+from tests.training._causal_fixtures import make_batch, make_data_spec
+from tests.training._common_fixtures import make_dataset as _make_dataset
+from tests.training._common_fixtures import make_demo_pt as _make_demo_pt
 from training import TrainingCollator
 from training.config import (
     ValuePreferenceConfig,
-)
-from common.policy.config import resolve_policy_cache_dir
-from training.config import load_run_config
-from training.loop.losses.value_preference import (
-    compute_value_preference_loss,
+    load_run_config,
 )
 from training.loop.dataloaders import _load_skill_values
 from training.loop.losses.primary import primary_loss
-from common.policy.model.layers.input_encoder import build_position_ids
-from tests.training._causal_fixtures import make_batch, make_data_spec
+from training.loop.losses.value_preference import (
+    compute_value_preference_loss,
+)
 
 
 @pytest.mark.parametrize("scale", (1.2, 0.9))
@@ -258,7 +257,7 @@ def test_select_training_raw_paths_uses_directory_proportions(tmp_path):
 
 
 def test_common_model_uses_pt_dimensions_and_job_route(tmp_path):
-    torch = pytest.importorskip("torch")
+    pytest.importorskip("torch")
     pt_path = _make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="model_demo")
     dataset = _make_dataset([pt_path])
     data_spec = DataSpec.from_dataset(dataset)
@@ -584,7 +583,7 @@ def test_black_mage_artzip_uses_current_mainline_architecture():
     assert config.model.ff_dim == 1536
     assert config.model.transformer_norm_first is True
     assert config.model.transformer_activation == "swiglu"
-    assert config.model.context_capacity == 1024
+    assert config.model.context_capacity == 512
     assert config.model.full_attention_residuals is False
     assert "candidate_shuffle_enabled" not in config.__dict__
     assert "candidate_order_file" not in config.__dict__

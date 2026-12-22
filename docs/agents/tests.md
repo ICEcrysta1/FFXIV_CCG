@@ -117,7 +117,7 @@ FFXIV_CCG/
 │   │   ├── test_tensorboard_graph.py                 CPU FP32/CUDA BF16 真实模型结构图、重复惩罚和 RNG/参数/模式/KV/诊断状态恢复测试
 │   │   ├── test_tensorboard_monitor.py               真实面板事件、Projector 行映射、有限有界分布、确定性 PR reservoir 和禁用路径测试
 │   │   ├── test_train_cli.py                         训练 CLI 直接执行入口和 `--resume` 参数转发测试
-│   │   └── test_training_optimizations.py            因果层等价性、重复惩罚缓存、padding、指标累积和 checkpoint/梯度等价性测试
+│   │   └── test_training_optimizations.py            因果层和变长 CUDA 图重放等价性、重复惩罚缓存、padding、指标累积和 checkpoint/梯度等价性测试
 │   ├── __init__.py                                   测试包入口，显式声明 `tests` 为可导入包
 │   ├── conftest.py                                   pytest 公共引导与共享夹具，保证项目根目录可稳定导入、隔离 Windows 临时目录权限并提供默认黑魔/机工状态机
 │   ├── helpers.py                                    测试辅助函数模块，集中封装自动推进、向量取值、复用正式 scene token 构造器的场景上下文构造、canonical 输出断言和 YAML 写入

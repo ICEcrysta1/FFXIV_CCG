@@ -118,7 +118,7 @@ class CausalInputEncoder(nn.Module):
         history_state_positions = source_positions[:, scene_length:scene_length + history_token_length:2]
         history_state_positions = history_state_positions.masked_fill(~batch["history_mask"], 0)
         history_skill_positions = (history_state_positions + 1).masked_fill(~batch["history_mask"], 0)
-        return {
+        encoded = {
             "tokens": tokens,
             "padding_mask": ~valid,
             "prefix_valid": prefix_valid,
@@ -133,6 +133,9 @@ class CausalInputEncoder(nn.Module):
             "current_state_position": current_state_position,
             "current_state_positions": current_state_positions,
         }
+        if self.training and tokens.is_cuda and "_packed_count" in batch:
+            encoded["_packed_count"] = batch["_packed_count"]
+        return encoded
 
     def embed_history(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """返回历史技能、状态的原始 content；role 和 RMSNorm 由 forward 统一施加。"""
@@ -213,7 +216,6 @@ def build_role_ids(
 def _source_layout(scene_mask, history_mask, dead_positions, dead_mask):
     """分别计算场景、动作对和离散死亡的压紧位置，保持同边界标记原顺序。"""
     batch_size = scene_mask.shape[0]
-    device = scene_mask.device
     scene_counts = scene_mask.to(torch.long).sum(dim=1)
     action_indices = history_mask.to(torch.long).cumsum(dim=1) - 1
     dead_before = ((dead_positions[:, None, :] <= action_indices[:, :, None]) & dead_mask[:, None, :]).sum(dim=-1)
@@ -223,9 +225,10 @@ def _source_layout(scene_mask, history_mask, dead_positions, dead_mask):
     valid = torch.cat((scene_mask, history_mask.repeat_interleave(2, dim=1), dead_mask), dim=1)
     positions = torch.cat((scene_mask.to(torch.long).cumsum(dim=1) - 1, action_positions, marker_positions), dim=1)
     positions = positions.masked_fill(~valid, 0).to(torch.long)
-    action_roles = torch.tensor([ROLE_STATE, ROLE_SKILL], dtype=torch.long, device=device).repeat(history_mask.shape[1])
+    action_roles = torch.stack((torch.full_like(action_indices, ROLE_STATE),
+                                torch.full_like(action_indices, ROLE_SKILL)), dim=2).flatten(1)
     roles = torch.cat((torch.full_like(scene_mask, ROLE_SCENE, dtype=torch.long),
-                       action_roles[None, :].expand(batch_size, -1),
+                       action_roles,
                        torch.full_like(dead_mask, ROLE_DEAD, dtype=torch.long)), dim=1)
     return valid, positions, roles
 

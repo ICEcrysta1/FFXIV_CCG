@@ -64,6 +64,7 @@ def build_dataloaders(
             )
 
     train_collator = TrainingCollator(
+        plan_packing=config.precision != "float32",
         history_truncation_enabled=config.history_truncation_enabled,
         history_truncation_probability=config.history_truncation_probability,
         history_min_recent=config.history_min_recent,

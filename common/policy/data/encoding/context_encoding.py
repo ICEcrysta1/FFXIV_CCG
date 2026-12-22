@@ -153,7 +153,7 @@ class ContextEncoder(nn.Module):
             key: value for key, value in batch.items()
             if not key.startswith("history_bank_")
             and key not in RAW_ONLY_FIELD_NAMES
-            and key not in {"history_lengths", "history_ends"}
+            and key not in {"history_lengths", "history_ends", "_scene_width"}
         }
         prepared.update(
             history_skill_ids=dense["history_skill_ids"].masked_fill(~history_mask, 0),
@@ -206,8 +206,9 @@ class ContextEncoder(nn.Module):
             raise ValueError("scene types and masks must match raw scene shape")
         # compiled cache 使用配置中的 int32；神经 gather 的索引统一为 int64。
         types = types.to(dtype=torch.long)
-        if values.shape[1] == 0:
-            return {"scene_vectors": values, "scene_types": types, "scene_mask": mask}
+        width = batch.get("_scene_width") if values.is_cuda else None
+        if values.shape[1] == 0 or width == 0:
+            return {"scene_vectors": values[:, :0], "scene_types": types[:, :0], "scene_mask": mask[:, :0]}
         starts = values.gather(-1, self.scene_start_indices[types][..., None]).squeeze(-1)
         ends = values.gather(-1, self.scene_end_indices[types][..., None]).squeeze(-1)
         mask = mask & (ends > anchor[:, None]) & (ends > starts)
@@ -217,7 +218,10 @@ class ContextEncoder(nn.Module):
         for key in (ends, starts):
             sortable = key.masked_fill(~mask, float("inf")).gather(1, order)
             order = order.gather(1, torch.argsort(sortable, dim=1, stable=True))
-        values = values.gather(1, order[..., None].expand(-1, -1, self.scene_dim)).clone()
+        # 排序后每行有效窗口连续在左，训练批次已在 CPU 得到裁切宽度。
+        if width is not None:
+            order = order[:, :width]
+        values = values.gather(1, order[..., None].expand(-1, -1, self.scene_dim))
         types, mask = types.gather(1, order), mask.gather(1, order)
         starts, ends = starts.gather(1, order) - anchor[:, None], ends.gather(1, order) - anchor[:, None]
         for indices, encoded, scale in (
@@ -230,8 +234,9 @@ class ContextEncoder(nn.Module):
         values = torch.where(self.scene_count_mask[types], counts, values)
         values = values.masked_fill(~self.scene_feature_mask[types] | ~mask[..., None], 0.0)
         types = types.masked_fill(~mask, 0)
-        # 删除整个 batch 都已失效的场景列，只保留不同样本长度所需的补齐。
-        visible_columns = mask.any(dim=0).nonzero(as_tuple=True)[0]
-        return {"scene_vectors": values.index_select(1, visible_columns),
-                "scene_types": types.index_select(1, visible_columns),
-                "scene_mask": mask.index_select(1, visible_columns)}
+        if width is None:
+            visible_columns = mask.any(dim=0).nonzero(as_tuple=True)[0]
+            values = values.index_select(1, visible_columns)
+            types = types.index_select(1, visible_columns)
+            mask = mask.index_select(1, visible_columns)
+        return {"scene_vectors": values, "scene_types": types, "scene_mask": mask}

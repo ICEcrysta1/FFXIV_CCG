@@ -16,7 +16,10 @@ from common.policy.config import PROJECT_ROOT, resolve_policy_cache_dir
 from common.policy.data import DataSpec, ModelInputContract
 from common.policy.data.encoding.context_encoding import ContextEncoder
 from common.policy.model import CausalPolicyModel
-from common.policy.model.execution.causal_encoder import run_causal_encoder
+from common.policy.model.execution.causal_encoder import (
+    capture_training_graph,
+    run_causal_encoder,
+)
 from common.pytorch.precision import load_precision_config
 from common.pytorch.runtime import autocast_context, model_dtype
 from common.training.optimizer import build_optimizer
@@ -456,12 +459,22 @@ def _warmup_compiled_training(model: CausalPolicyModel, config: RunConfig) -> No
                     }, current_only=True)
                 # 只请求输入梯度，触发所有局部 AOT 反向但不写入 parameter.grad。
                 torch.autograd.grad(hidden.sum(), tokens)
+                del hidden, tokens
                 if device.type == "cuda":
                     torch.cuda.synchronize(device)
                 logger.info(
                     "编译预热完成：batch=%d tokens=%d，耗时 %.1f 秒",
                     batch_size, length, time.perf_counter() - shape_started,
                 )
+        if (
+            device.type == "cuda" and config.precision != "float32" and not config.runtime_debug.enabled
+            and not config.activation_checkpoint_attention and not config.activation_checkpoint_ffn
+            and not config.model.full_attention_residuals
+        ):
+            logger.info("CUDA 预热：捕获变长训练主干前向和反向图")
+            model._training_graph = capture_training_graph(
+                model.encoder, config.batch_size, config.model.context_capacity, model_dtype(config.precision),
+            )
     logger.info("CUDA 编译预热完成，耗时 %.1f 秒", time.perf_counter() - started)
 
 

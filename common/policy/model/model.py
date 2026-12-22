@@ -106,6 +106,7 @@ class CausalPolicyModel(nn.Module):
         self._kv_cache_enabled = False
         self._kv_cache: TransformerKVCache | None = None
         self._runtime_debug = None
+        self._training_graph = None
 
     def _init_weights(self) -> None:
         for name, parameter in self.named_parameters():
@@ -177,7 +178,9 @@ class CausalPolicyModel(nn.Module):
             encoded = self.input_encoder(batch)
         with self._debug_stage("encoder"):
             if self.training or not self._kv_cache_enabled:
-                current_hidden, _, _ = run_causal_encoder(self.encoder, encoded, current_only=True)
+                current_hidden, _, _ = run_causal_encoder(
+                    self.encoder, encoded, current_only=True, training_graph=self._training_graph,
+                )
             else:
                 with torch.no_grad():
                     hidden, self._kv_cache = encode_with_kv_cache(

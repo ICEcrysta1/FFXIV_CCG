@@ -71,7 +71,12 @@ class GroupedQueryAttention(nn.Module):
         self,
         values: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """分别投影 Q、K、V，其中 K/V 只保留配置的头数。"""
+        """CUDA 混合精度训练合并投影，仍保留独立的 Q、K、V 权重和优化器状态。"""
+        if self.training and values.is_cuda and torch.is_autocast_enabled("cuda"):
+            projections = (self.q_proj, self.k_proj, self.v_proj)
+            weight = torch.cat([p.weight for p in projections])
+            bias = torch.cat([p.bias for p in projections]) if self.q_proj.bias is not None else None
+            return F.linear(values, weight, bias).split([p.out_features for p in projections], dim=-1)
         return self.q_proj(values), self.k_proj(values), self.v_proj(values)
 
     def forward(

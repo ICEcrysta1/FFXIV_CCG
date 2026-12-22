@@ -58,19 +58,19 @@ FFXIV_CCG/
     │   │   │   ├── attention_masks.py                因果可见性、padding、cache 后缀 mask 与分析矩阵构建
     │   │   │   ├── attention_utils.py                Q/K/V 投影、头维度整形与 Transformer 层收尾辅助
     │   │   │   ├── attention_variants.py             统一因果 attention 的手工/SDPA 与重算执行路径
-    │   │   │   ├── grouped_attention.py              MQA/GQA 投影与按 KV 组 SDPA 适配
+    │   │   │   ├── grouped_attention.py              MQA/GQA 投影、CUDA 训练合并 Q/K/V 投影与按 KV 组 SDPA 适配
     │   │   │   └── position_encoding.py              唯一 RoPE 实现；一次编码共享 FP32 三角函数表
     │   │   ├── layers/                               输入投影、Transformer 层、激活与残差结构
     │   │   │   ├── __init__.py                       轻量包入口
     │   │   │   ├── activation.py                     Transformer 主干 FFN 激活算法：选项校验、门控判定、隐层宽度折算与门控合成
     │   │   │   ├── attention_residual.py             Full Attention Residual 深度聚合器
-    │   │   │   ├── hyper_connections_cuda.py         CUDA 训练专用 HC 系数与 Sinkhorn 的 Triton 前后向核；由残差模块延迟导入
+    │   │   │   ├── hyper_connections_cuda.py         CUDA 训练专用 HC 系数与 Sinkhorn 的 Triton 前后向核、四路残差混合反向核
     │   │   │   ├── input_encoder.py                  技能、状态与 scene 独立内容投影；死亡使用独立 FP32 embedding 并按动作边界插入，content 与 role 相加后统一无参数 RMSNorm，历史/当前状态共享参数，生成交错布局和逻辑位置
     │   │   │   ├── residual_mix.py                   Hyper-Connections 多路残差、动态 pre/post 混合、Sinkhorn 归一化、CUDA 训练融合前后向与重算及 CPU 局部重算，供 attention/FFN 共用
     │   │   │   └── transformer.py                    无参数 RMSNorm Transformer 层、FFN 激活/门控、CUDA 门控前后向融合、CPU 局部重算、整块重算开关和逐层运行诊断，不依赖分析 trace
     │   │   ├── execution/                            训练、KV-cache 与分析共用的模型执行组件
     │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── causal_encoder.py                 单一因果层/encoder 执行、Hyper-Connections 多路残差与跨子层 pre 传递、激活重算及 Full AttnRes；训练、cache 与 trace 共用
+    │   │   │   ├── causal_encoder.py                 单一因果层/encoder 执行、变长训练主干 CUDA 图捕获与重放、Hyper-Connections 多路残差与跨子层 pre 传递、激活重算及 Full AttnRes；训练、cache 与 trace 共用
     │   │   │   ├── kv_cache.py                       推理专用 scene/history prefix 分层 KV-Cache，分别记录历史动作数与独立 token 数
     │   │   │   └── trace.py                          hidden 与 attention head 分析 trace
     │   │   ├── __init__.py                           策略模型组件导出入口

@@ -136,6 +136,50 @@ def test_packed_current_state_matches_masked_attention_and_gradients():
         assert (actual - expected).norm() < 0.03 * expected.norm()
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 计算图")
+def test_packed_training_graph_replays_with_new_lengths_and_weights():
+    from common.policy.model import CausalPolicyModel
+
+    if not torch.cuda.is_bf16_supported() or not torch.backends.cuda.is_flash_attention_available():
+        pytest.skip("需要支持 BF16 和 FlashAttention 的显卡")
+    torch._dynamo.reset()
+    torch.manual_seed(42)
+    config = ModelConfig(
+        d_model=64, n_heads=4, num_kv_heads=1, n_layers=2, ff_dim=96, dropout=0.0,
+        transformer_activation="swiglu", full_attention_residuals=False,
+    )
+    encoder = CausalPolicyModel(make_data_spec(), config, vocab_size=3).encoder.cuda().train()
+    graph = causal.capture_training_graph(encoder, 3, 16, torch.bfloat16)
+    seen = []
+
+    def replay(*inputs):
+        output = graph(*inputs)
+        seen.append(output is not None)
+        return output
+
+    # 交替图的执行顺序，随后覆盖满长批次、尾批和超出捕获批量的动态路径。
+    for lengths in ([1, 4, 16], [9, 8, 10], [8, 7, 4], [16, 16, 16], [6], [7, 8, 6, 3]):
+        tokens = torch.randn(len(lengths), 16, 64, device="cuda", requires_grad=True)
+        valid = torch.arange(16, device="cuda") < torch.tensor(lengths, device="cuda")[:, None] - 1
+        valid[:, -1] = True
+        probe = torch.randn_like(tokens[:, -1])
+        results = []
+        for runner in (replay, None):
+            encoded = {"tokens": tokens, "valid": valid}
+            if runner is not None:
+                encoded["_packed_count"] = sum(lengths)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                hidden = causal.run_causal_encoder(encoder, encoded, current_only=True, training_graph=runner)[0]
+            grads = torch.autograd.grad((hidden * probe).sum(), (tokens, *encoder.parameters()))
+            results.append((hidden, grads[0], torch.cat([g.flatten() for g in grads[1:]])))
+        assert results[0][1][~valid].count_nonzero() == 0
+        for actual, expected in zip(*results, strict=True):
+            assert (actual - expected).norm() < 0.03 * expected.norm()
+        with torch.no_grad():
+            encoder.layers[0].linear1.weight.mul_(0.8)
+    assert seen == [True, True, True, True, True, False]
+
+
 def test_shared_projections_and_single_causal_sdpa_run_once(monkeypatch):
     encoder = torch.nn.TransformerEncoder(_layer(), 1, enable_nested_tensor=False)
     encoder.rotary_position_encoding = RotaryPositionEncoding(2)
@@ -325,7 +369,12 @@ def test_native_padding_preserves_values_dtypes_empty_shapes_and_null_mask(lengt
     contract = make_input_contract(make_data_spec(base_state_dim=3, scene_dim=3))
     encoder = ContextEncoder(contract.create_normalizer(), contract.schema, layout=contract.schema.state_layout(tuple(contract.data_spec["action_keys"])))
     expected = [encoder.encode(TrainingCollator()([sample])) for sample in samples]
-    batch = encoder.encode(TrainingCollator()(samples))
+    prepared = TrainingCollator(plan_packing=True)(samples)
+    batch = encoder.encode(prepared)
+    assert prepared["_scene_width"] == batch["scene_mask"].shape[1]
+    assert prepared["_packed_count"] == int(
+        batch["scene_mask"].sum() + 2 * batch["history_mask"].sum() + batch["history_dead_mask"].sum()
+    ) + len(samples)
     for kind, key in (("history", "history_skill_ids"), ("scene", "scene_vectors")):
         sizes = [sample[key].shape[1] for sample in expected]
         expected_mask = [[index < length for index in range(max(sizes))] for length in sizes]
@@ -353,8 +402,11 @@ def test_compact_padding_mask_and_history_truncation_stay_aligned():
         def randint(self, _start, _end):
             return 2
 
-    collator = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0, rng=KeepTwo())
+    collator = TrainingCollator(
+        history_truncation_enabled=True, history_truncation_probability=1.0, rng=KeepTwo(), plan_packing=True,
+    )
     batch = collator([compact, dict(compact, history_end=0, history_length=0)])
+    assert batch["_packed_count"] == 6
     assert batch["history_lengths"].tolist() == [2, 0]
     assert batch["history_mask"].tolist() == [[True, True], [False, False]]
     assert batch["history_action_keys"] == [["b", "ogcd_wait"], []]
