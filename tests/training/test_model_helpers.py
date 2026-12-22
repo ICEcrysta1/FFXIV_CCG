@@ -114,10 +114,11 @@ def test_compile_warmup_preserves_rng_parameters_and_existing_gradients(tmp_path
     calls = []
     original = training_loop_impl.run_causal_encoder
 
-    def record(encoder, encoded):
+    def record(encoder, encoded, *, current_only):
         assert encoder is model.encoder
+        assert current_only
         calls.append(tuple(encoded["tokens"].shape[:2]))
-        result = original(encoder, encoded)
+        result = original(encoder, encoded, current_only=current_only)
         if fail:
             raise RuntimeError("预热失败")
         return result

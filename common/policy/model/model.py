@@ -177,11 +177,7 @@ class CausalPolicyModel(nn.Module):
             encoded = self.input_encoder(batch)
         with self._debug_stage("encoder"):
             if self.training or not self._kv_cache_enabled:
-                hidden, _, _ = run_causal_encoder(
-                    self.encoder,
-                    encoded,
-                )
-                current_hidden = hidden[:, encoded["current_state_position"], :]
+                current_hidden, _, _ = run_causal_encoder(self.encoder, encoded, current_only=True)
             else:
                 with torch.no_grad():
                     hidden, self._kv_cache = encode_with_kv_cache(

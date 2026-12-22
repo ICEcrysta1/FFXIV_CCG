@@ -453,7 +453,7 @@ def _warmup_compiled_training(model: CausalPolicyModel, config: RunConfig) -> No
                     hidden, _, _ = run_causal_encoder(model.encoder, {
                         "tokens": tokens,
                         "valid": torch.ones(batch_size, length, device=device, dtype=torch.bool),
-                    })
+                    }, current_only=True)
                 # 只请求输入梯度，触发所有局部 AOT 反向但不写入 parameter.grad。
                 torch.autograd.grad(hidden.sum(), tokens)
                 if device.type == "cuda":

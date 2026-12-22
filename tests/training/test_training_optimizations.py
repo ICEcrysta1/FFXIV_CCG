@@ -1,4 +1,4 @@
-"""训练热路径优化的 CPU 等价性、调用次数与同步边界回归。"""
+"""训练热路径优化的等价性、调用次数与同步边界回归。"""
 
 from collections import Counter
 from copy import deepcopy
@@ -6,19 +6,25 @@ from copy import deepcopy
 import pytest
 import torch
 
-from common.pytorch.runtime import move_batch
-from training.data.collator import TrainingCollator
-from common.policy.model import repetition as repetition_module
-from common.policy.model.attention import attention_variants as attention_variants_module
-from common.policy.model.layers.attention_residual import FullAttentionResidual
-from common.policy.model.attention.position_encoding import RotaryPositionEncoding
-from common.policy.model.execution import causal_encoder as causal
-from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
-from common.training.metrics import MetricAccumulator
-from training.loop import epochs
-from tests.training._causal_fixtures import make_batch, make_data_spec, make_input_contract
 from common.policy.config import ModelConfig
 from common.policy.data.encoding.context_encoding import ContextEncoder, raw_state_delta
+from common.policy.model import repetition as repetition_module
+from common.policy.model.attention import (
+    attention_variants as attention_variants_module,
+)
+from common.policy.model.attention.position_encoding import RotaryPositionEncoding
+from common.policy.model.execution import causal_encoder as causal
+from common.policy.model.layers.attention_residual import FullAttentionResidual
+from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
+from common.pytorch.runtime import move_batch
+from common.training.metrics import MetricAccumulator
+from tests.training._causal_fixtures import (
+    make_batch,
+    make_data_spec,
+    make_input_contract,
+)
+from training.data.collator import TrainingCollator
+from training.loop import epochs
 
 
 def _layer(*, norm_first=True, activation="swiglu", kv_heads=1, dropout=0.0):
@@ -94,6 +100,40 @@ def test_causal_layer_matches_explicit_attention_outputs_and_gradients(norm_firs
     torch.testing.assert_close(tokens.grad, reference_tokens.grad, atol=1e-10, rtol=1e-8)
     for actual_param, expected_param in zip(layer.parameters(), reference.parameters()):
         torch.testing.assert_close(actual_param.grad, expected_param.grad, atol=1e-10, rtol=1e-8)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 变长注意力")
+def test_packed_current_state_matches_masked_attention_and_gradients():
+    from common.policy.model import CausalPolicyModel
+
+    if not torch.cuda.is_bf16_supported() or not torch.backends.cuda.is_flash_attention_available():
+        pytest.skip("需要支持 BF16 和 FlashAttention 的显卡")
+    torch.manual_seed(42)
+    config = ModelConfig(
+        d_model=64, n_heads=4, num_kv_heads=1, n_layers=2, ff_dim=96, dropout=0.0,
+        transformer_activation="swiglu", full_attention_residuals=False,
+    )
+    encoder = CausalPolicyModel(make_data_spec(), config, vocab_size=3).encoder.cuda().train()
+    # 短历史、只有当前状态和完整历史同时出现，末尾状态与前缀之间包含补齐。
+    valid = torch.tensor([[1, 1, 0, 0, 1], [0, 0, 0, 0, 1], [1, 1, 1, 1, 1]], device="cuda", dtype=torch.bool)
+    tokens = torch.randn(3, 5, 64, device="cuda", requires_grad=True)
+    encoded = {"tokens": tokens, "valid": valid, "position_ids": valid.long().cumsum(1) - 1}
+    probe = torch.randn_like(tokens[:, -1])
+    shapes = []
+    hook = encoder.layers[-1].linear1.register_forward_pre_hook(lambda _, args: shapes.append(args[0].shape))
+    results = []
+    for packed in (True, False):
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            hidden = causal.run_causal_encoder(encoder, encoded, current_only=packed)[0]
+        if not packed:
+            hidden = hidden[:, -1]
+        grads = torch.autograd.grad((hidden * probe).sum(), (tokens, *encoder.parameters()))
+        results.append((hidden, grads[0], torch.cat([g.flatten() for g in grads[1:]])))
+    hook.remove()
+    assert shapes == [(1, 3, 64), (3, 5, 64)]
+    assert results[0][1][~valid].count_nonzero() == 0
+    for actual, expected in zip(*results, strict=True):
+        assert (actual - expected).norm() < 0.03 * expected.norm()
 
 
 def test_shared_projections_and_single_causal_sdpa_run_once(monkeypatch):

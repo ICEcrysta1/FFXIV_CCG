@@ -63,6 +63,41 @@ def _parameter_groups(model: nn.Module) -> tuple[dict, dict]:
     return groups
 
 
+def _batched_muon_step(optimizer: torch.optim.Optimizer) -> None:
+    """合并同形状矩阵的 Newton-Schulz 迭代，逐矩阵归一化，保留原生动量状态。"""
+    from torch.optim._muon import _adjust_lr
+
+    group = optimizer.param_groups[0]
+    params, grads, buffers = [], [], []
+    optimizer._init_group(group, params, grads, buffers)
+    if not params:
+        return
+    momentum = group["momentum"]
+    torch._foreach_lerp_(buffers, grads, 1 - momentum)
+    updates = torch._foreach_lerp(grads, buffers, momentum) if group["nesterov"] else buffers
+    buckets = defaultdict(list)
+    for param, update in zip(params, updates, strict=True):
+        buckets[param.device, param.dtype, param.shape].append((param, update))
+
+    lr = group["lr"]
+    a, b, c = group["ns_coefficients"]
+    torch._foreach_mul_(params, 1 - lr * group["weight_decay"])
+    for (_, _, shape), pairs in buckets.items():
+        weights, directions = zip(*pairs, strict=True)
+        x = torch.stack(directions).bfloat16()
+        if shape[0] > shape[1]:
+            x = x.mT
+        x.div_(x.norm(dim=(-2, -1), keepdim=True).clamp_min(group["eps"]))
+        for _ in range(group["ns_steps"]):
+            gram = torch.bmm(x, x.mT)
+            polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
+            x = torch.baddbmm(x, polynomial, x, beta=a)
+        if shape[0] > shape[1]:
+            x = x.mT
+        adjusted_lr = _adjust_lr(lr, group["adjust_lr_fn"], shape)
+        torch._foreach_add_(weights, x.unbind(), alpha=-adjusted_lr)
+
+
 class _MuonAdamW(torch.optim.Optimizer):
     """组合原生优化器，并向现有调度器暴露两组共享的参数字典。"""
 
@@ -101,8 +136,12 @@ class _MuonAdamW(torch.optim.Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
-        for optimizer in self._optimizers:
-            optimizer.step()
+        muon, adamw = self._optimizers
+        if muon.param_groups[0]["params"][0].is_cuda:
+            _batched_muon_step(muon)
+        else:
+            muon.step()
+        adamw.step()
         self._bind_native_state()
         return loss
 

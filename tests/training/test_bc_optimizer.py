@@ -48,7 +48,7 @@ def _set_gradients(model: nn.Module, step: int) -> None:
     """固定非恒定梯度，覆盖矩阵方向变换及两类动量状态。"""
     for index, parameter in enumerate(model.parameters()):
         values = torch.arange(parameter.numel(), dtype=torch.float32).reshape(parameter.shape)
-        parameter.grad = torch.sin(values + index + step * 0.37).to(parameter.dtype)
+        parameter.grad = torch.sin(values + index + step * 0.37).to(parameter)
 
 
 def _assert_models_equal(first: nn.Module, second: nn.Module) -> None:
@@ -110,10 +110,13 @@ def test_muon_groups_only_transformer_projection_matrices(num_kv_heads):
     ))
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
 @pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
-def test_muon_step_and_scheduler_match_independent_native_optimizers(dtype):
+def test_muon_step_and_scheduler_match_independent_native_optimizers(dtype, device):
+    if device == "cuda" and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
+        pytest.skip("需要 CUDA BF16 验证批量 Muon")
     torch.manual_seed(71)
-    actual = _model(dtype=dtype)
+    actual = _model(dtype=dtype).to(device)
     # 低精度前向权重应等于独立 FP32 优化器权重的舍入结果。
     expected = deepcopy(actual).float()
     config = _config()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from ..attention.attention_masks import build_segment_mask
+from ..attention.attention_masks import SegmentAttentionMask, build_segment_mask
 from ..attention.attention_utils import (
     finish_layer,
     kv_head_count,
@@ -36,6 +36,7 @@ def run_causal_layer(
     collect_attention: bool = False,
     force_explicit_mask: bool = False,
     segment_mask=None,
+    readout_indices: torch.Tensor | None = None,
 ):
     """编码完整序列或新增因果后缀，返回残差流、新 K/V、注意力和下个 pre。
 
@@ -47,8 +48,11 @@ def run_causal_layer(
         if not layer.norm_first or hidden.ndim != 4 or pre_mix is None:
             raise ValueError("Hyper-Connections requires Pre-Norm residual streams and pre_mix")
         attn_mix, ffn_mix = residual_mix[2 * layer_index:2 * layer_index + 2]
-        attn_pre, attn_post, attn_comb = attn_mix.mixes(hidden)
         attention_hidden = attn_mix.collapse(hidden, pre_mix, layer.norm1)
+        # 末层注意力仍读取完整历史，之后的残差混合与 FFN 只影响各自位置。
+        if readout_indices is not None:
+            hidden = hidden.index_select(1, readout_indices)
+        attn_pre, attn_post, attn_comb = attn_mix.mixes(hidden)
     else:
         attention_hidden = hidden
     if attention_residual is not None and (not layer.norm_first or sources is None):
@@ -112,6 +116,8 @@ def run_causal_layer(
         attended, key, value, weights = attend(attention_hidden)
 
     if residual_mix is not None:
+        if readout_indices is not None:
+            attended = attended.index_select(1, readout_indices)
         hidden = attn_mix.combine(layer.dropout1(attended), hidden, attn_post, attn_comb)
         pre_mix, ffn_post, ffn_comb = ffn_mix.mixes(hidden)
         ffn_input = ffn_mix.collapse(hidden, attn_pre, layer.norm2)
@@ -151,8 +157,9 @@ def run_causal_encoder(
     *,
     collect_attention: bool = False,
     force_explicit_mask: bool = False,
+    current_only: bool = False,
 ):
-    """所有有效 token 使用相同下三角可见性，训练与 trace 共用执行语义。"""
+    """按样本做因果编码，current_only 只返回各样本末尾的当前状态。"""
     tokens = encoded["tokens"]
     valid = encoded["valid"]
     position_ids = encoded.get("position_ids")
@@ -165,17 +172,35 @@ def run_causal_encoder(
     rotary = getattr(encoder, "rotary_position_encoding", None)
     if rotary is None:
         raise ValueError("encoder is missing the required RotaryPositionEncoding module")
-    rotary_cosine_sine = rotary._cos_sin(position_ids)
-    # 同一 batch 的 mask 只构造一次，所有层及重算路径共用。
-    mask = build_segment_mask(
-        valid,
-        query_count=tokens.shape[1],
-        key_count=tokens.shape[1],
-        causal=True,
-        force_explicit_mask=force_explicit_mask,
-    )
     residual = getattr(encoder, "attention_residual", None)
     residual_mix = getattr(encoder, "residual_mix", None)
+    readout = None
+    if (
+        current_only and encoder.training and not collect_attention and not force_explicit_mask
+        and tokens.is_cuda and torch.is_autocast_enabled("cuda")
+        and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
+        and torch.backends.cuda.flash_sdp_enabled() and torch.backends.cuda.is_flash_attention_available()
+        and torch.cuda.get_device_capability(tokens.device)[0] >= 8
+        and rotary.head_dim % 8 == 0 and rotary.head_dim <= 128
+        and encoder.layers[0].self_attn.dropout < 1.0
+    ):
+        # 当前状态位于补齐区之后，必须按 valid 收集，保留每条序列原有的位置编号。
+        indices = valid.flatten().nonzero().flatten()
+        lengths = valid.sum(dim=1, dtype=torch.int32)
+        cu = torch.nn.functional.pad(lengths.cumsum(0, dtype=torch.int32), (1, 0))
+        mask = SegmentAttentionMask(None, None, None, True, cu_seqlens=cu, max_seqlen=tokens.shape[1])
+        readout = cu[1:] - 1
+        tokens = tokens.flatten(0, 1).index_select(0, indices).unsqueeze(0)
+        position_ids = position_ids.flatten().index_select(0, indices).unsqueeze(0)
+    else:
+        mask = build_segment_mask(
+            valid,
+            query_count=tokens.shape[1],
+            key_count=tokens.shape[1],
+            causal=True,
+            force_explicit_mask=force_explicit_mask,
+        )
+    rotary_cosine_sine = rotary._cos_sin(position_ids)
 
     hidden, pre_mix, sources = initialize_encoder_state(encoder, tokens)
     layer_hidden, attentions = [], []
@@ -195,9 +220,14 @@ def run_causal_encoder(
             collect_attention=collect_attention,
             force_explicit_mask=force_explicit_mask,
             segment_mask=mask,
+            readout_indices=readout if index == len(encoder.layers) - 1 else None,
         )
         if collect_attention:
             layer_hidden.append(collapse_encoder_state(encoder, hidden, pre_mix))
             attentions.append(attention)
     hidden = collapse_encoder_state(encoder, hidden, pre_mix, encoder.norm)
+    if readout is not None:
+        hidden = hidden[0] if residual_mix is not None else hidden[0].index_select(0, readout)
+    elif current_only:
+        hidden = hidden[:, -1]
     return hidden, tuple(layer_hidden), tuple(attentions)

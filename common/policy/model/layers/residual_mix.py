@@ -148,8 +148,9 @@ class HyperConnections(nn.Module):
         """按源流到目标流混合旧残差，并分配当前子层输出。"""
         with torch.autocast(device_type=output.device.type, enabled=False):
             if fused:
-                # 编译器融合乘加、归约和 cast，不物化广播的五维 FP32 乘积。
-                mixed = (comb.unsqueeze(-1) * residual.float().unsqueeze(-2)).sum(dim=-3)
+                # 展开短流轴，让编译器直接生成逐元素乘加，避免大张量的跨流归约。
+                mixed = sum(weights.unsqueeze(-1) * stream.float().unsqueeze(-2)
+                            for weights, stream in zip(comb.unbind(-2), residual.unbind(-2), strict=True))
             else:
                 mixed = torch.matmul(comb.transpose(-1, -2), residual.float())
             mixed = mixed + post.unsqueeze(-1) * output.float().unsqueeze(-2)

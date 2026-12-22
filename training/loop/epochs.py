@@ -121,7 +121,7 @@ def train_epoch(
                 interval_totals.update(
                     {
                         **step_metrics,
-                        "learning_rate": torch.tensor(learning_rate, dtype=torch.float64, device=device),
+                        "learning_rate": torch.full((), learning_rate, dtype=torch.float64, device=device),
                         "gradient_norm": torch.as_tensor(grad_norm, device=device),
                     },
                     weight=count,
