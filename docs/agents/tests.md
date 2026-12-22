@@ -89,7 +89,7 @@ FFXIV_CCG/
 │   │   ├── test_action_space.py                      固定动作空间的启用排序、共享 embedding 行和保存 GCD 类型契约测试
 │   │   ├── test_attention_residual.py                Full AttnRes 的均匀初始化与 pseudo-query 反向传播测试
 │   │   ├── test_bc_monitoring.py                     BC 区间样本加权、实际更新学习率、真实编码输入/输出复用和全验证集诊断接入测试
-│   │   ├── test_bc_optimizer.py                      共享 Muon/AdamW 参数分组、原生更新等价性、调度、状态恢复与 BC 训练集成测试
+│   │   ├── test_bc_optimizer.py                      共享 Muon/AdamW 参数分组、原生更新等价性、调度、状态恢复、CUDA 动量缓冲区校验与 BC 训练集成测试
 │   │   ├── test_bc_optimizer_checkpoint.py           BC 优化器续训契约测试，拒绝优化器切换或 Muon 参数不匹配并兼容旧 AdamW
 │   │   ├── test_bc_optimizer_config.py               BC/GRPO 独立优化器 YAML 配置、默认 AdamW、重复和非法参数校验测试
 │   │   ├── test_causal_data_contract.py              当前状态、固定动作、旧产物拒绝、完整 history bank 和窗口复用测试
@@ -109,10 +109,10 @@ FFXIV_CCG/
 │   │   ├── test_optimizer_master_weights.py          BF16 小更新累计、FP32 原生参考、梯度生命周期、新旧主权重 checkpoint 恢复与 CUDA 更新测试
 │   │   ├── test_output_head.py                       独立动作头复制初值、动作行顺序、FP32 softcap 与数值边界、分离梯度及低精度主权重连续恢复测试
 │   │   ├── test_position_encoding.py                 共享 RoPE 公式、位置编号和各设备/精度一致性测试
-│   │   ├── test_residual_mix.py                      正式残差混合的初始化、四路 CUDA 投影与读流梯度累加、初始 token 梯度、trace、KV 和激活重算一致性测试
+│   │   ├── test_residual_mix.py                      正式残差混合的初始化、四路 CUDA 投影分组归约与读流梯度累加、初始 token 梯度、trace、KV 和激活重算一致性测试
 │   │   ├── test_runtime_debug.py                     训练运行时诊断测试，覆盖 RuntimeDebugRecorder 的 batch 上下文写入、Attention/FFN 阶段记录与事件聚合
 │   │   ├── test_state_features.py                    有序状态布局、唯一读取/拼接、二值表、错序与坏原料拒绝回归
-│   │   ├── test_swiglu.py                            SwiGLU 三投影门控公式、参数预算、GELU/ReLU 兼容性、激活配置 checkpoint 往返、主干激活与独立输入投影、旧融合布局拒绝测试
+│   │   ├── test_swiglu.py                            SwiGLU 三投影门控公式、CUDA 合并投影及重算梯度、参数预算、GELU/ReLU 兼容性、激活配置 checkpoint 往返、主干激活与独立输入投影、旧融合布局拒绝测试
 │   │   ├── test_tensorboard.py                       TensorBoard 配置校验、BC/GRPO 独立开关与共用事件根目录、启动器 `.env` 自动选择、可选依赖提示和标量过滤测试
 │   │   ├── test_tensorboard_graph.py                 CPU FP32/CUDA BF16 真实模型结构图、重复惩罚和 RNG/参数/模式/KV/诊断状态恢复测试
 │   │   ├── test_tensorboard_monitor.py               真实面板事件、Projector 行映射、有限有界分布、确定性 PR reservoir 和禁用路径测试

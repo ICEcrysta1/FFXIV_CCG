@@ -41,8 +41,9 @@ def _reference_mixes(module, streams):
     return pre, post, comb
 
 
-def test_cuda_four_stream_backward_includes_both_residual_gradients(monkeypatch):
-    """生产宽度下保留尾块、零输入和两处残差梯度，与分开求导对照。"""
+@pytest.mark.parametrize("length", (257, 513))
+def test_cuda_four_stream_backward_includes_both_residual_gradients(monkeypatch, length):
+    """覆盖投影归约空组和跨块累加，保留尾块、零输入和两处残差梯度。"""
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         pytest.skip("需要支持 BF16 的 CUDA 设备")
     torch._dynamo.reset()
@@ -51,11 +52,11 @@ def test_cuda_four_stream_backward_includes_both_residual_gradients(monkeypatch)
     reference = deepcopy(module)
     monkeypatch.setattr(reference, "_can_fuse_streams", lambda streams: False)
     norm = torch.nn.RMSNorm(384, eps=1e-5, elementwise_affine=False).cuda()
-    streams = torch.randn(1, 257, 4, 384, dtype=torch.bfloat16, device="cuda")
+    streams = torch.randn(1, length, 4, 384, dtype=torch.bfloat16, device="cuda")
     streams[:, 0].zero_()
     streams[:, 1].mul_(1e-5)
     streams.requires_grad_()
-    pre = torch.randn(1, 257, 4, device="cuda", requires_grad=True)
+    pre = torch.randn(1, length, 4, device="cuda", requires_grad=True)
 
     def forward(layer):
         with torch.autocast("cuda", dtype=torch.bfloat16):

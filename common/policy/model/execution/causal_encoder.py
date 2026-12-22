@@ -314,8 +314,8 @@ def capture_training_graph(encoder, batch_size, capacity, dtype):
     graphs = {}
     # 每批只选一张图，完成反向再进入下一批，最大档先捕获，后续复用临时显存。
     pool = torch.cuda.graph_pool_handle()
-    # 常用档集中在半满附近，满长档通过重算门控限制整个池的峰值。
-    for length in sorted({capacity * n // 16 for n in (7, 8, 9, 10, 16)}, reverse=True):
+    # 半满附近按容量的 1/32 分档，尾批单独用小档，满长档重算门控以限制峰值。
+    for length in sorted({capacity * n // 32 for n in (6, 12, *range(14, 21), 22, 24, 32)}, reverse=True):
         if not length or torch.cuda.mem_get_info(device)[0] < torch.cuda.max_memory_allocated(device):
             break
         size = length * batch_size

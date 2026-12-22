@@ -7,6 +7,7 @@ from contextlib import nullcontext
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ..attention.grouped_attention import GroupedQueryAttention
@@ -18,6 +19,14 @@ from .activation import (
 )
 
 _compiled_activation_hidden = torch.compile(activation_hidden, fullgraph=True, dynamic=True)
+
+
+@torch.compile(fullgraph=True, dynamic=True)
+def _packed_activation(pointwise, projected, limit):
+    # 将拆分留在编译图内，反向可直接生成两路投影共用的连续梯度。
+    torch._dynamo.mark_static(projected, -1)
+    up, gate = projected.chunk(2, dim=-1)
+    return activation_hidden(pointwise, up, gate=gate, limit=limit)
 
 
 class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
@@ -157,6 +166,12 @@ class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
         return self._ff_block_without_checkpoint(x)
 
     def _project_gate(self, x):
+        # 大批量时共享输入转换和矩阵乘，保留独立参数及各自的优化器状态。
+        if torch.is_autocast_enabled("cuda") and x.numel() >= 256 * x.shape[-1]:
+            up, gate = self.linear1, self.gate_proj
+            weight = torch.cat((up.weight, gate.weight))
+            bias = torch.cat((up.bias, gate.bias)) if up.bias is not None else None
+            return _packed_activation(self.activation, F.linear(x, weight, bias), self.swiglu_limit)
         return _compiled_activation_hidden(
             self.activation, self.linear1(x), gate=self.gate_proj(x), limit=self.swiglu_limit,
         )
@@ -170,24 +185,20 @@ class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
                         self.activation, up, gate=gate, limit=self.swiglu_limit,
                     )
 
-                up, gate = self.linear1(x), self.gate_proj(x)
-                if (
+                training = (
                     self.training
                     and torch.is_grad_enabled()
                     and not self._skip_activation_checkpoint
                     and not torch.onnx.is_in_onnx_export()
-                ):
-                    if up.is_cuda:
-                        # 融合前后向只保存原始 up/gate；CPU 使用局部重算，dropout 均在外部。
-                        hidden = _compiled_activation_hidden(
-                            self.activation, up, gate=gate, limit=self.swiglu_limit,
-                        )
-                    elif not self.activation_checkpoint_ffn:
+                )
+                if training and x.is_cuda:
+                    hidden = self._project_gate(x)
+                else:
+                    up, gate = self.linear1(x), self.gate_proj(x)
+                    if training and not self.activation_checkpoint_ffn:
                         hidden = checkpoint(activate, up, gate, use_reentrant=False, preserve_rng_state=False)
                     else:
                         hidden = activate(up, gate)
-                else:
-                    hidden = activate(up, gate)
                 # 中间 dropout 放在乘积之后；残差分支 dropout 仍只执行一次。
                 return self.dropout2(self.linear2(self.dropout(hidden)))
             return super()._ff_block(x)

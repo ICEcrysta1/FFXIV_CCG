@@ -219,6 +219,23 @@ def test_muon_rejects_incompatible_optimizer_groups(corruption):
         optimizer.load_state_dict(state)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 验证动量缓冲区")
+def test_cuda_muon_rejects_short_momentum_before_writing():
+    from torch.utils._triton import has_triton
+
+    if not has_triton():
+        pytest.skip("需要 Triton 验证融合写回")
+    model = _model().cuda()
+    optimizer = _build_optimizer(model)
+    _set_gradients(model, 0)
+    state = optimizer.state_dict()
+    last = state["muon"]["param_groups"][0]["params"][-1]
+    state["muon"]["state"][last] = {"momentum_buffer": torch.zeros(1, 1)}
+    optimizer.load_state_dict(state)
+    with pytest.raises(ValueError, match="momentum buffer"):
+        optimizer.step()
+
+
 def test_muon_keeps_weights_shared_with_input_encoder_in_adamw():
     model = _model()
     model.input_encoder.shared_projection = model.encoder.layers[0].linear1

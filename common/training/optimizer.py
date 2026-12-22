@@ -66,36 +66,46 @@ def _parameter_groups(model: nn.Module) -> tuple[dict, dict]:
 def _batched_muon_step(optimizer: torch.optim.Optimizer) -> None:
     """合并同形状矩阵的 Newton-Schulz 迭代，逐矩阵归一化，保留原生动量状态。"""
     from torch.optim._muon import _adjust_lr
+    from torch.utils._triton import has_triton
 
     group = optimizer.param_groups[0]
     params, grads, buffers = [], [], []
     optimizer._init_group(group, params, grads, buffers)
     if not params:
         return
-    momentum = group["momentum"]
-    torch._foreach_lerp_(buffers, grads, 1 - momentum)
-    updates = torch._foreach_lerp(grads, buffers, momentum) if group["nesterov"] else buffers
+    if not has_triton() or any(
+        not t.is_cuda or t.dtype != torch.float32 or not t.is_contiguous()
+        for tensors in (params, grads, buffers) for t in tensors
+    ):
+        optimizer.step()
+        return
+    from .muon_cuda import apply_update, pack_momentum
+
     buckets = defaultdict(list)
-    for param, update in zip(params, updates, strict=True):
-        buckets[param.device, param.dtype, param.shape].append((param, update))
+    for param, grad, buffer in zip(params, grads, buffers, strict=True):
+        # 打包核按梯度长度原地写动量，恢复的缓冲区必须与参数完全匹配。
+        if buffer.shape != param.shape or buffer.device != param.device:
+            raise ValueError("Muon momentum buffer shape or device mismatch")
+        buckets[param.device, param.shape].append((param, grad, buffer))
 
     lr = group["lr"]
     a, b, c = group["ns_coefficients"]
-    torch._foreach_mul_(params, 1 - lr * group["weight_decay"])
-    for (_, _, shape), pairs in buckets.items():
-        weights, directions = zip(*pairs, strict=True)
-        x = torch.stack(directions).bfloat16()
-        if shape[0] > shape[1]:
-            x = x.mT
-        x.div_(x.norm(dim=(-2, -1), keepdim=True).clamp_min(group["eps"]))
-        for _ in range(group["ns_steps"]):
-            gram = torch.bmm(x, x.mT)
-            polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
-            x = torch.baddbmm(x, polynomial, x, beta=a)
-        if shape[0] > shape[1]:
-            x = x.mT
-        adjusted_lr = _adjust_lr(lr, group["adjust_lr_fn"], shape)
-        torch._foreach_add_(weights, x.unbind(), alpha=-adjusted_lr)
+    decay = 1.0 - lr * group["weight_decay"]
+    for (device, shape), matrices in buckets.items():
+        weights, gradients, moments = zip(*matrices, strict=True)
+        with torch.cuda.device(device):
+            x = pack_momentum(gradients, moments, group["momentum"], group["nesterov"])
+            if shape[0] > shape[1]:
+                x = x.mT
+            x.div_(x.norm(dim=(-2, -1), keepdim=True).clamp_min(group["eps"]))
+            for _ in range(group["ns_steps"]):
+                gram = torch.bmm(x, x.mT)
+                polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
+                x = torch.baddbmm(x, polynomial, x, beta=a)
+            if shape[0] > shape[1]:
+                x = x.mT
+            adjusted_lr = _adjust_lr(lr, group["adjust_lr_fn"], shape)
+            apply_update(weights, x, decay, -adjusted_lr)
 
 
 class _MuonAdamW(torch.optim.Optimizer):

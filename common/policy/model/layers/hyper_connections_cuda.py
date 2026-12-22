@@ -190,6 +190,24 @@ def _projection_input_grad(
     tl.store(grad_streams + offset, dx, valid[:, None])
 
 
+@triton.jit
+def _projection_weight_grad(
+    streams, grad, partial, count, WIDTH: tl.constexpr, SPLIT: tl.constexpr, ROWS: tl.constexpr, COLS: tl.constexpr,
+):
+    # 分组读取原始 BF16 流，寄存器中转 FP32，省去整份四路流的 FP32 临时副本。
+    group = tl.program_id(1)
+    col = tl.program_id(0) * COLS + tl.arange(0, COLS)
+    k = tl.arange(0, 32)
+    acc = tl.full((32, COLS), 0.0, tl.float32)
+    for block in range(group, tl.cdiv(count, ROWS), SPLIT):
+        row = block * ROWS + tl.arange(0, ROWS)
+        valid = row[:, None] < count
+        dy = tl.load(grad + row[:, None] * 24 + k[None, :], valid & (k[None, :] < 24), 0.0)
+        x = tl.load(streams + row[:, None] * WIDTH + col[None, :], valid, 0.0).to(tl.float32)
+        acc = tl.dot(tl.trans(dy), x, acc, input_precision="ieee")
+    tl.store(partial + (group * 24 + k[:, None]) * WIDTH + col[None, :], acc, k[:, None] < 24)
+
+
 @torch.compile(fullgraph=True, dynamic=True)
 def _project_streams(streams, weight, eps):
     torch._dynamo.mark_static(streams, -2)
@@ -232,7 +250,13 @@ class ProjectStreams(torch.autograd.Function):
                 streams, weight, grad_linear, rms_grad, None if residual is None else residual.contiguous(),
                 grad_streams, count, width, 128, 64,
             )
-            grad_weight = grad_linear.T @ streams.view(count, width).float()
+            # 固定分组数和归约顺序，短序列的空组贡献零，无需按尾批长度重新编译。
+            groups = 16
+            partial = weight.new_empty((groups, 24, width))
+            _projection_weight_grad[(width // 64, groups)](
+                streams, grad_linear, partial, count, width, groups, 32, 64,
+            )
+            grad_weight = partial.sum(0)
         return grad_streams, grad_weight, None
 
 
