@@ -17,7 +17,7 @@ FFXIV_CCG/
     ├── data/                                         预训练数据管线目录，只消费最终 compiled cache，不负责 raw 转换或 cache 构建
     │   ├── __init__.py                               预训练数据管线导出入口，仅暴露 dataset / collator / sampler / oversampling
     │   ├── collator.py                               按 `history_bank_id` 合并历史引用，补齐历史和场景，预计算可见场景宽度和有效 token 数，堆叠当前状态和固定动作监督
-    │   ├── dataset.py                                训练数据集，负责 cache schema 校验、skill vocab 映射、shard 读取、历史窗口裁剪和 structured tensor 输出
+    │   ├── dataset.py                                训练数据集，负责 cache schema 校验、skill vocab 映射、分片批量读取、相同场景窗口终点复用、历史窗口裁剪和 structured tensor 输出
     │   ├── oversampling.py                           可选职业 YAML 变长动作序列过采样规则加载器与样本权重构建器
     │   └── sampler.py                                shard-aware batch sampler，按已编译缓存 shard 组织训练/验证 batch
     ├── loop/                                         数据加载、训练循环和 checkpoint 生命周期

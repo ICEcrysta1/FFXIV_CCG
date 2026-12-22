@@ -1,4 +1,4 @@
-"""最终 compiled cache 的只读 manifest、shard reader 和签名工具。"""
+"""最终 compiled cache 的 manifest、分片编解码和签名工具。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import logging
 import math
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
+from itertools import accumulate, pairwise
 from pathlib import Path
 
 from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
@@ -87,6 +88,92 @@ DEFAULT_CONVERSION_VERSION = "raw_json_to_compiled_v29_skill_state_no_mp_ratio"
 CACHE_PICKLE_PROTOCOL = 2
 DEFAULT_CACHE_SHARD_SIZE = 512
 DEFAULT_CACHE_MAX_SHARDS = 8
+# 只改变分片的物理布局，manifest 和样本语义仍使用原缓存契约。
+COLUMN_SHARD_LAYOUT = "columns_v1"
+_TENSOR_COLUMNS = ("action_values", "action_legal_mask", *(field.name for field in CURRENT_STATE_RAW_FIELDS))
+_SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action_key",
+                   "label_cast_time_seconds", "raw_event_index")
+
+
+def _pack_scalars(rows, names, torch):
+    """纯数值列按 Python 原始精度保存，含 None 的列保留每行的原始类型。"""
+    columns = {}
+    for name in names:
+        values = [row[name] for row in rows]
+        if all(type(value) is int for value in values):
+            values = torch.tensor(values, dtype=torch.int64)
+        elif all(type(value) is float for value in values):
+            values = torch.tensor(values, dtype=torch.float64)
+        columns[name] = values
+    return columns
+
+
+def pack_compiled_shard(samples: list[dict[str, object]], *, shard_index: int) -> dict[str, object]:
+    """把一片样本写成连续列，避免逐行序列化大量张量视图。"""
+    if not samples:
+        raise ValueError("compiled cache sample batches must not be empty")
+    expected = {*_TENSOR_COLUMNS, *_SCALAR_COLUMNS, "action_keys", "metadata", "scene_vectors",
+                "scene_types", "quality_labels", "quality_label_levels"}
+    if any(sample.keys() != expected for sample in samples):
+        raise ValueError("compiled sample fields do not match the column layout")
+    torch = import_torch()
+    first = samples[0]
+    keys = first["action_keys"]
+    metadata = [sample["metadata"] for sample in samples]
+    if any(sample["action_keys"] != keys for sample in samples):
+        raise ValueError("compiled sample output action order mismatch")
+    if any(row.keys() != metadata[0].keys() for row in metadata):
+        raise ValueError("compiled metadata fields must agree within a shard")
+    for name in (*_TENSOR_COLUMNS, "scene_vectors", "scene_types", "quality_label_levels"):
+        if any(sample[name].dtype != first[name].dtype for sample in samples):
+            raise ValueError(f"compiled sample {name} has mixed dtypes")
+    levels = [sample["quality_label_levels"] for sample in samples]
+    payload = {
+        "cache_format": CACHE_FORMAT,
+        "shard_layout": COLUMN_SHARD_LAYOUT,
+        "shard_index": shard_index,
+        "action_keys": keys,
+        "columns": {name: torch.stack([sample[name] for sample in samples]) for name in _TENSOR_COLUMNS},
+        "fields": _pack_scalars(samples, _SCALAR_COLUMNS, torch),
+        "metadata": _pack_scalars(metadata, metadata[0], torch),
+        "quality_labels": {i: row["quality_labels"] for i, row in enumerate(samples) if row["quality_labels"]},
+        "quality_label_levels": torch.cat(levels),
+        "quality_offsets": list(accumulate((value.numel() for value in levels), initial=0)),
+    }
+    scenes = [sample["scene_vectors"] for sample in samples]
+    types = [sample["scene_types"] for sample in samples]
+    if any(values.shape[:1] != ids.shape for values, ids in zip(scenes, types, strict=True)):
+        raise ValueError("compiled sample scene_types shape or dtype mismatch")
+    # 按位比较保留带符号零。复制单份场景，避免保存首行视图所属的整片 storage。
+    reference = scenes[0].contiguous().view(torch.uint8)
+    if all(torch.equal(values.contiguous().view(torch.uint8), reference) and torch.equal(ids, types[0])
+           for values, ids in zip(scenes, types, strict=True)):
+        payload.update(scene_vectors=scenes[0].clone(), scene_types=types[0].clone())
+    else:
+        payload.update(scene_rows=torch.cat(scenes), scene_types=torch.cat(types),
+                       scene_offsets=list(accumulate(map(len, scenes), initial=0)))
+    return payload
+
+
+def _column_lengths(offsets, count, total):
+    if (not isinstance(offsets, list) or len(offsets) != count + 1
+            or any(type(value) is not int for value in offsets)
+            or offsets[0] != 0 or offsets[-1] != total or any(a > b for a, b in pairwise(offsets))):
+        raise ValueError("invalid compiled shard column offsets")
+    return [b - a for a, b in pairwise(offsets)]
+
+
+def _scalar_columns(columns, count, torch):
+    if not isinstance(columns, dict) or not columns:
+        raise ValueError("missing compiled shard scalar columns")
+    result = {}
+    for name, values in columns.items():
+        if isinstance(values, torch.Tensor) and values.ndim == 1 and values.dtype in (torch.int64, torch.float64):
+            values = values.tolist()
+        if not isinstance(values, list) or len(values) != count:
+            raise ValueError(f"invalid compiled shard column: {name}")
+        result[name] = values
+    return result
 
 
 def _read_history_marker_bank(markers, *, num_samples: int) -> tuple[dict[str, object], ...]:
@@ -341,9 +428,12 @@ class CompiledCacheReader:
             "quality_label_status": metadata.get("quality_label_status", "unannotated"),
         }
 
-    def history_markers(self, sample_idx: int) -> tuple[dict[str, object], ...]:
+    def history_markers(self, sample_idx: int, *, sample=None) -> tuple[dict[str, object], ...]:
         """按首次可见样本返回标记前缀，不能从相同技能历史长度推断可见性。"""
-        sample = self.sample(sample_idx)
+        if sample is None:
+            sample = self.sample(sample_idx)
+        elif not 0 <= sample_idx < self._num_samples:
+            raise IndexError(f"compiled sample index out of range: {sample_idx}")
         markers = tuple(dict(marker) for marker in self._history_markers if marker["step"] <= sample_idx + 1)
         if markers and (sample.get("metadata", {}).get("step") != sample_idx + 1
                         or markers[-1]["after_history_length"] > sample["history_end"] - 1):
@@ -396,41 +486,107 @@ class CompiledCacheReader:
             mmap=True,
             safe_globals=(SceneWindowSchema, StateFeatureGroup, TrainingSchema),
         )
+        return self.decode_shard(payload, shard_index)
+
+    def decode_shard(self, payload, shard_index: int) -> list[dict[str, object]]:
+        """在读取边界校验两种分片布局，向调用方保持相同的逐样本接口。"""
         if not isinstance(payload, dict) or payload.get("cache_format") != CACHE_FORMAT:
-            raise ValueError(f"invalid compiled cache shard: {shard_path}")
+            raise ValueError("invalid compiled cache shard")
+        count = min(self._shard_size, self._num_samples - shard_index * self._shard_size)
+        if shard_index < 0 or count <= 0:
+            raise ValueError("compiled cache shard index out of range")
+        if "shard_layout" in payload:
+            if payload["shard_layout"] != COLUMN_SHARD_LAYOUT or payload.get("shard_index") != shard_index:
+                raise ValueError("invalid compiled cache shard layout or index")
+            samples = self._decode_columns(payload, count)
+        else:
+            samples = self._decode_rows(payload, count)
+        for sample in samples:
+            end, length = sample.get("history_end"), sample.get("history_length")
+            if type(end) is not int or type(length) is not int or not 1 <= end <= len(self._history_bank["action_keys"]) or not 0 <= length <= end - 1:
+                raise ValueError("compiled sample must reference the complete history bank")
+            index = sample.get("label_index")
+            if type(index) is not int or not 0 <= index < self.num_actions or sample.get("label_action_key") != self.action_keys[index]:
+                raise ValueError("compiled sample label must match its fixed output action index")
+        return samples
+
+    def _validate_scene(self, scene, types, torch):
+        if not isinstance(scene, torch.Tensor) or scene.ndim != 2 or scene.shape[-1] != self._data_spec.scene_dim or scene.dtype != torch.float32 or not bool(torch.isfinite(scene).all()):
+            raise ValueError("compiled sample scene_vectors must be raw finite FP32 values")
+        if not isinstance(types, torch.Tensor) or types.shape != (scene.shape[0],) or types.dtype not in (torch.int32, torch.int64):
+            raise ValueError("compiled sample scene_types shape or dtype mismatch")
+
+    def _validate_tensors(self, columns, torch, *, count=None):
+        dimensions = tensor_dimensions(self._data_spec, batch=count)
+        for spec in CURRENT_STATE_RAW_FIELDS:
+            value = columns.get(spec.name)
+            spec.validate_tensor(value, dimensions, torch=torch, stage="cache" if count is None else "raw")
+            if spec.dtype == "float32" and not bool(torch.isfinite(value).all()):
+                raise ValueError(f"compiled sample {spec.name} must have dtype {torch.float32} and finite values")
+        if bool(columns["current_state_null_mask"][..., self._request_time_index].any()):
+            raise ValueError("compiled sample request_state.time_seconds must be known")
+        shape = (self.num_actions,) if count is None else (count, self.num_actions)
+        for key in ("action_values", "action_legal_mask"):
+            value = columns.get(key)
+            if not isinstance(value, torch.Tensor) or value.shape != shape:
+                raise ValueError(f"compiled sample {key} shape mismatch")
+
+    def _decode_rows(self, payload, count):
         samples = payload.get("samples")
         if not isinstance(samples, list):
-            raise TypeError(f"compiled cache shard samples must be a list: {shard_path}")
+            raise TypeError("compiled cache shard samples must be a list")
+        if len(samples) != count:
+            raise ValueError("compiled cache shard sample count mismatch")
         torch = import_torch()
         for sample in samples:
             if not isinstance(sample, dict) or tuple(sample.get("action_keys", ())) != self.action_keys:
                 raise ValueError("compiled sample output action order mismatch")
-            for spec in CURRENT_STATE_RAW_FIELDS:
-                key = spec.name
-                value = sample.get(key)
-                spec.validate_tensor(value, tensor_dimensions(self._data_spec), torch=torch, stage="cache")
-                dtype = spec.torch_dtype(torch)
-                if dtype == torch.float32 and not bool(torch.isfinite(value).all()):
-                    raise ValueError(f"compiled sample {key} must have dtype {dtype} and finite values")
-            if bool(sample["current_state_null_mask"][self._request_time_index]):
-                raise ValueError("compiled sample request_state.time_seconds must be known")
-            end, length = sample.get("history_end"), sample.get("history_length")
-            if type(end) is not int or type(length) is not int or not 1 <= end <= len(self._history_bank["action_keys"]) or not 0 <= length <= end - 1:
-                raise ValueError("compiled sample must reference the complete history bank")
-            scene = sample.get("scene_vectors")
-            types = sample.get("scene_types")
-            if not isinstance(scene, torch.Tensor) or scene.ndim != 2 or scene.shape[-1] != self.schema.scene_feature_dim() or scene.dtype != torch.float32 or not bool(torch.isfinite(scene).all()):
-                raise ValueError("compiled sample scene_vectors must be raw finite FP32 values")
-            if not isinstance(types, torch.Tensor) or types.shape != (scene.shape[0],) or types.dtype not in (torch.int32, torch.int64):
-                raise ValueError("compiled sample scene_types shape or dtype mismatch")
-            for key in ("action_values", "action_legal_mask"):
-                value = sample.get(key)
-                if not isinstance(value, torch.Tensor) or value.shape != (self.num_actions,):
-                    raise ValueError(f"compiled sample {key} shape mismatch")
-            index = int(sample.get("label_index", -1))
-            if not 0 <= index < self.num_actions or sample.get("label_action_key") != self.action_keys[index]:
-                raise ValueError("compiled sample label must match its fixed output action index")
+            self._validate_tensors(sample, torch)
+            self._validate_scene(sample.get("scene_vectors"), sample.get("scene_types"), torch)
         return samples
+
+    def _decode_columns(self, payload, count):
+        torch = import_torch()
+        if tuple(payload.get("action_keys", ())) != self.action_keys:
+            raise ValueError("compiled sample output action order mismatch")
+        columns = payload.get("columns")
+        if not isinstance(columns, dict) or columns.keys() != set(_TENSOR_COLUMNS):
+            raise ValueError("invalid compiled shard tensor columns")
+        self._validate_tensors(columns, torch, count=count)
+        fields = _scalar_columns(payload.get("fields"), count, torch)
+        if fields.keys() != set(_SCALAR_COLUMNS):
+            raise ValueError("invalid compiled shard sample fields")
+        metadata = _scalar_columns(payload.get("metadata"), count, torch)
+        variable = "scene_rows" in payload
+        if variable != ("scene_offsets" in payload) or (variable and "scene_vectors" in payload):
+            raise ValueError("invalid compiled shard scene layout")
+        scene = payload.get("scene_rows" if variable else "scene_vectors")
+        types = payload.get("scene_types")
+        self._validate_scene(scene, types, torch)
+        if variable:
+            lengths = _column_lengths(payload["scene_offsets"], count, len(scene))
+            fields["scene_vectors"] = scene.split(lengths)
+            fields["scene_types"] = types.split(lengths)
+        else:
+            # 还原后各行场景必须互不影响，不能向调用方返回共享存储的 expand 视图。
+            fields["scene_vectors"] = scene.repeat(count, 1, 1).unbind()
+            fields["scene_types"] = types.repeat(count, 1).unbind()
+        levels = payload.get("quality_label_levels")
+        if (not isinstance(levels, torch.Tensor) or levels.ndim != 1 or levels.dtype not in (torch.int32, torch.int64)
+                or bool(((levels < 1) | (levels > 3)).any())):
+            raise ValueError("invalid compiled shard quality levels")
+        lengths = _column_lengths(payload.get("quality_offsets"), count, levels.numel())
+        labels = payload.get("quality_labels")
+        if (not isinstance(labels, dict) or any(type(i) is not int or not 0 <= i < count for i in labels)
+                or any(not isinstance(value, list) for value in labels.values())
+                or any(len(labels.get(i, ())) != size for i, size in enumerate(lengths))):
+            raise ValueError("invalid compiled shard quality labels")
+        fields["quality_label_levels"] = levels.split(lengths)
+        fields["quality_labels"] = [labels.get(i, []) for i in range(count)]
+        fields["metadata"] = [dict(zip(metadata, row, strict=True)) for row in zip(*metadata.values(), strict=True)]
+        fields.update({key: value.unbind() for key, value in columns.items()})
+        return [dict(zip(fields, row, strict=True), action_keys=list(self.action_keys))
+                for row in zip(*fields.values(), strict=True)]
 
 
 def cache_path_for_source(cache_dir: Path, source_path: Path) -> Path:

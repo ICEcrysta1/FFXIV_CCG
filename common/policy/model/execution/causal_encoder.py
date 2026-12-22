@@ -62,11 +62,11 @@ def run_causal_layer(
         if not layer.norm_first or hidden.ndim != 4 or pre_mix is None:
             raise ValueError("Hyper-Connections requires Pre-Norm residual streams and pre_mix")
         attn_mix, ffn_mix = residual_mix[2 * layer_index:2 * layer_index + 2]
-        attention_hidden = attn_mix.collapse(hidden, pre_mix, layer.norm1)
+        attention_hidden, hidden = attn_mix.collapse_with_residual(hidden, pre_mix, layer.norm1)
         # 末层注意力仍读取完整历史，之后的残差混合与 FFN 只影响各自位置。
         if readout_indices is not None:
             hidden = hidden.index_select(1, readout_indices)
-        attn_pre, attn_post, attn_comb = attn_mix.mixes(hidden)
+        attn_pre, attn_post, attn_comb, hidden = attn_mix.mixes_with_residual(hidden)
     else:
         attention_hidden = hidden
     if attention_residual is not None and (not layer.norm_first or sources is None):
@@ -131,8 +131,8 @@ def run_causal_layer(
         if readout_indices is not None:
             attended = attended.index_select(1, readout_indices)
         hidden = attn_mix.combine(layer.dropout1(attended), hidden, attn_post, attn_comb)
-        pre_mix, ffn_post, ffn_comb = ffn_mix.mixes(hidden)
-        ffn_input = ffn_mix.collapse(hidden, attn_pre, layer.norm2)
+        pre_mix, ffn_post, ffn_comb, hidden = ffn_mix.mixes_with_residual(hidden)
+        ffn_input, hidden = ffn_mix.collapse_with_residual(hidden, attn_pre, layer.norm2)
         output = layer._ff_block(ffn_input, recompute_gate=recompute_gate)
         hidden = ffn_mix.combine(output, hidden, ffn_post, ffn_comb)
     elif attention_residual is not None:

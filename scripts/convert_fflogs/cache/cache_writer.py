@@ -11,6 +11,7 @@ from common.policy.data.cache.compiled_cache import (
     CACHE_PICKLE_PROTOCOL,
     CompiledCacheReader,
     CompiledShardCache,
+    pack_compiled_shard,
 )
 from common.pytorch.dependencies import import_torch
 
@@ -42,8 +43,6 @@ def write_compiled_cache_stream(
     written_samples = 0
 
     for shard_index, shard_samples in enumerate(sample_batches):
-        if not shard_samples:
-            raise ValueError("compiled cache sample batches must not be empty")
         if len(shard_samples) > shard_size:
             raise ValueError("compiled cache sample batch exceeds shard_size")
         shard_path = cache_path.with_name(
@@ -54,11 +53,7 @@ def write_compiled_cache_stream(
         )
         try:
             torch.save(
-                {
-                    "cache_format": CACHE_FORMAT,
-                    "shard_index": shard_index,
-                    "samples": shard_samples,
-                },
+                pack_compiled_shard(shard_samples, shard_index=shard_index),
                 temporary_shard_path,
                 pickle_protocol=CACHE_PICKLE_PROTOCOL,
             )

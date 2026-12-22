@@ -41,6 +41,42 @@ def _reference_mixes(module, streams):
     return pre, post, comb
 
 
+def test_cuda_four_stream_backward_includes_both_residual_gradients(monkeypatch):
+    """生产宽度下保留尾块、零输入和两处残差梯度，与分开求导对照。"""
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        pytest.skip("需要支持 BF16 的 CUDA 设备")
+    torch._dynamo.reset()
+    torch.manual_seed(73)
+    module = HyperConnections(384).cuda().train()
+    reference = deepcopy(module)
+    monkeypatch.setattr(reference, "_can_fuse_streams", lambda streams: False)
+    norm = torch.nn.RMSNorm(384, eps=1e-5, elementwise_affine=False).cuda()
+    streams = torch.randn(1, 257, 4, 384, dtype=torch.bfloat16, device="cuda")
+    streams[:, 0].zero_()
+    streams[:, 1].mul_(1e-5)
+    streams.requires_grad_()
+    pre = torch.randn(1, 257, 4, device="cuda", requires_grad=True)
+
+    def forward(layer):
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            read, residual = layer.collapse_with_residual(streams, pre, norm)
+            gates, post, comb, result = layer.mixes_with_residual(residual)
+        if layer is module:
+            assert residual is not streams and result is not residual
+            assert result.data_ptr() == residual.data_ptr() == streams.data_ptr()
+        return read, gates, post, comb, result
+
+    actual, expected = forward(module), forward(reference)
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
+    dy = tuple(torch.randn_like(y) for y in actual)
+    grads = torch.autograd.grad(actual, (streams, pre, *module.parameters()), dy)
+    targets = torch.autograd.grad(expected, (streams, pre, *reference.parameters()), dy)
+    for grad, target in zip(grads, targets, strict=True):
+        assert torch.isfinite(grad).all()
+        error = (grad.float() - target.float()).norm()
+        assert error <= 0.003 * target.float().norm() + 1e-6
+
+
 @pytest.mark.parametrize("dtype,amp", ((torch.float32, False), (torch.float32, True),
                                       (torch.bfloat16, True), (torch.bfloat16, False)))
 def test_cuda_compiled_hyper_connections_preserve_public_outputs_gradients_and_state(dtype, amp):

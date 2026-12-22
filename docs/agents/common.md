@@ -47,7 +47,7 @@ FFXIV_CCG/
     │   │   │   └── state_features.py                 canonical 状态的唯一 reader 与编码后唯一拼接器；拒绝错序、非有限值和非二值可用性
     │   │   ├── cache/                                compiled cache 读取与转换、训练共享的数据来源选择
     │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── compiled_cache.py                 raw FP32 ABS/DELTA 完整 bank 的只读 reader、签名与目录定位；统一比较缓存签名与生效配置依赖，拒绝旧平铺和归一化状态缓存
+    │   │   │   ├── compiled_cache.py                 raw FP32 ABS/DELTA 完整 bank、列式 PT 分片编解码、原行式分片读取、签名与目录定位；统一比较缓存签名与生效配置依赖，拒绝旧平铺和归一化状态缓存
     │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
     │   │   │   └── source_selection.py               转换与训练共用的副本比例配额、区间均分和同区间失败补位候选顺序
     │   │   ├── __init__.py                           策略数据契约导出入口
@@ -64,7 +64,7 @@ FFXIV_CCG/
     │   │   │   ├── __init__.py                       轻量包入口
     │   │   │   ├── activation.py                     Transformer 主干 FFN 激活算法：选项校验、门控判定、隐层宽度折算与门控合成
     │   │   │   ├── attention_residual.py             Full Attention Residual 深度聚合器
-    │   │   │   ├── hyper_connections_cuda.py         CUDA 训练专用 HC 系数与 Sinkhorn 的 Triton 前后向核、四路残差混合反向核
+    │   │   │   ├── hyper_connections_cuda.py         CUDA 训练专用 HC 系数与 Sinkhorn 的 Triton 前后向核、四路投影与读流的 RMS 梯度累加及残差混合反向核
     │   │   │   ├── input_encoder.py                  技能、状态与 scene 独立内容投影；死亡使用独立 FP32 embedding 并按动作边界插入，content 与 role 相加后统一无参数 RMSNorm，历史/当前状态共享参数，生成交错布局和逻辑位置
     │   │   │   ├── residual_mix.py                   Hyper-Connections 多路残差、动态 pre/post 混合、Sinkhorn 归一化、CUDA 训练融合前后向与重算及 CPU 局部重算，供 attention/FFN 共用
     │   │   │   └── transformer.py                    无参数 RMSNorm Transformer 层、FFN 激活/门控、CUDA 门控前后向融合、CPU 局部重算、整块重算开关和逐层运行诊断，不依赖分析 trace

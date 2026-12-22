@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import pytest
 
-from common.pytorch.precision import load_precision_config
-from scripts.convert_fflogs.utils import build_skill_book, load_job_project_config
 from common.policy.data import ActionSpace, CompiledCacheReader, Normalizer, SkillVocab
+from common.policy.data.cache.compiled_cache import (
+    CACHE_FORMAT,
+    CACHE_PICKLE_PROTOCOL,
+    CompiledShardCache,
+    build_cache_signature,
+    cache_path_for_source,
+    load_compiled_cache,
+)
 from common.policy.data.cache.prepared_sources import select_prepared_validation_sources
-from training import ShardBatchSampler, TrainingCollator, TrainingDataset, WeightedShardBatchSampler
-from training.config import RunConfig
-from tests.training._causal_fixtures import make_data_spec, make_input_contract, make_state_groups
-from training.loop import build_dataloaders
-from training.loop.dataloaders import _build_batch_sampler
+from common.pytorch.precision import load_precision_config
+from common.pytorch.serialization import safe_torch_load
+from scripts.convert_fflogs.utils import build_skill_book, load_job_project_config
+from tests.training._causal_fixtures import (
+    make_data_spec,
+    make_input_contract,
+    make_state_groups,
+)
 from tests.training._common_fixtures import (
     enabled_black_mage_config,
     make_dataset,
@@ -20,13 +29,15 @@ from tests.training._common_fixtures import (
     make_illegal_action_pt,
     write_test_compiled_cache,
 )
-from common.policy.data.cache.compiled_cache import (
-    CACHE_FORMAT,
-    CompiledShardCache,
-    build_cache_signature,
-    cache_path_for_source,
-    load_compiled_cache,
+from training import (
+    ShardBatchSampler,
+    TrainingCollator,
+    TrainingDataset,
+    WeightedShardBatchSampler,
 )
+from training.config import RunConfig
+from training.loop import build_dataloaders
+from training.loop.dataloaders import _build_batch_sampler
 
 
 def test_precision_config_separates_value_and_operator_index_dtypes(tmp_path):
@@ -190,9 +201,11 @@ def test_compiled_history_and_current_state_use_compact_state_contract(tmp_path)
 def test_previous_state_layout_cache_is_rejected(tmp_path, old_contract):
     """旧输入字段缓存不可复用，即使 raw 文件身份和其余编译参数一致。"""
     torch = pytest.importorskip("torch")
-    from common.policy.data.cache.compiled_cache import cache_path_for_source
-    from common.policy.data.schema import SceneWindowSchema, StateFeatureGroup, TrainingSchema
-    from common.pytorch.serialization import safe_torch_load
+    from common.policy.data.schema import (
+        SceneWindowSchema,
+        StateFeatureGroup,
+        TrainingSchema,
+    )
 
     source_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="old_progress_cache")
     cache_path = cache_path_for_source(tmp_path / ".cache", source_path)
@@ -428,20 +441,17 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
 def test_compiled_scene_reader_keeps_empty_scenes_and_rejects_missing_fields(tmp_path, scene_case):
     """空场景保留宽度和请求 dtype；缺字段必须在读取 shard 时拒绝。"""
     torch = pytest.importorskip("torch")
-    from common.pytorch.serialization import safe_torch_load
-    from common.policy.data.cache.compiled_cache import CACHE_PICKLE_PROTOCOL
 
     source_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="scene_reader_boundary")
     dataset = make_dataset([source_path])
     reader = next(dataset.iter_source_readers())
     shard_path = reader.shard_paths[0]
     payload = safe_torch_load(shard_path)
-    sample = payload["samples"][0]
     if scene_case == "empty":
-        sample["scene_vectors"] = torch.empty((0, dataset.scene_dim), dtype=torch.float32)
-        sample["scene_types"] = torch.empty((0,), dtype=torch.int32)
+        payload["scene_vectors"] = torch.empty((0, dataset.scene_dim), dtype=torch.float32)
+        payload["scene_types"] = torch.empty((0,), dtype=torch.int32)
     else:
-        sample.pop("scene_vectors" if scene_case == "missing_values" else "scene_types")
+        payload.pop("scene_vectors" if scene_case == "missing_values" else "scene_types")
     torch.save(payload, shard_path, pickle_protocol=CACHE_PICKLE_PROTOCOL)
 
     if scene_case == "empty":
@@ -533,21 +543,24 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
     assert _build_batch_sampler(dataset, batch_size=2, seed=42, shuffle=False) is None
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("null_anchor", [False, True])
-def test_compiled_shard_requires_known_current_request_time(tmp_path, null_anchor):
+def test_compiled_shard_requires_known_current_request_time(tmp_path, null_anchor, legacy):
     """真实分片的当前请求时间必须已知，否则读取阶段就拒绝重锚。"""
     torch = pytest.importorskip("torch")
     source = make_demo_pt(tmp_path, ["fire_iii"], fight_id="current_anchor")
     reader = make_dataset([source])._readers[0]
-    shard_path = reader._shard_paths[0]
-    shard = torch.load(shard_path, weights_only=True)
-    sample = shard["samples"][0]
+    shard_path = reader.shard_paths[0]
+    shard = safe_torch_load(shard_path)
+    mask = shard["columns"]["current_state_null_mask"][0]
     request_time_index = reader.schema.state_layout(reader.action_keys).request_time_index
-    assert not sample["current_state_null_mask"][request_time_index]
+    assert not mask[request_time_index]
+    if legacy:
+        shard = {"cache_format": CACHE_FORMAT, "samples": reader.decode_shard(shard, 0)}
+        mask = shard["samples"][0]["current_state_null_mask"]
     if null_anchor:
-        sample["current_state_null_mask"][request_time_index] = True
-        torch.save(shard, shard_path)
-    reader._shard_cache.clear()
+        mask[request_time_index] = True
+    torch.save(shard, shard_path)
     if null_anchor:
         with pytest.raises(ValueError, match="request_state.time_seconds must be known"):
             reader.sample(0)
@@ -725,12 +738,17 @@ def test_training_dataset_batch_fetch_preserves_requested_order(tmp_path):
         compiled_cache_shard_size=2,
     )
 
-    requested = [2, 0, 1]
+    # 即使同一分片的场景长度相同，内容变化也必须重新计算窗口终点。
+    dataset._readers[0].sample(1)["scene_vectors"].zero_()
+    requested = [2, 0, 1, 0]
     batch = dataset.__getitems__(requested)
 
     assert [sample["metadata"]["step"] for sample in batch] == [
         dataset[index]["metadata"]["step"] for index in requested
     ]
+    ends = [sample["_history_budget"]["scene_end_times"] for sample in batch]
+    assert ends[0] == ends[1] == ends[3] and ends[0]
+    assert ends[2] == ()
 
 
 def test_training_dataset_treats_raw_skill_id_zero_as_real_ogcd_wait(tmp_path):

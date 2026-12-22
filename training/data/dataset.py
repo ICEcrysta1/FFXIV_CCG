@@ -255,8 +255,10 @@ class TrainingDataset(Dataset):
         for reader_index, grouped_indices in grouped.items():
             reader = self._readers[reader_index]
             samples = reader.samples([sample_idx for _, sample_idx in grouped_indices])
-            for (output_index, sample_idx), sample in zip(grouped_indices, samples):
-                results[output_index] = self._prepare_sample(sample, reader, sample_idx)
+            previous = None
+            for (output_index, sample_idx), sample in zip(grouped_indices, samples, strict=True):
+                previous = self._prepare_sample(sample, reader, sample_idx, previous)
+                results[output_index] = previous
         if any(sample is None for sample in results):
             raise RuntimeError("compiled batch fetch returned an incomplete sample batch")
         return [sample for sample in results if sample is not None]
@@ -266,20 +268,22 @@ class TrainingDataset(Dataset):
         sample: dict[str, object],
         reader: CompiledCacheReader,
         sample_idx: int,
+        previous: dict[str, object] | None = None,
     ) -> dict[str, object]:
         sample = self._attach_history_bank(sample, reader)
-        sample["_history_markers"] = reader.history_markers(sample_idx)
-        sample = self._apply_history_limit(sample)
+        sample["_history_markers"] = reader.history_markers(sample_idx, sample=sample)
         if tuple(sample["action_keys"]) != self._action_keys:
             raise ValueError("compiled sample action output order mismatch")
-        return sample
 
-    def _apply_history_limit(self, sample: dict[str, object]) -> dict[str, object]:
-        """在读取时裁剪完整历史 bank 的引用窗口，不改变磁盘 cache。"""
         history_length = int(sample["history_length"])
         bank_id = sample["history_bank_id"]
         time_index = self.state_layout.request_time_index
-        ends = scene_window_end_times(sample["scene_abs_values"], sample["scene_types"], self.schema)
+        # 同批相邻样本通常共享整场窗口；逐行场景确实相同时才复用终点。
+        if (previous is not None and sample["scene_abs_values"].equal(previous["scene_abs_values"])
+                and sample["scene_types"].equal(previous["scene_types"])):
+            ends = previous["_history_budget"]["scene_end_times"]
+        else:
+            ends = scene_window_end_times(sample["scene_abs_values"], sample["scene_types"], self.schema)
         request_times = self._context_request_times.get(bank_id)
         if request_times is None:
             # 分片顺序读取只需缓存当前源，已发出的样本仍持有各自的时间序列。
@@ -294,15 +298,12 @@ class TrainingDataset(Dataset):
             "current_request_time": float(sample["current_state_abs_values"][time_index]),
             "history_markers": sample["_history_markers"],
         }
-        sample = dict(sample, _history_budget=budget)
-        limited_length = min(history_length, history_window_length(
+        # _attach_history_bank 已复制样本字典，裁剪只更新本次读取的窗口。
+        sample["_history_budget"] = budget
+        sample["history_length"] = min(history_length, history_window_length(
             reset_keep=self._history_reset_keep, max_history=self._max_history, **budget,
         ))
-        if limited_length == history_length:
-            return sample
-        limited = dict(sample)
-        limited["history_length"] = limited_length
-        return limited
+        return sample
 
     def _attach_history_bank(
         self,

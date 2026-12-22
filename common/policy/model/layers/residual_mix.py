@@ -52,13 +52,44 @@ class HyperConnections(nn.Module):
         pre_mix[..., 0] = True
         return streams, pre_mix.float()
 
-    def mixes(self, streams: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """CUDA 训练融合系数生成与反向重算，避免保存 Sinkhorn 中间量。"""
-        if streams.is_cuda and self.training and torch.is_grad_enabled() and not torch.onnx.is_in_onnx_export():
-            # 算子注册在捕获前完成，CPU 和导出路径不加载 Triton。
-            from . import hyper_connections_cuda  # noqa: F401
+    def _can_fuse_streams(self, streams: torch.Tensor) -> bool:
+        # 大批次的四路连续流适合分块，首层 expand 和末层少量读出走原路径。
+        return (
+            streams.is_cuda and self.training and torch.is_grad_enabled() and not torch.onnx.is_in_onnx_export()
+            and self.hc_mult == 4 and streams.dtype == torch.bfloat16 and streams.is_contiguous()
+            and streams.shape[-2:] == (4, self.fn.shape[1] // 4)
+            and streams.numel() >= 256 * self.fn.shape[1]
+        )
 
-        return self._recompute(self._mixes, self._compiled_mixes, streams)
+    def mixes(self, streams: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """生成系数，单独使用时不需要残差分支。"""
+        return self.mixes_with_residual(streams)[:3]
+
+    def mixes_with_residual(self, streams: torch.Tensor):
+        """返回混合系数及原流，允许投影反向在写回时累加后续分支的梯度。"""
+        if streams.is_cuda and self.training and torch.is_grad_enabled() and not torch.onnx.is_in_onnx_export():
+            # 在捕获前注册系数算子，CPU 和导出路径不加载 Triton。
+            from .hyper_connections_cuda import ProjectStreams, hc_coefficients
+
+            if (self._can_fuse_streams(streams) and self.fn.shape[1] % 64 == 0
+                    and self.fn.dtype == torch.float32 and self.fn.is_contiguous()):
+                with torch.autocast("cuda", enabled=False, cache_enabled=False):
+                    mixes, residual = ProjectStreams.apply(streams, self.fn, self.norm_eps)
+                    coeffs = hc_coefficients(mixes, self.scale, self.base, 4, self.hc_sinkhorn_iters, self.hc_eps)
+                    return *coeffs, residual
+        return *self._recompute(self._mixes, self._compiled_mixes, streams), streams
+
+    def collapse_with_residual(self, streams: torch.Tensor, pre_mix: torch.Tensor, norm):
+        """读流后保留独立的残差分支，合并无参数 RMSNorm 和读流反向。"""
+        if (
+            self._can_fuse_streams(streams) and streams.shape[-1] == 384 and torch.is_autocast_enabled("cuda")
+            and pre_mix.is_contiguous() and pre_mix.dtype == torch.float32 and pre_mix.shape == streams.shape[:-1]
+            and isinstance(norm, nn.RMSNorm) and norm.weight is None
+        ):
+            from .hyper_connections_cuda import ReadStreams
+
+            return ReadStreams.apply(self, streams, pre_mix, norm)
+        return self.collapse(streams, pre_mix, norm), streams
 
     def _recompute(self, operation, compiled_operation, *inputs):
         if self.training and torch.is_grad_enabled() and not torch.onnx.is_in_onnx_export():
