@@ -54,6 +54,8 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 
 在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、标注库 `ccg-fflogs-action-quality`、转换库 `ccg-fflogs-convert`、分析库 `ccg-models-analysis` 和回放库 `ccg-models-replay` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。
 
+`ccg-models-export` 提供 ONNX 导出、部署契约和发布校验。运行 `./ffxiv_ccg.sh --action export` 执行完整发布流程。只需导出并验证模型图时，使用 `./ffxiv_ccg.sh --action export graph`。
+
 修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
 
 Windows 的 `.venv` 和 `.node` 不能搬入 Linux 复用，需要在 Linux 重新运行 `./setup.sh`。

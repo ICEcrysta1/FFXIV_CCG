@@ -245,7 +245,7 @@ def test_replay_config_routes_onnx_job_from_manifest(monkeypatch, tmp_path):
 
 def test_replay_config_derives_onnx_package_from_explicit_checkpoint(monkeypatch, tmp_path):
     """显式选择 checkpoint 时 ORT 回放必须按该 checkpoint 推导部署包。"""
-    from scripts.onnx_export.config import config as export_config_module
+    from ccg_models_export.config import config as export_config_module
 
     monkeypatch.setattr(replay_config_module, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(export_config_module, "PROJECT_ROOT", tmp_path)

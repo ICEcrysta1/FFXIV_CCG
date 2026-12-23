@@ -7,15 +7,16 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
-from common.policy.data import ActionSpace
-from scripts.onnx_export.io.artifact_io import write_json_atomic
-from scripts.onnx_export.release.release import (
+from ccg_models_export.io.artifact_io import write_json_atomic
+from ccg_models_export.release.release import (
     RELEASE_GATE_VERSION,
     package_runtime_targets,
     parity_artifact_bindings,
     record_parity_result,
 )
-from scripts.onnx_export.runtime.precision import parity_max_abs_tolerance
+from ccg_models_export.runtime.precision import parity_max_abs_tolerance
+
+from common.policy.data import ActionSpace
 
 from .backends import OrtPolicyBackend, ParityPolicyBackend, PyTorchPolicyBackend
 from .parallel import ParallelRollouts

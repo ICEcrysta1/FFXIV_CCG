@@ -6,6 +6,14 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
+from ccg_models_export.config.config import (
+    AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV,
+    AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV,
+    AUTOREGRESSIVE_REPLAY_SCENE_JSON_ENV,
+    resolve_onnx_package_path,
+)
+from ccg_models_export.runtime.ort_runtime import ORT_PROVIDER_CUDA
+from ccg_models_export.runtime.precision import SUPPORTED_PRECISIONS
 from ccg_runtime.json_io import is_json_file
 from ccg_runtime.scene_source import find_prepared_scene_source
 
@@ -29,14 +37,6 @@ from common.policy.data import ActionSpace, DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel
 from common.policy.replay import AutoregressiveReplayConfig
 from common.pytorch.serialization import safe_torch_load
-from scripts.onnx_export.config.config import (
-    AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV,
-    AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV,
-    AUTOREGRESSIVE_REPLAY_SCENE_JSON_ENV,
-    resolve_onnx_package_path,
-)
-from scripts.onnx_export.runtime.ort_runtime import ORT_PROVIDER_CUDA
-from scripts.onnx_export.runtime.precision import SUPPORTED_PRECISIONS
 
 AUTOREGRESSIVE_REPLAY_BACKEND_ENV = "AUTOREGRESSIVE_REPLAY_BACKEND"
 AUTOREGRESSIVE_REPLAY_OUTPUT_ENV = "AUTOREGRESSIVE_REPLAY_OUTPUT"

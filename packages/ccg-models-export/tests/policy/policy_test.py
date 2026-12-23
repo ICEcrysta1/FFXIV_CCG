@@ -6,6 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_models_export import CapacityContract, OnnxPolicy
+from ccg_models_export.runtime.validation import (
+    _assert_padding_keys_blocked,
+    validate_pytorch_matrix,
+)
 
 from common.policy.config import ModelConfig
 from common.policy.data import DataSpec
@@ -15,11 +20,6 @@ from common.policy.model import (
     RepetitionConfig,
 )
 from common.policy.model.attention.attention_variants import run_head_attention
-from scripts.onnx_export import CapacityContract, OnnxPolicy
-from scripts.onnx_export.runtime.validation import (
-    _assert_padding_keys_blocked,
-    validate_pytorch_matrix,
-)
 from tests.training._causal_fixtures import make_state_groups
 
 TENSOR_INPUT_KEYS = (
@@ -259,7 +259,7 @@ def test_float16_policy_and_trace_cast_after_fp32_softcap(
     assert torch.isfinite(actual).all() and torch.isfinite(traced.logits).all()
     torch.testing.assert_close(traced.logits, expected_fp32.half(), rtol=0, atol=0)
     # 正式 SDPA 与显式 mask 入口沿用项目既有 FP16 门槛。
-    from scripts.onnx_export.runtime.precision import precision_tolerances
+    from ccg_models_export.runtime.precision import precision_tolerances
 
     rtol, atol = precision_tolerances(torch.float16)
     torch.testing.assert_close(actual, expected_forward.half(), rtol=rtol, atol=atol)

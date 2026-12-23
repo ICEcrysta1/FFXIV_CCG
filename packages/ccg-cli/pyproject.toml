@@ -7,6 +7,7 @@ dependencies = [
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
     "ccg-models-analysis",
+    "ccg-models-export",
     "ccg-models-replay",
     "ccg-runtime",
 ]
@@ -16,6 +17,7 @@ ccg-fflogs-action-quality = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-fflogs-download = { workspace = true }
 ccg-models-analysis = { workspace = true }
+ccg-models-export = { workspace = true }
 ccg-models-replay = { workspace = true }
 ccg-runtime = { workspace = true }
 

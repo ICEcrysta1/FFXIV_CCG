@@ -281,6 +281,49 @@ def run_conversion(argv: list[str], *, default_training_selection: bool) -> None
     convert.run(args, parser)
 
 
+def _policy_precision(value: str) -> str:
+    from ccg_models_export.runtime.precision import SUPPORTED_PRECISIONS
+
+    if value not in SUPPORTED_PRECISIONS:
+        raise argparse.ArgumentTypeError(f"必须是 {', '.join(SUPPORTED_PRECISIONS)} 之一")
+    return value
+
+
+def run_graph_export(argv: list[str], *, checkpoint: Path | None = None, prog: str | None = None) -> int:
+    parser = argparse.ArgumentParser(prog=prog, description="导出并验证固定容量 ONNX policy")
+    parser.add_argument("--checkpoint", type=Path, default=checkpoint)
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--deployment-profile", type=Path, help="默认按 checkpoint 职业读取内置部署画像")
+    parser.add_argument("--opset", type=int)
+    parser.add_argument("--precision", type=_policy_precision, help="导出精度（bf16、float32、float16）")
+    parser.add_argument("--ort-provider", help="临时覆盖根目录 .env 中的共用 ORT Provider")
+    parser.add_argument("--validation-devices", help="临时覆盖根目录 .env，例如 cpu,cuda")
+    parser.add_argument("--overwrite", action=argparse.BooleanOptionalAction)
+    args = parser.parse_args(argv)
+
+    from . import export
+
+    output = export.run_export(**vars(args))
+    print(f"ONNX graph package validated; rollout parity is still required: {output}")
+    return 0
+
+
+def run_export(argv: list[str], *, checkpoint: Path | None = None, prog: str | None = None) -> int:
+    if argv and argv[0] == "graph":
+        return run_graph_export(argv[1:], checkpoint=checkpoint, prog=f"{prog} graph" if prog else None)
+    parser = argparse.ArgumentParser(
+        prog=prog, description="执行 ONNX 导出和发布校验",
+        epilog="单独导出 ONNX 图可运行 %(prog)s graph --help 查看参数。",
+    )
+    parser.add_argument("action", choices=("all", "env", "empty-parity", "scene-parity", "verify", "run"))
+    parser.add_argument("--checkpoint", type=Path, default=checkpoint, help="显式选择导出与验收使用的 checkpoint")
+    args = parser.parse_args(argv)
+
+    from . import export
+
+    return export.run(args.action, checkpoint=args.checkpoint)
+
+
 def run_analysis(argv: list[str], *, checkpoint: Path | None = None, prog: str | None = None) -> None:
     parser = argparse.ArgumentParser(prog=prog, description="生成模型科研分析 PNG")
     parser.add_argument(
@@ -379,6 +422,7 @@ def run_replay(argv: list[str], *, checkpoint: Path | None = None, prog: str | N
     parser.add_argument("--device", choices=("cpu", "cuda"))
     parser.add_argument(
         "--precision",
+        type=_policy_precision,
         help=(
             "PyTorch 回放权重精度（bf16、float32、float16），可用 --device cpu --precision float32 "
             "显式分析 BF16 checkpoint，ONNX 精度仍以 manifest 为准"
@@ -399,7 +443,7 @@ def run_replay(argv: list[str], *, checkpoint: Path | None = None, prog: str | N
 
     from . import replay
 
-    replay.run(args, parser)
+    replay.run(args)
 
 
 def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: bool = False,
@@ -433,8 +477,19 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             if selected is None:
                 print("已取消操作。")
                 return 0
-        elif action not in {"analysis", "replay"}:
+        elif action in {"resume", "grpo"}:
             selected = configured_checkpoint(checkpoint)
+    if action == "export":
+        arguments = action_args or ["all"]
+        if arguments == ["all"] and selected is None:
+            selected = configured_checkpoint(checkpoint)
+        status = run_export(
+            arguments, checkpoint=Path(selected["path"]) if selected else checkpoint,
+            prog="./ffxiv_ccg.sh --action export",
+        )
+        if status == 2:
+            raise RuntimeError("ONNX 图已导出，但 PT/ORT parity 门禁未通过，请检查 parity JSON 和 release_report.json。")
+        return status
     if action in {"analysis", "replay"}:
         run = run_analysis if action == "analysis" else run_replay
         run(
@@ -452,44 +507,38 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
         "train": ("training.train", []),
         "resume": ("training.train", ["--resume", selected["path"]] if selected else []),
         "grpo": ("grpo", ["--checkpoint", selected["path"]] if selected else []),
-        "export": ("scripts.onnx_export.workflow", ["all", "--checkpoint", selected["path"]] if selected else []),
     }
     module, arguments = modules[action]
     if action == "resume" and force_resume_data_mismatch:
         arguments.append("--force-resume-data-mismatch")
-    monitor = action in {"train", "resume", "grpo"}
     owner = str(os.getpid())
     try:
-        if monitor:
-            scope = "grpo" if action == "grpo" else "bc"
-            if run_module("scripts.tensorboard_server", "--background", "--open-browser", "--if-enabled", "--scope", scope, "--owner-pid", owner):
-                print("TensorBoard Web 监控启动失败；训练仍会继续。", file=sys.stderr)
+        scope = "grpo" if action == "grpo" else "bc"
+        if run_module("scripts.tensorboard_server", "--background", "--open-browser", "--if-enabled", "--scope", scope, "--owner-pid", owner):
+            print("TensorBoard Web 监控启动失败；训练仍会继续。", file=sys.stderr)
         status = run_module(module, *arguments)
-        if action == "export" and status == 2:
-            raise RuntimeError("ONNX 图已导出，但 PT/ORT parity 门禁未通过；请检查 parity JSON 和 release_report.json。")
         if status != 0:
             raise RuntimeError(f"工具执行失败，Python 退出码：{status}")
         return 0
     finally:
-        if monitor:
-            try:
-                if run_module("scripts.tensorboard_server", "--stop-owned", "--owner-pid", owner):
-                    print("TensorBoard Web 监控关闭失败，请检查占用端口的进程。", file=sys.stderr)
-            except OSError as error:
-                print(f"TensorBoard Web 监控关闭失败：{error}", file=sys.stderr)
+        try:
+            if run_module("scripts.tensorboard_server", "--stop-owned", "--owner-pid", owner):
+                print("TensorBoard Web 监控关闭失败，请检查占用端口的进程。", file=sys.stderr)
+        except OSError as error:
+            print(f"TensorBoard Web 监控关闭失败：{error}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert、analysis 或 replay 的参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert、export、analysis 或 replay 的参数。",
     )
     parser.add_argument("-h", "--help", action="store_true", help="显示帮助并退出")
     parser.add_argument("--action", default="menu", help="menu 或 " + ", ".join(action for action, _ in MENU_ENTRIES))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")
     parser.add_argument("--force-resume-data-mismatch", action="store_true", help="明确允许续训数据份数变化")
     args, extra = parser.parse_known_args(argv)
-    if args.action.strip().lower() in {"fflogs", "annotate", "convert", "analysis", "replay"}:
+    if args.action.strip().lower() in {"fflogs", "annotate", "convert", "export", "analysis", "replay"}:
         if args.help:
             extra.append("--help")
     elif args.help:

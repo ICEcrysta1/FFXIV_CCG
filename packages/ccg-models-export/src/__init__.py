@@ -1,4 +1,4 @@
-"""独立 ONNX 导出脚本包入口。"""
+"""ONNX 导出、部署契约与发布校验。"""
 
 from .contracts.contract import TENSOR_INPUT_NAMES, CapacityContract
 from .contracts.deployment_contract import DeploymentContract, DeploymentManifest

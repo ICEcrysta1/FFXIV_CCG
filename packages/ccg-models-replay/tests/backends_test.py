@@ -37,12 +37,13 @@ def test_backend_restores_parameter_precision_without_changing_bf16_compute(
     tmp_path, monkeypatch, metadata, precision, expected_dtype,
 ):
     """真实 CPU 前向覆盖训练精度恢复；仅将后端的 CUDA 设备要求替换为 CPU 执行。"""
-    from scripts.onnx_export.contracts.contract import (
+    from ccg_models_export.contracts.contract import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
         make_inputs,
     )
-    from tests.scripts.onnx_export.test_exporter import _write_small_checkpoint
+
+    from tests._onnx_export_fixtures import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     spec, _ = _write_small_checkpoint(checkpoint)
@@ -98,7 +99,7 @@ def test_backend_rejects_invalid_saved_parameter_precision_even_with_explicit_ov
     tmp_path, parameter_precision, precision,
 ):
     """显式部署精度也不能掩盖 checkpoint 中损坏的参数精度元数据。"""
-    from tests.scripts.onnx_export.test_exporter import _write_small_checkpoint
+    from tests._onnx_export_fixtures import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     _write_small_checkpoint(checkpoint)
@@ -315,12 +316,13 @@ def test_fp16_output_quantization_rejects_other_reference_precisions(precision):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
 def test_bf16_float_compute_reference_keeps_quantized_checkpoint_weights(tmp_path):
-    from scripts.onnx_export.contracts.contract import (
+    from ccg_models_export.contracts.contract import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
         make_inputs,
     )
-    from tests.scripts.onnx_export.test_exporter import _write_small_checkpoint
+
+    from tests._onnx_export_fixtures import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     data_spec, input_contract = _write_small_checkpoint(checkpoint)
@@ -388,12 +390,12 @@ def test_parity_fixed_capacity_batch_stays_on_reference_device(tmp_path):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("requires CUDA")
+    from ccg_models_export import TENSOR_INPUT_NAMES, CapacityContract
+    from ccg_models_export.contracts.contract import make_inputs, slice_dynamic_inputs
+    from ccg_models_export.contracts.deployment_contract import TensorSpec
     from ccg_models_replay.backends import _require_tensor
 
-    from scripts.onnx_export import TENSOR_INPUT_NAMES, CapacityContract
-    from scripts.onnx_export.contracts.contract import make_inputs, slice_dynamic_inputs
-    from scripts.onnx_export.contracts.deployment_contract import TensorSpec
-    from tests.scripts.onnx_export.test_exporter import _write_small_checkpoint
+    from tests._onnx_export_fixtures import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     data_spec, _input_contract = _write_small_checkpoint(checkpoint)
@@ -508,15 +510,15 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
     """同一真实状态机上下文经三条消费链路，只允许部署目标 dtype 引入舍入。"""
     from dataclasses import asdict
 
+    from ccg_models_export import TENSOR_INPUT_NAMES
+    from ccg_models_export.contracts.contract import CapacityContract
+    from ccg_models_export.contracts.deployment_contract import DeploymentContract
+    from ccg_models_export.policy.policy import _build_batch
     from ccg_models_replay.backends import build_fixed_ort_inputs
     from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
 
     from common.policy.data import ModelInputContract
     from grpo.storage import GrpoDecision, GrpoRolloutStore
-    from scripts.onnx_export import TENSOR_INPUT_NAMES
-    from scripts.onnx_export.contracts.contract import CapacityContract
-    from scripts.onnx_export.contracts.deployment_contract import DeploymentContract
-    from scripts.onnx_export.policy.policy import _build_batch
     from tests.training._common_fixtures import _TEST_TRAINING_PAYLOADS
 
     source = make_demo_pt(
@@ -604,16 +606,16 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
     """读侧删除过期场景后进入八槽部署图；宿主只接收紧凑或右补齐输入。"""
     ort = pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxscript")
+    from ccg_models_export import TENSOR_INPUT_NAMES
+    from ccg_models_export.export.checkpoint import load_policy_contracts
+    from ccg_models_export.runtime.tensor_runtime import run_ort_tensors
     from ccg_models_replay.backends import (
         _to_fixed_capacity_batch,
         build_fixed_ort_inputs,
     )
 
     from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
-    from scripts.onnx_export import TENSOR_INPUT_NAMES
-    from scripts.onnx_export.export.checkpoint import load_policy_contracts
-    from scripts.onnx_export.runtime.tensor_runtime import run_ort_tensors
-    from tests.scripts.onnx_export.test_exporter import (
+    from tests._onnx_export_fixtures import (
         _write_small_checkpoint,
         _write_small_profile,
     )

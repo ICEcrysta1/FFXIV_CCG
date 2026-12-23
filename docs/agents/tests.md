@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件集中记录 `packages/` 下的命令行、FFLogs 下载、标注、转换、模型分析与回放、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
+本文件集中记录 `packages/` 下的命令行、FFLogs 下载、标注、转换、模型分析、ONNX 导出、回放、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
 
 ## 目录与覆盖职责
 
@@ -14,6 +14,7 @@ FFXIV_CCG/
 │   │   ├── annotate_test.py                          标注命令的清单预检、增量跳过、强制重跑、并发限制、缺省模型变体和中断处理
 │   │   ├── convert_test.py                           转换命令的输入路径与选项、默认训练配额、并发上限和空编译结果处理
 │   │   ├── download_test.py                          下载命令帮助、参数校验与分发、认证和中断后的客户端回收
+│   │   ├── export_test.py                            ONNX 导图参数、checkpoint 转发、批量回放、双场景验收与发布状态及退出码
 │   │   └── replay_test.py                            回放命令的历史消融、多场景报告隔离及 PT/ORT 一致性参数
 │   ├── ccg-fflogs-action-quality/tests/              离线标注的 Python 和 Node 测试，与包内 src/ 的目录和模块对应
 │   │   ├── runtime/
@@ -139,6 +140,30 @@ FFXIV_CCG/
 │   │   ├── common_test.py                            场景来源、设备、输入契约、精度、trace 提取、token 预算和绘图工具
 │   │   ├── conftest.py                               分析 schema、绘图上下文和历史编码夹具
 │   │   └── token_metadata_test.py                    历史身份、当前状态位置和职业标签
+│   ├── ccg-models-export/tests/                      ONNX 导出测试
+│   │   ├── config/
+│   │   │   └── config_test.py                        导出和 parity 环境变量、部署路径、空场景动作预算及容差校验
+│   │   ├── contracts/
+│   │   │   ├── contract_test.py                      固定容量、字段顺序变化下的动态切片及各 dtype 的零填充
+│   │   │   ├── deployment_contract_test.py           manifest schema、输入与模型结构、词表签名、死亡事件和浮点输出范围
+│   │   │   └── deployment_profile_test.py            职业标识与部署 profile 路径
+│   │   ├── export/
+│   │   │   ├── api_test.py                           小模型导出、ONNX checker、PT/ORT 对比、低精度 CUDA 运行与失败保护
+│   │   │   ├── builder_test.py                       设置 RUN_REAL_ONNX_EXPORT=1 时执行真实 BF16 checkpoint 导出、checker 和 ORT 验收
+│   │   │   ├── checkpoint_test.py                    保存的词表和模型参数、历史重置容量及旧契约拒绝
+│   │   │   ├── environment_test.py                   低精度导出的设备与 Provider 限制
+│   │   │   ├── graph_test.py                         低精度导出保留 FP32 输入值和权重
+│   │   │   └── publish_test.py                       Windows 暂时拒绝访问时重试目录发布
+│   │   ├── io/
+│   │   │   └── artifact_io_test.py                   golden NPZ 字节确定性和 PyTorch 报告合并
+│   │   ├── policy/
+│   │   │   └── policy_test.py                        纯 Tensor 策略、逐层 padding 矩阵、raw logits、trace 和 torch.export 图捕获
+│   │   ├── release/
+│   │   │   └── release_test.py                       异常附注与 stderr 回退
+│   │   └── runtime/
+│   │       ├── ort_runtime_test.py                   ORT Provider 选择、回退限制、TF32 配置和会话初始化失败提示
+│   │       ├── tensor_runtime_test.py                ORT Tensor I/O、bool NumPy 回退、非 bool DLPack 和 BF16 golden 编码
+│   │       └── validation_test.py                    真实 BF16 checkpoint 的职业 profile、词表、容量和 CUDA padding 矩阵
 │   ├── ccg-models-replay/tests/                      自回归回放测试
 │   │   ├── outputs/
 │   │   │   └── markdown_test.py                      回放报告中的技能名、执行后端和历史消融对照
@@ -163,13 +188,6 @@ FFXIV_CCG/
 │   │   ├── test_grpo.py                              GRPO 配置、优势/loss、变长 batch、CLI 和优化器更新测试
 │   │   └── test_optimizer.py                         GRPO 优化器的磁盘与 CPU 快照回滚、FP32 主权重、双优化器状态和调度恢复测试
 │   ├── scripts/                                      脚本模块测试子目录
-│   │   ├── onnx_export/                              独立 ONNX 导出脚本测试子目录
-│   │   │   ├── __init__.py                           子包入口
-│   │   │   ├── test_config.py                        ONNX `.env` 合并、checkpoint→部署目录映射、无重复 history 容量和 parity 参数校验
-│   │   │   ├── test_exporter.py                      固定容量/全 dtype 零补位、BF16 设备检查与导出版本记录、公共确定性 golden I/O、TensorProto dtype 常量、精度专属 parity 容差、产物 SHA 绑定、发布状态晋升、失败不覆盖、profile 路径、ORT provider、报告兼容，以及安装 ONNX 依赖组后本地执行的 tiny checkpoint 导出/checker/PT-ORT parity 快速门禁
-│   │   │   ├── test_policy.py                        纯 Tensor policy 测试，覆盖 scene 类型投影、稳定 masked softmax、逐层 padding 矩阵、raw logits 对齐、策略边界和 `torch.export` 图捕获
-│   │   │   ├── test_real_checkpoint_padding.py       本地真实 46.9M 参数 BF16 checkpoint 的 profile/vocab/容量与 CUDA padding 回归；`RUN_REAL_ONNX_EXPORT=1` 时额外执行 BF16 export/checker/ORT 全链路慢速门禁，artifact 缺失时跳过
-│   │   │   └── test_tensor_runtime.py                ORT Tensor I/O 职责级测试，覆盖 CPU I/O Binding、bool NumPy 回退、非 bool DLPack 路径和 CUDA BF16 golden NPZ 字节确定性
 │   │   ├── __init__.py                               子包入口
 │   │   ├── test_dataset_compression.py               旧战斗数据压缩迁移、标注来源一致性和验证后删除测试
 │   │   ├── test_dataset_layout.py                    数据阶段路径映射、区间目录校验、旧目录兼容与转换按副本/区间分组测试
@@ -212,6 +230,7 @@ FFXIV_CCG/
 │   │   └── test_training_optimizations.py            因果层、紧凑输入、多种头宽下的变长注意力与 CUDA 图重放等价性、重复惩罚缓存、padding、指标累积和 checkpoint/梯度等价性测试
 │   ├── __init__.py                                   测试包入口，显式声明 `tests` 为可导入包
 │   ├── _action_quality_fixtures.py                   标注命令和标注包共用的原始报告、桥接配置及 Node 进程模拟与清理夹具
+│   ├── _onnx_export_fixtures.py                      导出、回放和模型分析测试共用的真实 checkpoint 路径和契约检查、小模型 checkpoint 与部署 profile 构造
 │   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
 │   ├── test_black_mage_skill_config.py               黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
 │   ├── test_common_boundaries.py                     冷启动验证基础组件与共享训练配置不隐式加载脚本、训练或 PyTorch，并约束 common 不反向导入业务入口

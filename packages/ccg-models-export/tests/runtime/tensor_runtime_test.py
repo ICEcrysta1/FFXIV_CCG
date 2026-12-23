@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import sys
 from types import SimpleNamespace
+from typing import ClassVar
 
 import numpy as np
 import pytest
 import torch
-
-from scripts.onnx_export.io.artifact_io import write_deterministic_npz
-from scripts.onnx_export.runtime.tensor_runtime import (
+from ccg_models_export.io.artifact_io import write_deterministic_npz
+from ccg_models_export.runtime.precision import onnx_torch_dtype
+from ccg_models_export.runtime.tensor_runtime import (
     run_ort_tensors,
     tensor_to_golden_array,
 )
@@ -18,8 +19,8 @@ from scripts.onnx_export.runtime.tensor_runtime import (
 
 def test_cpu_tensor_runtime_uses_numpy_only_for_bool(monkeypatch):
     class FakeOrtValue:
-        dlpack_inputs: list[torch.Tensor] = []
-        numpy_inputs: list[tuple[np.ndarray, str, int]] = []
+        dlpack_inputs: ClassVar[list[torch.Tensor]] = []
+        numpy_inputs: ClassVar[list[tuple[np.ndarray, str, int]]] = []
 
         @classmethod
         def from_dlpack(cls, value):
@@ -108,3 +109,14 @@ def test_cuda_bf16_golden_npz_is_byte_reproducible(tmp_path):
     restored = torch.from_numpy(encoded.copy()).view(torch.bfloat16)
     assert encoded.dtype == np.uint16
     assert torch.equal(restored, source.cpu())
+
+
+def test_bf16_golden_uses_exact_uint16_bit_encoding():
+    source = torch.tensor([1.0, -2.5, 0.0], dtype=torch.bfloat16)
+
+    encoded = tensor_to_golden_array(source)
+    restored = torch.from_numpy(encoded.copy()).view(torch.bfloat16)
+
+    assert encoded.dtype == np.uint16
+    assert torch.equal(restored, source)
+    assert onnx_torch_dtype("tensor(bfloat16)") == torch.bfloat16

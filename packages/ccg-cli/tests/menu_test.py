@@ -105,6 +105,7 @@ def test_noninteractive_resume_never_reads_stdin(monkeypatch):
                                             ("export", "ONNX 图已导出，但 PT/ORT parity 门禁未通过")])
 def test_tool_failure_returns_one_and_reports_error(monkeypatch, capsys, action, message):
     monkeypatch.setattr(menu, "configured_checkpoint", lambda _path: selected_checkpoint())
+    monkeypatch.setattr(menu, "run_export", lambda *_args, **_kwargs: 2)
     monkeypatch.setattr(menu, "run_module", lambda module, *_args: 0 if module == "scripts.tensorboard_server" else 2)
     assert menu.main(["--action", action]) == 1
     assert f"执行失败：{message}" in capsys.readouterr().err

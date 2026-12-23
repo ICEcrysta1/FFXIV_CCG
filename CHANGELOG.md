@@ -23,6 +23,7 @@
 
 ### Changed
 
+- ONNX 导出、部署契约和发布校验迁到 `packages/ccg-models-export`。回放包共用部署契约。菜单第 7 项和 `./ffxiv_ccg.sh --action export` 默认执行完整发布流程，新增的 `graph` 子命令只导出并验证整图。原有两个 Python 命令继续可用。
 - 模型自回归回放迁到 `packages/ccg-models-replay`，训练验证、GRPO 和 ONNX 导出共用该包。`./ffxiv_ccg.sh --action replay` 支持多场景回放、历史消融和一致性验收参数，保留原命令 `python3 -m scripts.autoregressive_replay`。
 - FFLogs 离线动作质量标注和 Node 桥接迁到 `packages/ccg-fflogs-action-quality`。`./ffxiv_ccg.sh --action annotate` 现在接受输入路径和标注参数，原命令 `python3 -m scripts.action_quality` 继续可用。
 - 模型分析迁到 `packages/ccg-models-analysis`。统一入口 `./ffxiv_ccg.sh --action analysis` 支持分析参数，保留原命令 `python3 -m scripts.model_analysis` 和默认输出目录。分析图和损失地形的元数据使用原子写入。

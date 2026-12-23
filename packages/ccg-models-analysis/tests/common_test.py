@@ -172,12 +172,13 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
 ):
     from dataclasses import asdict, replace
 
-    from scripts.onnx_export.contracts.contract import (
+    from ccg_models_export.contracts.contract import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
         make_inputs,
     )
-    from tests.scripts.onnx_export.test_exporter import _write_small_checkpoint
+
+    from tests._onnx_export_fixtures import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     spec, saved = _write_small_checkpoint(checkpoint)
@@ -271,7 +272,7 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
 
 @pytest.mark.parametrize("parameter_precision", [None, True, 0, "float64", "bfloat16", []])
 def test_analysis_rejects_invalid_saved_parameter_precision(monkeypatch, tmp_path, parameter_precision):
-    from tests.scripts.onnx_export.test_exporter import _write_small_checkpoint
+    from tests._onnx_export_fixtures import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     _write_small_checkpoint(checkpoint)

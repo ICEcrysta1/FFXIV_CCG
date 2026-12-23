@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import shutil
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,7 +14,7 @@ from ..contracts.deployment_contract import (
     MANIFEST_SCHEMA_FILENAME,
     DeploymentManifest,
 )
-from ..io.artifact_io import file_sha256, write_deterministic_npz
+from ..io.artifact_io import file_sha256, write_deterministic_npz, write_json_atomic
 from ..runtime.ort_runtime import is_cpu_fallback_disabled
 from ..runtime.runtime_targets import runtime_targets
 from ..runtime.tensor_runtime import (
@@ -55,7 +53,7 @@ def write_package_documents(
     }
     write_deterministic_npz(package_dir / "golden_inputs.npz", input_arrays)
     write_deterministic_npz(package_dir / "golden_outputs.npz", output_arrays)
-    _write_json(package_dir / "capacity_report.json", contracts.capacity_report)
+    write_json_atomic(package_dir / "capacity_report.json", contracts.capacity_report)
     schema_source = Path(__file__).resolve().parents[1] / MANIFEST_SCHEMA_FILENAME
     schema_target = package_dir / MANIFEST_SCHEMA_FILENAME
     shutil.copyfile(schema_source, schema_target)
@@ -91,7 +89,7 @@ def write_package_documents(
         "pytorch_padding_matrix": validation.pytorch_matrix,
         "ort_padding_matrix": validation.ort_matrix,
     }
-    _write_json(package_dir / "export_report.json", report)
+    write_json_atomic(package_dir / "export_report.json", report)
 
     manifest = build_manifest(
         checkpoint_path=checkpoint_path,
@@ -105,7 +103,7 @@ def write_package_documents(
         artifacts=artifacts,
         schema_target=schema_target,
     )
-    _write_json(package_dir / "manifest.json", manifest)
+    write_json_atomic(package_dir / "manifest.json", manifest)
     DeploymentManifest.load(package_dir / "manifest.json", verify_files=True)
 
 
@@ -176,11 +174,3 @@ def build_manifest(
             "manifest_schema_sha256": file_sha256(schema_target),
         },
     }
-
-
-def _write_json(path: Path, payload: Mapping[str, object]) -> None:
-    path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )

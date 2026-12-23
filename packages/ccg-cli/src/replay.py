@@ -8,12 +8,8 @@ from dataclasses import replace
 from ccg_models_replay import load_replay_config, run_replays, run_rollout_parities
 from ccg_models_replay.outputs import write_markdown
 
-from scripts.onnx_export.runtime.precision import SUPPORTED_PRECISIONS
 
-
-def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    if args.precision is not None and args.precision not in SUPPORTED_PRECISIONS:
-        parser.error(f"--precision 必须是 {', '.join(SUPPORTED_PRECISIONS)} 之一")
+def run(args: argparse.Namespace) -> None:
     config = load_replay_config(
         checkpoint=args.checkpoint,
         backend=args.backend,

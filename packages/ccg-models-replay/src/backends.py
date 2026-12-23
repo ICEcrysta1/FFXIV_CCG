@@ -11,6 +11,18 @@ from time import perf_counter
 from typing import Protocol
 
 import torch
+from ccg_models_export import TENSOR_INPUT_NAMES, DeploymentManifest
+from ccg_models_export.release.release import RELEASE_REPORT_FILENAME, verify_release
+from ccg_models_export.runtime.ort_runtime import (
+    ORT_PROVIDER_CUDA,
+    create_ort_session,
+)
+from ccg_models_export.runtime.precision import (
+    PRECISION_BF16,
+    PRECISION_FLOAT16,
+    onnx_torch_dtype,
+)
+from ccg_models_export.runtime.tensor_runtime import run_ort_tensors
 
 from common.policy.config import ModelConfig
 from common.policy.data import DataSpec, ModelInputContract, SkillVocab
@@ -23,18 +35,6 @@ from common.policy.model import (
 )
 from common.pytorch.runtime import autocast_context, model_dtype
 from common.pytorch.serialization import safe_torch_load
-from scripts.onnx_export import TENSOR_INPUT_NAMES, DeploymentManifest
-from scripts.onnx_export.release.release import RELEASE_REPORT_FILENAME, verify_release
-from scripts.onnx_export.runtime.ort_runtime import (
-    ORT_PROVIDER_CUDA,
-    create_ort_session,
-)
-from scripts.onnx_export.runtime.precision import (
-    PRECISION_BF16,
-    PRECISION_FLOAT16,
-    onnx_torch_dtype,
-)
-from scripts.onnx_export.runtime.tensor_runtime import run_ort_tensors
 
 _CPU_DEVICE = torch.device("cpu")
 

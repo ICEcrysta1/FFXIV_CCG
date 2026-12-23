@@ -21,6 +21,7 @@ members = [
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
     "ccg-models-analysis",
+    "ccg-models-export",
     "ccg-models-replay",
     "ccg-runtime",
     "ffxiv-ccg",
@@ -79,6 +80,7 @@ dependencies = [
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
     { name = "ccg-models-analysis" },
+    { name = "ccg-models-export" },
     { name = "ccg-models-replay" },
     { name = "ccg-runtime" },
 ]
@@ -89,6 +91,7 @@ requires-dist = [
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },
+    { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
 ]
@@ -156,11 +159,27 @@ requires-dist = [
 ]
 
 [[package]]
+name = "ccg-models-export"
+version = "0.2.0"
+source = { editable = "packages/ccg-models-export" }
+dependencies = [
+    { name = "numpy" },
+    { name = "torch" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
+]
+
+[[package]]
 name = "ccg-models-replay"
 version = "0.2.0"
 source = { editable = "packages/ccg-models-replay" }
 dependencies = [
     { name = "ccg-fflogs-convert" },
+    { name = "ccg-models-export" },
     { name = "ccg-runtime" },
     { name = "torch" },
 ]
@@ -168,6 +187,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
+    { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
 ]
@@ -419,6 +439,7 @@ dependencies = [
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
     { name = "ccg-models-analysis" },
+    { name = "ccg-models-export" },
     { name = "ccg-models-replay" },
     { name = "ccg-runtime" },
     { name = "fight-engine-native" },
@@ -460,6 +481,7 @@ requires-dist = [
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },
+    { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
