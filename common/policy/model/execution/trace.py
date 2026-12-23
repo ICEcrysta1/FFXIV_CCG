@@ -9,7 +9,7 @@ import torch
 
 @dataclass(frozen=True)
 class ModelTrace:
-    """包含每层 hidden、最终 hidden 和未平均 attention 的统一分析结果。"""
+    """逐层与最终隐藏状态。未收集注意力时 attentions 为空，encoded 中无可视化掩码。"""
 
     encoded: dict[str, torch.Tensor]
     layer_hidden: tuple[torch.Tensor, ...]
@@ -18,21 +18,24 @@ class ModelTrace:
 
 
 @torch.no_grad()
-def trace_encoder(encoder, encoded: dict[str, torch.Tensor]) -> ModelTrace:
-    """运行因果编码器并保留每层 hidden 与完整 attention 矩阵。"""
-    from ..attention.attention_masks import build_causal_attention_mask
+def trace_encoder(encoder, encoded: dict[str, torch.Tensor], *, collect_attention: bool = True) -> ModelTrace:
+    """收集逐层隐藏状态，仅在需要权重时构造完整注意力矩阵。"""
     from .causal_encoder import run_causal_encoder
 
     hidden, layer_hidden, attentions = run_causal_encoder(
         encoder,
         encoded,
-        collect_attention=True,
+        collect_layer_hidden=True,
+        collect_attention=collect_attention,
     )
     traced_encoded = dict(encoded)
-    traced_encoded["attention_mask"] = build_causal_attention_mask(
-        token_count=hidden.shape[1],
-        device=hidden.device,
-    )
+    if collect_attention:
+        from ..attention.attention_masks import build_causal_attention_mask
+
+        traced_encoded["attention_mask"] = build_causal_attention_mask(
+            token_count=hidden.shape[1],
+            device=hidden.device,
+        )
     return ModelTrace(
         encoded=traced_encoded,
         layer_hidden=layer_hidden,

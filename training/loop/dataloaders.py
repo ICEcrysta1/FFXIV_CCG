@@ -5,20 +5,20 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from ccg_config.game import SkillBook
+from ccg_config.policy_actions import load_policy_actions
+from ccg_config.project import load_project_config
 from torch.utils.data import DataLoader
 
-from common.game.config import load_project_config
-from common.game.skills import SkillBook
 from common.policy.data import ActionSpace, DataSpec, Normalizer
-from common.policy.data.contracts.policy_actions import load_policy_actions
 from training.data import (
     ShardBatchSampler,
     TrainingCollator,
     TrainingDataset,
     WeightedShardBatchSampler,
     build_sample_weights,
-    load_sequence_oversampler,
 )
+from training.data.oversampling import SequenceOversampler
 
 from ..config import RunConfig
 
@@ -78,7 +78,7 @@ def build_dataloaders(
         float_dtype=float_dtype,
     )
     loader_options = _dataloader_options(config)
-    sequence_oversampler = load_sequence_oversampler(config.config_path)
+    sequence_oversampler = SequenceOversampler(config.oversampling) if config.oversampling else None
     sample_weights = build_sample_weights(train_dataset, sequence_oversampler)
     if sample_weights is not None:
         logger.info(

@@ -2,18 +2,19 @@
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
+from ccg_config.tensorboard import TensorBoardConfig
 from google.protobuf import text_format
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 from tensorboard.plugins.custom_scalar.layout_pb2 import Layout
 from tensorboard.plugins.projector.projector_config_pb2 import ProjectorConfig
 from torch.utils.tensorboard import SummaryWriter
 
-from common.policy.config import ModelConfig
 from common.policy.data import SkillVocab
 from common.policy.model import CausalPolicyModel
-from common.training.tensorboard import TensorBoardConfig, write_scalar_metrics
-from common.training.tensorboard_monitor import TensorBoardMonitor
+from common.training.tensorboard import write_scalar_metrics
 from common.training.tensorboard_labels import tensorboard_tag
+from common.training.tensorboard_monitor import TensorBoardMonitor
 from tests.training._causal_fixtures import make_batch, make_data_spec
 
 
@@ -23,19 +24,6 @@ def _model(n_layers=1):
         spec, ModelConfig(d_model=8, n_layers=n_layers, n_heads=2, num_kv_heads=1,
                           ff_dim=16, dropout=0.1), vocab_size=4,
     )
-
-
-@pytest.mark.parametrize("name", ["graph", "pr_curves"])
-def test_config_requires_real_booleans(name):
-    with pytest.raises(TypeError, match=f"{name} must be a boolean"):
-        TensorBoardConfig.from_mapping({name: 1})
-
-
-@pytest.mark.parametrize("name", ["histogram_every_steps", "embedding_every_epochs", "max_histogram_values", "pr_curve_max_samples"])
-def test_diagnostic_config_requires_positive_integers(name):
-    for value, exception in ((0, ValueError), (True, TypeError), (1.5, TypeError)):
-        with pytest.raises(exception, match=name):
-            TensorBoardConfig.from_mapping({name: value})
 
 
 def test_real_event_files_activate_supported_panels_and_projector(tmp_path):

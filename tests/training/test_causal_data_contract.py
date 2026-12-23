@@ -6,13 +6,13 @@ from copy import deepcopy
 
 import pytest
 import torch
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
+from ccg_fflogs_convert.source.reader import TrainingSourceReader
+from ccg_fflogs_convert.training.history_bank import build_history_bank
+from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
 from common.policy.data import ActionSpace, SkillVocab
 from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION
-from scripts.convert_fflogs.source.source_reader import TrainingSourceReader
-from scripts.convert_fflogs.training.history_bank import build_history_bank
-from scripts.convert_fflogs.training.sample_builder import TrainingSampleBuilder
 from tests.helpers import build_test_scene_context, targetable_window_token
 
 

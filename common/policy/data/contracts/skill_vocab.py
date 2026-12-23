@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
-from common.game.config import load_project_config
-
-from .policy_actions import load_policy_actions
+from ccg_config.policy_actions import load_policy_actions
+from ccg_config.project import load_project_config
 
 
 class SkillVocab:

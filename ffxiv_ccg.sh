@@ -8,11 +8,11 @@ export PYTHONUTF8=1
 # 帮助只使用标准库，允许尚未安装项目环境时查看入口参数。
 for argument in "$@"; do
     if [[ "$argument" == --help || "$argument" == -h ]]; then
-        exec python3 -m scripts.ffxiv_ccg "$@"
+        exec python3 "$PROJECT_ROOT/packages/ccg-cli/src/menu.py" "$@"
     fi
 done
 if [[ ! -x "$PROJECT_PYTHON" ]]; then
     printf '找不到项目 Python：%s，请先运行 ./setup.sh。\n' "$PROJECT_PYTHON" >&2
     exit 1
 fi
-exec "$PROJECT_PYTHON" -m scripts.ffxiv_ccg "$@"
+exec "$PROJECT_PYTHON" -m ccg_cli "$@"

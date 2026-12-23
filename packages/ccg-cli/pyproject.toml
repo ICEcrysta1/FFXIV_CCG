@@ -1,0 +1,33 @@
+[project]
+name = "ccg-cli"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "ccg-config",
+    "ccg-fflogs-action-quality",
+    "ccg-fflogs-convert",
+    "ccg-fflogs-download",
+    "ccg-models-analysis",
+    "ccg-models-export",
+    "ccg-models-replay",
+    "ccg-runtime",
+    "ccg-tensorboard",
+]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
+ccg-fflogs-action-quality = { workspace = true }
+ccg-fflogs-convert = { workspace = true }
+ccg-fflogs-download = { workspace = true }
+ccg-models-analysis = { workspace = true }
+ccg-models-export = { workspace = true }
+ccg-models-replay = { workspace = true }
+ccg-runtime = { workspace = true }
+ccg-tensorboard = { workspace = true }
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_cli = "src" }

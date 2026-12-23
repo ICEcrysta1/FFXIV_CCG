@@ -5,14 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from common.context.contracts import (
+from ccg_contracts.output import SKILL_STATE_FIELDS
+from ccg_contracts.scene import (
     FORCED_MOVEMENT_CONTEXT_KEY,
     RAID_BUFF_WINDOW_CONTEXT_KEY,
     TARGET_COUNT_WINDOW_CONTEXT_KEY,
     TARGETABLE_WINDOW_CONTEXT_KEY,
 )
-from common.context.output import SKILL_STATE_FIELDS
-from common.context.window import resolve_scene_window_indices
+from ccg_runtime.context.window import resolve_scene_window_indices
 
 SCENE_TYPE_TARGETABLE = 0
 SCENE_TYPE_MOVEMENT = 1

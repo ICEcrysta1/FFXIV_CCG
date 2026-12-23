@@ -1,0 +1,17 @@
+[project]
+name = "ccg-models-analysis"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = ["ccg-config", "ccg-fflogs-convert", "ccg-runtime", "matplotlib>=3.7", "numpy>=1.24", "torch"]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
+ccg-fflogs-convert = { workspace = true }
+ccg-runtime = { workspace = true }
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_models_analysis = "src" }

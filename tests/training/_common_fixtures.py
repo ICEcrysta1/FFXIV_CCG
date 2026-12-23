@@ -4,42 +4,42 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from common.game.models import ActionKind
-from scripts.common.inprocess_backend import InProcessEngine
-from scripts.convert_fflogs import build_training_samples
-from scripts.convert_fflogs.cache.cache_writer import write_compiled_cache_stream
-from scripts.convert_fflogs.source.source_reader import TrainingSourceReader
-from scripts.convert_fflogs.training.history_bank import build_history_bank
-from scripts.convert_fflogs.training.sample_builder import TrainingSampleBuilder
-from scripts.convert_fflogs.utils import build_skill_book, load_job_project_config
-from common.policy.data import ActionSpace, Normalizer, SkillVocab
-from common.policy.config import ModelConfig
-from training import TrainingDataset
-from common.policy.data.cache.compiled_cache import build_cache_signature, cache_path_for_source
+from ccg_config.game import ActionKind, SkillBook
+from ccg_config.policy import ModelConfig
+from ccg_config.project import load_project_config
+from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
+from ccg_fflogs_convert.source.reader import TrainingSourceReader
+from ccg_fflogs_convert.training.history_bank import build_history_bank
+from ccg_fflogs_convert.training.replay_samples import build_training_samples
+from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
+from ccg_runtime.data.file_inventory import FileInventory
+from ccg_runtime.engine.backend import InProcessEngine
 
+from common.policy.data import ActionSpace, Normalizer, SkillVocab
+from common.policy.data.cache.compiled_cache import (
+    build_cache_signature,
+    cache_path_for_source,
+)
+from training import TrainingDataset
 
 _TEST_TRAINING_PAYLOADS: dict[Path, dict[str, object]] = {}
 
 
 def _build_training_samples(fight_payload: dict[str, object]) -> dict[str, object]:
-    """经进程内 Rust 状态机后端构建训练样本。
+    """经进程内 Rust 状态机后端构建训练样本，未构建原生扩展时跳过。"""
+    from tests.helpers import require_inprocess_backend
 
-    原生扩展未构建时跳过依赖它的测试（与 tests/scripts/conftest.py
-    的 cs_backend fixture 使用同一守卫）。
-    """
-    from tests.scripts.conftest import _require_inprocess_backend
-
-    _require_inprocess_backend()
+    require_inprocess_backend()
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as backend:
         return build_training_samples(
             backend,
-            build_skill_book(load_job_project_config("black_mage")),
+            SkillBook.from_project_config(load_project_config(job_tag="black_mage")),
             fight_payload,
         )
 
 
 def make_dataset(source_paths: list[Path], **kwargs) -> TrainingDataset:
-    from common.pytorch.precision import load_precision_config
+    from ccg_config.precision import load_precision_config
 
     precision = load_precision_config()
     kwargs.setdefault("int_dtype", precision.resolve_int_dtype())
@@ -62,7 +62,7 @@ def enabled_black_mage_config(tmp_path: Path) -> Path:
     import yaml
 
     source = Path("config/models/black_mage/artzip/config.yaml")
-    from common.policy.config import load_policy_config
+    from ccg_config.policy import load_policy_config
 
     payload = load_policy_config(source)
     payload["oversampling"]["enabled"] = True
@@ -81,10 +81,10 @@ def make_demo_pt(
     fight_id: str,
 ) -> Path:
     fight_duration = max(len(actions) * 3.5, 10.0)
-    from tests.scripts.conftest import _require_inprocess_backend
+    from tests.helpers import require_inprocess_backend
 
-    _require_inprocess_backend()
-    skill_book = build_skill_book(load_job_project_config("black_mage"))
+    require_inprocess_backend()
+    skill_book = SkillBook.from_project_config(load_project_config(job_tag="black_mage"))
     with InProcessEngine("black_mage") as engine, engine.create_backend(fight_remaining=fight_duration, max_history=None) as backend:
         fight_payload = make_demo_payload(backend, skill_book, actions, fight_id=fight_id)
         # 动作生成会推进后端 history；构建训练样本前重新初始化到空历史
@@ -225,6 +225,7 @@ def write_test_compiled_cache(
     write_compiled_cache_stream(
         cache_path,
         source_path,
+        source_stamp=FileInventory.snapshot([source_path]),
         signature=signature,
         config_dependencies={},
         reader=reader,

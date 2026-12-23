@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-from tests.training._causal_fixtures import make_state_groups
-
 from dataclasses import replace
 
 import pytest
 import torch
+from ccg_config.project import load_project_config
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 
-from common.game.config import load_project_config
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data import ActionSpace, DataSpec, SkillVocab
-from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION, TRAINING_SOURCE_FORMAT, TrainingSchema
-from common.policy.data.cache.compiled_cache import CACHE_FORMAT, CompiledShardCache, load_compiled_cache
+from common.policy.data.cache.compiled_cache import (
+    CACHE_FORMAT,
+    CompiledShardCache,
+    load_compiled_cache,
+)
+from common.policy.data.schema import (
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+    TRAINING_SOURCE_FORMAT,
+    TrainingSchema,
+)
+from tests.training._causal_fixtures import make_state_groups
 from tests.training._common_fixtures import make_dataset, make_demo_pt
 
 

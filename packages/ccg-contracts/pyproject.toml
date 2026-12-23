@@ -1,0 +1,15 @@
+[project]
+name = "ccg-contracts"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = ["ccg-config"]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_contracts = "src" }

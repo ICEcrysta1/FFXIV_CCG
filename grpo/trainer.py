@@ -10,14 +10,19 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import torch
-
-from common.policy.config import (
+from ccg_config.policy import (
+    PolicyRunConfig,
     resolve_policy_cache_dir,
     resolve_policy_grpo_dir,
     validate_policy_model_variant,
 )
+from ccg_config.replay import AutoregressiveReplayConfig
+from ccg_models_replay.backends import PyTorchPolicyBackend
+from ccg_models_replay.cache import ReplayCacheStore
+from ccg_models_replay.parallel import ParallelRollouts
+from ccg_models_replay.replay import AutoregressiveReplaySession
+
 from common.policy.data import ActionSpace
-from common.policy.replay import AutoregressiveReplayConfig
 from common.training.optimizer import build_optimizer
 from common.training.tensorboard import (
     close_tensorboard_writer,
@@ -25,19 +30,13 @@ from common.training.tensorboard import (
     write_scalar_metrics,
 )
 from common.training.tensorboard_monitor import TensorBoardMonitor
-from scripts.autoregressive_replay.backends import PyTorchPolicyBackend
-from scripts.autoregressive_replay.parallel import ParallelRollouts
-from scripts.autoregressive_replay.replay import (
-    AutoregressiveReplaySession,
-    ReplayCacheStore,
-)
 
 from .checkpoint import (
     _restore_grpo_rollback_state,
     _save_grpo_checkpoint,
     _snapshot_optimizer_state,
 )
-from .config import GrpoConfig, GrpoRunConfig
+from .config import GrpoConfig
 from .rollout import _ppg_from_result, _run_scene_rollout
 from .storage import GrpoRolloutStore, StoredGrpoTrajectory
 from .update import (
@@ -65,7 +64,7 @@ def _unique_grpo_output_path(base_path: Path, suffix: str) -> Path:
 
 
 def run_grpo_training(
-    config: GrpoRunConfig,
+    config: PolicyRunConfig,
     *,
     grpo: GrpoConfig,
     checkpoint_path: Path,
@@ -253,7 +252,6 @@ def run_grpo_training(
             baseline_ppgs: list[float] = []
             rollout_store = GrpoRolloutStore(rollout_root, iteration=iteration, input_contract=input_contract)
             # 阶段一：完整自回归采样并用 Rust 状态机完成 PPG/奖励标注。
-            # 这一步完全 inference-only；所有 decisions 在 _score_row 中已脱离到 CPU。
             baseline_tasks = ((path, 0.0, False, None) for path in selected_scenes)
             for result, _ in rollouts.map(run_rollout_task, baseline_tasks, prepare=prepare_rollouts):
                 baseline_ppgs.append(_ppg_from_result(result))

@@ -27,11 +27,13 @@ Scope
 For purposes of this exception, the "FightEngine Library" consists only of
 the following two categories:
 
-1. The project-owned Rust library source files under `fight-engine/src/`,
-   `fight-engine/jobs/black-mage/src/`, and
-   `fight-engine/jobs/machinist/src/`, compiled by the library targets in
-   `fight-engine/Cargo.toml`, `fight-engine/jobs/black-mage/Cargo.toml`, and
-   `fight-engine/jobs/machinist/Cargo.toml`, respectively, including
+1. The project-owned Rust library source files under
+   `packages/ccg-fight-engine/src/`,
+   `packages/ccg-fight-engine-black-mage/src/`, and
+   `packages/ccg-fight-engine-machinist/src/`, compiled by the library
+   targets in `packages/ccg-fight-engine/Cargo.toml`,
+   `packages/ccg-fight-engine-black-mage/Cargo.toml`, and
+   `packages/ccg-fight-engine-machinist/Cargo.toml`, respectively, including
    modified versions of those files.
 2. The compiled code generated from that source set, including modified
    builds of those same crates and the corresponding code portions linked
@@ -51,9 +53,9 @@ under their own applicable license.  In particular, third-party
 dependencies are not relicensed by this exception.
 
 This exception does not automatically apply to the Python bindings under
-`fight-engine/python/`, tests, tools, Python code, or any other part of the
-repository unless that part carries a separate notice referring to this
-exception.
+`packages/ccg-fight-engine-python/`, tests, tools, Python code, or any
+other part of the repository unless that part carries a separate notice
+referring to this exception.
 
 A binding, a test, a tool, a Python module, or another repository component
 may nevertheless qualify as an Independent Module if it is not derived

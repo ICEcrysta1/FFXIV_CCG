@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data import ModelInputContract, Normalizer, SkillVocab
 from common.policy.data.contracts.input_contract import (
     HYPER_CONNECTION_CONFIG_FIELDS,
@@ -67,7 +67,7 @@ def _build_contract() -> ModelInputContract:
 @pytest.mark.parametrize("invalid_charge_limit", [None, "missing", "missing_action", 0, .5])
 def test_model_input_contract_round_trips_without_project_yaml(monkeypatch, invalid_charge_limit):
     contract = _build_contract()
-    import common.game.config as config_module
+    import ccg_config.project as config_module
 
     monkeypatch.setattr(
         config_module,

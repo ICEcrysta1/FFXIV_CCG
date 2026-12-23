@@ -187,6 +187,7 @@ def run_causal_encoder(
     encoder,
     encoded: dict[str, torch.Tensor],
     *,
+    collect_layer_hidden: bool = False,
     collect_attention: bool = False,
     force_explicit_mask: bool = False,
     current_only: bool = False,
@@ -206,9 +207,10 @@ def run_causal_encoder(
     rotary = getattr(encoder, "rotary_position_encoding", None)
     if rotary is None:
         raise ValueError("encoder is missing the required RotaryPositionEncoding module")
+    collect_layer_hidden = collect_layer_hidden or collect_attention
     readout = None
     if (
-        current_only and encoder.training and not collect_attention and not force_explicit_mask
+        current_only and encoder.training and not collect_layer_hidden and not force_explicit_mask
         and tokens.is_cuda and torch.is_autocast_enabled("cuda")
         and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
         and (cu is not None or _can_pack(encoder, tokens.device, torch.get_autocast_dtype("cuda")))
@@ -247,12 +249,14 @@ def run_causal_encoder(
         )
     return _run_encoder_layers(
         encoder, tokens, position_ids, mask, readout, valid=valid, current_only=current_only,
+        collect_layer_hidden=collect_layer_hidden,
         collect_attention=collect_attention, force_explicit_mask=force_explicit_mask,
     )
 
 
 def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=None, current_only=True,
-                        collect_attention=False, force_explicit_mask=False, recompute_gate=False):
+                        collect_layer_hidden=False, collect_attention=False, force_explicit_mask=False,
+                        recompute_gate=False):
     rotary = encoder.rotary_position_encoding
     residual = getattr(encoder, "attention_residual", None)
     residual_mix = getattr(encoder, "residual_mix", None)
@@ -282,9 +286,10 @@ def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=N
             initial_tokens=tokens if index == 0 and readout is not None and len(encoder.layers) > 1 else None,
             recompute_gate=recompute_gate and index < len(encoder.layers) - 1,
         )
-        if collect_attention:
+        if collect_layer_hidden:
             layer_hidden.append(collapse_encoder_state(encoder, hidden, pre_mix))
-            attentions.append(attention)
+            if collect_attention:
+                attentions.append(attention)
     hidden = collapse_encoder_state(encoder, hidden, pre_mix, encoder.norm)
     if readout is not None:
         hidden = hidden[0] if residual_mix is not None else hidden[0].index_select(0, readout)

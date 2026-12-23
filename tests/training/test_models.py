@@ -7,16 +7,17 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from ccg_config.policy import ModelConfig
+from ccg_config.precision import model_dtype
+from ccg_runtime.pytorch.execution import autocast_context, move_batch
 
-from common.policy.config import ModelConfig, resolve_policy_cache_dir
 from common.policy.data import DataSpec, SkillVocab
+from common.policy.data.cache.source_selection import select_training_raw_paths
 from common.policy.model import (
     CausalPolicyModel,
     build_causal_attention_mask,
 )
 from common.policy.model.layers.input_encoder import build_position_ids
-from common.pytorch.runtime import autocast_context, model_dtype, move_batch
-from scripts.convert_fflogs.cache import select_training_raw_paths
 from tests.training._causal_fixtures import make_batch, make_data_spec
 from tests.training._common_fixtures import make_dataset as _make_dataset
 from tests.training._common_fixtures import make_demo_pt as _make_demo_pt
@@ -136,9 +137,19 @@ def test_qk_head_rmsnorm_follows_rope_and_matches_trace_attention(
             logits = model(batch)["logits"]
             trace = model.trace(batch)
             traced_logits = model.score_hidden(trace.encoded, trace.hidden, batch)
+            hidden_trace = model.trace(batch, collect_attention=False)
     finally:
         handle.remove()
-    assert attention_calls == [False, False, True, True]
+    assert attention_calls == [False, False, True, True, False, False]
+    assert len(trace.attentions) == len(hidden_trace.layer_hidden) == model.config.n_layers
+    assert hidden_trace.attentions == ()
+    assert trace.encoded.keys() - hidden_trace.encoded.keys() == {"attention_mask"}
+    assert hidden_trace.encoded["current_state_position"] == trace.encoded["current_state_position"]
+    for actual, expected in zip(hidden_trace.layer_hidden, trace.layer_hidden, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=2e-6, atol=2e-6)
+    torch.testing.assert_close(hidden_trace.hidden, trace.hidden, rtol=2e-6, atol=2e-6)
+    torch.testing.assert_close(model.score_hidden(hidden_trace.encoded, hidden_trace.hidden, batch),
+                               logits, rtol=2e-6, atol=2e-6)
     torch.testing.assert_close(logits, traced_logits, rtol=2e-6, atol=2e-6)
 
 
@@ -797,13 +808,6 @@ def test_job_model_config_loads_repetition_policy(tmp_path):
     assert config.repetition.penalty == 1.25
 
 
-def test_low_precision_autocast_requires_cuda():
-    torch = pytest.importorskip("torch")
-
-    with pytest.raises(ValueError, match="requires a CUDA device"):
-        autocast_context(torch.device("cpu"), "bf16")
-
-
 def test_job_model_config_loads_bounded_compiled_cache(tmp_path):
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
@@ -818,9 +822,3 @@ def test_job_model_config_loads_bounded_compiled_cache(tmp_path):
 
     assert config.compiled_cache_shard_size == 128
     assert config.compiled_cache_max_shards == 3
-
-
-def test_training_cache_dir_is_scoped_by_job(monkeypatch, tmp_path):
-    monkeypatch.setenv("TRAINING_CACHE_ROOT", str(tmp_path))
-
-    assert resolve_policy_cache_dir("black_mage") == tmp_path / "black_mage" / ".cache"

@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 
-from ...config import ModelConfig
+from ccg_config.policy import ModelConfig
+
 from ..encoding.normalizer import Normalizer
 from ..schema import TrainingSchema
 from .skill_vocab import SkillVocab

@@ -1,5 +1,5 @@
 # 状态机、输出与训练层共享的稳定 schema 定义。
-# Rust（fight-engine/）与 Python（common/）都从本文件加载，定义修改只改这一处；
+# Rust（packages/ccg-fight-engine/）与 Python（common/）都从本文件加载，定义修改只改这一处；
 # 动态部分（职业量谱/Buff/DoT 列表）仍由各自运行时从职业配置推导。
 # 注意：state_vector_fields 新增字段时，必须同步实现 Rust 侧 match 分支与 Python 侧取值器
 #（player/buff/target_buff 三组各一份），否则 Rust 会返回错误，Python 会抛 KeyError

@@ -35,25 +35,30 @@
 
 ## 🚀 通过命令快速开始
 
-项目开发与运行主线为 Linux／WSL2，统一使用 `python3` 和 Bash 入口。先安装 Python 3.12+（含 venv）、通过 rustup 管理的 Rust stable（含 Cargo）、C 编译器、Git、curl、tar、xz，以及支持 CUDA 13.x 的 NVIDIA 驱动；`setup.sh` 会安装项目专用 Linux Node 22、pnpm 10 和 Python 依赖，并以 release 模式构建 Rust 原生扩展。详细参数见 [命令行使用说明](./docs/命令行使用说明.md)。
+项目面向 Linux／WSL2，使用 uv 管理 Python 依赖。先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.12+ 及对应的开发头文件、rustup、C 编译器、Git、curl、tar、xz，以及支持 CUDA 13.x 的 NVIDIA 驱动。rustup 按根目录的 `rust-toolchain.toml` 选择 Rust 工具链。`setup.sh` 按 `uv.lock` 同步根目录 `.venv`，以 release 模式构建 Rust 原生扩展，并安装项目专用的 Node 22 和 pnpm 10。详细参数见 [命令行使用说明](./docs/命令行使用说明.md)。
 
 ```bash
-# 1) 一键准备环境：创建根目录 .venv 和项目本地 .node，安装 Python GPU 与 Node 依赖
+# 1) 准备项目环境，默认安装 GPU 依赖和开发工具
 ./setup.sh
 
 # 2) 按 .env.example 配置职业、模型变体、FFLogs 凭证及本机参数
 [ -f .env ] || cp .env.example .env
 
-# 3) 修改 Rust 状态机或共享 schema 后，重新构建并安装原生扩展
-.venv/bin/python3 -m pip install ./fight-engine/python
+# 3) 验证配置与 Rust 状态机链路
+uv run --locked python3 main.py validate --job-tag black_mage
+uv run --locked python3 main.py smoke --job-tag black_mage
 
-# 4) 验证配置与 Rust 状态机链路
-.venv/bin/python3 main.py validate --job-tag black_mage
-.venv/bin/python3 main.py smoke --job-tag black_mage
-
-# 5) 启动工具菜单：输入 1～9 执行对应工具，10 退出
+# 4) 启动工具菜单，输入 1～9 执行对应工具，10 退出
 ./ffxiv_ccg.sh
 ```
+
+在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。`ccg-config` 统一读取 YAML 和根目录 `.env`，提供共享的游戏与模型配置。`ccg-contracts` 根据 `config/schema.yaml` 定义引擎输出和场景窗口的字段与顺序。
+
+统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、标注库 `ccg-fflogs-action-quality`、转换库 `ccg-fflogs-convert`、分析库 `ccg-models-analysis` 和回放库 `ccg-models-replay` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。训练、分析、回放和导出通过 `ccg_runtime.pytorch` 读取 PyTorch checkpoint。
+
+`ccg-models-export` 提供 ONNX 导出、部署契约和发布校验。运行 `./ffxiv_ccg.sh --action export` 执行完整发布流程。只需导出并验证模型图时，使用 `./ffxiv_ccg.sh --action export graph`。
+
+修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
 
 Windows 的 `.venv` 和 `.node` 不能搬入 Linux 复用，需要在 Linux 重新运行 `./setup.sh`。
 
@@ -67,9 +72,13 @@ Windows 的 `.venv` 和 `.node` 不能搬入 Linux 复用，需要在 Linux 重�
 | 4 | BC 预训练 / 恢复训练 | 只读取已有有效缓存，缺失或过期时提示先转换 |
 | 5 | GRPO / ONNX 导出 / 分析 / 回放 | 使用与当前输入契约兼容的 checkpoint；ONNX 导出菜单包含正式发布门禁 |
 
+运行 `./ffxiv_ccg.sh --action convert` 按训练和验证配额准备缓存。要转换指定目录下的全部 `.json.br` 文件，可运行 `./ffxiv_ccg.sh --action convert data/human/job/black_mage/annotated`。
+
 训练配额和验证配额互不借用；验证副本不足时只在同副本内补位。下载器的 `validation_ratio` 决定准备多少验证日志，训练 YAML 的 `validation_files` 决定实际消费多少份，两者独立配置。算法、数据语义和训练参数以 YAML 为准，根目录 `.env` 管理本机配置；BC 与 GRPO 的优化器分别由 `optimizer.yaml` 的 `optimizers.bc` / `optimizers.grpo` 配置。
 
-菜单中的 BC 训练与恢复训练按 `training.yaml` 顶部的 `training.tensorboard.enabled` 决定是否自动打开 TensorBoard；GRPO 按 `grpo.yaml` 顶部的 `grpo.tensorboard.enabled` 独立决定。服务就绪后会打开本机浏览器，端口由 `.env` 的 `TENSORBOARD_PORT` 指定。由 `ffxiv_ccg.sh` 启动的 Web 服务会在训练入口结束或中断后关闭；手动启动的后台服务仍需手动管理。若该端口上的旧服务读取其他模型的事件目录，启动器会报错并提示关闭旧服务或换端口。
+`ccg-tensorboard` 提供本机 TensorBoard 服务。运行 `./ffxiv_ccg.sh --action tensorboard` 可手动启动，端口由 `.env` 的 `TENSORBOARD_PORT` 指定。手动启动的后台服务需自行关闭。
+
+BC 训练和恢复训练按 `training.yaml` 中的 `training.tensorboard.enabled` 决定是否自动启动 TensorBoard。GRPO 使用 `grpo.yaml` 中的 `grpo.tensorboard.enabled`。训练入口自动启动的服务会在就绪后打开浏览器，并在训练结束或中断后关闭。若该端口上的旧服务读取其他模型的事件目录，启动器会报错并提示关闭旧服务或换端口。
 
 新训练 run 会写入以下面板，已有日志不会自动补齐缺少的数据：
 
@@ -105,14 +114,15 @@ git submodule update --init -- third_party/xivanalysis
 该依赖采用 MIT 许可，原始许可证保留在
 [third_party/xivanalysis/LICENSE](./third_party/xivanalysis/LICENSE)，来源与完整许可声明见
 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。离线桥接入口为
-`python3 -m scripts.action_quality`，安装和输出契约见 [命令行说明](./docs/命令行使用说明.md#附录-d离线动作质量标注)。
+`./ffxiv_ccg.sh --action annotate`，安装和输出契约见 [命令行说明](./docs/命令行使用说明.md#附录-d离线动作质量标注)。
 
 Project-owned source code in this repository is licensed under the GNU
 General Public License v3.0 only (GPL-3.0-only); see LICENSE. Third-party
 materials remain under their own applicable licenses.
 
 The Rust core and the Black Mage and Machinist library sources under
-`fight-engine/`, together with their compiled code portions, have the
+`packages/ccg-fight-engine/src/`, `packages/ccg-fight-engine-black-mage/src/`,
+and `packages/ccg-fight-engine-machinist/src/`, together with their compiled code portions, have the
 additional permission in [FightEngine GPLv3 Linking Exception, Version 1.1](./LICENSE-FightEngine-Linking-Exception).
 Independent Modules need not disclose their source solely because they are
 combined with the library; the GPLv3 source obligations for the library and

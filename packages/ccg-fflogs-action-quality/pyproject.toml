@@ -1,0 +1,19 @@
+[project]
+name = "ccg-fflogs-action-quality"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = ["ccg-config", "ccg-runtime"]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
+ccg-runtime = { workspace = true }
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_fflogs_action_quality = "src" }
+
+[tool.setuptools.package-data]
+ccg_fflogs_action_quality = ["runtime/*.cjs", "runtime/extract/*.cjs"]

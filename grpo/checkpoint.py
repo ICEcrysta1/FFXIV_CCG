@@ -9,11 +9,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 import torch
+from ccg_config.policy import PolicyRunConfig
+from ccg_runtime.pytorch.serialization import safe_torch_load, stringify_paths
 
 from common.policy.data import DataSpec
-from common.pytorch.serialization import safe_torch_load, stringify_paths
 
-from .config import GrpoConfig, GrpoRunConfig
+from .config import GrpoConfig
 
 
 def _save_grpo_checkpoint(
@@ -23,7 +24,7 @@ def _save_grpo_checkpoint(
     optimizer,
     scheduler,
     iteration: int,
-    config: GrpoRunConfig,
+    config: PolicyRunConfig,
     grpo: GrpoConfig,
     data_spec: DataSpec,
     input_contract,

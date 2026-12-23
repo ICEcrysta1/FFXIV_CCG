@@ -5,8 +5,10 @@ from copy import deepcopy
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
+from ccg_config.repetition import RepetitionConfig
+from ccg_runtime.pytorch.execution import move_batch
 
-from common.policy.config import ModelConfig
 from common.policy.data.encoding.context_encoding import ContextEncoder, raw_state_delta
 from common.policy.model import repetition as repetition_module
 from common.policy.model.attention import (
@@ -16,7 +18,6 @@ from common.policy.model.attention.position_encoding import RotaryPositionEncodi
 from common.policy.model.execution import causal_encoder as causal
 from common.policy.model.layers.attention_residual import FullAttentionResidual
 from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
-from common.pytorch.runtime import move_batch
 from common.training.metrics import MetricAccumulator
 from tests.training._causal_fixtures import (
     make_batch,
@@ -317,7 +318,7 @@ def test_full_attention_residual_aggregates_each_depth_once_and_preserves_trace(
 
 @pytest.mark.parametrize("mode", ("whitelist", "blacklist"))
 def test_prepared_repetition_reuses_cached_mask_in_fixed_action_order(mode, monkeypatch):
-    config = repetition_module.RepetitionConfig(mode=mode, skills=("b",), penalty=1.25)
+    config = RepetitionConfig(mode=mode, skills=("b",), penalty=1.25)
     batch = {
         "action_legal_mask": torch.ones((5, 4), dtype=torch.bool),
         "action_keys": [["a", "b", "ogcd_wait", "c"]] * 5,
@@ -346,8 +347,8 @@ def test_prepared_repetition_reuses_cached_mask_in_fixed_action_order(mode, monk
 
 
 def test_repetition_cache_is_bounded_and_policy_changes_rebuild_mask():
-    first = repetition_module.RepetitionConfig("blacklist", ("a",), 1.0)
-    second = repetition_module.RepetitionConfig("blacklist", ("b",), 2.0)
+    first = RepetitionConfig("blacklist", ("a",), 1.0)
+    second = RepetitionConfig("blacklist", ("b",), 2.0)
     batch = {"action_legal_mask": torch.ones((1, 2), dtype=torch.bool), "action_keys": [["a", "b"]], "history_action_keys": [["a"]]}
     prepared = repetition_module.prepare_repetition_penalty(batch, first)
     assert not repetition_module.build_repetition_penalty_mask(prepared, second, device="cpu").any()
@@ -470,7 +471,7 @@ def test_repetition_preparation_follows_history_truncation_in_fixed_action_space
         history_truncation_enabled=True, history_truncation_probability=1.0,
         rng=Augmentation(),
     )
-    config = repetition_module.RepetitionConfig("blacklist", ("b",), 1.0)
+    config = RepetitionConfig("blacklist", ("b",), 1.0)
     prepared = repetition_module.prepare_repetition_penalty(collator([sample]), config)
     assert prepared["history_action_keys"] == [["b", "ogcd_wait"]]
     assert prepared["action_keys"] == [["a", "b", "ogcd_wait"]]
@@ -504,7 +505,7 @@ def test_metric_accumulator_reads_once_and_does_not_retain_graph(monkeypatch):
 @pytest.mark.parametrize("train", (True, False))
 def test_epoch_metrics_keep_sample_weighting_and_prepare_repetition(train, monkeypatch):
     class Policy(torch.nn.Module):
-        repetition = repetition_module.RepetitionConfig("blacklist", ("a",), 1.0)
+        repetition = RepetitionConfig("blacklist", ("a",), 1.0)
 
         def __init__(self):
             super().__init__()

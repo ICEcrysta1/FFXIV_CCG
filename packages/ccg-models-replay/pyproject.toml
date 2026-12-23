@@ -1,0 +1,19 @@
+[project]
+name = "ccg-models-replay"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = ["ccg-config", "ccg-contracts", "ccg-fflogs-convert", "ccg-models-export", "ccg-runtime", "torch"]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
+ccg-contracts = { workspace = true }
+ccg-fflogs-convert = { workspace = true }
+ccg-models-export = { workspace = true }
+ccg-runtime = { workspace = true }
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_models_replay = "src" }

@@ -7,30 +7,23 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
+from concurrent.futures import ThreadPoolExecutor
 
-from common.game.config import load_project_config
-from common.game.skills import SkillBook
-from scripts.common.inprocess_backend import InProcessEngine
-
-
-def _resolve_job_tag(job_tag: str | None) -> str:
-    if job_tag:
-        return job_tag
-    return load_project_config().job.key
+from ccg_config.game import SkillBook
+from ccg_config.project import load_project_config, resolve_project_job_tag
+from ccg_runtime.engine.backend import InProcessEngine
 
 
 def cmd_validate(job_tag: str | None) -> None:
     """打印当前配置概览，用于检查配置是否装配正确（纯配置，无状态机）。"""
-    job = _resolve_job_tag(job_tag)
-    config = load_project_config(job_tag=job)
+    config = load_project_config(job_tag=job_tag)
     print(
         json.dumps(
             {
                 "project": config.name,
                 "version": config.version,
-                "job": job,
+                "job": config.job.key,
                 "system_skill_count": len(config.system.skills),
                 "job_skill_count": len(config.job.skills),
                 "skill_count": len(config.system.skills) + len(config.job.skills),
@@ -45,8 +38,7 @@ def cmd_validate(job_tag: str | None) -> None:
 
 def cmd_list_skills(job_tag: str | None) -> None:
     """列出当前职业可加载的所有启用技能（静态技能索引，无状态机）。"""
-    job = _resolve_job_tag(job_tag)
-    skill_book = SkillBook.from_project_config(load_project_config(job_tag=job))
+    skill_book = SkillBook.from_project_config(load_project_config(job_tag=job_tag))
     for skill in skill_book.enabled_skills():
         print(f"{skill.key:16} {skill.kind.value:4} id={skill.game_id}")
 
@@ -93,7 +85,7 @@ def run_checks(command: str, job_tag: str | None, *, queues: int = 1):
     if isinstance(queues, bool) or not isinstance(queues, int) or queues < 1:
         raise ValueError("queues must be a positive integer")
     check = {"list-actions": _check_actions, "smoke": _check_smoke}[command]
-    with InProcessEngine(_resolve_job_tag(job_tag), capacity=queues) as engine:
+    with InProcessEngine(resolve_project_job_tag(explicit=job_tag), capacity=queues) as engine:
         def run(_index):
             with engine.create_backend(max_history=None) as backend:
                 return check(backend)

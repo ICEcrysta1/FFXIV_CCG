@@ -8,13 +8,13 @@ from io import BytesIO
 
 import pytest
 import torch
+from ccg_config.optimizer import OptimizerConfig
+from ccg_config.policy import ModelConfig
 from torch import nn
 
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec
 from common.policy.model import CausalPolicyModel
 from common.training.optimizer import build_optimizer
-from common.training.optimizer_config import OptimizerConfig
 
 
 def _config(name="muon") -> OptimizerConfig:

@@ -6,15 +6,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from common.configuration.environment import resolve_project_path
-from common.policy.config import (
-    PROJECT_ROOT,
-    ModelConfig,
-    load_model_config,
+from ccg_config.optimizer import OptimizerConfig, parse_optimizer_settings
+from ccg_config.policy import (
+    PolicyRunConfig,
     load_policy_config,
+    parse_policy_run_settings,
 )
-from common.training.optimizer_config import OptimizerConfig, parse_optimizer_settings
-from common.training.tensorboard import TensorBoardConfig
+from ccg_config.tensorboard import TensorBoardConfig
 
 
 @dataclass(frozen=True)
@@ -93,9 +91,7 @@ class GrpoConfig:
                 )
             ),
             advantage_clip=float(values.get("advantage_clip", cls.advantage_clip)),
-            tensorboard=TensorBoardConfig.from_mapping(
-                values.get("tensorboard", {}) or {}
-            ),
+            tensorboard=TensorBoardConfig.from_mapping(values.get("tensorboard")),
         )
 
     def __post_init__(self) -> None:
@@ -137,100 +133,12 @@ class GrpoConfig:
             raise ValueError("grpo.advantage_clip must be > 0")
 
 
-def load_grpo_config(path: Path) -> GrpoConfig:
-    """从职业模型 YAML 读取独立的 `grpo` 配置。
-
-    旧单文件的 `training.grpo` 仍可读取，避免已有实验配置失效。
-    """
-    raw = load_policy_config(Path(path).resolve(), description="GRPO config")
-    training_raw = raw.get("training", {}) or {}
-    if not isinstance(training_raw, Mapping):
-        raise TypeError("training config section must be a mapping")
-    grpo_raw = raw.get("grpo")
-    if grpo_raw is None:
-        grpo_raw = training_raw.get("grpo", {})
-    if not isinstance(grpo_raw, Mapping):
-        raise TypeError("grpo must be a mapping")
-    return GrpoConfig.from_mapping(grpo_raw, policy_config=raw)
-
-
-@dataclass(frozen=True)
-class GrpoRunConfig:
-    """GRPO 运行所需的最小运行配置，不携带预训练 RunConfig。"""
-
-    raw_data_dir: Path
-    output_dir: Path
-    job_tag: str | None
-    # 复用模型 YAML 的 training.max_files：BC 与 GRPO 共享同一个数据上限字段。
-    max_files: int | None = None
-    model_variant: str | None = None
-    seed: int = 42
-    precision: str = "float32"
-    compiled_cache_shard_size: int = 512
-    compiled_cache_max_shards: int = 8
-    model: ModelConfig = field(default_factory=ModelConfig)
-    config_path: Path | None = None
-
-
-def load_grpo_run_config(path: Path) -> GrpoRunConfig:
-    """只读取 GRPO 需要的运行字段与共享策略模型架构。"""
-    resolved_path = Path(path).resolve()
-    raw = load_policy_config(resolved_path, description="GRPO config")
-    training_raw = raw.get("training", {}) or {}
-    if not isinstance(training_raw, Mapping):
-        raise TypeError("training config section must be a mapping")
-    if "compiled_cache_workers" in training_raw:
-        raise ValueError("training.compiled_cache_workers is removed; set CONVERT_FFLOGS_WORKERS in .env")
-    precision = str(
-        raw.get("precision", training_raw.get("precision", "float32"))
-    ).strip().lower()
-    precision_aliases = {
-        "fp32": "float32",
-        "float32": "float32",
-        "fp16": "float16",
-        "float16": "float16",
-        "bf16": "bf16",
-        "bfloat16": "bf16",
-    }
-    try:
-        normalized_precision = precision_aliases[precision]
-    except KeyError as exc:
-        raise ValueError(
-            "model precision must be one of float32, float16, bf16"
-        ) from exc
-    shard_size = int(training_raw.get("compiled_cache_shard_size", 512))
-    max_shards = int(training_raw.get("compiled_cache_max_shards", 8))
-    if shard_size < 1 or max_shards < 1:
-        raise ValueError("GRPO compiled cache settings must be positive")
-    max_files_raw = training_raw.get("max_files")
-    if max_files_raw is None:
-        max_files = None
-    elif isinstance(max_files_raw, bool) or not isinstance(max_files_raw, int):
-        raise ValueError(
-            "training.max_files must be a positive integer or null, "
-            f"got {max_files_raw!r}"
-        )
-    elif max_files_raw < 1:
-        raise ValueError(
-            f"training.max_files must be >= 1 or null, got {max_files_raw!r}"
-        )
-    else:
-        max_files = max_files_raw
-    return GrpoRunConfig(
-        raw_data_dir=resolve_project_path(
-            raw.get("raw_data_dir", ""),
-            project_root=PROJECT_ROOT,
-        ),
-        output_dir=resolve_project_path(
-            raw.get("output_dir", "artifacts/checkpoints"),
-            project_root=PROJECT_ROOT,
-        ),
-        job_tag=None if raw.get("job_tag") is None else str(raw["job_tag"]),
-        max_files=max_files,
-        seed=int(training_raw.get("seed", 42)),
-        precision=normalized_precision,
-        compiled_cache_shard_size=shard_size,
-        compiled_cache_max_shards=max_shards,
-        model=load_model_config(resolved_path),
-        config_path=resolved_path,
-    )
+def load_grpo_run_config(path: Path) -> tuple[PolicyRunConfig, GrpoConfig]:
+    """一次读取策略配置，分别构造共享运行参数与 GRPO 参数。"""
+    path = Path(path).resolve()
+    raw = load_policy_config(path, description="GRPO config")
+    training, settings = parse_policy_run_settings(raw, config_path=path)
+    grpo = raw.get("grpo")
+    if grpo is None:
+        grpo = training.get("grpo")
+    return PolicyRunConfig(**settings), GrpoConfig.from_mapping(grpo, policy_config=raw)

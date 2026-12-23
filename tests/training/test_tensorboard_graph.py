@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
+from ccg_config.repetition import RepetitionConfig
+from ccg_config.tensorboard import TensorBoardConfig
 
-from common.policy.config import ModelConfig
-from common.policy.model import CausalPolicyModel, RepetitionConfig
+from common.policy.model import CausalPolicyModel
 from common.policy.model.repetition import prepare_repetition_penalty
-from common.training.tensorboard import TensorBoardConfig
 from common.training.tensorboard_monitor import TensorBoardMonitor
 from tests.training._causal_fixtures import make_batch, make_data_spec
 

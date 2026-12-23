@@ -1,0 +1,283 @@
+"""TensorBoard 网页服务、模型选择与训练进程生命周期测试。"""
+
+import json
+import os
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from ccg_tensorboard import server as tensorboard_server
+
+from grpo import config as grpo_config_module
+from training import config as training_config_module
+
+
+def test_server_uses_dotenv_selected_model_tensorboard_root(
+    monkeypatch,
+    tmp_path,
+):
+    from types import SimpleNamespace
+
+    from ccg_config import policy as policy_config
+
+    model_root = tmp_path / "config" / "models"
+    model_config = model_root / "black_mage" / "artzip" / "config.yaml"
+    model_config.parent.mkdir(parents=True)
+    model_config.write_text("model_config: model.yaml\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "FFXIV_JOB_TAG=black_mage\n"
+        "FFXIV_MODEL_VARIANT=artzip\n"
+        "TENSORBOARD_PORT=6017\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("FFXIV_JOB_TAG", raising=False)
+    monkeypatch.delenv("FFXIV_MODEL_VARIANT", raising=False)
+    monkeypatch.delenv("TENSORBOARD_PORT", raising=False)
+    monkeypatch.setattr(policy_config, "POLICY_MODEL_ROOT", model_root)
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        training_config_module,
+        "load_run_config",
+        lambda _path: SimpleNamespace(
+            output_dir=tmp_path
+            / "artifacts"
+            / "checkpoints"
+            / "black_mage"
+            / "artzip_bc",
+            tensorboard=SimpleNamespace(enabled=True),
+        ),
+    )
+    calls = {}
+
+    def fake_call(command, *, cwd):
+        calls["command"] = command
+        calls["cwd"] = cwd
+        return 0
+
+    monkeypatch.setattr(tensorboard_server.subprocess, "call", fake_call)
+
+    assert tensorboard_server.start() == 0
+
+    command = calls["command"]
+    expected_root = (
+        tmp_path
+        / "artifacts"
+        / "checkpoints"
+        / "black_mage"
+        / "artzip_tensorboard"
+    )
+    assert Path(command[4]) == expected_root
+    assert command[-1] == "6017"
+    assert calls["cwd"] == tmp_path
+
+    started = []
+    opened = []
+    monkeypatch.setattr(
+        tensorboard_server,
+        "_start_background",
+        lambda *, port, log_dir: started.append((port, log_dir)),
+    )
+    monkeypatch.setattr(tensorboard_server.webbrowser, "open", opened.append)
+    options = {"background": True, "open_browser": True, "if_enabled": True}
+    assert tensorboard_server.start(**options) == 0
+    assert started == [(6017, expected_root)]
+    assert opened == ["http://127.0.0.1:6017"]
+
+    monkeypatch.setattr(
+        training_config_module,
+        "load_run_config",
+        lambda _path: SimpleNamespace(tensorboard=SimpleNamespace(enabled=False)),
+    )
+    assert tensorboard_server.start(**options) == 0
+    assert len(started) == 1
+
+    run_config = SimpleNamespace(output_dir=expected_root.parent / "artzip_bc")
+    grpo = SimpleNamespace(tensorboard=SimpleNamespace(enabled=False))
+    monkeypatch.setattr(grpo_config_module, "load_grpo_run_config", lambda _path: (run_config, grpo))
+    options["scope"] = "grpo"
+    assert tensorboard_server.start(**options) == 0
+    assert len(started) == 1
+
+    grpo.tensorboard.enabled = True
+    assert tensorboard_server.start(**options) == 0
+    assert len(started) == 2
+    assert opened[-1] == "http://127.0.0.1:6017"
+
+
+@pytest.mark.parametrize("scope", ["bc", "grpo"])
+def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope):
+    """监控入口只加载当前训练阶段，导入服务模块本身不加载任何阶段配置。"""
+    import builtins
+    import importlib.util
+    from types import SimpleNamespace
+
+    original_import = builtins.__import__
+    selected_namespace = None
+    imported_stages = []
+
+    def stage_import(name, *args, **kwargs):
+        namespace = name.split(".", 1)[0]
+        if namespace in {"training", "grpo"}:
+            assert namespace == selected_namespace, f"unexpected training dependency: {name}"
+            imported_stages.append(namespace)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", stage_import)
+    spec = importlib.util.spec_from_file_location("_tensorboard_scope_test", tensorboard_server.__file__)
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    selected_namespace = "training" if scope == "bc" else "grpo"
+    config = SimpleNamespace(output_dir=tmp_path, tensorboard=SimpleNamespace(enabled=False))
+    if scope == "bc":
+        monkeypatch.setattr(training_config_module, "load_run_config", lambda _path: config)
+    else:
+        monkeypatch.setattr(grpo_config_module, "load_grpo_run_config", lambda _path: (config, config))
+    monkeypatch.setattr(server, "resolve_tensorboard_port", lambda **_kwargs: 6017)
+    monkeypatch.setattr(server, "resolve_policy_model_config_path", lambda _path: tmp_path / "config.yaml")
+
+    assert server.start(if_enabled=True, scope=scope) == 0
+    assert imported_stages == [selected_namespace]
+
+
+def test_background_server_waits_for_readiness(monkeypatch, tmp_path):
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        tensorboard_server, "_check_existing_service", lambda _port, _log_dir: False
+    )
+    checks = iter((False, True))
+    monkeypatch.setattr(tensorboard_server, "_is_ready", lambda _port: next(checks))
+    monkeypatch.setattr(tensorboard_server.time, "sleep", lambda _seconds: None)
+    calls = []
+    records = []
+    monkeypatch.setattr(
+        tensorboard_server,
+        "_write_record",
+        lambda port, log_dir, pid: records.append((port, log_dir, pid)),
+    )
+
+    class FakeProcess:
+        pid = 42
+
+        def poll(self):
+            return None
+
+    def fake_popen(command, **kwargs):
+        calls.append((command, kwargs))
+        return FakeProcess()
+
+    monkeypatch.setattr(tensorboard_server.subprocess, "Popen", fake_popen)
+    tensorboard_server._start_background(port=6017, log_dir=tmp_path)
+    assert len(calls) == 1
+    assert calls[0][1]["cwd"] == tmp_path
+    assert records == [(6017, tmp_path, 42)]
+
+
+def test_training_monitor_closes_worker_pipe_and_reaps_on_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(tensorboard_server, "_settings", lambda **_kw: (6017, tmp_path))
+    monkeypatch.setattr(tensorboard_server, "_check_existing_service", lambda *_args: False)
+    monkeypatch.setattr(tensorboard_server, "_is_ready", lambda _port: True)
+    monkeypatch.setattr(tensorboard_server, "_record_path", lambda _port: tmp_path / "service.json")
+    monkeypatch.setattr(tensorboard_server.webbrowser, "open", lambda _url: True)
+    process = Mock(pid=42)
+    process.poll.return_value = None
+    popen = Mock(return_value=process)
+    monkeypatch.setattr(tensorboard_server.subprocess, "Popen", popen)
+
+    with pytest.raises(RuntimeError, match="training failed"), tensorboard_server.training_monitor("bc"):
+        assert popen.call_args.args[0] == [
+            tensorboard_server.sys.executable, "-m", "ccg_tensorboard.server",
+            "--port", "6017", "--logdir", str(tmp_path),
+        ]
+        assert popen.call_args.kwargs["stdin"] == tensorboard_server.subprocess.PIPE
+        assert tensorboard_server._read_record(6017)["pid"] == 42
+        raise RuntimeError("training failed")
+    process.stdin.close.assert_called_once()
+    process.wait.assert_called_once()
+    process.terminate.assert_not_called()
+
+
+def test_existing_server_must_match_event_directory(monkeypatch, tmp_path):
+    record = tmp_path / "server.json"
+    record.write_text(
+        json.dumps({"pid": os.getpid(), "log_dir": "C:/old-model"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tensorboard_server, "_record_path", lambda _port: record)
+    monkeypatch.setattr(tensorboard_server, "_is_ready", lambda _port: True)
+
+    with pytest.raises(RuntimeError, match="当前模型需要"):
+        tensorboard_server._check_existing_service(6017, tmp_path / "new-model")
+
+    tensorboard_server._write_record(6017, tmp_path / "new-model", os.getpid())
+    assert tensorboard_server._check_existing_service(6017, tmp_path / "new-model")
+
+    record.write_text('{"pid": 0, "log_dir": "C:/old-model"}', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="无法确认"):
+        tensorboard_server._check_existing_service(6017, tmp_path / "new-model")
+
+    record.unlink()
+    with pytest.raises(RuntimeError, match="无法确认"):
+        tensorboard_server._check_existing_service(6017, tmp_path / "new-model")
+
+
+def test_ready_check_uses_tensorboard_plugins_route(monkeypatch):
+    requested = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    def fake_urlopen(url, *, timeout):
+        requested.append((url, timeout))
+        return Response()
+
+    monkeypatch.setattr(tensorboard_server.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(tensorboard_server.json, "load", lambda _response: {})
+    assert tensorboard_server._is_ready(6017)
+    assert requested == [("http://127.0.0.1:6017/data/plugins_listing", 0.5)]
+
+
+def test_background_server_reports_early_exit(monkeypatch, tmp_path):
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        tensorboard_server, "_check_existing_service", lambda _port, _log_dir: False
+    )
+    monkeypatch.setattr(tensorboard_server, "_is_ready", lambda _port: False)
+
+    class FakeProcess:
+        def poll(self):
+            return 1
+
+    def fake_popen(_command, **kwargs):
+        kwargs["stdout"].write("port already in use\n")
+        kwargs["stdout"].flush()
+        return FakeProcess()
+
+    monkeypatch.setattr(tensorboard_server.subprocess, "Popen", fake_popen)
+    with pytest.raises(RuntimeError, match="port already in use"):
+        tensorboard_server._start_background(port=6017, log_dir=tmp_path)
+
+
+def test_owned_worker_closes_tensorboard_when_parent_exits(monkeypatch, tmp_path):
+    record = tmp_path / "server.json"
+    record.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+    monkeypatch.setattr(tensorboard_server, "_record_path", lambda _port: record)
+    monkeypatch.setattr(tensorboard_server.select, "select", lambda *_args: ([0], [], []))
+    child = Mock(stdin=None)
+    child.poll.return_value = None
+    monkeypatch.setattr(tensorboard_server.subprocess, "Popen", lambda *_args, **_kwargs: child)
+    assert tensorboard_server._run_owned_worker(6017, tmp_path) == 0
+    child.terminate.assert_called_once()
+    child.wait.assert_called_once()
+    assert not record.exists()
+
+
+def test_training_cannot_stop_an_existing_service(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(tensorboard_server, "_settings", lambda **_kw: (6017, tmp_path))
+    monkeypatch.setattr(tensorboard_server, "_check_existing_service", lambda *_args: True)
+    monkeypatch.setattr(tensorboard_server, "_stop", lambda *_args: pytest.fail("不能关闭其他入口的进程"))
+    with tensorboard_server.training_monitor("bc"):
+        assert "训练仍会继续" in capsys.readouterr().err

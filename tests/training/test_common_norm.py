@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from tests.training._causal_fixtures import make_state_groups
-
 import pytest
 import torch
+from ccg_config.normalization import NormalizerConfig
 
 from common.policy.data import Normalizer
 from common.policy.data.encoding.context_encoding import ContextEncoder, raw_state_delta
-from common.policy.data.schema import SceneWindowSchema, TrainingSchema
-from common.policy.data.encoding.normalization import NormalizerConfig, load_normalizer_config
 from common.policy.data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION
+from common.policy.data.schema import SceneWindowSchema, TrainingSchema
+from tests.training._causal_fixtures import make_state_groups
 
 
 def _encode_states(normalizer, feature_keys, rows):
@@ -104,7 +103,7 @@ def test_state_encoder_reanchors_player_time_and_preserves_small_deltas():
 def test_normalizer_keeps_configured_duration_scale_when_job_cooldowns_change(monkeypatch):
     from dataclasses import replace
 
-    import common.game.config as config_module
+    import ccg_config.project as config_module
 
     project_config = config_module.load_project_config(job_tag="black_mage")
     custom_skills = (replace(project_config.job.skills[0], cooldown=135.0), *project_config.job.skills[1:])
@@ -245,7 +244,7 @@ def test_time_resources_share_duration_scale_in_state_skill_and_saved_contract(j
     normalizer.configure_job_resources(job)
     contract = normalizer.normalization_contract
     assert resource in contract["resource_time_fields"]
-    import common.game.config as config_module
+    import ccg_config.project as config_module
     monkeypatch.setattr(config_module, "load_project_config", lambda **_kwargs: pytest.fail("恢复不得读取本机配置"))
     restored = Normalizer.from_contract(contract)
     restored.ensure_job_resources(job)
@@ -268,14 +267,6 @@ def test_time_scales_come_from_saved_public_normalization_config(monkeypatch):
     assert restored.duration_scale == 60
 
 
-@pytest.mark.parametrize("field", ["mp_max", "time_scale", "duration_scale", "target_count_max", "current_potency_max"])
-@pytest.mark.parametrize("value", [True, 0, -1, float("nan"), float("inf"),
-                                 1e-46, 1e-300, 1e-38, 1e39, 1e300])
-def test_public_normalization_scales_are_finite_positive_numbers(field, value):
-    with pytest.raises(TypeError if value is True else ValueError, match=f"normalizer.{field}"):
-        NormalizerConfig(**{field: value})
-
-
 @pytest.mark.parametrize("key", ["resource_limits", "status_limits", "skill_charge_limits"])
 @pytest.mark.parametrize("value", [1e-46, 1e39])
 def test_saved_normalization_limits_must_be_representable_in_fp32(key, value):
@@ -292,8 +283,3 @@ def test_saved_normalization_limits_must_be_representable_in_fp32(key, value):
 def test_skill_normalization_requires_fp32_before_calculation(dtype):
     with pytest.raises(ValueError, match="FP32"):
         Normalizer().normalize_skill_features(torch.tensor([[1000.0]], dtype=dtype), ("potency",))
-
-
-def test_public_normalizer_yaml_preserves_only_active_scales():
-    assert load_normalizer_config() == NormalizerConfig(mp_max=10000, time_scale=270, duration_scale=270,
-                                                       target_count_max=5, current_potency_max=2000)

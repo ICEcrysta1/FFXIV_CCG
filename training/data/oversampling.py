@@ -6,32 +6,12 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
-from common.policy.config import load_policy_config
+from ccg_config.oversampling import ActionPattern, OversamplingConfig, OversamplingRule
 
 _CAST_TIME_EPSILON = 1e-6
-_ACTION_SUFFIX_PATTERN = re.compile(r"^(?P<action>.+?)\s*\((?P<mode>[01])\)$")
-_DEFAULT_IGNORED_ACTIONS = frozenset({"ogcd_wait"})
-
-
-@dataclass(frozen=True)
-class ActionPattern:
-    """一项规则动作及其可选的实际读条约束。"""
-
-    action_key: str
-    cast_mode: int | None = None
-
-
-@dataclass(frozen=True)
-class OversamplingRule:
-    """一条完整动作序列的过采样规则。"""
-
-    sequence: tuple[ActionPattern, ...]
-    weight: int
 
 
 @dataclass(frozen=True)
@@ -46,16 +26,11 @@ class _ActionEvent:
 class SequenceOversampler:
     """把命中的完整动作区间转换为样本权重。"""
 
-    def __init__(
-        self,
-        *,
-        ignored_actions: frozenset[str],
-        rules: Sequence[OversamplingRule],
-    ):
-        self._ignored_actions = ignored_actions
+    def __init__(self, config: OversamplingConfig):
+        self._ignored_actions = frozenset(config.ignored_actions)
         self._rules = tuple(
             sorted(
-                rules,
+                config.rules,
                 key=lambda rule: (
                     len(rule.sequence),
                     sum(pattern.cast_mode is not None for pattern in rule.sequence),
@@ -135,52 +110,6 @@ class SequenceOversampler:
         return None
 
 
-def load_sequence_oversampler(config_path: Path | None) -> SequenceOversampler | None:
-    """从职业模型 YAML 加载完整序列过采样规则。"""
-    if config_path is None:
-        return None
-    config_path = Path(config_path).resolve()
-    if not config_path.is_file():
-        return None
-
-    raw = load_policy_config(config_path)
-    oversampling = raw.get("oversampling", {}) or {}
-    if not isinstance(oversampling, dict) or not bool(oversampling.get("enabled", True)):
-        return None
-
-    ignored_actions_raw = oversampling.get("ignored_actions", ()) or ()
-    if not isinstance(ignored_actions_raw, (list, tuple)):
-        raise TypeError(f"oversampling ignored_actions must be a list: {config_path}")
-    ignored_actions = _DEFAULT_IGNORED_ACTIONS.union(
-        str(action).strip()
-        for action in ignored_actions_raw
-        if str(action).strip()
-    )
-
-    rules: list[OversamplingRule] = []
-    seen_sequences: set[tuple[ActionPattern, ...]] = set()
-    for raw_rule in oversampling.get("rules", []):
-        if not isinstance(raw_rule, dict):
-            raise TypeError(f"oversampling rules must be mappings: {config_path}")
-        sequence = tuple(
-            _parse_action_pattern(action, config_path=config_path)
-            for action in raw_rule.get("sequence", ())
-        )
-        if not sequence:
-            raise ValueError(f"oversampling rule sequence must not be empty: {config_path}")
-        if sequence in seen_sequences:
-            raise ValueError(f"duplicate oversampling rule sequence: {sequence!r}")
-        seen_sequences.add(sequence)
-        weight = int(raw_rule.get("weight", 1))
-        if weight < 1:
-            raise ValueError(f"oversampling rule weight must be >= 1: {config_path}")
-        rules.append(OversamplingRule(sequence=sequence, weight=weight))
-
-    if not rules:
-        return None
-    return SequenceOversampler(ignored_actions=frozenset(ignored_actions), rules=rules)
-
-
 def build_sample_weights(dataset, oversampler: SequenceOversampler | None) -> tuple[int, ...] | None:
     """按 raw source 识别命中区间，并把完整序列映射成训练样本权重。"""
     if oversampler is None:
@@ -206,26 +135,6 @@ def build_sample_weights(dataset, oversampler: SequenceOversampler | None) -> tu
                 )
             weights[dataset_index] = weight
     return tuple(weights)
-
-
-def _parse_action_pattern(value: object, *, config_path: Path) -> ActionPattern:
-    """解析 `技能`、`技能(0)` 和 `技能(1)` 三种规则动作写法。"""
-    text = str(value).strip()
-    if not text:
-        raise ValueError(f"oversampling action pattern must not be empty: {config_path}")
-
-    match = _ACTION_SUFFIX_PATTERN.fullmatch(text)
-    if match is not None:
-        action = match.group("action").strip()
-        if not action:
-            raise ValueError(f"oversampling action pattern must include an action: {config_path}")
-        return ActionPattern(action_key=action, cast_mode=int(match.group("mode")))
-
-    if "(" in text or ")" in text:
-        raise ValueError(
-            f"oversampling action cast mode must be '(0)' or '(1)': {text!r} ({config_path})"
-        )
-    return ActionPattern(action_key=text)
 
 
 def _build_action_event(

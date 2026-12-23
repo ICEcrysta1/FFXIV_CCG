@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import pytest
+from ccg_config.game import SkillBook
+from ccg_config.precision import load_precision_config
+from ccg_config.project import load_project_config
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from common.policy.data import ActionSpace, CompiledCacheReader, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (
@@ -14,9 +18,6 @@ from common.policy.data.cache.compiled_cache import (
     load_compiled_cache,
 )
 from common.policy.data.cache.prepared_sources import select_prepared_validation_sources
-from common.pytorch.precision import load_precision_config
-from common.pytorch.serialization import safe_torch_load
-from scripts.convert_fflogs.utils import build_skill_book, load_job_project_config
 from tests.training._causal_fixtures import (
     make_data_spec,
     make_input_contract,
@@ -35,29 +36,9 @@ from training import (
     TrainingDataset,
     WeightedShardBatchSampler,
 )
-from training.config import RunConfig
+from training.config import RunConfig, load_run_config
 from training.loop import build_dataloaders
 from training.loop.dataloaders import _build_batch_sampler
-
-
-def test_precision_config_separates_value_and_operator_index_dtypes(tmp_path):
-    torch = pytest.importorskip("torch")
-    config_path = tmp_path / "precision.yaml"
-    config_path.write_text(
-        "precision:\n  int_dtype: int32\n  index_dtype: int64\n  float_dtype: float32\n",
-        encoding="utf-8", newline="\n",
-    )
-    precision = load_precision_config(config_path)
-    assert precision.resolve_int_dtype() == torch.int32
-    assert precision.resolve_index_dtype() == torch.int64
-    assert precision.resolve_float_dtype() == torch.float32
-
-    config_path.write_text(
-        "precision:\n  int_dtype: int32\n  index_dtype: int32\n  float_dtype: float32\n",
-        encoding="utf-8", newline="\n",
-    )
-    with pytest.raises(ValueError, match="index_dtype"):
-        load_precision_config(config_path)
 
 
 def test_training_dataset_accepts_single_and_multi_sample_pt_with_same_contract(tmp_path):
@@ -78,7 +59,7 @@ def test_training_dataset_returns_grouped_sample_and_uses_config_vocab(tmp_path)
     dataset = make_dataset([pt_path])
     sample = dataset[1]
     fire_iii_vocab_id = dataset.skill_vocab.lookup(
-        build_skill_book(load_job_project_config("black_mage")).get("fire_iii").game_id
+        SkillBook.from_project_config(load_project_config(job_tag="black_mage")).get("fire_iii").game_id
     )
 
     assert sample["history_length"] == 1
@@ -642,7 +623,7 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path,
         job_tag="black_mage",
         batch_size=1,
         compiled_cache_shard_size=4,
-        config_path=config_path,
+        oversampling=load_run_config(config_path).oversampling,
     )
     precision = load_precision_config()
     cache_dir = tmp_path / "cache"
@@ -959,3 +940,71 @@ def test_quality_padding_preserves_all_empty_and_missing_labels():
     assert batch["quality_label_levels"].shape == batch["quality_label_mask"].shape == (2, 0)
     assert batch["quality_label_levels"].dtype == torch.int32
     assert batch["quality_label_mask"].dtype == torch.bool
+
+
+def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
+    from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+
+    from common.policy.data import DataSpec, ModelInputContract
+    from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION, TrainingSchema
+    from training.loop.checkpoint import _save_checkpoint
+
+    torch = pytest.importorskip("torch")
+    model = torch.nn.Linear(1, 1)
+    optimizer = torch.optim.AdamW(model.parameters())
+    config = RunConfig(
+        raw_data_dir=tmp_path,
+        output_dir=tmp_path,
+        job_tag=None,
+        model_variant="artzip",
+    )
+    data_spec = DataSpec(
+        job_tag="black_mage",
+        num_actions=1,
+        state_dim=7,
+        base_state_dim=1,
+        scene_dim=0,
+        skill_feature_dim=1,
+        num_scene_types=0,
+        action_keys=("fire",),
+        action_to_vocab_id=(1,),
+        action_is_gcd=(True,),
+        skill_feature_names=("id",),
+    )
+    normalizer = Normalizer()
+    normalizer.configure_job_resources("black_mage")
+    normalizer = Normalizer.from_contract({
+        **normalizer.normalization_contract, "skill_charge_limits": {"fire": 2},
+    })
+    input_contract = ModelInputContract.from_training(
+        skill_vocab=SkillVocab.from_entries([(1001, 1)]),
+        data_spec=data_spec,
+        schema=TrainingSchema(
+            serialization_format="test",
+            sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
+            context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION,
+            scene_context_mode="absolute",
+            scene_windows=(),
+            state_groups=make_state_groups({"player_state": ("request_state.time_seconds",)}, ("fire",)),
+            state_snapshots=("previous_action_after", "request_state"),
+            skill_history_fields=("id",),
+        ),
+        normalizer=normalizer,
+    )
+    checkpoint_path = tmp_path / "checkpoint.pt"
+
+    _save_checkpoint(
+        checkpoint_path,
+        model,
+        optimizer,
+        1,
+        config,
+        data_spec,
+        {},
+        input_contract=input_contract,
+    )
+    payload = safe_torch_load(checkpoint_path)
+
+    assert payload["job_tag"] == "black_mage"
+    assert payload["model_variant"] == "artzip"
+    assert payload["data_spec"]["job_tag"] == "black_mage"

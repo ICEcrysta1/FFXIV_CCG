@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from common.policy.data import DataSpec, ModelInputContract
 from common.policy.data.contracts.context_fields import (
@@ -18,7 +19,6 @@ from common.policy.data.contracts.context_fields import (
     tensor_dimensions,
 )
 from common.policy.data.schema import StateFeatureLayout
-from common.pytorch.serialization import safe_torch_load
 
 # 轨迹的完整历史游标独立于模型 batch 保存，拒绝旧传输结构。
 GRPO_ROLLOUT_FORMAT = 7

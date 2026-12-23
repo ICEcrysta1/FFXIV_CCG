@@ -8,7 +8,8 @@ import pickle
 from collections.abc import Callable
 from pathlib import Path
 
-from common.pytorch.serialization import safe_torch_load
+from ccg_runtime.data.layout import find_source_stage
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from ..contracts.action_space import ActionSpace
 from ..contracts.skill_vocab import SkillVocab
@@ -89,11 +90,7 @@ def select_prepared_training_sources(
 ) -> list[Path]:
     """按转换时的副本配额和补位顺序选源，但绝不编译或写入缓存。"""
     data_dir = Path(data_dir).resolve()
-    stage_root = next(
-        (parent for parent in (data_dir, *data_dir.parents)
-         if parent.name in {"raw", "annotated"}),
-        None,
-    )
+    stage_root = find_source_stage(data_dir)
     if (stage_root is not None and data_dir != stage_root
             and data_dir.relative_to(stage_root).parts[0] == "VAL"):
         raise ValueError(f"训练输入不能指向验证目录：{data_dir}")

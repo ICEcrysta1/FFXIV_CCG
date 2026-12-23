@@ -10,10 +10,10 @@ from collections.abc import Callable, Mapping, Sequence
 from itertools import accumulate, pairwise
 from pathlib import Path
 
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-from common.data.layout import map_dataset_output_path
-from common.pytorch.dependencies import import_torch
-from common.pytorch.serialization import safe_torch_load
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+from ccg_runtime.data.layout import map_dataset_output_path
+from ccg_runtime.pytorch.dependencies import import_torch
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from ..contracts.action_space import ActionSpace
 from ..contracts.context_fields import (
@@ -207,13 +207,13 @@ class CompiledShardCache:
         if max_shards < 1:
             raise ValueError("max_shards must be >= 1")
         self.max_shards = int(max_shards)
-        self._items: OrderedDict[tuple[str, int], list[dict[str, object]]] = OrderedDict()
+        self._items: OrderedDict[tuple[object, int], list[dict[str, object]]] = OrderedDict()
         from threading import RLock
         self._lock = RLock()
 
     def get(
         self,
-        key: tuple[str, int],
+        key: tuple[object, int],
         loader: Callable[[], list[dict[str, object]]],
     ) -> list[dict[str, object]]:
         with self._lock:
@@ -262,6 +262,8 @@ class CompiledCacheReader:
             raise ValueError("unsupported compiled cache format")
         self._cache_path = Path(cache_path)
         self._shard_cache = shard_cache
+        # 清单可在原路径重建。分片按读取实例隔离，避免命中旧清单留下的同名分片。
+        self._shard_cache_id = object()
         self._schema = payload["schema"]
         if not isinstance(self._schema, TrainingSchema):
             raise TypeError("compiled cache schema must be a TrainingSchema")
@@ -475,7 +477,7 @@ class CompiledCacheReader:
 
     def _get_shard(self, shard_index: int) -> list[dict[str, object]]:
         return self._shard_cache.get(
-            (str(self._cache_path), shard_index),
+            (self._shard_cache_id, shard_index),
             lambda shard_index=shard_index: self._load_shard(shard_index),
         )
 

@@ -1,0 +1,68 @@
+[project]
+name = "ffxiv-ccg"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "ccg-cli",
+    "ccg-config",
+    "ccg-contracts",
+    "ccg-fflogs-action-quality",
+    "ccg-fflogs-convert",
+    "ccg-fflogs-download",
+    "ccg-models-analysis",
+    "ccg-models-export",
+    "ccg-models-replay",
+    "ccg-runtime",
+    "ccg-tensorboard",
+    "fight-engine-native",
+    "matplotlib>=3.7",
+    "numpy>=1.24",
+    "tensorboard>=2.14",
+    "torch==2.12.0+cu132",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff"]
+onnx = ["jsonschema==4.23.0", "onnx==1.22.0", "onnxscript==0.7.1"]
+onnx-cpu = [{ include-group = "onnx" }, "onnxruntime==1.27.0"]
+onnx-gpu = [{ include-group = "onnx" }, "onnxruntime-gpu==1.27.0"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux'"]
+default-groups = ["dev", "onnx-gpu"]
+conflicts = [[{ group = "onnx-cpu" }, { group = "onnx-gpu" }]]
+
+[tool.uv.workspace]
+members = [
+    "packages/ccg-cli",
+    "packages/ccg-config",
+    "packages/ccg-contracts",
+    "packages/ccg-fflogs-action-quality",
+    "packages/ccg-fflogs-convert",
+    "packages/ccg-fflogs-download",
+    "packages/ccg-models-analysis",
+    "packages/ccg-models-export",
+    "packages/ccg-models-replay",
+    "packages/ccg-runtime",
+    "packages/ccg-tensorboard",
+]
+
+[tool.uv.sources]
+ccg-cli = { workspace = true }
+ccg-config = { workspace = true }
+ccg-contracts = { workspace = true }
+ccg-fflogs-action-quality = { workspace = true }
+ccg-fflogs-convert = { workspace = true }
+ccg-fflogs-download = { workspace = true }
+ccg-models-analysis = { workspace = true }
+ccg-models-export = { workspace = true }
+ccg-models-replay = { workspace = true }
+ccg-runtime = { workspace = true }
+ccg-tensorboard = { workspace = true }
+fight-engine-native = { path = "packages/ccg-fight-engine-python" }
+torch = { index = "pytorch-cu132" }
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true

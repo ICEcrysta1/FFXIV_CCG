@@ -5,10 +5,10 @@ from dataclasses import asdict
 
 import pytest
 import torch
+from ccg_config.policy import TRANSFORMER_ACTIVATIONS, ModelConfig
 from torch import nn
 from torch.nn import functional as F
 
-from common.policy.config import TRANSFORMER_ACTIVATIONS, ModelConfig
 from common.policy.data.contracts.spec import DataSpec
 from common.policy.model.layers.input_encoder import CausalInputEncoder
 from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer

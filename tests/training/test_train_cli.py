@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import importlib.util
 import logging
 import runpy
 import subprocess
 import sys
 import types
-from types import SimpleNamespace
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -121,9 +120,9 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
         calls["loaded_config_path"] = path
         return loaded_config
 
-    def resolve_job_tag(path):
+    def resolve_model_identity(path):
         calls["job_config_path"] = path
-        return "black_mage"
+        return "black_mage", "artzip"
 
     def resolve_device(value):
         calls["device_arg"] = value
@@ -152,8 +151,7 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
 
     monkeypatch.setattr(train_cli, "resolve_policy_model_config_path", resolve_config)
     monkeypatch.setattr(train_cli, "load_run_config", load_config)
-    monkeypatch.setattr(train_cli, "resolve_policy_model_job_tag", resolve_job_tag)
-    monkeypatch.setattr(train_cli, "resolve_policy_model_variant", lambda _path: "artzip")
+    monkeypatch.setattr(train_cli, "resolve_policy_model_identity", resolve_model_identity)
     monkeypatch.setattr(train_cli, "resolve_policy_device", resolve_device)
     monkeypatch.setattr(train_cli, "run_training", fake_run_training)
     monkeypatch.setattr(train_cli, "_load_training_sources", fake_load_training_sources)
@@ -238,9 +236,9 @@ def test_train_main_uses_config_and_environment_defaults(monkeypatch, ppg_enable
         calls["config_arg"] = value
         return config_path
 
-    def resolve_job_tag(path):
+    def resolve_model_identity(path):
         calls["job_config_path"] = path
-        return "machinist"
+        return "machinist", "artzip"
 
     def resolve_device(value):
         calls["device_arg"] = value
@@ -248,8 +246,7 @@ def test_train_main_uses_config_and_environment_defaults(monkeypatch, ppg_enable
 
     monkeypatch.setattr(train_cli, "resolve_policy_model_config_path", resolve_config)
     monkeypatch.setattr(train_cli, "load_run_config", lambda path: loaded_config)
-    monkeypatch.setattr(train_cli, "resolve_policy_model_job_tag", resolve_job_tag)
-    monkeypatch.setattr(train_cli, "resolve_policy_model_variant", lambda _path: "artzip")
+    monkeypatch.setattr(train_cli, "resolve_policy_model_identity", resolve_model_identity)
     monkeypatch.setattr(train_cli, "resolve_policy_device", resolve_device)
 
     def fake_run_training(config, **kwargs):
@@ -330,10 +327,7 @@ def test_train_main_uses_config_max_files_when_cli_is_absent(monkeypatch, tmp_pa
     )
     monkeypatch.setattr(train_cli, "load_run_config", lambda _path: loaded_config)
     monkeypatch.setattr(
-        train_cli, "resolve_policy_model_job_tag", lambda _path: "black_mage"
-    )
-    monkeypatch.setattr(
-        train_cli, "resolve_policy_model_variant", lambda _path: "artzip"
+        train_cli, "resolve_policy_model_identity", lambda _path: ("black_mage", "artzip")
     )
     monkeypatch.setattr(train_cli, "resolve_policy_device", lambda _value: "cuda")
     monkeypatch.setattr(
@@ -367,10 +361,7 @@ def test_train_main_rejects_non_positive_cli_max_files(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(train_cli, "load_run_config", lambda _path: loaded_config)
     monkeypatch.setattr(
-        train_cli, "resolve_policy_model_job_tag", lambda _path: "black_mage"
-    )
-    monkeypatch.setattr(
-        train_cli, "resolve_policy_model_variant", lambda _path: "artzip"
+        train_cli, "resolve_policy_model_identity", lambda _path: ("black_mage", "artzip")
     )
     monkeypatch.setattr(
         train_cli,

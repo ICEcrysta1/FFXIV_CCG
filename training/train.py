@@ -14,18 +14,18 @@ if __package__ in {None, ""}:
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
 
-from common.policy.config import (
+from ccg_config.policy import (
     resolve_policy_cache_dir,
     resolve_policy_device,
     resolve_policy_model_config_path,
-    resolve_policy_model_job_tag,
-    resolve_policy_model_variant,
+    resolve_policy_model_identity,
 )
+from ccg_config.precision import load_precision_config
+
 from common.policy.data.cache.prepared_sources import (
     select_prepared_training_sources,
     select_prepared_validation_sources,
 )
-from common.pytorch.precision import load_precision_config
 from training.config import load_run_config
 from training.loop import run_training
 
@@ -69,7 +69,7 @@ def _load_validation_sources(config) -> list[Path]:
 
 def _evaluate_training_metrics(*, model, dataset, data_spec, vocab, config, device):
     """按训练约定依次计算验证集 PPG 与空场景 PPG。"""
-    from scripts.autoregressive_replay.ppg import (
+    from ccg_models_replay.ppg import (
         evaluate_none_ppg,
         evaluate_validation_ppg,
     )
@@ -122,10 +122,11 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     config_path = resolve_policy_model_config_path(args.config)
+    job_tag, model_variant = resolve_policy_model_identity(config_path)
     config = replace(
         load_run_config(config_path),
-        job_tag=resolve_policy_model_job_tag(config_path),
-        model_variant=resolve_policy_model_variant(config_path),
+        job_tag=job_tag,
+        model_variant=model_variant,
         **({"raw_data_dir": args.raw_data_dir} if args.raw_data_dir is not None else {}),
     )
     max_files = args.max_files if args.max_files is not None else config.max_files
