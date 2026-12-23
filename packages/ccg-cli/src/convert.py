@@ -6,23 +6,22 @@ import argparse
 import logging
 from pathlib import Path
 
-from ccg_config.fflogs_convert import DEFAULT_DOWNTIME_GAP_SECONDS
-from ccg_config.policy import (
-    resolve_policy_cache_dir,
-    resolve_policy_model_config_path,
-    resolve_policy_model_identity,
-)
+from ccg_config.json_br import is_brotli_json
 from ccg_config.project import resolve_env_int
-from ccg_config.training import load_run_config
+from ccg_contracts.policy import (
+    resolve_policy_cache_dir,
+    resolve_policy_model,
+)
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache.compiler import (
     precompile_raw_training_caches,
     prepare_training_and_validation_caches,
 )
+from ccg_fflogs_convert.config import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
-from ccg_runtime.data.json_io import is_json_file
 from ccg_runtime.data.layout import find_dataset_json_files
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY
+from ccg_training.bc.config import load_run_config
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +36,8 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             parser.error("--max-files 仅适用于按训练配额转换")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     downtime_gap = DEFAULT_DOWNTIME_GAP_SECONDS if args.downtime_gap is None else args.downtime_gap
-    model_config_path = resolve_policy_model_config_path()
+    model_config_path, configured_job_tag, _ = resolve_policy_model()
     run_config = load_run_config(model_config_path)
-    configured_job_tag, _ = resolve_policy_model_identity(model_config_path)
     resolved_job_tag = configured_job_tag if args.job_tag is None else args.job_tag.strip()
     if configured_job_tag != resolved_job_tag:
         raise ValueError(
@@ -112,7 +110,7 @@ def _resolve_input_files(inputs: list[str | Path]) -> list[Path]:
     for raw_input in inputs:
         path = Path(raw_input).resolve()
         if path.is_file():
-            if is_json_file(path):
+            if is_brotli_json(path):
                 files.append(path)
             continue
         if path.is_dir():

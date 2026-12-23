@@ -10,9 +10,8 @@ from pathlib import Path
 
 def capture_cases():
     """只用两个小型固定轨迹，经过真实桥接、raw bank 和正式 live 编码器。"""
-    from ccg_config.game import SkillBook
-    from ccg_config.policy import ModelConfig
-    from ccg_config.project import load_project_config
+    from ccg_contracts.game import SkillBook, load_project_config
+    from ccg_contracts.policy import ModelConfig
     from ccg_contracts.skill_vocab import SkillVocab
     from ccg_data.encoding.normalizer import Normalizer
     from ccg_fflogs_convert.scene.builders import (
@@ -133,9 +132,9 @@ def main():
     if output.exists():
         raise FileExistsError(f"refuse to overwrite frozen baseline: {output}")
     os.chdir(repo)
-    from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX, atomic_write_json
+    from ccg_config.json_br import JSON_BROTLI_SUFFIX, is_brotli_json, write_json_br
 
-    if not output.name.lower().endswith(JSON_BROTLI_SUFFIX):
+    if not is_brotli_json(output):
         parser.error(f"baseline output must end with {JSON_BROTLI_SUFFIX}")
     source_paths = (
         "packages/ccg-fight-engine/src/outputs/tokens.rs",
@@ -150,7 +149,7 @@ def main():
         "description": "真实技能与 policy wait；空场景和四类窗口；非二进制端点；空历史和裁剪窗口；CPU FP32，无训练",
         "cases": capture_cases(),
     }
-    atomic_write_json(output, artifact)
+    write_json_br(output, artifact)
 
 
 if __name__ == "__main__":

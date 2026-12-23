@@ -6,6 +6,7 @@ from collections import Counter
 
 import pytest
 from ccg_cli.convert import _resolve_input_files
+from ccg_config.json_br import write_json_br
 from ccg_data.cache import source_selection as cache_paths_module
 from ccg_data.cache.source_selection import (
     select_training_raw_path_groups,
@@ -68,7 +69,7 @@ def test_validation_groups_are_fixed_per_encounter_without_cross_fill(tmp_path):
         for index in range(count):
             source = tmp_path / "annotated" / "VAL" / encounter / f"{index}.json.br"
             source.parent.mkdir(parents=True, exist_ok=True)
-            source.write_text("{}", encoding="utf-8", newline="\n")
+            write_json_br(source, {})
     groups = select_validation_raw_path_groups(tmp_path / "annotated", 10)
     assert [(group.directory_name, group.target_count) for group in groups] == [
         ("FRU", 5), ("M5S", 5),
@@ -80,7 +81,7 @@ def test_validation_groups_are_fixed_per_encounter_without_cross_fill(tmp_path):
 def test_validation_groups_include_raw_encounter_missing_annotation(tmp_path):
     raw = tmp_path / "raw" / "VAL" / "FRU" / "fight.json.br"
     raw.parent.mkdir(parents=True)
-    raw.write_text("{}", encoding="utf-8", newline="\n")
+    write_json_br(raw, {})
     groups = select_validation_raw_path_groups(tmp_path / "annotated", 4)
     assert [(group.directory_name, group.target_count, group.candidates) for group in groups] == [
         ("FRU", 4, ()),
@@ -100,7 +101,7 @@ def test_conversion_groups_by_encounter_and_bucket(tmp_path):
     for relative in ["FRU/00-10/low.json.br", "FRU/90-100/high.json.br", "M5s/old.json.br"]:
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("{}\n", encoding="utf-8", newline="\n")
+        write_json_br(path, {})
     (tmp_path / "FRU/readme.txt").write_text("", encoding="utf-8")
     discovered = find_dataset_json_files(tmp_path)
     assert len(discovered) == 3
@@ -118,7 +119,7 @@ def test_training_selection_excludes_val_from_stage_root_but_accepts_explicit_va
     validation = tmp_path / stage / "VAL/FRU/val.json.br"
     for path in (training, validation):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("{}\n", encoding="utf-8", newline="\n")
+        write_json_br(path, {})
 
     stage_groups = select_training_raw_path_groups(tmp_path / stage)
     assert [path for group in stage_groups for path in group.primary_paths] == [training]
@@ -131,7 +132,7 @@ def test_max_files_balances_buckets_and_keeps_fallback_within_bucket(tmp_path):
         directory = tmp_path / "FRU" / bucket
         directory.mkdir(parents=True)
         for index in range(count):
-            (directory / f"fight-{index}.json.br").write_text("{}", encoding="utf-8")
+            write_json_br(directory / f"fight-{index}.json.br", {})
 
     groups = select_training_raw_path_groups(tmp_path, max_files=5)
     assert [(group.directory_name, group.target_count) for group in groups] == [
@@ -147,7 +148,7 @@ def test_encounter_root_and_stage_root_balance_the_same_buckets(tmp_path, input_
         directory = stage_root / "FRU" / bucket
         directory.mkdir(parents=True)
         for index in range(count):
-            (directory / f"fight-{index:03d}.json.br").write_text("{}", encoding="utf-8")
+            write_json_br(directory / f"fight-{index:03d}.json.br", {})
 
     groups = select_training_raw_path_groups(tmp_path / input_root, max_files=10)
     assert [(group.directory_name, group.target_count) for group in groups] == [
@@ -163,7 +164,7 @@ def test_bucket_root_preserves_encounter_and_bucket(tmp_path):
     bucket_root = tmp_path / "annotated" / "FRU" / "90-100"
     bucket_root.mkdir(parents=True)
     for index in range(4):
-        (bucket_root / f"fight-{index}.json.br").write_text("{}", encoding="utf-8")
+        write_json_br(bucket_root / f"fight-{index}.json.br", {})
 
     groups = select_training_raw_path_groups(bucket_root, max_files=2)
     assert [(group.directory_name, group.target_count) for group in groups] == [
@@ -176,7 +177,7 @@ def test_fru_small_quotas_span_buckets_and_larger_quotas_stay_balanced(tmp_path)
         directory = tmp_path / "FRU" / bucket
         directory.mkdir(parents=True)
         for index in range(20):
-            (directory / f"fight-{index:02d}.json.br").write_text("{}", encoding="utf-8")
+            write_json_br(directory / f"fight-{index:02d}.json.br", {})
 
     groups = select_training_raw_path_groups(tmp_path, max_files=100)
     assert len(groups) == 10

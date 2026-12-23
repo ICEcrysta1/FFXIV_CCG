@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ccg_config.project import load_project_config
+from ccg_contracts.game import load_project_config
 from ccg_fflogs_convert.pipeline import convert_report_payload
 
 

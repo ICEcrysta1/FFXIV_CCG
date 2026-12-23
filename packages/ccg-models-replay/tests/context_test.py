@@ -6,15 +6,16 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ccg_config.policy import ModelConfig
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+from ccg_config.versions import (
+    CANONICAL_CONTEXT_SCHEMA_VERSION,
+)
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
 from ccg_contracts.schema import (
     SCENE_TYPE_MOVEMENT,
     SCENE_TYPE_RAID_BUFF,
     SCENE_TYPE_TARGET_COUNT,
     SCENE_TYPE_TARGETABLE,
-    TRAINING_SAMPLE_SCHEMA_VERSION,
     SceneWindowSchema,
     StateFeatureGroup,
     TrainingSchema,
@@ -425,8 +426,7 @@ def _live_builder_fixture(*, max_history=None, reorder_state_fields=False):
             return SimpleNamespace(context=deepcopy(canonical))
 
     schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute",
+        scene_context_mode="absolute",
         scene_windows=(SceneWindowSchema.from_feature_keys(
             context_key="targetable_window_context", scene_type_id=0,
             feature_keys=("start_offset_seconds", "end_offset_seconds", "duration_seconds"),
@@ -962,14 +962,14 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
     """保留旧基线，迁移技能状态两列后继续逐项验收其余非状态输入。"""
     from copy import deepcopy
 
+    from ccg_config.json_br import read_json_br
     from ccg_fixtures.replay_baseline import capture_cases
     from ccg_fixtures.scene import require_inprocess_backend
     from ccg_kernels.pytorch.backend import torch
-    from ccg_runtime.data.json_io import read_json
 
     require_inprocess_backend()
     baseline_path = Path(__file__).with_name("state_refactor_non_state_baseline.json.br")
-    baseline = read_json(baseline_path)
+    baseline = read_json_br(baseline_path)
     assert len(baseline["origin_commit"]) == 40
     assert len(baseline["source_sha256"]) == 5
     actual = capture_cases()

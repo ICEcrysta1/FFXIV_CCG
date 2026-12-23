@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from ccg_config.fflogs_convert import GcdDetectionConfig
-from ccg_config.game import SkillBook
-from ccg_config.project import load_project_config
+from ccg_contracts.game import SkillBook, load_project_config
 from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
+from ccg_fflogs_convert.config import GcdDetectionConfig
 from ccg_fflogs_convert.extraction.actions import (
     annotate_action_movement,
     detect_gcd_from_logs,

@@ -5,10 +5,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from ccg_config.versions import GRPO_ROLLOUT_FORMAT
 from ccg_fixtures.grpo import make_decision, make_rollout_contract
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
-from ccg_training.grpo.storage import GRPO_ROLLOUT_FORMAT, GrpoRolloutStore
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
+from ccg_training.grpo.storage import GrpoRolloutStore
 from ccg_training.grpo.update import collate_grpo_decisions
 
 
@@ -48,7 +49,7 @@ def test_grpo_rollout_store_rejects_previous_input_format(tmp_path):
         ppg=1.0, greedy_ppg=1.0, reward=0.0,
     )
     store.set_advantages((1.0,))
-    torch.save({"format": GRPO_ROLLOUT_FORMAT - 1, "decisions": []}, entry.path)
+    write_pt(entry.path, {"format": GRPO_ROLLOUT_FORMAT - 1, "decisions": []})
     with pytest.raises(ValueError, match="unsupported GRPO trajectory format"):
         list(store.iter_minibatches(1))
 
@@ -130,7 +131,7 @@ def test_grpo_cursor_roundtrips_after_history_reset_without_entering_model_batch
     assert not {"history_cursor", "history_window_start", "history_window_length"} & batch.keys()
     # 磁盘读者与写者使用同一元数据校验，不能绕过完整游标约束。
     payload["decisions"][0]["context_metadata"]["history_cursor"] = 7
-    torch.save(payload, entry.path)
+    write_pt(entry.path, payload)
     with pytest.raises(ValueError, match="smaller than encoded history"):
         list(store.iter_minibatches(1))
 
@@ -161,7 +162,7 @@ def test_grpo_store_rejects_same_width_action_order_drift_on_read(tmp_path, loca
         keys = list(data["action_keys"])
         data["action_keys"] = keys
     keys[0], keys[1] = keys[1], keys[0]
-    torch.save(payload, entry.path)
+    write_pt(entry.path, payload)
     with pytest.raises(ValueError, match="order"):
         store._load_decisions(entry)
 

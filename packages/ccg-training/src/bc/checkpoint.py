@@ -8,14 +8,11 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 
-from ccg_config.policy import ModelConfig
-from ccg_config.training import RunConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.training import RunConfig
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import (
-    safe_torch_load,
-    stringify_paths,
-)
+from ccg_kernels.pytorch.serialization import safe_torch_load, stringify_paths, write_pt
 from ccg_models.checkpoint import (
     checkpoint_data_counts,
     checkpoint_epoch,
@@ -306,4 +303,4 @@ def _save_checkpoint(
         payload["best_key"] = tuple(float(value) for value in best_key)
     if best_val_metrics is not None:
         payload["best_val_metrics"] = dict(best_val_metrics)
-    torch.save(payload, path)
+    write_pt(path, payload)

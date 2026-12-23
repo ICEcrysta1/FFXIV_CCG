@@ -4,18 +4,15 @@ import io
 from pathlib import Path
 
 import pytest
+from ccg_config.versions import CACHE_FORMAT
 from ccg_contracts.action_space import ActionSpace
-from ccg_data.cache.compiled_cache import (
-    CACHE_FORMAT,
-    cache_path_for_source,
-)
+from ccg_data.cache.compiled_cache import cache_path_for_source
 from ccg_data.cache.scene_source import find_prepared_scene_source
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures import scene_cache as fixtures
 from ccg_fixtures.scene_cache import _scene_sample
-from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
-from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 
 scene_cache = fixtures.scene_cache
 
@@ -43,13 +40,13 @@ def test_readonly_cache_consumers_do_not_load_conversion_yaml(scene_cache, monke
     """转换 YAML 缺失或损坏时，已有缓存仍可供训练、VAL 和回放读取。"""
     import builtins
 
-    from ccg_config.fflogs_convert import CONVERT_DEFAULT_CONFIG_PATH
     from ccg_data.cache.compiled_cache import load_compiled_cache_for_source
     from ccg_data.cache.prepared_sources import (
         select_prepared_training_sources,
         select_prepared_validation_sources,
     )
     from ccg_data.dataset import TrainingDataset
+    from ccg_fflogs_convert.config import CONVERT_DEFAULT_CONFIG_PATH
 
     root, cache_dir, create = scene_cache
     source = create("FRU/90-100/a.json.br")
@@ -127,11 +124,11 @@ def test_scene_source_skips_damaged_shard(scene_cache, later_shard, damage, capl
     shard = manifest.parent / payload["shard_files"][0]
     if later_shard:
         # 第一片完整且可读，损坏只发生在后续分片。
-        torch.save({"cache_format": CACHE_FORMAT, "samples": [_scene_sample()] * 768}, shard)
+        write_pt(shard, {"cache_format": CACHE_FORMAT, "samples": [_scene_sample()] * 768})
         shard = manifest.with_suffix(".second.pt")
         payload["num_samples"] = 769
         payload["shard_files"].append(shard.name)
-        torch.save(payload, manifest)
+        write_pt(manifest, payload)
 
     shard_payload = {"cache_format": CACHE_FORMAT, "samples": [_scene_sample()]}
     if damage == "missing_format":
@@ -144,7 +141,7 @@ def test_scene_source_skips_damaged_shard(scene_cache, later_shard, damage, capl
         shard_payload["samples"] = []
     elif damage == "invalid_sample":
         shard_payload["samples"] = [None]
-    torch.save(shard_payload, shard)
+    write_pt(shard, shard_payload)
     if damage == "truncated":
         shard.write_bytes(shard.read_bytes()[:64])
 

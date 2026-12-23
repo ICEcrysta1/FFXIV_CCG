@@ -7,11 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ccg_config.repetition import RepetitionConfig
-from ccg_config.replay import AutoregressiveReplayConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models_replay import replay as replay_module
+from ccg_models_replay.config import AutoregressiveReplayConfig
 from ccg_models_replay.replay import (
     AutoregressiveReplay,
     AutoregressiveReplaySession,
@@ -32,8 +33,8 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
     """真实会话、场景同步和预读首个技能贯通，不需要训练或模型推理。"""
     from dataclasses import asdict
 
-    from ccg_config.policy import ModelConfig
     from ccg_contracts.data_spec import DataSpec
+    from ccg_contracts.policy import ModelConfig
     from ccg_fixtures.training_cache import make_dataset, make_demo_pt
     from ccg_models.input_contract import ModelInputContract
     from ccg_models.model import CausalPolicyModel
@@ -52,10 +53,10 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
     )
     model = CausalPolicyModel(spec, model_config, vocab_size=vocab.size()).eval()
     checkpoint = tmp_path / "model.pt"
-    torch.save({
+    write_pt(checkpoint, {
         "data_spec": asdict(spec), "model_config": asdict(model_config),
         "input_contract": contract.to_dict(), "model_state_dict": model.state_dict(),
-    }, checkpoint)
+    })
     backend = PyTorchPolicyBackend(checkpoint, device="cpu", use_kv_cache=False)
     config = AutoregressiveReplayConfig(
         checkpoint_path=checkpoint, output_path=tmp_path / "replay.md", scene_json_path=source,

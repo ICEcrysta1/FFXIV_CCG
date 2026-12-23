@@ -1,8 +1,8 @@
 """文件校验索引的持久复用、依赖失效和损坏回退。"""
 
-import json
-
 import pytest
+from ccg_config.json import read_json, write_json
+from ccg_config.versions import FILE_INVENTORY_VERSION
 from ccg_runtime.data.file_inventory import FileInventory
 
 
@@ -33,13 +33,18 @@ def test_inventory_reuses_validation_and_invalidates_changed_dependencies(tmp_pa
     assert calls == [1] * 4 + [2, 2]
 
 
-@pytest.mark.parametrize("content", ["broken", "[]", '{"version":0,"entries":{}}', '{"version":1,"entries":[]}'])
+@pytest.mark.parametrize("content", [
+    None, [], {"version": 0, "entries": {}}, {"version": FILE_INVENTORY_VERSION, "entries": []},
+])
 def test_inventory_damage_falls_back_to_validator(tmp_path, content):
     index = tmp_path / "inventory.json"
-    index.write_text(content, encoding="utf-8")
+    if content is None:
+        index.write_bytes(b"broken")
+    else:
+        write_json(index, content)
     with FileInventory(index) as inventory:
         assert inventory.check(index, context=1, paths=[], validate=lambda: (True, ())) is True
-    assert json.loads(index.read_text(encoding="utf-8"))["version"] == 1
+    assert read_json(index)["version"] == FILE_INVENTORY_VERSION
 
 
 def test_inventory_does_not_save_result_when_file_changes_during_validation(tmp_path):
@@ -65,7 +70,7 @@ def test_inventory_write_failure_does_not_break_processing(tmp_path, monkeypatch
     def fail(*_args):
         raise PermissionError("read-only inventory")
 
-    monkeypatch.setattr(file_inventory, "atomic_write_json", fail)
+    monkeypatch.setattr(file_inventory, "write_json", fail)
     with FileInventory(tmp_path / "index.json") as inventory:
         assert inventory.check(tmp_path, context=1, paths=[], validate=lambda: (True, ())) is True
 

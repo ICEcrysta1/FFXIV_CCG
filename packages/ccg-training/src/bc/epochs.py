@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 
-from ccg_config.action_quality import ActionQualityLossConfig
-from ccg_config.repetition import RepetitionConfig
-from ccg_config.training import ValuePreferenceConfig
+from ccg_contracts.repetition import RepetitionConfig
+from ccg_contracts.training import ActionQualityLossConfig, ValuePreferenceConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch

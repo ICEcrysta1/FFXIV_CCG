@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import json
-
 import pytest
-from ccg_config.training import RuntimeDebugConfig
+from ccg_config.json import read_json
+from ccg_config.versions import DIAGNOSTICS_SCHEMA_VERSION
+from ccg_contracts.training import RuntimeDebugConfig
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
@@ -11,11 +11,6 @@ from ccg_training.diagnostics import (
     RuntimeDebugRecorder,
     aggregate_events,
 )
-
-
-def _read_report(path):
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return [json.loads(line) for line in lines]
 
 
 def test_runtime_sequence_length_uses_shared_physical_budget():
@@ -59,10 +54,8 @@ def test_runtime_debug_writes_batch_context_and_aggregates(tmp_path, compact_his
     recorder.begin_step(epoch=2, step=5, batch=batch)
     recorder.end_step()
 
-    reports = _read_report(output_path)
-    assert len(reports) == 1
-    report = reports[0]
-    assert report["schema_version"] == 1
+    report, = read_json(output_path)
+    assert report["schema_version"] == DIAGNOSTICS_SCHEMA_VERSION
     assert report["epoch"] == 2
     assert report["step"] == 4
     assert report["batch"]["batch_size"] == 2
@@ -120,7 +113,7 @@ def test_runtime_debug_records_transformer_attention_and_ffn(tmp_path):
     outputs[0].square().mean().backward()
     recorder.end_step()
 
-    report = _read_report(output_path)[0]
+    report, = read_json(output_path)
     aggregate_names = set(report["aggregates"])
     assert "encoder.layer.3.attention" in aggregate_names
     assert "encoder.layer.3.ffn" in aggregate_names

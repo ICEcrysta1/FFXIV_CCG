@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 
 import pytest
-from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
 from ccg_fixtures.model import (
     make_batch,
     make_data_spec,

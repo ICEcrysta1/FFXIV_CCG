@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from ccg_config.repetition import RepetitionConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_fixtures.model import TinyModel
 from ccg_kernels.pytorch.backend import torch
 from ccg_training.bc import epochs

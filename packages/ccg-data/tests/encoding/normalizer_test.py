@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from ccg_config.normalization import NormalizerConfig
+from ccg_config.versions import NORMALIZER_CONTRACT_VERSION
 from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION, Normalizer
+from ccg_data.encoding.normalization import NormalizerConfig
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures.model import make_state_groups
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
@@ -23,7 +24,6 @@ def _encode_states(normalizer, feature_keys, rows):
         times = 1200 + 3 * torch.arange(len(rows), dtype=torch.float32)
         values = torch.cat((values, times[:, None]), dim=1)
     schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=10, context_schema_version=14,
         scene_context_mode="absolute", skill_history_fields=("kind",),
         state_groups=make_state_groups({"state": keys}, ("first", "second")), state_snapshots=("previous_action_after", "request_state"),
         scene_windows=(SceneWindowSchema.from_feature_keys(
@@ -102,7 +102,7 @@ def test_state_encoder_reanchors_player_time_and_preserves_small_deltas():
 def test_normalizer_keeps_configured_duration_scale_when_job_cooldowns_change(monkeypatch):
     from dataclasses import replace
 
-    import ccg_config.project as config_module
+    import ccg_contracts.game as config_module
 
     project_config = config_module.load_project_config(job_tag="black_mage")
     custom_skills = (replace(project_config.job.skills[0], cooldown=135.0), *project_config.job.skills[1:])
@@ -228,7 +228,7 @@ def test_time_resources_share_duration_scale_in_state_skill_and_saved_contract(j
     normalizer.configure_job_resources(job)
     contract = normalizer.normalization_contract
     assert resource in contract["resource_time_fields"]
-    import ccg_config.project as config_module
+    import ccg_contracts.game as config_module
     monkeypatch.setattr(config_module, "load_project_config", lambda **_kwargs: pytest.fail("恢复不得读取本机配置"))
     restored = Normalizer.from_contract(contract)
     restored.ensure_job_resources(job)

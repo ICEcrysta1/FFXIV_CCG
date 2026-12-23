@@ -7,14 +7,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
-from ccg_config.game import SkillBook
-from ccg_config.project import decision_timing, load_project_config
-from ccg_config.replay import AutoregressiveReplayConfig
+from ccg_config.json_br import read_json_br
 from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.game import SkillBook, decision_timing, load_project_config
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.sampling.logits import sample_action
 from ccg_models.repetition import apply_repetition_penalty
-from ccg_runtime.data.json_io import read_json
+from ccg_models_replay.config import AutoregressiveReplayConfig
 from ccg_runtime.engine.backend import InProcessEngine
 from ccg_runtime.engine.types import ObservationResult
 
@@ -49,7 +48,7 @@ def _trajectory_end_time(config: AutoregressiveReplayConfig, initial_timestamp: 
 def _load_scene_duration_seconds(scene_json_path: Path) -> float | None:
     """从 raw scene 的 fights 元数据读取以 0 为起点的战斗时长。"""
     try:
-        payload = read_json(scene_json_path)
+        payload = read_json_br(scene_json_path)
     except (OSError, ValueError):
         return None
     if not isinstance(payload, dict):

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 
 import pytest
-from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
+from ccg_config.versions import TRAINING_SAMPLE_SCHEMA_VERSION
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
 from ccg_fixtures.scene import (
     build_test_scene_context,

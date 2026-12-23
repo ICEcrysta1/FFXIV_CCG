@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ccg_config.onnx import ORT_PROVIDER_CUDA
+from ccg_config.onnx import ORT_PROVIDER_CUDA, read_onnx
 
 ORT_PROVIDER_AUTO = "auto"
 ORT_DISABLE_CPU_FALLBACK_KEY = "session.disable_cpu_ep_fallback"
@@ -62,8 +62,8 @@ def create_ort_session(ort, model_path, requested: str):
     """创建并核验 ORT session；GPU 运行库漂移时提供可执行的项目级错误。"""
     resolved = resolve_ort_providers(ort, requested)
     try:
-        session = ort.InferenceSession(
-            str(model_path),
+        session = read_onnx(
+            model_path, ort.InferenceSession,
             sess_options=ort_session_options(ort, requested),
             providers=ort_session_providers(resolved),
         )

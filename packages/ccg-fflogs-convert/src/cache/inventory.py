@@ -6,9 +6,12 @@ import hashlib
 import json
 from pathlib import Path
 
-from ccg_data.cache.compiled_cache import (
+from ccg_config.versions import (
     CACHE_FORMAT,
-    DEFAULT_CONVERSION_VERSION,
+    CACHE_VALIDATOR_VERSION,
+    CONVERSION_VERSION,
+)
+from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
     load_compiled_cache_for_source,
 )
@@ -26,7 +29,7 @@ class ConversionCacheInventory:
         vocab = load_options.get("expected_skill_vocab")
         # 技能 bank 新增 FP32 校验，旧预检结论必须重新通过正式读取器。
         context = {
-            "validator": 2, "format": CACHE_FORMAT, "conversion": DEFAULT_CONVERSION_VERSION,
+            "validator": CACHE_VALIDATOR_VERSION, "format": CACHE_FORMAT, "conversion": CONVERSION_VERSION,
             "job": job_tag, "normalizer": load_options["normalizer"].cache_signature,
             "int_dtype": str(load_options["int_dtype"]), "float_dtype": str(load_options["float_dtype"]),
             "shard_size": load_options["shard_size"], "config": load_options.get("expected_config"),

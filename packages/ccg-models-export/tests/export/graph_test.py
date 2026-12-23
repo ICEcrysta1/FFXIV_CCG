@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import pytest
+from ccg_config.onnx import read_onnx
 from ccg_fixtures.onnx_export import _write_small_checkpoint, _write_small_profile
 from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.runtime.precision import (
@@ -33,7 +34,7 @@ def test_low_precision_export_keeps_fp32_input_values_and_weights(tmp_path, prec
     package = tmp_path / "graph"
     package.mkdir()
     artifacts = export_and_stamp(onnx=onnx, contracts=contracts, package_dir=package, opset=18, precision=precision)
-    model_proto = onnx.load(artifacts.model_path)
+    model_proto = read_onnx(artifacts.model_path, onnx.load)
     float_inputs = {"scene_vectors", "history_skill_features", "history_state_vectors", "current_state_vectors"}
     assert all(value.type.tensor_type.elem_type == onnx.TensorProto.FLOAT for value in model_proto.graph.input if value.name in float_inputs)
     assert model_proto.graph.output[0].type.tensor_type.elem_type == precision_onnx_data_type(precision, onnx.TensorProto)

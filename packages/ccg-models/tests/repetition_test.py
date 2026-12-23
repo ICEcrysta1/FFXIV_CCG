@@ -2,7 +2,7 @@
 
 
 import pytest
-from ccg_config.repetition import (
+from ccg_contracts.repetition import (
     RepetitionConfig,
     repetition_config_from_checkpoint,
 )

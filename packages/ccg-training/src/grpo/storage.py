@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ccg_config.json import write_json
+from ccg_config.versions import GRPO_ROLLOUT_FORMAT, require_version
 from ccg_contracts.context_fields import (
     MODEL_INPUT_FIELDS,
     RAW_ONLY_FIELD_NAMES,
@@ -17,12 +18,8 @@ from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.schema import StateFeatureLayout
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.fields import validate_tensor
-from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models.input_contract import ModelInputContract
-from ccg_runtime.data.json_io import atomic_write_json
-
-# 轨迹的完整历史游标独立于模型 batch 保存，拒绝旧传输结构。
-GRPO_ROLLOUT_FORMAT = 7
 
 
 @dataclass(frozen=True)
@@ -215,7 +212,7 @@ class GrpoRolloutStore:
             "reward": float(reward),
             "decisions": [_decision_to_payload(decision, self.data_spec, self.state_layout) for decision in decision_list],
         }
-        _atomic_torch_save(payload, trajectory_path)
+        write_pt(trajectory_path, payload)
         entry = StoredGrpoTrajectory(
             path=trajectory_path,
             scene_json_path=Path(scene_json_path).resolve(),
@@ -277,8 +274,7 @@ class GrpoRolloutStore:
         payload = safe_torch_load(path)
         if not isinstance(payload, Mapping):
             raise TypeError(f"GRPO trajectory payload must be a mapping: {path}")
-        if int(payload.get("format", -1)) != GRPO_ROLLOUT_FORMAT:
-            raise ValueError(f"unsupported GRPO trajectory format: {path}")
+        require_version(payload.get("format"), GRPO_ROLLOUT_FORMAT, "GRPO trajectory format", hint=str(path))
         saved_contract = ModelInputContract.from_dict(payload.get("model_input_contract"))
         if saved_contract.to_dict() != self.input_contract.to_dict():
             raise ValueError(f"GRPO trajectory input contract mismatch: {path}")
@@ -311,16 +307,4 @@ class GrpoRolloutStore:
                 for entry in self._entries
             ],
         }
-        atomic_write_json(self.manifest_path, payload)
-
-
-def _atomic_torch_save(payload: Mapping[str, object], path: Path) -> None:
-    """按项目 compiled cache 的方式原子写入 tensor 文件。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-    try:
-        torch.save(payload, temporary_path)
-        temporary_path.replace(path)
-    finally:
-        if temporary_path.exists():
-            temporary_path.unlink()
+        write_json(self.manifest_path, payload)

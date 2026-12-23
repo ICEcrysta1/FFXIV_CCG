@@ -6,7 +6,8 @@ import math
 from collections.abc import Mapping
 from pathlib import Path
 
-from ccg_config.precision import PRECISION_BF16, SUPPORTED_PRECISIONS
+from ccg_config.onnx import read_onnx, write_onnx
+from ccg_contracts.precision import PRECISION_BF16, SUPPORTED_PRECISIONS
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import model_dtype
 
@@ -43,10 +44,8 @@ def export_and_stamp(
         raise AssertionError("PyTorch golden output contains NaN/Inf")
 
     model_path = package_dir / "model.onnx"
-    torch.onnx.export(
-        contracts.policy,
-        golden_inputs,
-        model_path,
+    write_onnx(
+        model_path, contracts.policy, torch.onnx.export, golden_inputs,
         input_names=TENSOR_INPUT_NAMES,
         output_names=OUTPUT_NAMES,
         opset_version=opset,
@@ -58,7 +57,7 @@ def export_and_stamp(
     )
     normalize_torch_reports(package_dir)
 
-    model_proto = onnx.load(model_path, load_external_data=True)
+    model_proto = read_onnx(model_path, onnx.load)
     if precision == PRECISION_BF16 and contracts.policy.compute_model is not None:
         _store_float_compute_weights_as_bf16(model_proto, onnx, contracts.policy.model)
     _set_onnx_metadata(
@@ -85,8 +84,8 @@ def export_and_stamp(
             ),
         },
     )
-    onnx.save(model_proto, model_path)
-    model_proto = onnx.load(model_path, load_external_data=True)
+    write_onnx(model_path, model_proto, onnx.save)
+    model_proto = read_onnx(model_path, onnx.load)
     onnx.checker.check_model(model_proto)
     inferred = onnx.shape_inference.infer_shapes(model_proto)
     onnx.checker.check_model(inferred)

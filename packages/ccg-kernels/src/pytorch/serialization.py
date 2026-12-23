@@ -1,10 +1,12 @@
-"""跨模块复用的安全 PyTorch 序列化读取工具。"""
+"""PyTorch 权重、缓存和训练状态的安全读写。"""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PosixPath, PurePath, PureWindowsPath
 from typing import Any
+
+from ccg_config import pt
 
 # WindowsPath 在 Linux 上不能实例化；显式映射成只解析路径的纯路径类，
 # 兼容旧 checkpoint，且不修改 pathlib 的进程级行为。
@@ -44,15 +46,15 @@ def safe_torch_load(
     """
     import torch
 
-    allowed_globals = (*_SAFE_PATH_GLOBALS, *tuple(safe_globals))
-    load_kwargs: dict[str, object] = {
-        "map_location": map_location,
-        "weights_only": True,
-    }
-    if mmap:
-        load_kwargs["mmap"] = True
-    with torch.serialization.safe_globals(list(allowed_globals)):
-        return torch.load(path, **load_kwargs)
+    with torch.serialization.safe_globals([*_SAFE_PATH_GLOBALS, *safe_globals]):
+        return pt.read_pt(path, torch, map_location=map_location, weights_only=True, mmap=mmap)
+
+
+def write_pt(path: str | Path, payload: object) -> None:
+    """写入与 weights_only 安全读取兼容的协议，写完后才替换目标。"""
+    import torch
+
+    pt.write_pt(path, payload, torch, pickle_protocol=2)
 
 
 def read_checkpoint_metadata(path: Path) -> Mapping[str, object]:

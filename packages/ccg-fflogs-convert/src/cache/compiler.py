@@ -12,7 +12,6 @@ from functools import partial
 from itertools import islice
 from pathlib import Path
 
-from ccg_config.fflogs_convert import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
@@ -28,6 +27,7 @@ from ccg_data.cache.source_selection import (
     select_validation_raw_path_groups,
 )
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_fflogs_convert.config import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_runtime.data.file_inventory import FileInventory
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 

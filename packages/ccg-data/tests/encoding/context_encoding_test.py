@@ -5,10 +5,11 @@ from __future__ import annotations
 from dataclasses import asdict
 
 import pytest
-from ccg_config.normalization import NormalizerConfig
+from ccg_config.versions import NORMALIZER_CONTRACT_VERSION
 from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION, Normalizer
+from ccg_data.encoding.normalization import NormalizerConfig
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures.model import make_state_groups
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
@@ -16,7 +17,6 @@ from ccg_kernels.pytorch.backend import torch
 
 def _encoder(normalizer_config=None):
     schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=11, context_schema_version=14,
         scene_context_mode="absolute", skill_history_fields=("kind",),
         state_groups=make_state_groups({"player": (
             "request_state.mp", "request_state.is_moving", "request_state.time_seconds",
@@ -142,7 +142,6 @@ def test_resources_timers_and_buff_refresh_keep_absolute_states_and_separate_tim
         "status_limits": {"job.triplecast": 3.0}, "job_tag": "black_mage",
     })
     schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=10, context_schema_version=14,
         scene_context_mode="absolute", skill_history_fields=("kind",),
         state_groups=make_state_groups({"state": keys}, ("first", "second")), state_snapshots=("previous_action_after", "request_state"),
         scene_windows=(SceneWindowSchema.from_feature_keys(

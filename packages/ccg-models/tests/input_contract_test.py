@@ -6,11 +6,12 @@ import json
 from dataclasses import asdict
 
 import pytest
-from ccg_config.policy import HYPER_CONNECTION_CONFIG_FIELDS, ModelConfig
+from ccg_config.versions import (
+    INPUT_CONTRACT_VERSION,
+)
 from ccg_contracts.data_spec import DataSpec
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+from ccg_contracts.policy import HYPER_CONNECTION_CONFIG_FIELDS, ModelConfig
 from ccg_contracts.schema import (
-    TRAINING_SAMPLE_SCHEMA_VERSION,
     SceneWindowSchema,
     StateFeatureLayout,
     TrainingSchema,
@@ -23,7 +24,6 @@ from ccg_fixtures.model import (
     make_state_groups,
 )
 from ccg_models.input_contract import (
-    INPUT_CONTRACT_VERSION,
     TOKEN_ENCODING_CONTRACT,
     ModelInputContract,
     residual_composition_contract,
@@ -44,9 +44,6 @@ def _build_contract() -> ModelInputContract:
         action_is_gcd=(True,),
     )
     schema = TrainingSchema(
-        serialization_format="test",
-        sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION,
         scene_context_mode="absolute",
         scene_windows=(
             SceneWindowSchema.from_feature_keys(
@@ -75,7 +72,7 @@ def _build_contract() -> ModelInputContract:
 @pytest.mark.parametrize("invalid_charge_limit", [None, "missing", "missing_action", 0, .5])
 def test_model_input_contract_round_trips_without_project_yaml(monkeypatch, invalid_charge_limit):
     contract = _build_contract()
-    import ccg_config.project as config_module
+    import ccg_contracts.game as config_module
 
     monkeypatch.setattr(
         config_module,

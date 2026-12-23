@@ -6,9 +6,16 @@ import hashlib
 import logging
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict
 from itertools import accumulate, pairwise
 from pathlib import Path
 
+from ccg_config.versions import (
+    CACHE_FORMAT,
+    COLUMN_SHARD_LAYOUT,
+    CONVERSION_VERSION,
+    is_compiled_cache,
+)
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.context_fields import (
     CURRENT_STATE_RAW_FIELDS,
@@ -18,9 +25,7 @@ from ccg_contracts.context_fields import (
     tensor_dimensions,
 )
 from ccg_contracts.data_spec import DataSpec
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_contracts.schema import (
-    TRAINING_SAMPLE_SCHEMA_VERSION,
     SceneWindowSchema,
     StateFeatureGroup,
     TrainingSchema,
@@ -34,58 +39,6 @@ from ..encoding.normalizer import Normalizer
 
 logger = logging.getLogger(__name__)
 
-# v15：样本只保存配置无关的动作质量等级代码 1/2/3；旧权重缓存必须重编译。
-# v14：样本新增排名区间、标注状态和配置映射后的数值等级权重；旧缓存必须重编译。
-# v13：样本增加动作质量标签和原始事件索引；旧缓存没有该监督信息，必须重编译。
-# v12：黑魔候选集合移除 retrace、manaward、surecast，compiled cache 的候选布局
-# 不再与旧缓存兼容；同时保留 v11 的提前效果结算语义。
-# v16：技能和状态 bank 移除累计 GCD 索引、精确战斗剩余时间及冗余 GCD 窗口。
-# v17：状态 bank 移除三个调度窗口秒数字段以及全部 GCD 单位时间字段。
-# v18：状态 bank 只保留资源 before/after，移除 weave 字段与黑魔残留辅助 Buff。
-# v19：固定动作词表和当前请求状态；不保存任何候选输入，旧缓存必须重编译。
-# v20：模型历史保存请求时冻结的跨步状态，真实执行统计与状态向量分离。
-# v21：技能字段与完整 history bank 移除绝对时间列，状态时间仍保留。
-# v22：完整状态保存未归一化 FP32 ABS／DELTA；场景保存原始绝对秒值。
-# v23：保存有序状态分组与完整冻结技能表，基础 ABS／DELTA／mask 不扩宽。
-# v24：基础状态删除累计直伤/DoT 维度；独立真实执行统计继续保留。
-#      同步黑魔绝望最低 MP 800 的执行边界，旧状态 bank 不得复用。
-# v25：独立保存死亡标记及其历史/样本边界，不占用技能或状态数值行。
-# v26：冻结技能表以 FP32 绝对三元组替代 bool 可用性表。
-CACHE_FORMAT = "raw_json_compiled_samples_v26_skill_state"
-# v11：C# 状态机把硬读条的服务器效果结算与完整读条锁结束拆开；转换请求时刻
-# 仍按统一滑步窗口恢复，日志抖动只由容量一动作队列吸收。旧缓存的效果状态时序不可复用。
-# v10：硬读条请求时刻改由 `cast − 实际读条时长 + 0.5 秒滑步窗口` 解析，
-# 整场动作与场景事实再统一平移到最早请求为 0；网络抖动由状态机动作队列吸收。
-# v9：请求时刻改由 `cast − 实际读条时长` 解析（消除服务器提前结算偏差），
-# 场景事实只注入 Boss 可选中/目标数/团辅，移动与停手标量由输出层改写，
-# policy 动作改走 record_policy_action。旧缓存的时序与场景语义不可复用。
-# YAML 标签准入变化由转换配置依赖检测触发重编译；代码转换语义变化仍需升级版本。
-# 模型等级权重只在损失计算时映射，修改权重或注释无需重编译。
-# v16：移除编译时模型等级权重依赖，输出稳定等级代码；旧结果不能复用。
-# v15：数值权重和来源档位进入 compiled 样本；旧 v14 转换结果不能复用。
-# v14：真实技能样本补齐 step/source_step；旧 v13 缓存中的零步号不能复用。
-# v17：按新的模型 token 契约重建完整 history bank；读取窗口仍不影响缓存身份。
-# v18：按纯秒制时间输入重建完整 history bank，调度窗口不进入模型。
-# v19：按精简后的状态 token 契约重建完整 history bank，技能侧继续保留资源消耗。
-# v20：当前请求状态和只读合法性/value 直接生成，不进行未来动作预演。
-# v21：状态使用上一动作后与当前请求快照；wait 不预演未来，场景按各段自身时间查询。
-# v22：真实技能与等待按统一历史写入序号合并，并拒绝不稳定的历史前缀。
-# v23：所有技能 token 移除绝对时间，按精简后的字段重建完整 history bank。
-# v24：归一化前保留状态原值与差分，窗口与时间尺度只属于模型读取侧。
-# v25：使用共享场景执行视图与同刻事实批次，在请求/效果时冻结技能接受能力。
-# v26：从完整坐标观测提取移动区间，先按实测 GCD 合并，再剔除短于 GCD 减滑步时间的窗口。
-# v27：按无累计威力的模型状态契约重建完整 raw history bank。
-#      黑魔绝望最低 MP 改为 800，旧合法性与状态转移结果必须重编译。
-# v28：提交死亡/普通与 LB3 复活事实并保存 <dead/> 历史标记；Boss 停手由全队对敌 cast 推导。
-#      活动兜底严格晚于死亡，旧规则可能包含同刻伪造的复活，必须重编译。
-#      灵极魂不再限于 Boss 不可选中时使用，旧缓存中的冻结技能可用性需要重建。
-#      停机左界取 cast、右界优先配对 begincast，旧窗口对应的场景和冻结状态需要重建。
-# v29：独立技能状态注册表冻结当前层数及下一层恢复时间，历史技能数值列移除这两项；
-#      两段状态快照移除 mp_ratio，旧状态 bank 必须重建。
-DEFAULT_CONVERSION_VERSION = "raw_json_to_compiled_v29_skill_state_no_mp_ratio"
-# `weights_only=True` 的安全 unpickler 对 protocol 2 支持最稳定；compiled
-# cache 的样本数据只需要普通 mapping 和 tensor，不需要更高协议。
-CACHE_PICKLE_PROTOCOL = 2
 # 已有清单将这三个类的原始全名写入了 pickle，新清单只保存字典。
 MANIFEST_SCHEMA_GLOBALS = tuple(
     (cls, f"common.policy.data.schema.{cls.__name__}")
@@ -93,8 +46,6 @@ MANIFEST_SCHEMA_GLOBALS = tuple(
 )
 DEFAULT_CACHE_SHARD_SIZE = 512
 DEFAULT_CACHE_MAX_SHARDS = 8
-# 只改变分片的物理布局，manifest 和样本语义仍使用原缓存契约。
-COLUMN_SHARD_LAYOUT = "columns_v1"
 _TENSOR_COLUMNS = ("action_values", "action_legal_mask", *(field.name for field in CURRENT_STATE_RAW_FIELDS))
 _SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action_key",
                    "label_cast_time_seconds", "raw_event_index")
@@ -243,19 +194,14 @@ class CompiledCacheReader:
         cache_path: Path,
         shard_cache: CompiledShardCache,
     ):
-        if payload.get("cache_format") != CACHE_FORMAT:
+        if not is_compiled_cache(payload):
             raise ValueError("unsupported compiled cache format")
         self._cache_path = Path(cache_path)
         self._shard_cache = shard_cache
         # 清单可在原路径重建。分片按读取实例隔离，避免命中旧清单留下的同名分片。
         self._shard_cache_id = object()
         schema = payload["schema"]
-        self._schema = schema if isinstance(schema, TrainingSchema) else TrainingSchema.from_dict(schema)
-        if (self._schema.sample_schema_version != TRAINING_SAMPLE_SCHEMA_VERSION
-                or self._schema.context_schema_version != CANONICAL_CONTEXT_SCHEMA_VERSION):
-            raise ValueError("unsupported compiled cache schema version; recompile raw source")
-        if "time_seconds" in self._schema.skill_history_fields:
-            raise ValueError("compiled cache contains removed skill time_seconds field")
+        self._schema = TrainingSchema.from_dict(asdict(schema) if isinstance(schema, TrainingSchema) else schema)
         self._job_tag = str(payload["job_tag"])
         self._fight_id = str(payload.get("fight_id", ""))
         self._num_samples = int(payload["num_samples"])
@@ -475,7 +421,7 @@ class CompiledCacheReader:
 
     def decode_shard(self, payload, shard_index: int) -> list[dict[str, object]]:
         """在读取边界校验两种分片布局，向调用方保持相同的逐样本接口。"""
-        if not isinstance(payload, dict) or payload.get("cache_format") != CACHE_FORMAT:
+        if not is_compiled_cache(payload):
             raise ValueError("invalid compiled cache shard")
         count = min(self._shard_size, self._num_samples - shard_index * self._shard_size)
         if shard_index < 0 or count <= 0:
@@ -644,7 +590,6 @@ def build_cache_signature(
     float_dtype,
     normalizer,
     shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
-    conversion_version: str = DEFAULT_CONVERSION_VERSION,
 ) -> dict[str, object]:
     stat = Path(source_path).stat()
     return {
@@ -655,7 +600,7 @@ def build_cache_signature(
         "normalizer": normalizer.cache_signature,
         "shard_size": int(shard_size),
         "source_format": "json_brotli",
-        "conversion_version": str(conversion_version),
+        "conversion_version": CONVERSION_VERSION,
     }
 
 
@@ -682,7 +627,7 @@ def load_compiled_cache(
         # 第三方反序列化的异常类型不固定；读取失败仍按缓存未命中处理。
         logger.debug("缓存读取失败，视为未命中：%s", cache_path, exc_info=True)
         return None
-    if not isinstance(payload, dict) or payload.get("cache_format") != CACHE_FORMAT:
+    if not is_compiled_cache(payload):
         return None
     if changed_config_dependencies(payload.get("cache_signature"), signature):
         return None

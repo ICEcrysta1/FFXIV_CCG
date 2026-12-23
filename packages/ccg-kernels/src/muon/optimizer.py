@@ -8,7 +8,8 @@ from copy import deepcopy
 from itertools import batched
 
 import torch
-from ccg_config.optimizer import OptimizerConfig
+from ccg_config.versions import MUON_ADAMW_FORMAT
+from ccg_contracts.optimizer import OptimizerConfig
 
 from ..master_weights.optimizer import LOW_PRECISION_DTYPES, FP32MasterOptimizer
 
@@ -63,8 +64,6 @@ def _batched_muon_step(optimizer: torch.optim.Optimizer) -> None:
 class MuonAdamW(torch.optim.Optimizer):
     """组合原生优化器，并向现有调度器暴露两组共享的参数字典。"""
 
-    _STATE_FORMAT = "muon_adamw_v1"
-
     def __init__(self, muon: torch.optim.Optimizer, adamw: torch.optim.AdamW):
         self._optimizers = (muon, adamw)
         super().__init__([*muon.param_groups, *adamw.param_groups], defaults={})
@@ -110,7 +109,7 @@ class MuonAdamW(torch.optim.Optimizer):
     def state_dict(self) -> dict:
         """分别保存原生状态，额外记录参数名称与形状，防止错组恢复。"""
         return {
-            "format": self._STATE_FORMAT,
+            "format": MUON_ADAMW_FORMAT,
             "parameter_contract": deepcopy(self._parameter_contract),
             "muon": self._optimizers[0].state_dict(),
             "adamw": self._optimizers[1].state_dict(),
@@ -118,7 +117,7 @@ class MuonAdamW(torch.optim.Optimizer):
 
     def load_state_dict(self, state_dict: Mapping) -> None:
         """拒绝 AdamW 旧状态及结构、顺序不一致的混合优化器状态。"""
-        if state_dict.get("format") != self._STATE_FORMAT:
+        if state_dict.get("format") != MUON_ADAMW_FORMAT:
             raise ValueError("Muon optimizer state format mismatch")
         if state_dict.get("parameter_contract") != self._parameter_contract:
             raise ValueError("Muon optimizer parameter grouping mismatch")

@@ -3,10 +3,10 @@
 from pathlib import Path
 
 import pytest
-from ccg_config.grpo import load_grpo_run_config
-from ccg_config.tensorboard import TensorBoardConfig
-from ccg_config.training import load_run_config
+from ccg_contracts.tensorboard import TensorBoardConfig
 from ccg_tensorboard import writer as tensorboard
+from ccg_training.bc.config import load_run_config
+from ccg_training.grpo.config import load_grpo_run_config
 
 
 def test_bc_and_grpo_yaml_tensorboard_settings():
@@ -22,7 +22,7 @@ def test_bc_and_grpo_yaml_tensorboard_settings():
 
 
 def test_grpo_tensorboard_does_not_inherit_bc_switch(monkeypatch, tmp_path):
-    from ccg_config import grpo as grpo_config
+    from ccg_training.grpo import config as grpo_config
 
     raw = {
         "training": {"tensorboard": {"enabled": True}},

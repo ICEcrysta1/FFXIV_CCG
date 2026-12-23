@@ -6,17 +6,18 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
-from ccg_config.policy import ModelConfig
-from ccg_config.tensorboard import TensorBoardConfig
-from ccg_config.training import RunConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_contracts.tensorboard import TensorBoardConfig
+from ccg_contracts.training import RunConfig
 from ccg_fixtures.model import (
     TinyModel,
     make_training_dataset,
 )
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.precision import model_dtype
+from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models.input_contract import ModelInputContract
 from ccg_models.precision import set_parameter_dtype
 from ccg_training.bc import trainer
@@ -344,10 +345,7 @@ def test_run_training_orchestrates_checkpoint_saving(
             "top1_val_ppg_average": 0.75,
         },
     }
-    torch.save(
-        resume_payload,
-        resume_checkpoint,
-    )
+    write_pt(resume_checkpoint, resume_payload)
     calls["checkpoints"] = []
     calls["train_step_offsets"] = []
     calls["resume_optimizer"] = resume_optimizer
@@ -387,7 +385,7 @@ def test_run_training_orchestrates_checkpoint_saving(
             "top1_val_ppg_average": 5.494,
         },
     }
-    torch.save(forced_payload, forced_checkpoint)
+    write_pt(forced_checkpoint, forced_payload)
     calls["checkpoints"] = []
     calls["train_step_offsets"] = []
     forced = trainer.run_training(

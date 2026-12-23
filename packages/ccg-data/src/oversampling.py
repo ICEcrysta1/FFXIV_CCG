@@ -9,7 +9,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from ccg_config.oversampling import ActionPattern, OversamplingConfig, OversamplingRule
+from ccg_contracts.oversampling import (
+    ActionPattern,
+    OversamplingConfig,
+    OversamplingRule,
+)
 
 _CAST_TIME_EPSILON = 1e-6
 

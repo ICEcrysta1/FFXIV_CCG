@@ -1,10 +1,10 @@
 """验证真实事件、Projector 文件及诊断采样的边界与副作用。"""
 
 import pytest
-from ccg_config.policy import ModelConfig
-from ccg_config.repetition import RepetitionConfig
-from ccg_config.tensorboard import TensorBoardConfig
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_contracts.tensorboard import TensorBoardConfig
 from ccg_fixtures.model import make_batch, make_data_spec
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.tensorboard import resolve_summary_writer

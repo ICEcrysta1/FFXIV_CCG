@@ -4,7 +4,7 @@ import logging
 import time
 
 import torch
-from ccg_config.training import RunConfig
+from ccg_contracts.training import RunConfig
 from torch import nn
 
 from ..causal.encoder import capture_training_graph, run_causal_encoder

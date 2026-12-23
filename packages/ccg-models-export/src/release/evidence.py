@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ccg_config.json import json_payload_sha256, read_json, write_json
 from ccg_config.onnx import ORT_PROVIDER_CUDA
-from ccg_config.precision import PRECISION_BF16
+from ccg_config.versions import (
+    RELEASE_GATE_VERSION,
+    RELEASE_REPORT_VERSION,
+    require_version,
+)
+from ccg_contracts.precision import PRECISION_BF16
 
 from ..contracts.deployment_contract import DeploymentManifest
-from ..io.artifacts import file_sha256, json_payload_sha256, write_json_atomic
+from ..io.artifacts import file_sha256
 from ..runtime.precision import parity_max_abs_tolerance
 from ..runtime.targets import runtime_targets
 from .policy import validate_release_scenario_request
 
 RELEASE_REPORT_FILENAME = "release_report.json"
-RELEASE_REPORT_VERSION = 3
-RELEASE_GATE_VERSION = 1
 PARITY_EMPTY_STEM = "parity_empty_128gcd"
 PARITY_SCENE_STEM = "parity_scene_100"
 
@@ -68,7 +71,7 @@ def record_successful_parity(
     parity_report_path: Path,
 ) -> Path:
     """登记成功 parity；满足空场景和真实场景门槛后晋升发布状态。"""
-    report = _load_json(Path(parity_report_path), "parity report")
+    report = _mapping(read_json(parity_report_path), "parity report")
     if report.get("status") != "passed":
         raise ValueError("only a passed parity report can be recorded for release")
     return record_parity_result(
@@ -87,7 +90,7 @@ def record_parity_result(
     parity_report_path = Path(parity_report_path).resolve()
     manifest_path = package_dir / "manifest.json"
     manifest = DeploymentManifest.load(manifest_path, verify_files=True)
-    report = _load_json(parity_report_path, "parity report")
+    report = _mapping(read_json(parity_report_path), "parity report")
     if report.get("status") not in {"passed", "failed"}:
         raise ValueError("parity report status must be passed or failed")
     if report.get("artifacts") != parity_artifact_bindings_from_package(
@@ -119,7 +122,7 @@ def record_parity_result(
         and report.get("status") == "failed"
     ):
         return package_dir / RELEASE_REPORT_FILENAME
-    write_json_atomic(target_path, report)
+    write_json(target_path, report)
     current_evidence = _evidence_entry(
         scenario=scenario,
         report=report,
@@ -190,7 +193,7 @@ def record_parity_result(
     }
     release_path = package_dir / RELEASE_REPORT_FILENAME
     try:
-        write_json_atomic(release_path, release_report)
+        write_json(release_path, release_report)
     except Exception as exc:
         if not target_existed:
             try:
@@ -231,19 +234,10 @@ def verify_release_report(
     release_path = package_dir / RELEASE_REPORT_FILENAME
     if not release_path.is_file():
         raise FileNotFoundError(f"deployment release report missing: {release_path}")
-    release = _load_json(release_path, "release report")
-    version = int(release.get("release_report_version", -1))
-    if version not in {1, 2, RELEASE_REPORT_VERSION}:
-        raise ValueError("unsupported deployment release report version")
-    if version != 1 and int(
-        release.get("release_gate_version", -1)
-    ) != RELEASE_GATE_VERSION:
-        raise ValueError("unsupported deployment release gate version")
-    if (
-        version != 1
-        and require_validated
-        and release.get("status") != "release_validated"
-    ):
+    release = _mapping(read_json(release_path), "release report")
+    require_version(release.get("release_report_version"), RELEASE_REPORT_VERSION, "deployment release report")
+    require_version(release.get("release_gate_version"), RELEASE_GATE_VERSION, "deployment release gate")
+    if require_validated and release.get("status") != "release_validated":
         raise ValueError("deployment package has not passed all rollout parity gates")
     expected_package = parity_artifact_bindings_from_package(
         manifest=manifest,
@@ -256,30 +250,6 @@ def verify_release_report(
         manifest=manifest,
     ):
         raise ValueError("release report runtime targets differ from manifest")
-    if version == 1:
-        if require_validated:
-            raise ValueError(
-                "legacy deployment release evidence must be rerun with the explicit gate"
-            )
-        legacy_evidence: list[dict[str, object]] = []
-        for key in ("parity_reports", "superseded_parity_reports"):
-            for entry in release.get(key, []):
-                evidence = _mapping(entry, f"release.{key}[]")
-                path = package_dir / str(evidence["filename"])
-                if not path.is_file() or file_sha256(path) != evidence["sha256"]:
-                    raise ValueError(f"release parity evidence hash mismatch: {path}")
-                _append_unique_evidence(legacy_evidence, evidence)
-        legacy = dict(release)
-        legacy["legacy_status"] = release.get("status")
-        legacy["status"] = "parity_in_progress"
-        legacy["requirements"] = {
-            "empty_scene_128_gcd": False,
-            "scene_100_decisions": False,
-        }
-        legacy["parity_reports"] = []
-        legacy.pop("superseded_parity_reports", None)
-        legacy["legacy_parity_reports"] = legacy_evidence
-        return legacy
     evidence_by_scenario: dict[str, Mapping[str, object]] = {}
     referenced_filenames: set[str] = set()
     for entry in release.get("parity_reports", []):
@@ -373,7 +343,7 @@ def package_runtime_targets(
 ) -> dict[str, object]:
     """从部署包的导出记录恢复目标运行库，核对 BF16 报告与 manifest 的一致性。"""
     report_path = Path(package_dir) / "export_report.json"
-    report = _load_json(report_path, "export report")
+    report = _mapping(read_json(report_path), "export report")
     existing = report.get("runtime_targets")
     precision = manifest.contract.precision
     if isinstance(existing, Mapping) and precision != PRECISION_BF16:
@@ -417,13 +387,10 @@ def _existing_evidence(
     for item in existing.get("parity_reports", []):
         entry = dict(_mapping(item, "release.parity_reports[]"))
         result[str(entry["scenario"])] = entry
-    superseded: list[dict[str, object]] = []
-    for key in ("superseded_parity_reports", "legacy_parity_reports"):
-        for item in existing.get(key, []):
-            _append_unique_evidence(
-                superseded,
-                dict(_mapping(item, f"release.{key}[]")),
-            )
+    superseded = [
+        dict(_mapping(item, "release.superseded_parity_reports[]"))
+        for item in existing.get("superseded_parity_reports", [])
+    ]
     return result, superseded
 
 
@@ -471,7 +438,7 @@ def _evidence_passed(
 ) -> bool:
     if evidence is None or evidence.get("status") != "passed":
         return False
-    if int(evidence.get("release_gate_version", -1)) != RELEASE_GATE_VERSION:
+    if evidence.get("release_gate_version") != RELEASE_GATE_VERSION:
         return False
     if evidence.get("precision") != precision:
         return False
@@ -497,8 +464,7 @@ def _validate_formal_release_report(
     gate = _mapping(report.get("release_gate"), "parity.release_gate")
     if gate.get("enabled") is not True:
         raise ValueError("parity report was not produced by the formal release gate")
-    if int(gate.get("version", -1)) != RELEASE_GATE_VERSION:
-        raise ValueError("unsupported parity release gate version")
+    require_version(gate.get("version"), RELEASE_GATE_VERSION, "parity release gate")
     precision = manifest.contract.precision
     if report.get("precision") != precision:
         raise ValueError("parity report precision differs from deployment manifest")
@@ -512,13 +478,6 @@ def _validate_formal_release_report(
             "formal parity tolerance differs from the manifest precision policy: "
             f"expected {required}, got {tolerance}"
         )
-
-
-def _load_json(path: Path, label: str) -> dict[str, object]:
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise TypeError(f"{label} must be an object")
-    return payload
 
 
 def _mapping(value: object, path: str) -> Mapping[str, object]:

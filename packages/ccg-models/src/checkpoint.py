@@ -6,9 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from ccg_config.policy import ModelConfig
-from ccg_config.repetition import RepetitionConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_kernels.pytorch.backend import torch
 
 from .input_contract import ModelInputContract

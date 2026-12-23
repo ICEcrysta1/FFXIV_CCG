@@ -5,9 +5,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from ccg_config.policy import ModelConfig
-from ccg_config.repetition import RepetitionConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_contracts.schema import StateFeatureLayout
 from ccg_fixtures.model import make_state_groups
 from ccg_kernels.attention.attention_variants import run_head_attention

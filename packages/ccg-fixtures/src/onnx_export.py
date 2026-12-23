@@ -2,24 +2,26 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-from ccg_config.policy import ModelConfig
+from ccg_config.json import write_json
+from ccg_config.versions import (
+    DEPLOYMENT_PROFILE_VERSION,
+    INPUT_CONTRACT_VERSION,
+)
 from ccg_contracts.data_spec import DataSpec
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.schema import (
-    TRAINING_SAMPLE_SCHEMA_VERSION,
     SceneWindowSchema,
     TrainingSchema,
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
-from ccg_models.input_contract import INPUT_CONTRACT_VERSION, ModelInputContract
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
+from ccg_models.input_contract import ModelInputContract
 from ccg_models.model import CausalPolicyModel
 
 from .model import make_state_groups
@@ -28,41 +30,11 @@ CHECKPOINT_PATH = Path("artifacts/checkpoints/black_mage/artzip_bc/best.pt")
 
 
 def _load_current_checkpoint() -> dict[str, object]:
-    """真实旧 scorer 或历史融合 checkpoint 明确跳过，不当作新模型验收。"""
+    """仅用当前输入契约的真实 checkpoint 验收导出。"""
     checkpoint = safe_torch_load(CHECKPOINT_PATH)
-    model_config = checkpoint.get("model_config")
-    if isinstance(model_config, dict) and "pair_embedding_dim" in model_config:
-        pytest.skip("real checkpoint uses the removed history fusion layout; retrain with independent skill/state tokens")
-    if (
-        isinstance(model_config, dict)
-        and model_config.get("scorer_use_raw_projection") is True
-    ):
-        pytest.skip(
-            "real checkpoint enables removed scorer_use_raw_projection; "
-            "retrain it with the causal policy architecture"
-        )
-    state_dict = checkpoint.get("model_state_dict")
-    if isinstance(state_dict, dict) and any(
-        str(key).startswith("scorer.network.") for key in state_dict
-    ):
-        pytest.skip(
-            "real checkpoint uses the removed scoring layout; "
-            "retrain it with the causal policy architecture"
-        )
-    input_contract = checkpoint.get("input_contract")
-    try:
-        input_contract_version = int(
-            input_contract.get("version", -1)
-        ) if isinstance(input_contract, dict) else -1
-    except (TypeError, ValueError):
-        input_contract_version = -1
-    if input_contract_version != INPUT_CONTRACT_VERSION:
-        pytest.skip(
-            "real checkpoint uses an older model input contract; "
-            "retrain it with the fixed action vocabulary and causal architecture"
-        )
-    if not isinstance(model_config, dict) or "context_capacity" not in model_config:
-        pytest.skip("real checkpoint uses removed independent capacities; retrain with shared context capacity")
+    contract = checkpoint.get("input_contract")
+    if not isinstance(contract, dict) or contract.get("version") != INPUT_CONTRACT_VERSION:
+        pytest.skip("real checkpoint does not use the current model input contract")
     return checkpoint
 
 
@@ -125,9 +97,6 @@ def _write_small_checkpoint(
         skill_vocab=SkillVocab.from_entries([(1000 + row, row) for row in range(1, 8)]),
         data_spec=data_spec,
         schema=TrainingSchema(
-            serialization_format="test",
-            sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-            context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION,
             scene_context_mode="absolute",
             scene_windows=scene_windows,
             state_groups=make_state_groups({
@@ -142,7 +111,8 @@ def _write_small_checkpoint(
         ),
         normalizer=normalizer,
     )
-    torch.save(
+    write_pt(
+        path,
         {
             "data_spec": asdict(data_spec),
             "input_contract": input_contract.to_dict(),
@@ -154,26 +124,20 @@ def _write_small_checkpoint(
             "optimizer_state_dict": {"sentinel": torch.tensor(1)},
             "scheduler_state_dict": {"sentinel": torch.tensor(2)},
         },
-        path,
     )
     return data_spec, input_contract
 
 
 def _write_small_profile(path: Path) -> None:
-    path.write_text(
-        json.dumps(
-            {
-                "profile_version": 1,
-                "job_tag": "black_mage",
-                "vocab_entries": [
-                    {"raw_skill_id": 1000 + index, "vocab_id": index}
-                    for index in range(1, 8)
-                ],
-                "evidence": {
-                    "method": "test_fixture",
-                    "scene_length_max": 3,
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_json(path, {
+        "profile_version": DEPLOYMENT_PROFILE_VERSION,
+        "job_tag": "black_mage",
+        "vocab_entries": [
+            {"raw_skill_id": 1000 + index, "vocab_id": index}
+            for index in range(1, 8)
+        ],
+        "evidence": {
+            "method": "test_fixture",
+            "scene_length_max": 3,
+        },
+    })

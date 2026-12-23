@@ -9,19 +9,18 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from ccg_config.grpo import GrpoConfig
-from ccg_config.policy import (
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.policy import (
     PolicyRunConfig,
     resolve_policy_cache_dir,
     resolve_policy_grpo_dir,
     validate_policy_model_variant,
 )
-from ccg_config.replay import AutoregressiveReplayConfig
-from ccg_contracts.action_space import ActionSpace
 from ccg_kernels.losses.grpo import compute_baseline_relative_advantages
 from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay.backends import PyTorchPolicyBackend
 from ccg_models_replay.cache import ReplayCacheStore
+from ccg_models_replay.config import AutoregressiveReplayConfig
 from ccg_models_replay.parallel import ParallelRollouts
 from ccg_models_replay.replay import AutoregressiveReplaySession
 from ccg_tensorboard.monitor import TensorBoardMonitor
@@ -30,6 +29,7 @@ from ccg_tensorboard.writer import (
     create_tensorboard_writer,
     write_scalar_metrics,
 )
+from ccg_training.grpo.config import GrpoConfig
 
 from ..optimizer import build_optimizer
 from .checkpoint import (

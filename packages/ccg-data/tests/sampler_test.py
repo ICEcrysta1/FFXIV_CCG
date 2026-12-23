@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ccg_config.training import RunConfig, load_run_config
+from ccg_contracts.training import RunConfig
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_data.sampler import (
     ShardBatchSampler,
@@ -15,6 +15,7 @@ from ccg_fixtures.training_cache import (
     write_test_compiled_cache,
 )
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_training.bc.config import load_run_config
 from ccg_training.bc.dataloaders import build_dataloaders
 
 

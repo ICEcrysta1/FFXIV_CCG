@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 
-from ccg_config.policy import ModelConfig
-from ccg_config.repetition import RepetitionConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_kernels.attnres.attention_residual import FullAttentionResidual
 from ccg_kernels.causal.encoder import run_causal_encoder
 from ccg_kernels.causal.trace import ModelTrace, trace_encoder

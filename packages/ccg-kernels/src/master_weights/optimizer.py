@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 
 import torch
+from ccg_config.versions import FP32_MASTER_FORMAT
 
 logger = logging.getLogger(__name__)
 LOW_PRECISION_DTYPES = (torch.bfloat16, torch.float16)
@@ -14,8 +15,6 @@ LOW_PRECISION_DTYPES = (torch.bfloat16, torch.float16)
 
 class FP32MasterOptimizer(torch.optim.Optimizer):
     """模型负责低精度前后向，原生优化器只更新 FP32 主权重及其动量。"""
-
-    _STATE_FORMAT = "fp32_master_v1"
 
     def __init__(
         self,
@@ -91,7 +90,7 @@ class FP32MasterOptimizer(torch.optim.Optimizer):
     def state_dict(self) -> dict:
         """主权重必须随动量保存，否则续训会丢失还没写入低精度模型的小更新。"""
         return {
-            "format": self._STATE_FORMAT,
+            "format": FP32_MASTER_FORMAT,
             "parameter_contract": deepcopy(self._parameter_contract),
             "master_weights": [master.detach() for _, master in self._master_pairs],
             "optimizer": self._optimizer.state_dict(),
@@ -99,7 +98,7 @@ class FP32MasterOptimizer(torch.optim.Optimizer):
 
     @torch.no_grad()
     def load_state_dict(self, state_dict: Mapping) -> None:
-        if state_dict.get("format") == self._STATE_FORMAT:
+        if state_dict.get("format") == FP32_MASTER_FORMAT:
             if state_dict.get("parameter_contract") != self._parameter_contract:
                 raise ValueError("FP32 master optimizer parameter contract mismatch")
             weights = state_dict.get("master_weights")

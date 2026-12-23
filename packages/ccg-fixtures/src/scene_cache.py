@@ -3,25 +3,24 @@
 from dataclasses import asdict
 
 import pytest
+from ccg_config.json_br import write_json_br
+from ccg_config.versions import (
+    CACHE_FORMAT,
+)
 from ccg_contracts.action_space import ActionSpace
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_contracts.schema import (
-    TRAINING_SAMPLE_SCHEMA_VERSION,
-    TRAINING_SOURCE_FORMAT,
     StateFeatureGroup,
     TrainingSchema,
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
-    CACHE_FORMAT,
     build_cache_signature,
     cache_path_for_source,
 )
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
-from ccg_kernels.pytorch.serialization import safe_torch_load
-from ccg_runtime.data.json_io import atomic_write_json
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 
 
 def _scene_data_spec():
@@ -36,8 +35,7 @@ def _scene_data_spec():
 
 def _scene_schema():
     return TrainingSchema(
-        serialization_format=TRAINING_SOURCE_FORMAT, sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute", scene_windows=(),
+        scene_context_mode="absolute", scene_windows=(),
         state_groups=(
             StateFeatureGroup("player_state", "player_state_feature_keys", ("request_state.time_seconds",), "anchored_delta"),
             StateFeatureGroup("skill_state", "skill_state_feature_keys",
@@ -78,7 +76,7 @@ def scene_cache(tmp_path):
 
     def create(relative, *, invalid=None, legacy=False, cache_normalizer=None):
         source = root / relative
-        atomic_write_json(source, {})
+        write_json_br(source, {})
         if invalid == "missing":
             return source
         manifest = cache_path_for_source(cache_dir, source)
@@ -86,7 +84,7 @@ def scene_cache(tmp_path):
             manifest = cache_dir / manifest.name
         manifest.parent.mkdir(parents=True, exist_ok=True)
         shard = manifest.with_suffix(".shard.pt")
-        torch.save({"cache_format": CACHE_FORMAT, "samples": [_scene_sample()]}, shard)
+        write_pt(shard, {"cache_format": CACHE_FORMAT, "samples": [_scene_sample()]})
         signature = build_cache_signature(
             source, normalizer=normalizer if cache_normalizer is None else cache_normalizer,
             int_dtype=precision.int_dtype,
@@ -127,7 +125,7 @@ def scene_cache(tmp_path):
             payload["num_samples"] = 0
         elif invalid == "shard":
             payload["shard_files"] = ["missing.pt"]
-        torch.save(payload, manifest)
+        write_pt(manifest, payload)
         if invalid == "corrupt":
             manifest.write_bytes(b"broken")
         return source
@@ -143,5 +141,5 @@ def _cache_with_inactive_vocab(scene_cache):
     path = cache_path_for_source(cache_dir, source)
     payload = safe_torch_load(path)
     payload["vocab_signature"] = tuple(vocab)
-    torch.save(payload, path)
+    write_pt(path, payload)
     return source, cache_dir, vocab

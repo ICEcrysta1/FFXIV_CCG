@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from ccg_config.action_quality import (
+from ccg_contracts.training import (
     ActionQualityLossConfig,
+    ValuePreferenceConfig,
 )
-from ccg_config.training import ValuePreferenceConfig
 from ccg_kernels.pytorch.backend import torch
 from ccg_training.bc.loss import (
     AuxiliaryLoss,

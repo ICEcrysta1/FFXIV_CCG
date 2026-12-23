@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
-from ccg_config.training import RuntimeDebugConfig
+from ccg_config.json import write_json_line
+from ccg_config.versions import DIAGNOSTICS_SCHEMA_VERSION
+from ccg_contracts.training import RuntimeDebugConfig
 from ccg_kernels.pytorch.backend import torch
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,6 @@ class RuntimeDebugRecorder:
         self._step_peak_reserved = 0
         self._events: list[dict[str, object]] = []
         self._step_context: dict[str, object] = {}
-        self._output_initialized = False
 
     @property
     def active(self) -> bool:
@@ -118,7 +118,7 @@ class RuntimeDebugRecorder:
         final_allocated = self._current_allocated_bytes()
         final_reserved = self._current_reserved_bytes()
         report = {
-            "schema_version": 1,
+            "schema_version": DIAGNOSTICS_SCHEMA_VERSION,
             "device": str(self.device),
             "cuda_memory_supported": self._cuda_memory_supported,
             "synchronize": bool(self.config.synchronize),
@@ -131,12 +131,7 @@ class RuntimeDebugRecorder:
             "events": self._events,
             "aggregates": aggregate_events(self._events),
         }
-        self.output_path.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if self._output_initialized else "w"
-        with self.output_path.open(mode, encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
-            handle.write("\n")
-        self._output_initialized = True
+        write_json_line(self.output_path, report, append=self._recorded_steps > 0)
 
         hotspot = max(
             self._events,

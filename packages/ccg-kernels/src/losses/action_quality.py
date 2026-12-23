@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from functools import lru_cache
 
 import torch
-from ccg_config.action_quality import ActionQualityLossConfig
+from ccg_contracts.training import ActionQualityLossConfig
 
 
 @lru_cache(maxsize=8)

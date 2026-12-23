@@ -6,51 +6,12 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 
-from ccg_config.policy import HYPER_CONNECTION_CONFIG_FIELDS, ModelConfig
+from ccg_config.versions import INPUT_CONTRACT_VERSION, require_version
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import HYPER_CONNECTION_CONFIG_FIELDS, ModelConfig
 from ccg_contracts.schema import TrainingSchema
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
-
-# 输入或执行语义变化时必须升级，拒绝旧 checkpoint 静默复用。
-# 5：黑魔模型移除 retrace、manaward、surecast 候选并更新模型结构，候选布局与
-#    输入张量形状均已变化，旧 checkpoint 的输入分布不可复用。
-# 6：技能和状态输入移除累计 GCD 索引；状态输入同时移除精确战斗剩余时间
-#    及四个冗余 GCD 窗口字段，旧 checkpoint 必须重新训练。
-# 7：状态输入移除调用方调度窗口与所有 GCD 单位的时间字段，旧权重不兼容。
-# 8：状态输入移除资源 consumed、weave 计数/上限和黑魔残留辅助 Buff。
-# 9：移除 CLS token，评分器直接读取候选 hidden，旧模型权重不兼容。
-# 10：固定动作输出词表与显式当前状态取代候选输入；旧模型必须重新训练。
-# 11：技能和状态拆为独立 d_model 维 token，共享技能词表直接输出；旧融合权重不兼容。
-# 12：状态两段改为上一动作后与当前请求快照，历史输入在请求时冻结。
-# 13：技能数值特征完全移除绝对时间，状态时间与其余技能字段口径保持。
-# 14：历史顺序改为状态在技能之前，因果可见范围变化，旧顺序权重不兼容。
-# 15：保存完整输入技能词表；旧 checkpoint 缺少 embedding 行的原始技能身份。
-# 16：取消技能、状态、场景的独立 LayerNorm，content 与 role 相加后统一执行
-#     一次无参数 RMSNorm；字段、历史布局和状态机执行语义保持不变。
-# 17：主干 attention/FFN 子层与最终输出改用无参数 RMSNorm，固定保存主干
-#     归一化位置；旧 LayerNorm 和带可学习尺度的 RMSNorm 权重均不兼容。
-# 18：普通 Transformer 每层先以可学习 r/a 混合当前 hidden 和初始输入 x0，
-#     Full AttnRes 仍使用独立深度残差路径；旧普通残差权重必须重新训练。
-# 19：RoPE 后对每个 Q/K head 执行无参数 RMSNorm，并使用 checkpoint 保存的共同尺度；
-#     旧的未归一化 Q/K 权重不得静默套用新注意力算法。
-# 20：独立无 bias 动作输出头取代共享技能 embedding 点积，并在 FP32 中执行
-#     checkpoint 保存尺度的 softcap；旧共享输出权重不得静默套用新读出算法。
-# 21：状态使用窗口 ABS 锚点与原始全字段 DELTA，场景时间裁剪后差分，显式保存
-#     字段 ABS 重置标识；旧归一化输入和旧 checkpoint 必须重新构建。
-# 22：有序状态布局追加两段冻结技能表，基础 mask 保持原宽；同刻场景事实、
-#     执行时间精度和状态场景合成采用共享契约，旧输入和执行产物均不可复用。
-# 23：模型状态移除累计威力，资源/充能/时间/单次威力采用统一的显式缩放契约。
-#     黑魔绝望最低 MP 修正为 800；旧 checkpoint 的输入与执行语义均不可复用。
-#     同版本统一输入数值投影、token 合成和输入归一化为 FP32。
-# 24：独立死亡事件 embedding 按已落实历史边界插入，死亡 token 纳入共享上下文预算。
-# 25：统一归一化入口；独立注册的技能状态按绝对三元组进入状态向量；
-#     两段状态快照移除与 MP 重复的 mp_ratio；仅时间坐标使用 DELTA，
-#     其余字段使用归一化绝对值，时间坐标与绝对时长分别保存缩放尺度。
-# 26：SwiGLU 两支投影按保存阈值在 FP32 中裁剪；普通 r/a 残差替换为
-#     四路 Hyper-Connections，训练、trace、KV-cache 和部署共用跨子层 pre_mix。
-#     只改变模型执行语义，既有 raw bank 与 compiled cache 仍可复用。
-INPUT_CONTRACT_VERSION = 26
 
 BACKBONE_RESIDUAL_CONTRACT = {
     "selection": "model_config.full_attention_residuals",
@@ -257,12 +218,7 @@ class ModelInputContract:
     def from_dict(cls, payload: Mapping[str, object]) -> ModelInputContract:
         if not isinstance(payload, Mapping):
             raise TypeError("input contract must be a mapping")
-        version = payload.get("version")
-        if int(version) != INPUT_CONTRACT_VERSION:
-            raise ValueError(
-                "unsupported input contract version: "
-                f"{version!r} != {INPUT_CONTRACT_VERSION}"
-            )
+        require_version(payload.get("version"), INPUT_CONTRACT_VERSION, "input contract")
         if payload.get("token_encoding") != TOKEN_ENCODING_CONTRACT:
             raise ValueError("input contract token_encoding does not match the fixed token and backbone encoding")
         if not isinstance(payload.get("skill_vocab"), Mapping):

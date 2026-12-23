@@ -46,7 +46,6 @@ def cs_backend():
 @pytest.fixture
 def cs_skill_book():
     """黑魔技能索引（静态配置数据）。"""
-    from ccg_config.game import SkillBook
-    from ccg_config.project import load_project_config
+    from ccg_contracts.game import SkillBook, load_project_config
 
     return SkillBook.from_project_config(load_project_config(job_tag="black_mage"))

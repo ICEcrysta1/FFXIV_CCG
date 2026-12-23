@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from ccg_config.training import RunConfig
+    from ccg_contracts.training import RunConfig
     from ccg_models.checkpoint import CheckpointCandidate
 
 MENU_ENTRIES = (
@@ -93,15 +93,13 @@ def collect_checkpoint_candidates(
 
 
 def interactive_checkpoint(*, resumable_only: bool) -> tuple[CheckpointCandidate | None, RunConfig]:
-    from ccg_config.policy import (
-        resolve_policy_model_config_path,
-        resolve_policy_model_identity,
+    from ccg_contracts.policy import (
+        resolve_policy_model,
     )
-    from ccg_config.training import load_run_config
+    from ccg_training.bc.config import load_run_config
 
-    config_path = resolve_policy_model_config_path()
+    config_path, job_tag, model_variant = resolve_policy_model()
     config = load_run_config(config_path)
-    job_tag, model_variant = resolve_policy_model_identity(config_path)
     print(f"\n当前配置：FFXIV_JOB_TAG={job_tag}，FFXIV_MODEL_VARIANT={model_variant}")
     print(f"模型配置：{config_path}\nBC checkpoint 目录：{config.output_dir}")
     print(f"训练数据上限为 {config.max_files}，验证数据份数为 {config.validation_files}（来自模型 YAML）")
@@ -151,16 +149,17 @@ def select_checkpoint(candidates: list[CheckpointCandidate]) -> CheckpointCandid
 
 
 def configured_checkpoint(requested: Path | None, *, config: Path | None = None) -> Path:
-    from ccg_config.policy import resolve_policy_checkpoint_path
     from ccg_config.project import resolve_project_path
+    from ccg_contracts.policy import resolve_policy_checkpoint_path
     from ccg_kernels.pytorch.serialization import read_checkpoint_metadata
 
     if requested is not None:
         path = resolve_project_path(requested)
     elif config is not None:
-        from ccg_config.policy import load_policy_config, resolve_policy_output_dir
+        from ccg_contracts.policy import load_policy_config, resolve_policy_output_dir
 
-        path = resolve_policy_checkpoint_path(resolve_policy_output_dir(load_policy_config(resolve_project_path(config))))
+        settings = load_policy_config(resolve_project_path(config))
+        path = resolve_policy_checkpoint_path(resolve_policy_output_dir(settings))
     else:
         path = resolve_policy_checkpoint_path()
     if not path.is_file():

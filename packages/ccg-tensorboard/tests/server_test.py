@@ -1,13 +1,14 @@
 """TensorBoard 网页服务、模型选择与训练进程生命周期测试。"""
 
-import json
 import os
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from ccg_config import grpo as grpo_config_module
-from ccg_config import training as training_config_module
+from ccg_config.json import write_json
+from ccg_config.yaml import write_yaml
+from ccg_contracts import policy as policy_config
 from ccg_tensorboard import server as tensorboard_server
 
 
@@ -15,14 +16,17 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
     monkeypatch,
     tmp_path,
 ):
-    from types import SimpleNamespace
-
-    from ccg_config import policy as policy_config
-
     model_root = tmp_path / "config" / "models"
     model_config = model_root / "black_mage" / "artzip" / "config.yaml"
-    model_config.parent.mkdir(parents=True)
-    model_config.write_text("model_config: model.yaml\n", encoding="utf-8")
+    training_config = model_config.with_name("training.yaml")
+    grpo_config = model_config.with_name("grpo.yaml")
+    write_yaml(model_config, {
+        "output_dir": "artifacts/checkpoints/black_mage/artzip_bc",
+        "training_config": training_config.name,
+        "grpo_config": grpo_config.name,
+    })
+    write_yaml(training_config, {"training": {"tensorboard": {"enabled": True}}})
+    write_yaml(grpo_config, {"grpo": {"tensorboard": {"enabled": False}}})
     (tmp_path / ".env").write_text(
         "FFXIV_JOB_TAG=black_mage\n"
         "FFXIV_MODEL_VARIANT=artzip\n"
@@ -34,18 +38,6 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
     monkeypatch.delenv("TENSORBOARD_PORT", raising=False)
     monkeypatch.setattr(policy_config, "POLICY_MODEL_ROOT", model_root)
     monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(
-        training_config_module,
-        "load_run_config",
-        lambda _path: SimpleNamespace(
-            output_dir=tmp_path
-            / "artifacts"
-            / "checkpoints"
-            / "black_mage"
-            / "artzip_bc",
-            tensorboard=SimpleNamespace(enabled=True),
-        ),
-    )
     calls = {}
 
     def fake_call(command, *, cwd):
@@ -82,59 +74,41 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
     assert started == [(6017, expected_root)]
     assert opened == ["http://127.0.0.1:6017"]
 
-    monkeypatch.setattr(
-        training_config_module,
-        "load_run_config",
-        lambda _path: SimpleNamespace(tensorboard=SimpleNamespace(enabled=False)),
-    )
+    write_yaml(training_config, {"training": {"tensorboard": {"enabled": False}}})
     assert tensorboard_server.start(**options) == 0
     assert len(started) == 1
 
-    run_config = SimpleNamespace(output_dir=expected_root.parent / "artzip_bc")
-    grpo = SimpleNamespace(tensorboard=SimpleNamespace(enabled=False))
-    monkeypatch.setattr(grpo_config_module, "load_grpo_run_config", lambda _path: (run_config, grpo))
     options["scope"] = "grpo"
     assert tensorboard_server.start(**options) == 0
     assert len(started) == 1
 
-    grpo.tensorboard.enabled = True
+    write_yaml(grpo_config, {"grpo": {"tensorboard": {"enabled": True}}})
     assert tensorboard_server.start(**options) == 0
-    assert len(started) == 2
+    assert started == [(6017, expected_root)] * 2
     assert opened[-1] == "http://127.0.0.1:6017"
 
 
-@pytest.mark.parametrize("scope", ["bc", "grpo"])
-def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope):
-    """监控入口只加载当前训练阶段，导入服务模块本身不加载任何阶段配置。"""
+@pytest.mark.parametrize(("scope", "other"), [("bc", "grpo"), ("grpo", "training")])
+def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope, other):
+    """另一阶段的无效监控参数不影响本阶段，服务也不依赖训练包。"""
     import builtins
     import importlib.util
-    from types import SimpleNamespace
 
     original_import = builtins.__import__
-    selected_module = None
-    imported_stages = []
 
     def stage_import(name, *args, **kwargs):
-        if name in {"ccg_config.training", "ccg_config.grpo"} or name.partition(".")[0] == "ccg_training":
-            assert name == selected_module, f"unexpected training dependency: {name}"
-            imported_stages.append(name)
+        assert name.partition(".")[0] != "ccg_training", f"unexpected training dependency: {name}"
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", stage_import)
     spec = importlib.util.spec_from_file_location("_tensorboard_scope_test", tensorboard_server.__file__)
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
-    selected_module = "ccg_config.training" if scope == "bc" else "ccg_config.grpo"
-    config = SimpleNamespace(output_dir=tmp_path, tensorboard=SimpleNamespace(enabled=False))
-    if scope == "bc":
-        monkeypatch.setattr(training_config_module, "load_run_config", lambda _path: config)
-    else:
-        monkeypatch.setattr(grpo_config_module, "load_grpo_run_config", lambda _path: (config, config))
-    monkeypatch.setattr(server, "resolve_tensorboard_port", lambda **_kwargs: 6017)
-    monkeypatch.setattr(server, "resolve_policy_model_config_path", lambda _path: tmp_path / "config.yaml")
-
-    assert server.start(if_enabled=True, scope=scope) == 0
-    assert imported_stages == [selected_module]
+    monkeypatch.setattr(policy_config, "POLICY_MODEL_ROOT", tmp_path)
+    config = tmp_path / "black_mage" / "artzip" / "config.yaml"
+    write_yaml(config, {other: {"tensorboard": {"enabled": "invalid"}}})
+    monkeypatch.setattr(server, "resolve_tensorboard_port", lambda: 6017)
+    assert server.start(config=config, if_enabled=True, scope=scope) == 0
 
 
 def test_background_server_waits_for_readiness(monkeypatch, tmp_path):
@@ -196,10 +170,7 @@ def test_training_monitor_closes_worker_pipe_and_reaps_on_error(monkeypatch, tmp
 
 def test_existing_server_must_match_event_directory(monkeypatch, tmp_path):
     record = tmp_path / "server.json"
-    record.write_text(
-        json.dumps({"pid": os.getpid(), "log_dir": "C:/old-model"}),
-        encoding="utf-8",
-    )
+    write_json(record, {"pid": os.getpid(), "log_dir": "C:/old-model"})
     monkeypatch.setattr(tensorboard_server, "_record_path", lambda _port: record)
     monkeypatch.setattr(tensorboard_server, "_is_ready", lambda _port: True)
 
@@ -209,7 +180,7 @@ def test_existing_server_must_match_event_directory(monkeypatch, tmp_path):
     tensorboard_server._write_record(6017, tmp_path / "new-model", os.getpid())
     assert tensorboard_server._check_existing_service(6017, tmp_path / "new-model")
 
-    record.write_text('{"pid": 0, "log_dir": "C:/old-model"}', encoding="utf-8")
+    write_json(record, {"pid": 0, "log_dir": "C:/old-model"})
     with pytest.raises(RuntimeError, match="无法确认"):
         tensorboard_server._check_existing_service(6017, tmp_path / "new-model")
 
@@ -221,19 +192,11 @@ def test_existing_server_must_match_event_directory(monkeypatch, tmp_path):
 def test_ready_check_uses_tensorboard_plugins_route(monkeypatch):
     requested = []
 
-    class Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
     def fake_urlopen(url, *, timeout):
         requested.append((url, timeout))
-        return Response()
+        return BytesIO(b"{}")
 
     monkeypatch.setattr(tensorboard_server.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(tensorboard_server.json, "load", lambda _response: {})
     assert tensorboard_server._is_ready(6017)
     assert requested == [("http://127.0.0.1:6017/data/plugins_listing", 0.5)]
 
@@ -261,7 +224,7 @@ def test_background_server_reports_early_exit(monkeypatch, tmp_path):
 
 def test_owned_worker_closes_tensorboard_when_parent_exits(monkeypatch, tmp_path):
     record = tmp_path / "server.json"
-    record.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+    write_json(record, {"pid": os.getpid()})
     monkeypatch.setattr(tensorboard_server, "_record_path", lambda _port: record)
     monkeypatch.setattr(tensorboard_server.select, "select", lambda *_args: ([0], [], []))
     child = Mock(stdin=None)

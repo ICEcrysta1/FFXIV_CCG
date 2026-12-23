@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ccg_config.onnx import ORT_PROVIDER_CUDA
-from ccg_config.precision import PRECISION_BF16, PRECISION_FLOAT16
+from ccg_contracts.precision import PRECISION_BF16, PRECISION_FLOAT16
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import require_native_bf16
 from ccg_runtime.onnx.session import resolve_ort_providers

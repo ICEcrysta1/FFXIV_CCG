@@ -5,8 +5,8 @@ from copy import deepcopy
 
 import pytest
 import torch
-from ccg_config.policy import TRANSFORMER_ACTIVATIONS, ModelConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import TRANSFORMER_ACTIVATIONS, ModelConfig
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
 from ccg_kernels.swiglu.activation import activation_hidden
 from ccg_models.input_encoder import CausalInputEncoder

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from ccg_config.precision import checkpoint_parameter_precision
+from ccg_contracts.precision import checkpoint_parameter_precision
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import model_dtype
 

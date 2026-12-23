@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from ccg_config.project import load_project_config
 from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.game import load_project_config
 from ccg_contracts.skill_vocab import SkillVocab
 
 

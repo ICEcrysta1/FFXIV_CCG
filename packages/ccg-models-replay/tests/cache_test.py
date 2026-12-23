@@ -1,17 +1,15 @@
 """回放缓存的补编译、复用及跨模型契约校验。"""
 
-import json
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from ccg_config.json import write_json
+from ccg_config.versions import CACHE_FORMAT
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
-from ccg_data.cache.compiled_cache import (
-    CACHE_FORMAT,
-    cache_path_for_source,
-)
+from ccg_data.cache.compiled_cache import cache_path_for_source
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures import scene_cache as fixtures
 from ccg_fixtures.scene_cache import (
@@ -21,7 +19,7 @@ from ccg_fixtures.scene_cache import (
     _scene_schema,
 )
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models.input_contract import ModelInputContract
 from ccg_models_replay import cache as cache_module
 from ccg_models_replay.cache import ReplayCacheStore
@@ -93,7 +91,7 @@ def test_replay_compiles_missing_cache_and_retries(monkeypatch, tmp_path):
 
 def test_replay_cache_store_reuses_reader_for_unchanged_scene(monkeypatch, tmp_path):
     source_path = tmp_path / "scene.json"
-    source_path.write_text("{}", encoding="utf-8", newline="\n")
+    write_json(source_path, {})
     config = SimpleNamespace(
         scene_json_path=source_path,
         cache_dir=tmp_path / "cache",
@@ -142,7 +140,7 @@ def test_default_replay_uses_saved_contract_without_recompiling(
 ):
     from dataclasses import asdict
 
-    from ccg_config.policy import ModelConfig
+    from ccg_contracts.policy import ModelConfig
     from ccg_models_replay import config as config_module
 
     root, cache_dir, create = scene_cache
@@ -167,15 +165,17 @@ def test_default_replay_uses_saved_contract_without_recompiling(
         "ZZZ/80-90/saved.json.br", cache_normalizer=contract.create_normalizer(),
     )
     checkpoint = tmp_path / "model.pt"
-    torch.save({"data_spec": saved_spec, "model_variant": "artzip", "model_config": asdict(ModelConfig()),
-                "input_contract": contract.to_dict()}, checkpoint)
+    write_pt(checkpoint, {
+        "data_spec": saved_spec, "model_variant": "artzip", "model_config": asdict(ModelConfig()),
+        "input_contract": contract.to_dict(),
+    })
     package = tmp_path / "deployment"
     package.mkdir()
-    (package / "manifest.json").write_text(json.dumps({
+    write_json(package / "manifest.json", {
         "model": {"model_variant": "artzip"},
         "contract": {"job_tag": "black_mage", "capacity": {"context_capacity": 1024},
                      "model_input_contract": contract.to_dict()},
-    }), encoding="utf-8", newline="\n")
+    })
 
     monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "")
@@ -298,7 +298,7 @@ def test_replay_reloads_replaced_shards_after_reader_eviction(scene_cache):
     sample = _scene_sample()
     sample["current_state_abs_values"].fill_(7)
     new_shard = reader.shard_paths[0].with_suffix(".tmp")
-    torch.save({"cache_format": CACHE_FORMAT, "samples": [sample]}, new_shard)
+    write_pt(new_shard, {"cache_format": CACHE_FORMAT, "samples": [sample]})
     new_shard.replace(reader.shard_paths[0])
     assert load(source).sample(0)["current_state_abs_values"].item() == 7
 
@@ -318,7 +318,7 @@ def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cach
         payload = safe_torch_load(manifest)
         payload.update(action_keys=changed.action_keys, action_to_vocab_id=changed.action_to_vocab_id,
                        action_is_gcd=changed.action_is_gcd, num_actions=len(changed.action_keys))
-        torch.save(payload, manifest)
+        write_pt(manifest, payload)
     before = {path: path.read_bytes() for path in cache_dir.rglob("*.pt")}
     monkeypatch.setattr(ActionSpace, "from_job_tag", lambda _job: changed)
     monkeypatch.setattr(compiler, "InProcessEngine", lambda *_a, **_kw: pytest.fail("应在启动引擎前拒绝"))

@@ -7,9 +7,13 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from ccg_config.policy import ModelConfig
-from ccg_config.repetition import RepetitionConfig
+from ccg_config.onnx import read_onnx, write_onnx
+from ccg_config.versions import (
+    CANONICAL_CONTEXT_SCHEMA_VERSION,
+)
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
@@ -17,7 +21,7 @@ from ccg_fixtures.model import make_data_spec
 from ccg_fixtures.training_cache import make_dataset, make_demo_pt
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import model_dtype
-from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models import repetition as repetition_module
 from ccg_models.model import CausalPolicyModel
 from ccg_models_replay import backends
@@ -55,7 +59,7 @@ def test_backend_restores_parameter_precision_without_changing_bf16_compute(
     spec, _ = _write_small_checkpoint(checkpoint)
     saved = safe_torch_load(checkpoint)
     saved.update(training_precision="bf16", **metadata)
-    torch.save(saved, checkpoint)
+    write_pt(checkpoint, saved)
     original_to = CausalPolicyModel.to
     monkeypatch.setattr(backends, "_resolve_torch_device", lambda _name: torch.device("cuda"))
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
@@ -111,7 +115,7 @@ def test_backend_rejects_invalid_saved_parameter_precision_even_with_explicit_ov
     _write_small_checkpoint(checkpoint)
     saved = safe_torch_load(checkpoint)
     saved["training_parameter_precision"] = parameter_precision
-    torch.save(saved, checkpoint)
+    write_pt(checkpoint, saved)
     with pytest.raises(ValueError, match="training_parameter_precision"):
         PyTorchPolicyBackend(checkpoint, device="cpu", use_kv_cache=False, precision=precision)
 
@@ -122,12 +126,10 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
     """真实模型、回放会话和 batcher 使用训练时词表，当前 YAML 改变不影响行身份。"""
     from dataclasses import asdict
 
-    from ccg_config.project import load_project_config
     from ccg_contracts import skill_vocab as vocab_module
     from ccg_contracts.action_space import ActionSpace
-    from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+    from ccg_contracts.game import load_project_config
     from ccg_contracts.schema import (
-        TRAINING_SAMPLE_SCHEMA_VERSION,
         SceneWindowSchema,
         StateFeatureGroup,
         TrainingSchema,
@@ -149,8 +151,7 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
                             for key in actions.action_keys
                             for field in ("available", "current_charges", "next_cooldown_seconds"))
     schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute",
+        scene_context_mode="absolute",
         scene_windows=(SceneWindowSchema.from_feature_keys(
             context_key="targetable_window_context", scene_type_id=0,
             feature_keys=("start_offset_seconds", "end_offset_seconds", "duration_seconds"),
@@ -175,8 +176,10 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
         torch.manual_seed(20261004)
         model = CausalPolicyModel(spec, config, vocab_size=vocab.size()).eval()
     path = tmp_path / "model.pt"
-    torch.save({"data_spec": asdict(spec), "model_config": asdict(config),
-                "input_contract": contract.to_dict(), "model_state_dict": model.state_dict()}, path)
+    write_pt(path, {
+        "data_spec": asdict(spec), "model_config": asdict(config),
+        "input_contract": contract.to_dict(), "model_state_dict": model.state_dict(),
+    })
     canonical = {
         "schema_version": CANONICAL_CONTEXT_SCHEMA_VERSION,
         "history_cursor": 3,
@@ -587,7 +590,7 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
     saved = safe_torch_load(checkpoint)
     # profile 最多 3 个场景，加上 2 条完整历史和当前状态正好占满 8 个 token。
     saved["model_config"].update(context_capacity=8, history_reset_keep=2)
-    torch.save(saved, checkpoint)
+    write_pt(checkpoint, saved)
     _write_small_profile(profile)
     contracts = load_policy_contracts(
         checkpoint_path=checkpoint, deployment_profile_path=profile, precision="float32",
@@ -645,11 +648,11 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
             host_logits = policy(*fixed)
         torch.testing.assert_close(host_logits, expected_logits, rtol=1e-5, atol=1e-6)
         if session is None:
-            torch.onnx.export(
-                policy, fixed, model_path, input_names=TENSOR_INPUT_NAMES, output_names=("raw_logits",),
+            write_onnx(
+                model_path, policy, torch.onnx.export, fixed, input_names=TENSOR_INPUT_NAMES, output_names=("raw_logits",),
                 opset_version=18, dynamo=True, external_data=False,
             )
-            session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+            session = read_onnx(model_path, ort.InferenceSession, providers=["CPUExecutionProvider"])
         actual_logits, = run_ort_tensors(session, fixed_named)
         torch.testing.assert_close(actual_logits, expected_logits, rtol=1e-5, atol=1e-6)
 

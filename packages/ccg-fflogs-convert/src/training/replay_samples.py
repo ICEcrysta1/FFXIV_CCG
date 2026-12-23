@@ -6,8 +6,8 @@ import math
 from collections import deque
 from dataclasses import asdict
 
+from ccg_config.versions import TRAINING_SAMPLE_SCHEMA_VERSION
 from ccg_contracts.scene import SCENE_EPSILON
-from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 from ccg_runtime.engine.backend import replay_policy_sequence
 from ccg_runtime.scene.state import (
     SceneFactScheduler,

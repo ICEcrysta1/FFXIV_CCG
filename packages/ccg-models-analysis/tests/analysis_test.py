@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from ccg_cli import menu
+from ccg_config.json import read_json
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
 from ccg_models_analysis import analysis as analysis_main
@@ -84,17 +85,11 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
     )
     output_dir = tmp_path / "main-output"
     output_dir.mkdir(parents=True)
-    monkeypatch.setattr(analysis_main, "resolve_policy_model_config_path", lambda _path: tmp_path / "config.yaml")
+    monkeypatch.setattr(analysis_main, "resolve_policy_model", lambda _path: (tmp_path / "config.yaml", "black_mage", "artzip"))
     monkeypatch.setattr(analysis_main, "resolve_policy_checkpoint_path", lambda output_dir: output_dir / "best.pt")
-    monkeypatch.setattr(analysis_main, "load_run_config", lambda _path: SimpleNamespace(
-        raw_data_dir=tmp_path,
-        output_dir=tmp_path,
-        model=SimpleNamespace(context_capacity=1024),
-        compiled_cache_shard_size=512,
-        compiled_cache_max_shards=8,
-        precision="float32",
-    ))
-    monkeypatch.setattr(analysis_main, "resolve_policy_model_identity", lambda _path: ("black_mage", "artzip"))
+    monkeypatch.setattr(analysis_main, "load_policy_config", lambda _path: {
+        "raw_data_dir": str(tmp_path), "output_dir": str(tmp_path),
+    })
     monkeypatch.setattr(analysis_main, "resolve_policy_cache_dir", lambda _job: tmp_path / ".cache")
     runtime_calls = []
     monkeypatch.setattr(
@@ -129,12 +124,12 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
         "--action", "analysis", "--output", str(output_dir), "--max-samples", "0",
         "--loss-landscape", "--device", "cpu",
     ]) == 0
-    metadata = (output_dir / "analysis_metadata.json").read_text(encoding="utf-8")
-    assert '"job_tag": "black_mage"' in metadata
-    assert '"enabled": true' in metadata
-    assert '"resolution": 31' in metadata
-    assert '"precision": "float32"' in metadata
-    assert '"layer_current_state_counts": [\n    1\n  ]' in metadata
+    metadata = read_json(output_dir / "analysis_metadata.json")
+    assert metadata["job_tag"] == "black_mage"
+    assert metadata["loss_landscape"]["enabled"] is True
+    assert metadata["loss_landscape"]["resolution"] == 31
+    assert metadata["precision"] == "float32"
+    assert metadata["layer_current_state_counts"] == [1]
     assert feature_calls == [fake_context]
     assert len(runtime_calls) == 1
     assert runtime_calls[0]["precision"] == "float32"

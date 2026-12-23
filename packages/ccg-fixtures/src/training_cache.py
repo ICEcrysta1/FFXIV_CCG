@@ -5,12 +5,16 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 
-from ccg_config.game import ActionKind, SkillBook
-from ccg_config.policy import ModelConfig
-from ccg_config.project import load_project_config
+from ccg_config.json import write_json
+from ccg_config.versions import (
+    CANONICAL_CONTEXT_SCHEMA_VERSION,
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+)
+from ccg_config.yaml import write_yaml
 from ccg_contracts.action_space import ActionSpace
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
-from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
+from ccg_contracts.game import ActionKind, SkillBook, load_project_config
+from ccg_contracts.output import SKILL_STATE_FIELDS
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
     build_cache_signature,
@@ -66,18 +70,14 @@ def make_dataset(source_paths: list[Path], **kwargs) -> TrainingDataset:
 
 def enabled_black_mage_config(tmp_path: Path) -> Path:
     """为过采样行为测试复制一份显式开启过采样的职业配置。"""
-    import yaml
 
     source = Path("config/models/black_mage/artzip/config.yaml")
-    from ccg_config.policy import load_policy_config
+    from ccg_contracts.policy import load_policy_config
 
     payload = load_policy_config(source)
     payload["oversampling"]["enabled"] = True
     target = tmp_path / "black_mage_oversampling.yaml"
-    target.write_text(
-        yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
-        encoding="utf-8",
-    )
+    write_yaml(target, payload)
     return target
 
 
@@ -98,8 +98,7 @@ def make_demo_pt(
         backend.init(fight_remaining=fight_duration)
         payload = build_training_samples(backend, skill_book, fight_payload)
     source_path = tmp_path / "raw" / f"{fight_id}.json"
-    source_path.parent.mkdir(parents=True, exist_ok=True)
-    source_path.write_text("{}", encoding="utf-8", newline="\n")
+    write_json(source_path, {})
     _TEST_TRAINING_PAYLOADS[source_path.resolve()] = payload
     write_test_compiled_cache(source_path, payload, tmp_path / ".cache", {})
     return source_path
@@ -143,8 +142,7 @@ def make_illegal_action_pt(tmp_path: Path) -> Path:
     }
     payload = _build_training_samples(fight_payload)
     source_path = tmp_path / "raw" / "illegal_action_demo.json"
-    source_path.parent.mkdir(parents=True, exist_ok=True)
-    source_path.write_text("{}", encoding="utf-8", newline="\n")
+    write_json(source_path, {})
     _TEST_TRAINING_PAYLOADS[source_path.resolve()] = payload
     write_test_compiled_cache(source_path, payload, tmp_path / ".cache", {})
     return source_path

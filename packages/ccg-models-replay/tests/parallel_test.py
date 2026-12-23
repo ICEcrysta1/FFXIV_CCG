@@ -3,8 +3,8 @@
 from threading import get_ident
 
 import pytest
-from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder

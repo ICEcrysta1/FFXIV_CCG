@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 import torch
-from ccg_config.action_quality import (
+from ccg_contracts.training import (
     ActionQualityLossConfig,
 )
 from ccg_kernels.losses.action_quality import action_quality_sample_weights

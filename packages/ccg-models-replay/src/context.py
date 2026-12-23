@@ -6,7 +6,7 @@ import math
 from copy import deepcopy
 from dataclasses import dataclass
 
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+from ccg_config.versions import CANONICAL_CONTEXT_SCHEMA_VERSION, require_version
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_data.encoding.history_window import (
     history_window_length,
@@ -127,8 +127,7 @@ class LiveBatchBuilder:
         self._vocab = vocab
         self._normalizer = normalizer
         self._schema = schema
-        if schema.context_schema_version != CANONICAL_CONTEXT_SCHEMA_VERSION:
-            raise ValueError("unsupported saved canonical context schema version; rebuild input artifacts")
+        require_version(schema.context_schema_version, CANONICAL_CONTEXT_SCHEMA_VERSION, "saved canonical context schema")
         self._skill_feature_names = tuple(skill_feature_names)
         self._scene_provider = scene_provider
         self._device = device
@@ -181,8 +180,7 @@ class LiveBatchBuilder:
         history_markers=(),
     ):
         """复用决策上下文和调用方阶段；调度计时不从模型特征反推。"""
-        if canonical.get("schema_version") != self._schema.context_schema_version:
-            raise ValueError("live canonical context schema version differs from saved input contract")
+        require_version(canonical.get("schema_version"), self._schema.context_schema_version, "live canonical context schema")
         canonical = rewrite_scene_player_state(canonical, scene_state_at=self._scene_provider.facts.state_at)
         # 元数据始终校验；历史数值仅解析未命中的不可变行，保留增量缓存收益。
         history_context = canonical["state_history_context"]

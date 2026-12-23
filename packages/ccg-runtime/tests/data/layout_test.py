@@ -1,6 +1,7 @@
 """数据阶段目录映射与下载、转换共用布局的回归测试。"""
 
 import pytest
+from ccg_config.json import write_json
 from ccg_runtime.data.layout import (
     PERCENTILE_BUCKETS,
     find_dataset_json_files,
@@ -52,7 +53,7 @@ def test_mapping_preserves_existing_layout_and_filename(tmp_path, relative):
 
 
 def test_dataset_discovery_ignores_plain_json(tmp_path):
-    (tmp_path / "old.json").write_text("{}", encoding="utf-8")
+    write_json(tmp_path / "old.json", {})
     assert find_dataset_json_files(tmp_path) == []
 
 

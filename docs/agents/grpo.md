@@ -9,10 +9,10 @@
 ```text
 FFXIV_CCG/
 ├── packages/ccg-cli/src/grpo.py                      应用后训练选项，选择起始权重与已编译场景
-├── packages/ccg-config/src/grpo.py                   从策略清单构造 PolicyRunConfig 和 GrpoConfig，校验后训练参数
 └── packages/ccg-training/src/grpo/                   GRPO 后训练流程
     ├── __init__.py                                   轻量包入口
     ├── checkpoint.py                                 保存训练状态，使用首轮 CPU 快照或上一轮 checkpoint 回滚模型、优化器和调度器
+    ├── config.py                                     从策略清单构造 PolicyRunConfig 和 GrpoConfig，校验后训练参数
     ├── rollout.py                                    复用 ccg_models_replay 自回归采样，记录动作、旧策略对数概率与 CPU 决策张量，读取战斗 PPG
     ├── storage.py                                    原子写入轨迹和清单，校验输入契约、死亡事件边界和动作顺序，按 minibatch 随机读取决策
     ├── trainer.py                                    调度并行采样、相对贪心基准的奖励与优势计算、策略更新、贪心保护、监控与保存

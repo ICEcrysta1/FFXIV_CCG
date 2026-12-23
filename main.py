@@ -10,8 +10,8 @@ import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
 
-from ccg_config.game import SkillBook
-from ccg_config.project import load_project_config, resolve_project_job_tag
+from ccg_config.project import resolve_project_job_tag
+from ccg_contracts.game import SkillBook, load_project_config
 from ccg_runtime.engine.backend import InProcessEngine
 
 

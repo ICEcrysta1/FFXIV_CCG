@@ -8,10 +8,10 @@ import random
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from ccg_config.policy import resolve_policy_cache_dir
-from ccg_config.project import resolve_registered_job_tags
-from ccg_config.training import RunConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.game import resolve_registered_job_tags
+from ccg_contracts.policy import resolve_policy_cache_dir
+from ccg_contracts.training import RunConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_kernels.cuda_graph.warmup import warmup_compiled_training
 from ccg_kernels.pytorch.backend import torch

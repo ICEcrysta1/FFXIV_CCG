@@ -2,27 +2,27 @@
 
 from __future__ import annotations
 
-import json
 from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
-from ccg_config.policy import ModelConfig
+from ccg_config.json import read_json, write_json
+from ccg_config.versions import (
+    DEPLOYMENT_CONTRACT_VERSION,
+    DEPLOYMENT_MANIFEST_VERSION,
+    INPUT_CONTRACT_VERSION,
+)
+from ccg_contracts.policy import ModelConfig
 from ccg_fixtures.onnx_export import _write_small_checkpoint, _write_small_profile
 from ccg_kernels.pytorch.backend import torch
-from ccg_models.input_contract import (
-    INPUT_CONTRACT_VERSION,
-    TOKEN_ENCODING_CONTRACT,
-)
+from ccg_models.input_contract import TOKEN_ENCODING_CONTRACT
 from ccg_models_export.contracts.capacity import (
     TENSOR_INPUT_NAMES,
     CapacityContract,
     make_inputs,
 )
 from ccg_models_export.contracts.deployment_contract import (
-    DEPLOYMENT_CONTRACT_VERSION,
-    DEPLOYMENT_MANIFEST_VERSION,
     DeploymentContract,
     DeploymentManifest,
 )
@@ -32,7 +32,7 @@ from ccg_models_export.export.checkpoint import load_policy, load_policy_contrac
 @pytest.fixture(scope="module")
 def manifest_schema():
     path = Path(__file__).parents[2] / "src" / "manifest.schema.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    return read_json(path)
 
 
 @pytest.mark.parametrize(("field", "value"), (
@@ -70,7 +70,7 @@ def test_manifest_schema_and_loader_reject_previous_manifest_version(tmp_path, m
     with pytest.raises(jsonschema.ValidationError):
         validator.validate(DEPLOYMENT_MANIFEST_VERSION - 1)
     path = tmp_path / "manifest.json"
-    path.write_text(json.dumps({"manifest_version": DEPLOYMENT_MANIFEST_VERSION - 1}), encoding="utf-8", newline="\n")
+    write_json(path, {"manifest_version": DEPLOYMENT_MANIFEST_VERSION - 1})
     with pytest.raises(ValueError, match="unsupported deployment manifest version"):
         DeploymentManifest.load(path, verify_files=False)
 

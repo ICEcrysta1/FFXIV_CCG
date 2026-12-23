@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 
-from ccg_config.tensorboard import TensorBoardConfig, resolve_tensorboard_root
+from ccg_contracts.tensorboard import TensorBoardConfig, resolve_tensorboard_root
 from ccg_kernels.pytorch.tensorboard import resolve_summary_writer
 
 from .labels import tensorboard_tag

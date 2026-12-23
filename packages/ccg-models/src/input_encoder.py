@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from ccg_config.policy import ModelConfig
 from ccg_contracts.context_fields import MODEL_INPUT_FIELDS, tensor_dimensions
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
 from ccg_kernels.normalization.rms import normalize_tokens
 from ccg_kernels.packing.sequence import (
     build_position_ids,

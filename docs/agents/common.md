@@ -73,40 +73,40 @@ FFXIV_CCG/
 │   └── Training/                                     旧训练代码与配置
 ├── packages/
 │   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择、下载、标注、转换、BC 和 GRPO 训练、模型分析、ONNX 导出、回放和 TensorBoard 启停
-│   ├── ccg-config/                                   uv 工作区成员，统一读取 Python 端的 YAML 和根目录 .env，装配游戏、策略与训练配置
-│   │   ├── pyproject.toml                            将 ccg_config 映射到 src/，声明 python-dotenv 和 PyYAML 依赖
+│   ├── ccg-config/                                   统一读写 YAML、JSON、JSON.br、PT 和 ONNX 文件，管理项目环境与契约版本
+│   │   ├── pyproject.toml                            将 ccg_config 映射到 src/，声明 Brotli、python-dotenv 和 PyYAML 依赖
+│   │   ├── ruff.toml                                 允许直接读写文件，保留计算后端限制，禁止导入 ccg_kernels 和 ONNX 后端
 │   │   ├── src/
-│   │   │   ├── __init__.py                           轻量包入口
-│   │   │   ├── action_quality.py                     解析标注分析器的路径与资源限制，以及训练损失的排名衰减曲线与等级权重
-│   │   │   ├── fflogs_convert.py                     加载职业日志转换、GCD 检测、移动窗口和动作标签准入配置
-│   │   │   ├── fflogs_download.py                    加载 FFLogs 下载目标与验证集比例，按代号或 Zone ID 解析副本
-│   │   │   ├── game.py                               系统、职业、状态和技能数据类，职业契约校验与 SkillBook 技能索引
-│   │   │   ├── grpo.py                               从策略清单加载共享运行参数和顶层 grpo 配置，校验采样、策略更新及贪心保护参数
-│   │   │   ├── normalization.py                      字段归一化配置加载与 FP32 有效尺度校验
-│   │   │   ├── onnx.py                               解析 ONNX 导出、回放与发布验收的共享环境参数、路径和动作预算
-│   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
-│   │   │   ├── oversampling.py                       职业模型的过采样动作模式、忽略动作和序列权重解析
-│   │   │   ├── policy.py                             合并职业与变体清单，统一校验 YAML、checkpoint 与部署包的模型参数，解析设备和缓存路径
-│   │   │   ├── policy_actions.py                     校验策略控制动作，合并职业技能和策略动作的价值定义
-│   │   │   ├── precision.py                          解析 YAML 精度别名，校验缓存类型、checkpoint 参数精度和 FP32 边界
-│   │   │   ├── project.py                            统一读取 YAML 映射和根目录 .env，解析项目路径、并发数与端口，装配系统和职业配置，缓存 schema 与决策时序
-│   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
-│   │   │   ├── replay.py                             自回归回放配置数据类
-│   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
-│   │   │   └── training.py                           装配 BC 运行配置，按梯度精度确定权重精度，解析历史裁剪、运行时诊断、价值偏好、PPG、优化器和数据加载参数
-│   │   └── tests/                                    游戏、策略、BC 与 GRPO 训练、FFLogs 与 ONNX 配置及 YAML 读取测试
-│   ├── ccg-contracts/                                uv 工作区成员，依照 config/schema.yaml 定义引擎输出、日志转换与模型输入共用的上下文契约
-│   │   ├── pyproject.toml                            将 ccg_contracts 映射到 src/，依赖 ccg-config 读取共享 schema
+│   │   │   ├── __init__.py                           提供同目录暂存与原子替换，写入失败时保留原文件
+│   │   │   ├── json.py                               读写 UTF-8 JSON 和 JSONL 记录，按落盘字节计算部署证据哈希
+│   │   │   ├── json_br.py                            识别并读写 Brotli 压缩的 JSON 数据集，保留原始字段顺序供标注复用校验
+│   │   │   ├── onnx.py                               按路径加载 ONNX 图或会话，原子保存导出的模型和图
+│   │   │   ├── project.py                            解析项目路径和根目录 .env，读取职业、模型变体、并发与端口设置，缓存共享 schema
+│   │   │   ├── pt.py                                 按路径读取 PT 文件以支持 mmap，通过临时文件流原子写入权重、缓存与训练状态
+│   │   │   ├── versions.py                           集中定义文件格式、引擎、数据、模型和部署契约版本，校验版本与缓存格式
+│   │   │   └── yaml.py                               安全读写 UTF-8 YAML，校验根节点为映射并将空文档转为空字典
+│   │   └── tests/                                    项目环境、配置文件与日志文件读写测试
+│   ├── ccg-contracts/                                游戏、训练、模型参数及输入输出的共享数据结构与校验
+│   │   ├── pyproject.toml                            将 ccg_contracts 映射到 src/，依赖 ccg-config 读取配置文件和共享 schema
 │   │   ├── src/
 │   │   │   ├── __init__.py                           轻量契约包入口
 │   │   │   ├── action_space.py                       启用技能与 policy 动作的固定输出顺序、词表行映射和 GCD 类型元数据
 │   │   │   ├── context_fields.py                     数据读取、合批、编码和 ONNX 共用的张量字段、类型、逻辑轴及填充值
 │   │   │   ├── data_spec.py                          从保存的 StateFeatureLayout 推导并核验基础/合并宽度和动作规格
-│   │   │   ├── output.py                             引擎桥接版本、canonical 输出字段与版本、状态快照和向量分组元数据
+│   │   │   ├── game.py                               装配系统、职业与技能配置，校验职业资源和决策时序，构建 SkillBook 索引
+│   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
+│   │   │   ├── output.py                             canonical 输出字段、状态快照和向量分组元数据
+│   │   │   ├── oversampling.py                       职业模型的过采样动作模式、忽略动作和序列权重解析
+│   │   │   ├── policy.py                             合并职业与模型变体清单，校验模型参数，解析运行设置、设备和数据与产物目录
+│   │   │   ├── policy_actions.py                     校验策略控制动作，合并职业技能和策略动作的价值定义
+│   │   │   ├── precision.py                          解析精度别名，校验缓存类型、checkpoint 参数精度和 FP32 边界
+│   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
 │   │   │   ├── scene.py                              场景窗口键、滑步时长、字段模板、团辅来源和时间列索引校验
 │   │   │   ├── schema.py                             训练样本、场景窗口、状态字段、快照顺序与死亡标记校验，恢复缓存和 checkpoint 中的训练结构
-│   │   │   └── skill_vocab.py                        正式技能与 policy 动作组成的模型技能词表
-│   │   └── tests/                                    状态布局、动作、词表与模型输入规格测试
+│   │   │   ├── skill_vocab.py                        正式技能与 policy 动作组成的模型技能词表
+│   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
+│   │   │   └── training.py                           定义 BC 运行参数、动作质量和价值偏好损失、PPG 与诊断配置，按梯度精度确定权重精度
+│   │   └── tests/                                    职业、策略、优化器、监控与输入输出契约测试
 │   ├── ccg-data/                                     uv 工作区成员，负责训练数据选择、缓存读写格式、样本合批和模型输入编码
 │   │   ├── pyproject.toml                            声明配置、契约、运行工具和 ccg-kernels 依赖
 │   │   ├── src/
@@ -120,6 +120,7 @@ FFXIV_CCG/
 │   │   │   │   ├── __init__.py                       轻量包入口
 │   │   │   │   ├── context_encoding.py               窗口提取、绝对状态编码、时间重锚与场景裁剪，使用共享归一化算子
 │   │   │   │   ├── history_window.py                 完整历史游标到分段窗口长度的纯函数；场景、状态／动作和死亡事件共享预算，超限保留最近 K 条动作后重新累积
+│   │   │   │   ├── normalization.py                  加载输入归一化配置，检查各字段的缩放尺度是否为有效 FP32 值
 │   │   │   │   ├── normalizer.py                     字段缩放规则、时间尺度、职业单位和技能充能上限，调用共享 FP32 归一化算子
 │   │   │   │   └── state_features.py                 canonical 状态的唯一 reader 与编码后唯一拼接器；拒绝错序、非有限值和非二值可用性
 │   │   │   ├── __init__.py                           轻量包入口
@@ -138,6 +139,7 @@ FFXIV_CCG/
 │   ├── ccg-fixtures/                                 uv 开发依赖，提供各包测试共用的场景、模型、缓存与回放夹具，文件职责见 tests.md
 │   ├── ccg-kernels/                                  uv 工作区的 PyTorch 和 Triton 算子包，按技术分类
 │   │   ├── pyproject.toml                            声明 PyTorch CUDA 构建、Triton 和配置、契约依赖
+│   │   ├── ruff.toml                                 允许直接调用 PyTorch 和 Triton 算子，保留文件读写限制
 │   │   ├── src/
 │   │   │   ├── __init__.py                           轻量包入口，不初始化 PyTorch 或 CUDA
 │   │   │   ├── adamw/
@@ -201,7 +203,7 @@ FFXIV_CCG/
 │   │   │   │   ├── execution.py                      批次设备迁移和按精度选择 autocast 上下文
 │   │   │   │   ├── fields.py                         按字段契约解析 dtype 并检查张量形状与类型
 │   │   │   │   ├── precision.py                      将配置精度解析成张量类型，检查 CUDA 的 BF16 支持
-│   │   │   │   ├── serialization.py                  以 weights_only 和类型允许列表读取缓存与 checkpoint，处理跨平台路径
+│   │   │   │   ├── serialization.py                  通过 ccg-config 读写 PT，限制为 weights_only 和允许类型，处理跨平台路径与元数据读取
 │   │   │   │   └── tensorboard.py                    按需加载 PyTorch 的 SummaryWriter
 │   │   │   ├── relu/
 │   │   │   │   ├── __init__.py                       子包入口
@@ -255,7 +257,7 @@ FFXIV_CCG/
 ├── package.json                                      离线动作质量桥接的独立 DOM 依赖声明（jsdom），Node 依赖统一安装在项目根目录
 ├── pyproject.toml                                    uv 工作区成员、Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具与测试夹具、互斥的 ONNX Runtime 依赖组
 ├── README.md                                         项目命令说明文件
-├── ruff.toml                                         限制 PyTorch、Triton 导入及模型读取、注意力和优化器调用，只有 ccg-kernels 豁免 TID251
+├── ruff.toml                                         分两组配置 TID251，分别限制直接调用计算后端和文件读写接口，各包独立继承
 ├── rust-toolchain.toml                               固定 Rust 1.100.1 工具链及 rustfmt、Clippy 组件
 ├── rustfmt.toml                                      工作区 Rust 代码格式设置
 ├── THIRD_PARTY_NOTICES.md                            第三方组件来源、使用范围及原始版权和许可文本

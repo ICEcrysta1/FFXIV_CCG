@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-from ccg_config.policy import ModelConfig
+from ccg_contracts.policy import ModelConfig
 from ccg_fixtures.model import make_data_spec
 from ccg_kernels.causal import encoder as causal
 

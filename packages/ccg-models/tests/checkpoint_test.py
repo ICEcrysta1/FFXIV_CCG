@@ -3,7 +3,7 @@
 from dataclasses import asdict
 
 import pytest
-from ccg_config.policy import ModelConfig
+from ccg_contracts.policy import ModelConfig
 from ccg_models.checkpoint import ModelCheckpoint
 
 

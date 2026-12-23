@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from shutil import copyfile
 
 import pytest
-import yaml
-from ccg_config import fflogs_convert as convert_config
-from ccg_config import policy_actions
-from ccg_config import project as project_config
-from ccg_config.project import load_yaml_mapping
+from ccg_config import project
+from ccg_config.yaml import read_yaml, write_yaml
+from ccg_contracts import game as project_config
+from ccg_contracts import policy_actions
 from ccg_data.cache.compiled_cache import changed_config_dependencies
+from ccg_fflogs_convert import config as convert_config
 from ccg_fflogs_convert.cache import config_dependencies
 
 
@@ -31,8 +32,8 @@ def config_root(tmp_path, monkeypatch):
     for name in paths:
         target = root / "config" / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((project_config.PROJECT_ROOT / "config" / name).read_bytes())
-    monkeypatch.setattr(project_config, "PROJECT_ROOT", root)
+        copyfile(project_config.PROJECT_ROOT / "config" / name, target)
+    monkeypatch.setattr(project, "PROJECT_ROOT", root)
     monkeypatch.setattr(project_config, "DEFAULT_CONFIG_PATH", root / "config/default.yaml")
     monkeypatch.setattr(policy_actions, "PROJECT_ROOT", root)
     monkeypatch.setattr(config_dependencies, "SCHEMA_CONFIG_PATH", root / "config/schema.yaml")
@@ -49,12 +50,12 @@ def dependencies(job_tag="black_mage", **kwargs):
 
 
 def rewrite(path: Path, keys: tuple[str, ...], value: object):
-    payload = load_yaml_mapping(path)
+    payload = read_yaml(path)
     node = payload
     for key in keys[:-1]:
         node = node[key]
     node[keys[-1]] = value
-    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8", newline="\n")
+    write_yaml(path, payload)
 
 
 @pytest.mark.parametrize("filename,keys,value,dependency", [
@@ -85,9 +86,9 @@ def test_revival_ratio_rejects_invalid_config(config_root, ratio):
 
 def test_revival_ratio_is_required(config_root):
     path = config_root / "config/system.yaml"
-    payload = load_yaml_mapping(path)
+    payload = read_yaml(path)
     del payload["mp_recovery"]["revival_ratio"]
-    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8", newline="\n")
+    write_yaml(path, payload)
     with pytest.raises(ValueError, match=r"mp_recovery\.revival_ratio"):
         project_config.load_project_config(job_tag="black_mage")
 
@@ -113,11 +114,9 @@ def test_comments_and_mapping_key_order_do_not_change_dependencies(config_root):
         return value
 
     for path in (config_root / "config").rglob("*.yaml"):
-        payload = load_yaml_mapping(path)
-        path.write_text(
-            "# 新注释\n" + yaml.safe_dump(reorder(payload), allow_unicode=True, sort_keys=False),
-            encoding="utf-8", newline="\n",
-        )
+        write_yaml(path, reorder(read_yaml(path)))
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write("# 新注释\n")
     assert dependencies() == saved
 
 
@@ -184,23 +183,23 @@ def test_equivalent_default_values_do_not_require_rebuild(config_root):
 def test_schema_state_group_order_requires_rebuild(config_root):
     saved = dependencies()
     path = config_root / "config/schema.yaml"
-    schema = load_yaml_mapping(path)
+    schema = read_yaml(path)
     groups = list(schema["canonical_output"]["state_vector_groups"].items())
     groups[0], groups[1] = groups[1], groups[0]
     schema["canonical_output"]["state_vector_groups"] = dict(groups)
-    path.write_text(yaml.safe_dump(schema, allow_unicode=True, sort_keys=False), encoding="utf-8", newline="\n")
+    write_yaml(path, schema)
     assert changed_config_dependencies(saved, dependencies()) == ("schema",)
 
 
 def test_policy_action_order_requires_rebuild(config_root):
     path = config_root / "config/policy_actions.yaml"
-    payload = load_yaml_mapping(path)
+    payload = read_yaml(path)
     actions = payload["policy_actions"]
     actions["other_wait"] = {**actions["ogcd_wait"], "raw_id": -1}
-    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8", newline="\n")
+    write_yaml(path, payload)
     saved = dependencies()
     payload["policy_actions"] = dict(reversed(list(actions.items())))
-    path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8", newline="\n")
+    write_yaml(path, payload)
     assert changed_config_dependencies(saved, dependencies()) == ("policy_actions",)
 
 
@@ -240,13 +239,12 @@ def test_conversion_source_and_encounter_overrides_require_rebuild(config_root):
 
 def test_yaml_comments_formatting_and_mapping_order_do_not_require_rebuild(tmp_path):
     path = tmp_path / "config.yaml"
-    path.write_text("movement: {speed: 0.5, gaps: [1, 2]}\n", encoding="utf-8", newline="\n")
-    saved = {"convert": load_yaml_mapping(path)}
-    path.write_text(
-        "# 仅修改注释、缩进和键顺序\nmovement:\n  gaps: [1, 2]\n  speed: 0.5  # 阈值不变\n",
-        encoding="utf-8", newline="\n",
-    )
-    assert changed_config_dependencies(saved, {"convert": load_yaml_mapping(path)}) == ()
+    write_yaml(path, {"movement": {"speed": 0.5, "gaps": [1, 2]}})
+    saved = {"convert": read_yaml(path)}
+    write_yaml(path, {"movement": {"gaps": [1, 2], "speed": 0.5}})
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("\n  # 阈值不变\n")
+    assert changed_config_dependencies(saved, {"convert": read_yaml(path)}) == ()
 
 
 @pytest.mark.parametrize("current", [

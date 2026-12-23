@@ -6,10 +6,9 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ccg_config.fflogs_convert import DEFAULT_DOWNTIME_GAP_SECONDS
-from ccg_config.game import SkillBook
-from ccg_config.project import load_project_config
-from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX, read_json
+from ccg_config.json_br import JSON_BROTLI_SUFFIX, read_json_br
+from ccg_contracts.game import SkillBook, load_project_config
+from ccg_fflogs_convert.config import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_runtime.engine.backend import InProcessEngine
 
 from ..pipeline import convert_report_to_training_payload
@@ -28,7 +27,7 @@ def convert_raw_file(
     if engine is None or engine.job_tag != job_tag:
         raise ValueError("raw conversion requires a matching shared engine")
     input_path = Path(input_path)
-    payload = read_json(input_path)
+    payload = read_json_br(input_path)
     if not isinstance(payload, dict):
         raise TypeError(f"raw FFLogs payload must be a mapping: {input_path}")
 

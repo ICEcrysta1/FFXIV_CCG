@@ -3,7 +3,7 @@
 
 import pytest
 import torch
-from ccg_config.policy import TRANSFORMER_ACTIVATIONS
+from ccg_contracts.policy import TRANSFORMER_ACTIVATIONS
 from ccg_fixtures.model import (
     attach_rope,
 )

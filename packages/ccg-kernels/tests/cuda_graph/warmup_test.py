@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from ccg_config.policy import ModelConfig
-from ccg_config.training import RunConfig
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.training import RunConfig
 from ccg_fixtures.model import (
     make_data_spec,
 )

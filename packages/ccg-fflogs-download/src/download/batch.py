@@ -4,14 +4,15 @@ import logging
 import math
 from pathlib import Path
 
-from ccg_config.fflogs_download import load_validation_ratio, resolve_download_encounter
-from ccg_config.policy import load_policy_config
+from ccg_config.json_br import JSON_BROTLI_SUFFIX, read_json_br, write_json_br
 from ccg_config.project import (
     resolve_project_job_tag,
     resolve_project_path,
 )
+from ccg_config.versions import DOWNLOAD_SCHEMA_VERSION
+from ccg_contracts.policy import load_policy_config
+from ccg_fflogs_download.config import load_validation_ratio, resolve_download_encounter
 from ccg_runtime.data.file_inventory import FileInventory
-from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, read_json
 from ccg_runtime.data.layout import find_source_stage, percentile_directory
 
 from ..api.client import FFLogsV2Client
@@ -21,7 +22,6 @@ from ..contracts.rankings import (
     _is_anonymous_report,
 )
 from ..contracts.report import (
-    DOWNLOAD_SCHEMA_VERSION,
     _build_download_payload,
     _find_fight,
 )
@@ -86,7 +86,7 @@ def download_batch(
 def _download_identity(path, mode, selection):
     """本地预检和候选复用使用同一份查询条件和完整性判断。"""
     try:
-        payload = read_json(path)
+        payload = read_json_br(path)
     except (OSError, ValueError, TypeError) as error:
         logger.warning("跳过无法复用的本地报告 %s: %s", path, error)
         return None
@@ -138,7 +138,7 @@ def _download_report(
     if expected_region is not None:
         result["report_region"] = meta.region
     _fetch_contents(client, meta, fight, sid, mode, result)
-    atomic_write_json(output_path, result)
+    write_json_br(output_path, result)
     logger.info("  -> %s", output_path)
     return "success"
 

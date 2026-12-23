@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from ccg_cli import export as workflow
 from ccg_cli import menu
-from ccg_config.onnx import minimum_empty_action_budget
+from ccg_models_export.config import minimum_empty_action_budget
 
 
 def test_export_cli_accepts_no_arguments_and_uses_env_config(monkeypatch, tmp_path):

@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+from ccg_config.json_br import write_json_br
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
@@ -10,7 +11,6 @@ from ccg_data.cache.compiled_cache import (
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures import scene_cache as fixtures
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
-from ccg_runtime.data.json_io import atomic_write_json
 
 scene_cache = fixtures.scene_cache
 
@@ -40,7 +40,7 @@ def test_conversion_inventory_only_reloads_changed_and_new_caches(scene_cache, m
     assert compiler.precompile_raw_training_caches(sources, **args) == sources
     assert reads == []
 
-    atomic_write_json(sources[1], {"changed": True})
+    write_json_br(sources[1], {"changed": True})
     manifest = cache_path_for_source(cache_dir, sources[2])
     manifest.write_bytes(b"broken")
     shard = cache_path_for_source(cache_dir, sources[3]).with_suffix(".shard.pt")

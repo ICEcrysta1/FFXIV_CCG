@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from ccg_config.fflogs_convert import (
+from ccg_fflogs_convert.config import (
     DEFAULT_DOWNTIME_GAP_SECONDS,
     load_convert_fflogs_job_config,
 )

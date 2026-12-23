@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from contextlib import nullcontext
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from ccg_config.json import read_json
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.precision import model_dtype
 from ccg_models.precision import set_parameter_dtype
@@ -135,7 +135,7 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
             rtol=0.0,
             atol=0.0,
         )
-    metadata = json.loads((tmp_path / "11_loss_landscape_metadata.json").read_text(encoding="utf-8"))
+    metadata = read_json(tmp_path / "11_loss_landscape_metadata.json")
     assert metadata["precision"] == precision
     assert metadata["model_forward_dtype"] == str(model_dtype(precision)).removeprefix("torch.")
     assert metadata["model_parameter_dtypes"] == {
@@ -172,7 +172,7 @@ def test_loss_landscape_rejects_invalid_options(kwargs, message):
 
 @pytest.mark.parametrize("full_attention_residuals", [False, True])
 def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residuals):
-    from ccg_config.repetition import RepetitionConfig
+    from ccg_contracts.repetition import RepetitionConfig
     from ccg_fixtures.model import make_kv_batch, make_kv_model
 
     torch.manual_seed(19)

@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-from ccg_config.training import ValuePreferenceConfig
+from ccg_contracts.training import ValuePreferenceConfig
 from ccg_kernels.losses.value_preference import compute_value_preference_loss
 
 

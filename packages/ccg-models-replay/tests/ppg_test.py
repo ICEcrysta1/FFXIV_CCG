@@ -6,11 +6,9 @@ from types import SimpleNamespace
 
 import ccg_models_replay.ppg as ppg_module
 import pytest
-from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.schema import (
-    TRAINING_SAMPLE_SCHEMA_VERSION,
     SceneWindowSchema,
     StateFeatureGroup,
     StateFeatureLayout,
@@ -144,8 +142,7 @@ def test_real_ppg_counts_queued_gcds_and_masks_policy_wait(cs_backend, monkeypat
     from ccg_contracts.action_space import ActionSpace
     action_space = ActionSpace.from_job_tag("black_mage")
     schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute",
+        scene_context_mode="absolute",
         state_groups=tuple(StateFeatureGroup(group, f"{group}_feature_keys", tuple(fields), "anchored_delta")
                            for group, fields in groups.items()) + (
             StateFeatureGroup("skill_state", "skill_state_feature_keys",
@@ -313,8 +310,7 @@ def test_validation_rollout_skips_fight_when_all_actions_are_illegal(caplog):
 @pytest.mark.parametrize("base_gcd,haste", ((2.4, False), (2.07, True)))
 def test_validation_ppg_recovers_initial_base_gcd_from_saved_current_state(base_gcd, haste):
     schema = TrainingSchema(
-        serialization_format="raw_training_source_v1", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute_from_fight_scene_context", scene_windows=(),
+        scene_context_mode="absolute_from_fight_scene_context", scene_windows=(),
         state_groups=(
             StateFeatureGroup("player_state", "player_state_feature_keys",
                 ("previous_action_after.current_gcd_seconds", "request_state.current_gcd_seconds", "request_state.time_seconds"), "anchored_delta"),

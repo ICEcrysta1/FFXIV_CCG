@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import ccg_training.bc.dataloaders as dataloaders_module
 import pytest
-from ccg_config.action_quality import ActionQualityLossConfig
-from ccg_config.training import RunConfig, ValuePreferenceConfig
+from ccg_contracts.training import (
+    ActionQualityLossConfig,
+    RunConfig,
+    ValuePreferenceConfig,
+)
 from ccg_fixtures.model import (
     make_training_dataset,
 )

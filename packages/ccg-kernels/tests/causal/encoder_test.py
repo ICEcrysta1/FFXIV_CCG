@@ -4,7 +4,7 @@ from collections import Counter
 from copy import deepcopy
 
 import pytest
-from ccg_config.policy import ModelConfig
+from ccg_contracts.policy import ModelConfig
 from ccg_fixtures.model import (
     make_batch,
     make_data_spec,

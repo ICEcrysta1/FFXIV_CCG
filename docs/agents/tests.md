@@ -18,27 +18,23 @@ FFXIV_CCG/
 │   │   ├── grpo_test.py                              后训练命令的场景配额、参数覆盖和起始 checkpoint 转发
 │   │   ├── replay_test.py                            回放命令的历史消融、多场景报告隔离及 PT/ORT 一致性参数
 │   │   └── training_test.py                          BC 与续训命令帮助、配置覆盖、数据配额和设备参数
-│   ├── ccg-config/tests/                             共享配置测试
-│   │   ├── action_quality_test.py                    分析器工作树与版本、桥接配置、环境变量和动作质量损失权重
-│   │   ├── fflogs_convert_test.py                    职业配置、GCD 探针与移动阈值
-│   │   ├── fflogs_download_test.py                   下载目标、单战斗 Zone、M12s 上下场和验证集比例
-│   │   ├── game_test.py                              黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
-│   │   ├── grpo_test.py                              GRPO 配置、共享训练文件上限、采样温度与时长校验
-│   │   ├── normalization_test.py                     归一化共享尺度的 YAML 默认值与 FP32 正规数范围
-│   │   ├── onnx_test.py                              导出与回放验收环境变量、部署路径、动作预算和精度容差
-│   │   ├── optimizer_test.py                         Muon 动量与 Newton-Schulz 迭代次数边界
-│   │   ├── policy_actions_test.py                    职业技能和策略动作的价值读取
-│   │   ├── policy_test.py                            策略清单合并、模型参数与保存的残差字段校验、职业与变体选择、设备、checkpoint、缓存和 GRPO 路径解析
-│   │   ├── project_test.py                           YAML 空文档与 null 归一化、非映射类型拒绝、根目录 .env 解析及显式空值校验
-│   │   ├── repetition_test.py                        重复动作惩罚模式、技能列表与惩罚值校验
-│   │   ├── tensorboard_test.py                       TensorBoard 开关、日志与诊断间隔、采样数量限制校验
-│   │   └── training_test.py                          BC 运行配置、优化器与 GRPO 隔离、历史裁剪、训练精度、验证配额和 PPG 参数校验
-│   ├── ccg-contracts/tests/                          训练数据与输入规格契约测试
+│   ├── ccg-config/tests/                             文件读写和项目环境测试
+│   │   ├── json_br_test.py                           Brotli 数据集往返、字节前缀、扩展名与写入失败保护
+│   │   ├── json_test.py                              普通 JSON 读写、UTF-8 换行和写入失败保护
+│   │   ├── project_test.py                           根目录 .env、职业与模型变体的显式空值校验、并发数解析
+│   │   └── yaml_test.py                              YAML 空文档归一化与非映射类型拒绝
+│   ├── ccg-contracts/tests/                          共享配置与数据契约测试
 │   │   ├── action_space_test.py                      固定动作顺序、词表行和 GCD 类型
 │   │   ├── context_fields_test.py                    模型输入字段、类型与逻辑维度
 │   │   ├── data_spec_test.py                         输入规格恢复、动作映射和维度差异
+│   │   ├── game_test.py                              黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
+│   │   ├── optimizer_test.py                         Muon 动量与 Newton-Schulz 迭代次数边界
+│   │   ├── policy_actions_test.py                    职业技能和策略动作的价值读取
+│   │   ├── policy_test.py                            策略清单合并、模型参数与保存的残差字段校验、职业与变体选择、设备、checkpoint、缓存和 GRPO 路径解析
+│   │   ├── repetition_test.py                        重复动作惩罚模式、技能列表与惩罚值校验
 │   │   ├── schema_test.py                            场景时间列与状态特征布局
-│   │   └── skill_vocab_test.py                       词表编号、元数据与完整映射比较
+│   │   ├── skill_vocab_test.py                       词表编号、元数据与完整映射比较
+│   │   └── tensorboard_test.py                       TensorBoard 开关、日志与诊断间隔、采样数量限制校验
 │   ├── ccg-data/tests/                               训练数据与输入编码测试
 │   │   ├── cache/
 │   │   │   ├── compiled_cache_test.py                缓存身份、签名、清单损坏、历史数据及分片读取
@@ -48,6 +44,7 @@ FFXIV_CCG/
 │   │   ├── encoding/
 │   │   │   ├── context_encoding_test.py              绝对状态、时间重锚、场景裁剪与 FP32 精度
 │   │   │   ├── history_window_test.py                历史重置、场景和死亡事件的共享预算
+│   │   │   ├── normalization_test.py                 归一化共享尺度的 YAML 默认值与 FP32 正规数范围
 │   │   │   ├── normalizer_test.py                    时间、威力、资源、技能与状态的归一化上限
 │   │   │   └── state_features_test.py                状态特征读取、顺序校验与冻结技能表组装
 │   │   ├── collator_test.py                          历史裁剪、填充、合批与监督字段
@@ -65,6 +62,7 @@ FFXIV_CCG/
 │   │   │   ├── serialize_test.cjs                    消息参数、Map 和严重程度序列化
 │   │   │   └── time_test.cjs                         战斗时间原点、预读负值和持续时间
 │   │   ├── annotation_test.py                        默认数据目录、标注结果、原始数据保留、失败保护、复用校验及 Node 分析测试
+│   │   ├── config_test.py                            分析器工作树与版本、桥接配置、并发和内存预算
 │   │   ├── inventory_test.py                         标注索引预检、进度保存和扫描恢复
 │   │   └── node_pool_test.py                         并发预算、Node 客户端复用、超时、取消与资源回收
 │   ├── ccg-fflogs-convert/tests/                     FFLogs 转换测试，按包内 src/ 的目录和模块名组织 *_test.py
@@ -90,8 +88,10 @@ FFXIV_CCG/
 │   │   │   ├── history_bank_test.py                  增量前缀与完整观测逐行对照、历史行共享与后续引擎观测隔离
 │   │   │   ├── sample_builder_test.py                死亡标记、变长场景、跨分片批量编码与列损坏校验
 │   │   │   └── replay_samples_test.py                动作排队、策略等待、死亡重置、场景同步、停手边界和标签泄漏检测
+│   │   ├── config_test.py                            职业配置、GCD 探针与移动阈值
 │   │   └── pipeline_test.py                          转换时保留完整战斗与长停手区间，依据真实施法时长标注移动
 │   ├── ccg-fflogs-download/tests/                    FFLogs 下载测试，目录和 *_test.py 文件名对应包内 src/
+│   │   ├── config_test.py                            下载目标、单战斗 Zone、M12s 上下场和验证集比例
 │   │   ├── conftest.py                              analysis_meta 夹具，共用报告、玩家、宠物和敌人实例元数据
 │   │   ├── api/
 │   │   │   └── client_test.py                       GraphQL 参数校验、分区与地区路由、事件完整分页、历史排名查询和 HTTP 会话回收
@@ -234,6 +234,7 @@ FFXIV_CCG/
 │   │   ├── conftest.py                               分析 schema、绘图上下文和历史编码夹具
 │   │   └── token_metadata_test.py                    决策标签、原始绝对状态与历史图所用技能身份
 │   ├── ccg-models-export/tests/                      ONNX 导出测试
+│   │   ├── config_test.py                            导出与回放验收环境变量、部署路径、动作预算和精度容差
 │   │   ├── contracts/
 │   │   │   ├── capacity_test.py                      固定容量、字段顺序变化下的动态切片及各 dtype 的零填充
 │   │   │   ├── deployment_contract_test.py           manifest schema、输入与模型结构、词表签名、死亡事件和浮点输出范围
@@ -269,7 +270,6 @@ FFXIV_CCG/
 │   ├── ccg-runtime/tests/                            共享运行工具测试
 │   │   ├── data/                                     数据文件与目录测试
 │   │   │   ├── file_inventory_test.py                持久校验复用、依赖变化、索引损坏回退和增量校验
-│   │   │   ├── json_io_test.py                       JSON 文件原子写入、Brotli 压缩读取和无效输入处理
 │   │   │   └── layout_test.py                        数据阶段路径映射、文件发现和百分位区间校验
 │   │   ├── engine/                                   进程内引擎接口测试
 │   │   │   └── backend_test.py                       动作校验、读条覆盖、原生观测、批量回放包隔离、多线程共享引擎和队列生命周期
@@ -285,12 +285,14 @@ FFXIV_CCG/
 │   └── ccg-training/tests/
 │       ├── bc/
 │       │   ├── checkpoint_test.py                    续训契约、优化器、数据配额、指标和随机状态恢复
+│       │   ├── config_test.py                        BC 参数、动作质量权重、优化器与 GRPO 隔离、训练精度、验证配额和 PPG 配置
 │       │   ├── dataloaders_test.py                   缓存装配、采样和职业动作价值校验
 │       │   ├── epochs_test.py                        样本加权、梯度监控和训练与验证指标
 │       │   ├── loss_test.py                          动作质量和价值偏好损失组合
 │       │   └── trainer_test.py                       训练与续训编排、调度、监控清理和 PPG 评估
 │       ├── grpo/
 │       │   ├── checkpoint_test.py                    输入词表与模型变体、CPU 快照与磁盘回滚、FP32 主权重、优化器和调度器恢复
+│       │   ├── config_test.py                        GRPO 参数、共享训练文件上限、采样温度与时长校验
 │       │   ├── rollout_test.py                       采样决策的 CPU 副本可供训练前向使用
 │       │   ├── storage_test.py                       轨迹持久化与流式读取、输入契约、死亡边界、窗口元数据和动作顺序
 │       │   ├── trainer_test.py                       热启动输出目录、独立优化器、回放会话与监控资源回收
@@ -301,7 +303,7 @@ FFXIV_CCG/
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现
 ├── conftest.py                                       pytest 公共引导、独立临时目录、默认职业与模型变体，以及黑魔 cs_backend 与 cs_skill_book 共享夹具
 ├── main_test.py                                      根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
-├── pyproject_test.py                                 检查共享模块、模型和算子的依赖方向，限制 PyTorch 和 Triton 的依赖声明、直接导入和动态导入
+├── pyproject_test.py                                 检查基础模块按需加载和依赖方向，验证算子与文件读写两组 Ruff 规则独立生效，补查动态导入和直接文件操作
 ├── pytest.ini                                        指定根目录测试文件、各包测试目录及缓存目录，采用 importlib 区分同名测试模块
 └── setup_test.py                                     验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
 ```

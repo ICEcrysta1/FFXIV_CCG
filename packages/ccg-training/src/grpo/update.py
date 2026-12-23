@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from ccg_config.grpo import GrpoConfig
 from ccg_kernels.losses.grpo import clipped_policy_loss
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
@@ -15,6 +14,7 @@ from ccg_models.repetition import (
 from ccg_models_replay.parallel import collate_live_batches
 from ccg_tensorboard.monitor import TensorBoardMonitor
 from ccg_tensorboard.writer import write_scalar_metrics
+from ccg_training.grpo.config import GrpoConfig
 
 from ..metrics import MetricAccumulator
 from .storage import GrpoDecision, GrpoRolloutStore, StoredGrpoTrajectory

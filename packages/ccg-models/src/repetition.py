@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-from ccg_config.repetition import RepetitionConfig
+from ccg_contracts.repetition import RepetitionConfig
 
 
 @lru_cache(maxsize=128)

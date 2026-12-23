@@ -6,8 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from ccg_config.json_br import write_json_br
+from ccg_config.versions import CACHE_FORMAT
 from ccg_data.cache import prepared_sources
-from ccg_data.cache.compiled_cache import CACHE_FORMAT, cache_path_for_source
+from ccg_data.cache.compiled_cache import cache_path_for_source
 from ccg_data.cache.prepared_sources import (
     select_prepared_training_sources,
     select_prepared_validation_sources,
@@ -24,7 +26,7 @@ def test_validation_selector_reads_real_compiled_pt_from_val_layout(tmp_path):
 
     validation = tmp_path / "annotated" / "VAL" / "FRU" / "val_fru.json.br"
     validation.parent.mkdir(parents=True)
-    validation.write_text("{}", encoding="utf-8", newline="\n")
+    write_json_br(validation, {})
     cache_dir = tmp_path / ".cache"
     precision = load_tensor_dtypes()
     write_test_compiled_cache(
@@ -46,7 +48,7 @@ def test_training_source_selection_requires_precompiled_cache(tmp_path, monkeypa
     source_root.mkdir(parents=True)
     sources = [source_root / f"{index}.json.br" for index in range(3)]
     for source in sources:
-        source.write_text("{}", encoding="utf-8", newline="\n")
+        write_json_br(source, {})
 
     valid = {sources[1], sources[2]}
     checked: list[Path] = []
@@ -80,14 +82,14 @@ def test_validation_source_selection_requires_each_encounter_quota(tmp_path, mon
         for index in range(count):
             source = source_root / "VAL" / encounter / f"{index}.json.br"
             source.parent.mkdir(parents=True, exist_ok=True)
-            source.write_text("{}", encoding="utf-8", newline="\n")
+            write_json_br(source, {})
             manifest = cache_path_for_source(cache_dir, source)
             manifest.parent.mkdir(parents=True, exist_ok=True)
             manifest.touch()
             manifests[manifest] = source
     raw_source = tmp_path / "raw" / "VAL" / "FRU" / "raw_only.json.br"
     raw_source.parent.mkdir(parents=True)
-    raw_source.write_text("{}", encoding="utf-8", newline="\n")
+    write_json_br(raw_source, {})
     raw_manifest = cache_path_for_source(cache_dir, raw_source)
     raw_manifest.touch()
     manifests[raw_manifest] = raw_source

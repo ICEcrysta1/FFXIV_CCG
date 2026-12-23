@@ -7,14 +7,14 @@ from copy import deepcopy
 from dataclasses import replace
 
 import pytest
-from ccg_config.grpo import GrpoConfig
-from ccg_config.optimizer import OptimizerConfig
-from ccg_config.policy import ModelConfig, PolicyRunConfig
+from ccg_config.versions import MUON_ADAMW_FORMAT
+from ccg_contracts.optimizer import OptimizerConfig
+from ccg_contracts.policy import ModelConfig, PolicyRunConfig
 from ccg_fixtures.grpo import TinyPolicy
 from ccg_fixtures.model import make_data_spec, make_input_contract
 from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.pytorch.backend import nn, torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models.input_contract import ModelInputContract
 from ccg_models.model import CausalPolicyModel
 from ccg_models_replay.backends import PyTorchPolicyBackend
@@ -23,6 +23,7 @@ from ccg_training.grpo.checkpoint import (
     _save_grpo_checkpoint,
     _snapshot_optimizer_state,
 )
+from ccg_training.grpo.config import GrpoConfig
 from ccg_training.optimizer import build_optimizer
 
 
@@ -109,7 +110,7 @@ def _assert_state_equal(actual, expected):
 
 def _native_states(state):
     native = state.get("optimizer", state)
-    if native.get("format") == "muon_adamw_v1":
+    if native.get("format") == MUON_ADAMW_FORMAT:
         return [native[name]["state"] for name in ("muon", "adamw")]
     return [native["state"]]
 
@@ -151,11 +152,11 @@ def test_grpo_rollback_restores_optimizer_and_next_update(tmp_path, source, dtyp
     checkpoint_path = None
     if source == "disk":
         checkpoint_path = tmp_path / "latest.pt"
-        torch.save({
+        write_pt(checkpoint_path, {
             "model_state_dict": expected_model,
             "optimizer_state_dict": expected_optimizer,
             "scheduler_state_dict": expected_scheduler,
-        }, checkpoint_path)
+        })
 
     for seed in (101, 102):
         _step(model, optimizer, scheduler, seed)

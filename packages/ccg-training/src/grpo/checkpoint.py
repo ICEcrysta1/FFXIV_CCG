@@ -8,11 +8,11 @@ from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
-from ccg_config.grpo import GrpoConfig
-from ccg_config.policy import PolicyRunConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import PolicyRunConfig
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load, stringify_paths
+from ccg_kernels.pytorch.serialization import safe_torch_load, stringify_paths, write_pt
+from ccg_training.grpo.config import GrpoConfig
 
 
 def _save_grpo_checkpoint(
@@ -67,7 +67,7 @@ def _save_grpo_checkpoint(
     if iteration == grpo.max_iterations:
         names.append("final.pt")
     for name in names:
-        torch.save(payload, output_dir / name)
+        write_pt(output_dir / name, payload)
 
 
 def _snapshot_optimizer_state(optimizer) -> dict:

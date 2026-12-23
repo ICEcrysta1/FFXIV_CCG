@@ -4,25 +4,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
-from ccg_config.onnx import (
-    resolve_onnx_package_path,
-    resolve_ort_provider,
-)
-from ccg_config.policy import (
-    ModelConfig,
-    load_policy_config,
-    parse_compiled_cache_settings,
-    resolve_policy_cache_dir,
-    resolve_policy_checkpoint_path,
-    resolve_policy_device,
-    resolve_policy_model_config_path,
-    resolve_policy_model_identity,
-    resolve_policy_output_dir,
-    validate_policy_model_variant,
-)
-from ccg_config.precision import normalize_model_precision
+from ccg_config.json import read_json
+from ccg_config.json_br import is_brotli_json
+from ccg_config.onnx import ORT_PROVIDER_CUDA
 from ccg_config.project import (
     load_root_dotenv,
     optional_text,
@@ -32,13 +19,27 @@ from ccg_config.project import (
     resolve_env_path,
     resolve_project_path,
 )
-from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import (
+    ModelConfig,
+    load_policy_config,
+    parse_compiled_cache_settings,
+    resolve_policy_cache_dir,
+    resolve_policy_checkpoint_path,
+    resolve_policy_device,
+    resolve_policy_model,
+    resolve_policy_output_dir,
+    validate_policy_model_variant,
+)
+from ccg_contracts.precision import normalize_model_precision
 from ccg_data.cache.scene_source import find_prepared_scene_source
 from ccg_kernels.pytorch.serialization import read_checkpoint_metadata
 from ccg_models.input_contract import ModelInputContract
-from ccg_runtime.data.json_io import is_json_file
+from ccg_models_export.config import (
+    resolve_onnx_package_path,
+    resolve_ort_provider,
+)
 
 AUTOREGRESSIVE_REPLAY_BACKEND_ENV = "AUTOREGRESSIVE_REPLAY_BACKEND"
 AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV = "AUTOREGRESSIVE_REPLAY_CHECKPOINT"
@@ -56,6 +57,51 @@ AUTOREGRESSIVE_REPLAY_INITIAL_ACTION_ENV = "AUTOREGRESSIVE_REPLAY_INITIAL_ACTION
 AUTOREGRESSIVE_REPLAY_INITIAL_TIME_ENV = "AUTOREGRESSIVE_REPLAY_INITIAL_TIME"
 AUTOREGRESSIVE_REPLAY_BASE_GCD_ENV = "AUTOREGRESSIVE_REPLAY_BASE_GCD"
 AUTOREGRESSIVE_REPLAY_USE_KV_CACHE_ENV = "AUTOREGRESSIVE_REPLAY_USE_KV_CACHE"
+
+
+@dataclass(frozen=True)
+class AutoregressiveReplayConfig:
+    """一次自回归回放运行所需的固定参数。"""
+
+    checkpoint_path: Path | None
+    output_path: Path
+    scene_json_path: Path
+    cache_dir: Path
+    model_context_capacity: int
+    cache_shard_size: int
+    cache_max_shards: int
+    scene_mode: str = "cache"
+    scene_sample_index: int = 0
+    # 普通回放仍可使用动作上限；GRPO 传 None，改由时间边界终止。
+    max_steps: int | None = 100
+    max_gcds: int | None = None
+    max_duration_seconds: float | None = None
+    # 从 raw scene 的 fights 元数据解析出的绝对战斗结束时刻（秒）。
+    scene_duration_seconds: float | None = None
+    top_k: int = 8
+    top_p: float = 1.0
+    temperature: float = 0.0
+    # 仅用于显式消融；未设置时完全由共享 token 预算决定窗口。
+    max_history: int | None = None
+    device: str = "cuda"
+    job_tag: str | None = None
+    model_variant: str | None = None
+    initial_action: str | None = "fire_iii"
+    initial_time_seconds: float | None = None
+    base_gcd: float | None = None
+    use_kv_cache: bool = True
+    backend: str = "pytorch"
+    onnx_package_path: Path | None = None
+    ort_provider: str = ORT_PROVIDER_CUDA
+    policy_precision: str | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.model_context_capacity) is not int or self.model_context_capacity < 1:
+            raise ValueError("autoregressive replay model_context_capacity must be a positive integer")
+        if self.max_history is not None and type(self.max_history) is not int:
+            raise ValueError("autoregressive replay max_history must be an integer")
+        if self.max_history is not None and self.max_history < 0:
+            raise ValueError(f"autoregressive replay max_history must be >= 0, got {self.max_history}")
 
 
 def load_replay_config(
@@ -85,8 +131,7 @@ def load_replay_config(
     backend_name = _backend_name(
         backend or os.environ.get(AUTOREGRESSIVE_REPLAY_BACKEND_ENV, "pytorch")
     )
-    model_config_path = resolve_policy_model_config_path()
-    job_tag, model_variant = resolve_policy_model_identity(model_config_path)
+    model_config_path, job_tag, model_variant = resolve_policy_model()
     source_config = load_policy_config(model_config_path)
     training_raw = source_config.get("training", {}) or {}
     if not isinstance(training_raw, dict):
@@ -238,13 +283,11 @@ def _backend_name(value: object) -> str:
 
 def _load_onnx_metadata(package_path: Path) -> tuple[str, str, int, Mapping[str, object] | None]:
     """读取路由字段和场景筛选契约；backend 建 session 前执行完整 manifest 验证。"""
-    import json
-
     model_file = package_path.is_file()
     manifest_path = (package_path.parent if model_file else package_path) / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"ONNX deployment manifest not found: {package_path}")
-    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload = read_json(manifest_path)
     try:
         contract = payload["contract"]
         model = payload["model"]
@@ -301,6 +344,6 @@ def _resolve_scene_json(
             expected_skill_vocab=input_contract.create_skill_vocab(),
             expected_action_space=ActionSpace.from_data_spec(DataSpec.from_dict(input_contract.data_spec)),
         )
-    if not is_json_file(path) or not path.is_file():
+    if not is_brotli_json(path) or not path.is_file():
         raise FileNotFoundError(f"autoregressive scene raw JSON not found: {path}")
     return path

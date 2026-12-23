@@ -8,6 +8,7 @@ from threading import Barrier, Lock
 from types import SimpleNamespace
 
 import pytest
+from ccg_config.json_br import write_json_br
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
@@ -16,7 +17,7 @@ from ccg_data.cache.compiled_cache import (
 )
 from ccg_data.cache.prepared_sources import select_prepared_training_sources
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_fflogs_convert.cache import compiler
+from ccg_fflogs_convert.cache import compiler, writer
 from ccg_fflogs_convert.cache.compiler import (
     precompile_raw_training_caches,
     prepare_training_and_validation_caches,
@@ -26,8 +27,7 @@ from ccg_fixtures import scene_cache as fixtures
 from ccg_fixtures.scene import build_test_scene_context, targetable_window_token
 from ccg_fixtures.scene_cache import _cache_with_inactive_vocab
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
-from ccg_runtime.data.json_io import atomic_write_json
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 
 scene_cache = fixtures.scene_cache
 
@@ -206,7 +206,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     training_payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
     raw_path = tmp_path / source_stage / "FRU" / "00-10" / "demo.json.br"
     raw_path.parent.mkdir(parents=True)
-    raw_path.write_text("{}", encoding="utf-8", newline="\n")
+    write_json_br(raw_path, {})
     raw_before = raw_path.read_bytes()
 
     cache_dir = tmp_path / ".cache"
@@ -229,14 +229,12 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
         manifest.write_bytes(b"previous manifest")
         shard.write_bytes(b"previous shard")
     if replace_during == "write":
-        save = torch.save
-
-        def save_and_replace(payload, path, **kwargs):
-            save(payload, path, **kwargs)
+        def save_and_replace(path, payload):
+            write_pt(path, payload)
             if path.name == shard.name:
                 replace_source()
 
-        monkeypatch.setattr(torch, "save", save_and_replace)
+        monkeypatch.setattr(writer, "write_pt", save_and_replace)
     if replace_during == "publish":
         replace = Path.replace
 
@@ -271,10 +269,10 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     assert raw_path.read_bytes() == raw_before
     assert manifest.parent == cache_dir / "FRU" / "00-10"
     assert manifest.is_file()
-    from ccg_config.fflogs_convert import DEFAULT_DOWNTIME_GAP_SECONDS
     from ccg_fflogs_convert.cache.config_dependencies import (
         build_conversion_config_dependencies,
     )
+    from ccg_fflogs_convert.config import DEFAULT_DOWNTIME_GAP_SECONDS
 
     stored = safe_torch_load(manifest)
     assert isinstance(stored["schema"], dict)
@@ -294,7 +292,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
         cache_dir=cache_dir, shard_size=1, max_workers=1,
     ) == [raw_path]
     # primary 候选 z.json.br 没有缓存；现有 demo PT 已满足配额，不应编译 z.json.br。
-    (raw_path.parent / "z.json.br").write_text("{}", encoding="utf-8", newline="\n")
+    write_json_br(raw_path.parent / "z.json.br", {})
     validation = tmp_path / source_stage / "VAL" / "FRU" / "val.json.br"
     validation.parent.mkdir(parents=True)
     validation.touch()
@@ -332,7 +330,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     assert float(sample["scene_vectors"][:, :3].max().item()) == 10.0
     assert sample["current_state_abs_values"].dtype == torch.float32
     assert float(sample["current_state_abs_values"].max()) >= 10000.0
-    raw_path.write_text('{"changed": true}', encoding="utf-8", newline="\n")
+    write_json_br(raw_path, {"changed": True})
     assert load_compiled_cache_for_source(
         raw_path, cache_dir=cache_dir, normalizer=Normalizer(),
         expected_action_space=ActionSpace.from_job_tag("black_mage"),
@@ -343,10 +341,10 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
 def test_parallel_cache_compile_bounds_tasks_shares_engine_and_continues_after_failure(tmp_path, monkeypatch, caplog):
     bad_path = tmp_path / "bad.json.br"
     good_path = tmp_path / "good.json.br"
-    bad_path.write_text("{}", encoding="utf-8")
-    good_path.write_text("{}", encoding="utf-8")
+    write_json_br(bad_path, {})
+    write_json_br(good_path, {})
     later_path = tmp_path / "later.json.br"
-    later_path.write_text("{}", encoding="utf-8")
+    write_json_br(later_path, {})
     barrier = Barrier(2)
     lock = Lock()
     engines = []
@@ -444,7 +442,7 @@ def test_process_count_is_cpu_bounded_without_changing_inflight_limit(
 ):
     sources = [tmp_path / f"fight{index}.json.br" for index in range(6)]
     for source in sources:
-        source.write_text("{}", encoding="utf-8")
+        write_json_br(source, {})
     engines = []
     pools = []
     waiting_counts = []
@@ -531,7 +529,7 @@ def test_real_process_cache_compile_matches_serial_and_keeps_full_history(tmp_pa
     sources = []
     for index in range(4):
         source = tmp_path / "raw" / f"fight{index}.json.br"
-        atomic_write_json(source, {
+        write_json_br(source, {
             "source_id": 10, "report_code": f"REPORT{index}", "fight_id": index + 1,
             "events": [
                 {"type": "cast", "sourceID": 10, "timestamp": 1000 + step * (5000 - 100 * index),
@@ -619,7 +617,7 @@ def test_real_raw_cache_reused_across_windows_and_random_crops(tmp_path, monkeyp
     )
 
     source = tmp_path / "raw" / "reuse.json.br"
-    atomic_write_json(source, {
+    write_json_br(source, {
         "source_id": 10, "report_code": "REUSE", "fight_id": 1,
         "events": [
             {"type": "cast", "sourceID": 10, "timestamp": 1000 + step * 5000,
@@ -717,7 +715,7 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     })
     assert payload["fight_scene_context"] == original_scene
     source = tmp_path / "raw" / "scene.json.br"
-    atomic_write_json(source, {"fixture": "scene_fp32_roundtrip"})
+    write_json_br(source, {"fixture": "scene_fp32_roundtrip"})
     monkeypatch.setattr(compiler, "convert_raw_file", lambda *_args, **_kwargs: (payload, {}))
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
@@ -762,7 +760,7 @@ def test_model_cache_rejects_inactive_row_drift_before_recompiling(scene_cache, 
     entries[-2], entries[-1] = (entries[-2][0], entries[-1][1]), (entries[-1][0], entries[-2][1])
     changed = SkillVocab.from_entries(entries)
     payload["vocab_signature"] = tuple(changed)
-    torch.save(payload, path)
+    write_pt(path, payload)
     actions = ActionSpace.from_job_tag("black_mage")
     # 输出动作、词表行数和 bank 形状都相同，完整 raw-id 映射仍然必须一致。
     assert load_compiled_cache(path, signature=payload["cache_signature"], expected_action_space=actions,
@@ -789,7 +787,7 @@ def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(sc
         artifact = cache_path_for_source(cache_dir, source)
         payload = safe_torch_load(artifact)
         payload["config_dependencies"] = {"movement": {"speed": speed}}
-        torch.save(payload, artifact)
+        write_pt(artifact, payload)
     monkeypatch.setattr(compiler, "build_conversion_config_dependencies", lambda *_a, **_kw: expected)
     monkeypatch.setattr(compiler, "precompile_raw_training_caches", lambda *_a, **_kw: pytest.fail("同组有效缓存已满足配额"))
     assert compiler.prepare_training_and_validation_caches(
@@ -799,22 +797,22 @@ def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(sc
 
 
 def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(scene_cache, tmp_path, monkeypatch):
-    from ccg_config.project import load_yaml_mapping
+    from ccg_config.yaml import read_yaml, write_yaml
 
     _, cache_dir, create = scene_cache
     source = create("FRU/90-100/rebuild.json.br")
     artifact = cache_path_for_source(cache_dir, source)
     config_path = tmp_path / "conversion.yaml"
-    config_path.write_text("movement: {speed: 0.5, gap: 1}\n", encoding="utf-8", newline="\n")
+    write_yaml(config_path, {"movement": {"speed": 0.5, "gap": 1}})
     monkeypatch.setattr(compiler, "build_conversion_config_dependencies",
-                        lambda *_a, **_kw: load_yaml_mapping(config_path))
+                        lambda *_a, **_kw: read_yaml(config_path))
     compiled = []
 
     def compile_worker(path, *, engine, config_dependencies, **_kwargs):
         assert engine.job_tag == "black_mage"
         payload = safe_torch_load(artifact)
         payload["config_dependencies"] = config_dependencies
-        torch.save(payload, artifact)
+        write_pt(artifact, payload)
         compiled.append(path)
         return 1, 1
 
@@ -824,10 +822,12 @@ def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(
                 "engine": SimpleNamespace(job_tag="black_mage", capacity=1)}
     assert compiler.precompile_raw_training_caches([source], **args) == [source]
     assert compiled == [source]
-    config_path.write_text("# 新注释\nmovement: {gap: 1, speed: 0.5}\n", encoding="utf-8", newline="\n")
+    write_yaml(config_path, {"movement": {"gap": 1, "speed": 0.5}})
+    with config_path.open("a", encoding="utf-8") as stream:
+        stream.write("# 新注释\n")
     assert compiler.precompile_raw_training_caches([source], **args) == [source]
     assert compiled == [source]
-    config_path.write_text("movement: {speed: 0.6, gap: 1}\n", encoding="utf-8", newline="\n")
+    write_yaml(config_path, {"movement": {"speed": 0.6, "gap": 1}})
     assert compiler.precompile_raw_training_caches([source], **args) == [source]
     assert compiled == [source, source]
     payload = safe_torch_load(artifact)

@@ -4,9 +4,10 @@ from copy import deepcopy
 
 import pytest
 import torch
-from ccg_config.optimizer import OptimizerConfig
+from ccg_contracts.optimizer import OptimizerConfig
 from ccg_kernels.master_weights.optimizer import FP32MasterOptimizer
 from ccg_kernels.muon.optimizer import MuonAdamW
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_training.optimizer import _parameter_groups, build_optimizer
 from torch import nn
 
@@ -92,8 +93,8 @@ def test_checkpoint_preserves_updates_smaller_than_bf16_and_scheduler(tmp_path, 
         for master, parameter in zip(state["master_weights"], model.parameters())
     )
     path = tmp_path / "checkpoint.pt"
-    torch.save({"model": model.state_dict(), "optimizer": state, "scheduler": scheduler.state_dict()}, path)
-    saved = torch.load(path, weights_only=True)
+    write_pt(path, {"model": model.state_dict(), "optimizer": state, "scheduler": scheduler.state_dict()})
+    saved = safe_torch_load(path)
     restored = _TinyModel()
     # 与 BC 一致：构造优化器后才恢复模型和优化器。
     restored_optimizer = _build(restored, name)

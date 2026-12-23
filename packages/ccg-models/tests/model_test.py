@@ -6,12 +6,12 @@ from copy import deepcopy
 from dataclasses import asdict
 
 import pytest
-from ccg_config.optimizer import OptimizerConfig
-from ccg_config.policy import ModelConfig
-from ccg_config.repetition import (
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.optimizer import OptimizerConfig
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import (
     RepetitionConfig,
 )
-from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
 from ccg_fixtures.model import (

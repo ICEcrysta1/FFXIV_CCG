@@ -2,7 +2,7 @@
 name = "ccg-models-analysis"
 version = "0.2.0"
 requires-python = ">=3.12"
-dependencies = ["ccg-config", "ccg-contracts", "ccg-data", "ccg-fflogs-convert", "ccg-kernels", "ccg-models", "ccg-runtime", "matplotlib>=3.7", "numpy>=1.24"]
+dependencies = ["ccg-config", "ccg-contracts", "ccg-data", "ccg-fflogs-convert", "ccg-kernels", "ccg-models", "matplotlib>=3.7", "numpy>=1.24"]
 
 [tool.uv.sources]
 ccg-config = { workspace = true }
@@ -11,7 +11,6 @@ ccg-data = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }
-ccg-runtime = { workspace = true }
 
 [build-system]
 requires = ["setuptools>=64"]

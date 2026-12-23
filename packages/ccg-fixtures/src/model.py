@@ -4,19 +4,21 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from ccg_config.normalization import NormalizerConfig
-from ccg_config.policy import ModelConfig
+from ccg_config.versions import (
+    NORMALIZER_CONTRACT_VERSION,
+)
 from ccg_contracts.data_spec import DataSpec
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
+from ccg_contracts.output import SKILL_STATE_FIELDS
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.schema import (
-    TRAINING_SAMPLE_SCHEMA_VERSION,
     SceneWindowSchema,
     StateFeatureGroup,
     StateFeatureLayout,
     TrainingSchema,
 )
 from ccg_contracts.skill_vocab import SkillVocab
-from ccg_data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION, Normalizer
+from ccg_data.encoding.normalization import NormalizerConfig
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
 from ccg_models.input_contract import ModelInputContract
@@ -88,8 +90,7 @@ def make_input_contract(data_spec=None, *, vocab_size=None) -> ModelInputContrac
     windows = () if not spec.scene_dim else (SceneWindowSchema.from_feature_keys(
         context_key="targetable_window_context", feature_keys=keys, scene_type_id=0,
     ),)
-    schema = TrainingSchema(serialization_format="test", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-                            context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute",
+    schema = TrainingSchema(scene_context_mode="absolute",
                             scene_windows=windows,
                             state_groups=make_state_groups({"player_state": (
                                 "request_state.time_seconds",

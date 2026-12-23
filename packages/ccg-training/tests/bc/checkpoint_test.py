@@ -9,19 +9,19 @@ from types import SimpleNamespace
 
 import ccg_training.bc.checkpoint as checkpoint_module
 import pytest
-from ccg_config.optimizer import OptimizerConfig
-from ccg_config.policy import ModelConfig
-from ccg_config.training import RunConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.optimizer import OptimizerConfig
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.schema import TrainingSchema
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_contracts.training import RunConfig
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures.model import (
     make_state_groups,
 )
 from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.pytorch.backend import nn, torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models.input_contract import ModelInputContract
 from ccg_training.bc import trainer
 from ccg_training.bc.checkpoint import _save_checkpoint, _validate_resume_checkpoint
@@ -31,9 +31,6 @@ from ccg_training.bc.checkpoint import _save_checkpoint, _validate_resume_checkp
 def resume_context(tmp_path):
     """构造真实输入契约，让测试经过正式续训校验入口。"""
     schema = TrainingSchema(
-        serialization_format="test",
-        sample_schema_version=1,
-        context_schema_version=1,
         scene_context_mode="absolute",
         scene_windows=(),
         state_groups=make_state_groups({"player_state": ("request_state.time_seconds", "b", "c")}, ("a", "b")), state_snapshots=("previous_action_after", "request_state"),
@@ -400,8 +397,6 @@ def test_checkpoint_records_forward_and_parameter_precision(
 
 
 def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
-    from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-    from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 
     model = torch.nn.Linear(1, 1)
     optimizer = build_adamw(model, learning_rate=0.001, weight_decay=0.01)
@@ -433,9 +428,6 @@ def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
         skill_vocab=SkillVocab.from_entries([(1001, 1)]),
         data_spec=data_spec,
         schema=TrainingSchema(
-            serialization_format="test",
-            sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-            context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION,
             scene_context_mode="absolute",
             scene_windows=(),
             state_groups=make_state_groups({"player_state": ("request_state.time_seconds",)}, ("fire",)),
@@ -504,7 +496,7 @@ def test_load_resume_checkpoint_rejects_missing_and_non_mapping(tmp_path):
         checkpoint_module._load_resume_checkpoint(tmp_path / "missing.pt")
 
     invalid = tmp_path / "invalid.pt"
-    torch.save([], invalid)
+    write_pt(invalid, [])
     with pytest.raises(TypeError, match="resume checkpoint must be a mapping"):
         checkpoint_module._load_resume_checkpoint(invalid)
 
@@ -602,7 +594,7 @@ def test_validate_resume_checkpoint_accepts_explicit_unlimited_max_files(resume_
 
 def test_run_training_rejects_resume_at_configured_epoch_limit(tmp_path, monkeypatch, resume_context):
     checkpoint_path = tmp_path / "resume.pt"
-    torch.save(resume_context.checkpoint, checkpoint_path)
+    write_pt(checkpoint_path, resume_context.checkpoint)
     monkeypatch.setattr(
         trainer,
         "build_dataloaders",
@@ -640,8 +632,8 @@ def test_restore_best_state_uses_checkpoint_metadata_and_best_fallback(tmp_path,
 
     resume_path = tmp_path / "resume.pt"
     best_path = tmp_path / "best.pt"
-    torch.save(resume_context.checkpoint, resume_path)
-    torch.save({"metrics": best_metrics}, best_path)
+    write_pt(resume_path, resume_context.checkpoint)
+    write_pt(best_path, {"metrics": best_metrics})
     key, metrics = checkpoint_module._restore_best_state(
         resume_context.checkpoint,
         resume_path,

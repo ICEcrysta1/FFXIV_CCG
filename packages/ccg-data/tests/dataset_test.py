@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from ccg_config.game import SkillBook
-from ccg_config.project import load_project_config
+from ccg_config.json import write_json
 from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.game import SkillBook, load_project_config
 from ccg_data.cache.compiled_cache import CompiledCacheReader
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
@@ -82,7 +82,7 @@ def test_training_dataset_compiles_and_reuses_disk_cache(tmp_path):
 def test_training_dataset_requires_existing_compiled_cache(tmp_path):
     """只读数据集入口必须拒绝缺失缓存，不能回退为在线转换。"""
     source_path = tmp_path / "source.json"
-    source_path.write_text("{}", encoding="utf-8")
+    write_json(source_path, {})
 
     with pytest.raises(FileNotFoundError, match="compiled cache not found or stale for raw source"):
         TrainingDataset(

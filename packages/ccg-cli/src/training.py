@@ -6,13 +6,12 @@ import argparse
 import logging
 from dataclasses import replace
 
-from ccg_config.policy import (
+from ccg_contracts.policy import (
     resolve_policy_device,
-    resolve_policy_model_config_path,
-    resolve_policy_model_identity,
+    resolve_policy_model,
 )
-from ccg_config.training import load_run_config
 from ccg_data.cache.prepared_sources import load_training_sources
+from ccg_training.bc.config import load_run_config
 from ccg_training.bc.dataloaders import load_validation_sources
 from ccg_training.bc.trainer import run_training
 
@@ -21,19 +20,17 @@ logger = logging.getLogger(__name__)
 
 def run(args: argparse.Namespace) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    config_path = resolve_policy_model_config_path(args.config)
-    job_tag, model_variant = resolve_policy_model_identity(config_path)
-    config = replace(
-        load_run_config(config_path),
-        job_tag=job_tag,
-        model_variant=model_variant,
-        **({"raw_data_dir": args.raw_data_dir} if args.raw_data_dir is not None else {}),
-    )
+    config_path, job_tag, model_variant = resolve_policy_model(args.config)
+    config = load_run_config(config_path)
     max_files = args.max_files if args.max_files is not None else config.max_files
     if max_files is not None and max_files < 1:
         raise ValueError("--max-files must be >= 1")
     # 把最终生效的上限写回 RunConfig，checkpoint 里的 run_config 才能记录真实训练语料规模。
-    config = replace(config, max_files=max_files)
+    config = replace(
+        config, job_tag=job_tag, model_variant=model_variant,
+        raw_data_dir=args.raw_data_dir if args.raw_data_dir is not None else config.raw_data_dir,
+        max_files=max_files,
+    )
     if args.force_resume_data_mismatch and args.resume is None:
         raise ValueError("--force-resume-data-mismatch requires --action resume")
     logger.info(

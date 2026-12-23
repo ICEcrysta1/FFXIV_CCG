@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 import torch
-from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
 from ccg_fixtures.model import (
     make_kv_batch,
     make_kv_model,
@@ -54,15 +54,14 @@ def _make_model_pair(
 @pytest.mark.parametrize("full_attention_residuals", (False, True))
 def test_shared_context_reanchor_and_scene_clip_rebuild_kv(full_attention_residuals):
     """分块重置重新选择 ABS 锚点和 scene view，完整前向与 KV 前向保持一致。"""
-    from ccg_config.normalization import NormalizerConfig
     from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
     from ccg_data.encoding.context_encoding import ContextEncoder
     from ccg_data.encoding.history_window import history_window_length
+    from ccg_data.encoding.normalization import NormalizerConfig
     from ccg_data.encoding.normalizer import Normalizer
     from ccg_kernels.normalization.state import raw_state_delta
 
     schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=11, context_schema_version=14,
         scene_context_mode="absolute", skill_history_fields=("kind",),
         state_groups=make_state_groups({"player_state": (
             "previous_action_after.time_seconds", "request_state.time_seconds", "request_state.mp",

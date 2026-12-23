@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from ccg_config.onnx import (
+from ccg_models_export.config import (
     OnnxExportConfig,
     load_export_config,
     load_parity_config,

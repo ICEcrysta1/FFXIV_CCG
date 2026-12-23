@@ -8,7 +8,13 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from ccg_config.onnx import OnnxExportConfig, minimum_empty_action_budget
+from ccg_config.json import read_json, write_json
+from ccg_config.onnx import read_onnx
+from ccg_config.versions import (
+    DEPLOYMENT_CONTRACT_VERSION,
+    DEPLOYMENT_MANIFEST_VERSION,
+    RELEASE_GATE_VERSION,
+)
 from ccg_fixtures.onnx_export import (
     CHECKPOINT_PATH,
     _load_current_checkpoint,
@@ -18,20 +24,20 @@ from ccg_fixtures.onnx_export import (
 from ccg_kernels.onnx.tensors import run_ort_tensors
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import TOKEN_ENCODING_CONTRACT
+from ccg_models_export.config import OnnxExportConfig, minimum_empty_action_budget
 from ccg_models_export.contracts.capacity import (
     TENSOR_INPUT_NAMES,
     make_inputs,
     slice_dynamic_inputs,
 )
 from ccg_models_export.contracts.deployment_contract import (
-    DEPLOYMENT_CONTRACT_VERSION,
-    DEPLOYMENT_MANIFEST_VERSION,
     DeploymentContract,
     DeploymentManifest,
 )
 from ccg_models_export.contracts.deployment_profile import DeploymentProfile
 from ccg_models_export.export.api import export_package
 from ccg_models_export.export.checkpoint import load_policy
+from ccg_models_export.io.artifacts import file_sha256
 from ccg_models_export.io.golden import GOLDEN_BF16_ENCODING
 from ccg_models_export.release import evidence as release_module
 from ccg_models_export.release.evidence import (
@@ -118,7 +124,7 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
         "model.onnx",
         "torch_export_report.md",
     } <= {path.name for path in output.iterdir()}
-    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    manifest = read_json(output / "manifest.json")
     assert manifest["manifest_version"] == DEPLOYMENT_MANIFEST_VERSION
     assert manifest["contract"]["contract_version"] == DEPLOYMENT_CONTRACT_VERSION
     assert manifest["contract"]["model_input_contract"] == json.loads(json.dumps(_input_contract.to_dict()))
@@ -151,7 +157,7 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
     # 导出常量折叠可能合并初始化值，因此仍以保留绝大多数模型权重作为验收。
     assert manifest["model"]["retained_float_initializer_ratio"] >= 0.98
     assert manifest["model"]["onnx_other_float_initializer_max_elements"] <= 1
-    exported_model = onnx.load(output / "model.onnx")
+    exported_model = read_onnx(output / "model.onnx", onnx.load)
     assert any(node.op_type == "Tanh" for node in exported_model.graph.node)
     assert not any(node.op_type == "LayerNormalization" for node in exported_model.graph.node)
     assert not any(".norm" in tensor.name for tensor in exported_model.graph.initializer)
@@ -170,12 +176,12 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
     )
     invalid_path = output / "invalid-schema-manifest.json"
     for invalid in invalid_manifests:
-        invalid_path.write_text(json.dumps(invalid), encoding="utf-8")
+        write_json(invalid_path, invalid)
         with pytest.raises(jsonschema.ValidationError):
             DeploymentManifest.load(invalid_path, verify_files=False)
     wrong_encoding = deepcopy(manifest)
     wrong_encoding["golden"]["float_encoding"] = GOLDEN_BF16_ENCODING
-    invalid_path.write_text(json.dumps(wrong_encoding), encoding="utf-8")
+    write_json(invalid_path, wrong_encoding)
     with pytest.raises(ValueError, match="golden encoding differs from contract precision"):
         DeploymentManifest.load(invalid_path, verify_files=False)
 
@@ -261,25 +267,25 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
         tampered["contract"]["data_spec"]["action_keys"][0:2]
     )
     tampered_path = output / "tampered-manifest.json"
-    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    write_json(tampered_path, tampered)
     with pytest.raises(ValueError, match="mismatch|differ"):
         DeploymentManifest.load(tampered_path, verify_files=False)
     for previous_manifest_version in (1, 11):
         legacy = deepcopy(manifest)
         legacy["manifest_version"] = previous_manifest_version
         legacy_path = output / "legacy-manifest.json"
-        legacy_path.write_text(json.dumps(legacy), encoding="utf-8")
+        write_json(legacy_path, legacy)
         with pytest.raises(ValueError, match="re-export"):
             DeploymentManifest.load(legacy_path, verify_files=False)
     malformed = deepcopy(manifest)
     malformed["manifest_version"] = {"unexpected": 2}
     malformed_path = output / "malformed-manifest.json"
-    malformed_path.write_text(json.dumps(malformed), encoding="utf-8")
+    write_json(malformed_path, malformed)
     with pytest.raises(ValueError, match="manifest_version must be an integer"):
         DeploymentManifest.load(malformed_path, verify_files=False)
     export_report_path = output / "export_report.json"
-    export_report_before = export_report_path.read_bytes()
-    report = json.loads(export_report_path.read_text(encoding="utf-8"))
+    export_report_before = file_sha256(export_report_path)
+    report = read_json(export_report_path)
     assert report["status"] == "graph_validated"
     assert report["release_gate"] == "requires_rollout_parity"
     assert report["onnx_checker"] == "passed"
@@ -302,39 +308,34 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
         status="passed",
     ):
         path = tmp_path / name
-        path.write_text(
-            json.dumps(
-                {
-                    "status": status,
-                    "precision": "float32",
-                    "tolerance": parity_max_abs_tolerance("float32"),
-                    "release_gate": {
-                        "enabled": True,
-                        "version": 1,
-                    },
-                    "scene_mode": scene_mode,
-                    "request": {
-                        "max_steps": (
-                            100
-                            if scene_mode == "cache"
-                            else minimum_empty_action_budget(128)
-                        ),
-                        "max_gcds": 128 if scene_mode == "empty" else None,
-                    },
-                    "artifacts": bindings,
-                    "runtime_targets": report["runtime_targets"],
-                    "rollout": {
-                        "output_gcds": output_gcds,
-                        "action_sequence_match": True,
-                    },
-                    "parity": {
-                        "decision_count": decision_count,
-                        "max_abs_diff": 0.0,
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
+        write_json(path, {
+            "status": status,
+            "precision": "float32",
+            "tolerance": parity_max_abs_tolerance("float32"),
+            "release_gate": {
+                "enabled": True,
+                "version": RELEASE_GATE_VERSION,
+            },
+            "scene_mode": scene_mode,
+            "request": {
+                "max_steps": (
+                    100
+                    if scene_mode == "cache"
+                    else minimum_empty_action_budget(128)
+                ),
+                "max_gcds": 128 if scene_mode == "empty" else None,
+            },
+            "artifacts": bindings,
+            "runtime_targets": report["runtime_targets"],
+            "rollout": {
+                "output_gcds": output_gcds,
+                "action_sequence_match": True,
+            },
+            "parity": {
+                "decision_count": decision_count,
+                "max_abs_diff": 0.0,
+            },
+        })
         return path
 
     failed_path = write_parity(
@@ -344,20 +345,20 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
         output_gcds=128,
         status="failed",
     )
-    failed_payload = json.loads(failed_path.read_text(encoding="utf-8"))
+    failed_payload = read_json(failed_path)
     failed_payload["artifacts"]["model"]["sha256"] = "0" * 64
-    failed_path.write_text(json.dumps(failed_payload), encoding="utf-8")
+    write_json(failed_path, failed_payload)
     with pytest.raises(ValueError, match="artifact bindings differ"):
         record_parity_result(
             package_dir=output,
             parity_report_path=failed_path,
         )
     failed_payload["artifacts"] = bindings
-    failed_path.write_text(json.dumps(failed_payload), encoding="utf-8")
+    write_json(failed_path, failed_payload)
     ad_hoc_payload = deepcopy(failed_payload)
     ad_hoc_payload["release_gate"]["enabled"] = False
     ad_hoc_path = tmp_path / "ad-hoc-empty.json"
-    ad_hoc_path.write_text(json.dumps(ad_hoc_payload), encoding="utf-8")
+    write_json(ad_hoc_path, ad_hoc_payload)
     with pytest.raises(ValueError, match="formal release gate"):
         record_parity_result(
             package_dir=output,
@@ -366,7 +367,7 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
     loose_payload = deepcopy(failed_payload)
     loose_payload["tolerance"] = 1.0
     loose_path = tmp_path / "loose-empty.json"
-    loose_path.write_text(json.dumps(loose_payload), encoding="utf-8")
+    write_json(loose_path, loose_payload)
     with pytest.raises(ValueError, match="manifest precision policy"):
         record_parity_result(
             package_dir=output,
@@ -381,7 +382,7 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
             output_gcds=80,
         ),
     )
-    scene_first = json.loads(scene_first_path.read_text(encoding="utf-8"))
+    scene_first = read_json(scene_first_path)
     assert scene_first["status"] == "parity_in_progress"
     assert scene_first["requirements"] == {
         "empty_scene_128_gcd": False,
@@ -391,9 +392,7 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
         package_dir=output,
         parity_report_path=failed_path,
     )
-    failed_release = json.loads(
-        failed_release_path.read_text(encoding="utf-8")
-    )
+    failed_release = read_json(failed_release_path)
     assert failed_release["status"] == "parity_failed"
     assert failed_release["release_report_version"] == 3
     assert failed_release["release_gate_version"] == 1
@@ -409,7 +408,7 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
             output_gcds=128,
         ),
     )
-    released = json.loads(release_path.read_text(encoding="utf-8"))
+    released = read_json(release_path)
     assert released["status"] == "release_validated"
     assert released["requirements"] == {
         "empty_scene_128_gcd": True,
@@ -424,70 +423,35 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
         for evidence in released["superseded_parity_reports"]
     )
     verify_release(output)
-    assert export_report_path.read_bytes() == export_report_before
+    assert file_sha256(export_report_path) == export_report_before
     assert report["status"] == "graph_validated"
     assert report["release_gate"] == "requires_rollout_parity"
-    release_before = (output / "release_report.json").read_bytes()
-    v2_release = deepcopy(released)
-    v2_release["release_report_version"] = 2
-    (output / "release_report.json").write_text(
-        json.dumps(v2_release),
-        encoding="utf-8",
-    )
-    verified_v2 = verify_release(output, audit_history=True)
-    assert verified_v2["release_report_version"] == 2
-    assert verified_v2["status"] == "release_validated"
-    assert verified_v2["superseded_parity_reports"] == released[
-        "superseded_parity_reports"
-    ]
-    assert export_report_path.read_bytes() == export_report_before
-
-    v2_failed_release = deepcopy(failed_release)
-    v2_failed_release["release_report_version"] = 2
-    v2_failed_superseded = next(
-        evidence
-        for evidence in released["parity_reports"]
-        if evidence["scenario"] == "empty_128_gcd"
-    )
-    v2_failed_release["superseded_parity_reports"] = [
-        v2_failed_superseded
-    ]
-    (output / "release_report.json").write_text(
-        json.dumps(v2_failed_release),
-        encoding="utf-8",
-    )
-    verified_failed_v2 = verify_release(
-        output,
-        require_validated=False,
-        audit_history=True,
-    )
-    assert verified_failed_v2["release_report_version"] == 2
-    assert verified_failed_v2["status"] == "parity_failed"
-    assert verified_failed_v2["superseded_parity_reports"] == [
-        v2_failed_superseded
-    ]
-    with pytest.raises(ValueError, match="has not passed"):
-        verify_release(output)
-    (output / "release_report.json").write_bytes(release_before)
+    release_before = file_sha256(release_path)
+    for previous_version in (1, 2):
+        write_json(release_path, {**released, "release_report_version": previous_version})
+        with pytest.raises(ValueError, match="unsupported deployment release report version"):
+            verify_release(output, require_validated=False, audit_history=True)
+    write_json(release_path, released)
+    assert verify_release(output, audit_history=True) == released
 
     superseded = released["superseded_parity_reports"][0]
     superseded_path = output / superseded["filename"]
-    superseded_before = superseded_path.read_bytes()
+    superseded_before = read_json(superseded_path)
     superseded_path.write_bytes(b"tampered superseded evidence")
     runtime_release = verify_release(output)
     assert "superseded_parity_reports" not in runtime_release
     with pytest.raises(ValueError, match="superseded parity evidence hash mismatch"):
         verify_release(output, audit_history=True)
-    superseded_path.write_bytes(superseded_before)
+    write_json(superseded_path, superseded_before)
 
     active_evidence_before = {
-        evidence["filename"]: (output / evidence["filename"]).read_bytes()
+        evidence["filename"]: file_sha256(output / evidence["filename"])
         for evidence in released["parity_reports"]
     }
     evidence_filenames_before = {
         path.name for path in output.glob("parity_*.json")
     }
-    original_atomic_write = release_module.write_json_atomic
+    original_atomic_write = release_module.write_json
 
     def interrupt_release_commit(path, payload):
         if Path(path).name == "release_report.json":
@@ -495,7 +459,7 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
         original_atomic_write(path, payload)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(release_module, "write_json_atomic", interrupt_release_commit)
+        patch.setattr(release_module, "write_json", interrupt_release_commit)
         with pytest.raises(OSError, match="simulated release commit interruption"):
             record_successful_parity(
                 package_dir=output,
@@ -516,9 +480,9 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
                     output_gcds=128,
                 ),
             )
-    assert (output / "release_report.json").read_bytes() == release_before
+    assert file_sha256(release_path) == release_before
     assert {
-        filename: (output / filename).read_bytes()
+        filename: file_sha256(output / filename)
         for filename in active_evidence_before
     } == active_evidence_before
     assert {
@@ -532,7 +496,7 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
         if evidence["scenario"] == "scene_100_decisions"
     )
     scene_path = output / active_scene["filename"]
-    scene_before = scene_path.read_bytes()
+    scene_before = file_sha256(scene_path)
     record_parity_result(
         package_dir=output,
         parity_report_path=write_parity(
@@ -543,77 +507,14 @@ def test_small_model_exports_checker_and_ort_validated_package(tmp_path, activat
             status="failed",
         ),
     )
-    assert (output / "release_report.json").read_bytes() == release_before
-    assert scene_path.read_bytes() == scene_before
-    legacy_release = json.loads(release_before)
-    legacy_release["release_report_version"] = 1
-    legacy_release.pop("release_gate_version")
-    (output / "release_report.json").write_text(
-        json.dumps(legacy_release),
-        encoding="utf-8",
-    )
-    audited_legacy = verify_release(output, require_validated=False)
-    assert audited_legacy["legacy_status"] == "release_validated"
-    assert audited_legacy["status"] == "parity_in_progress"
-    assert audited_legacy["requirements"] == {
-        "empty_scene_128_gcd": False,
-        "scene_100_decisions": False,
-    }
-    assert audited_legacy["parity_reports"] == []
-    assert {
-        evidence["filename"] for evidence in audited_legacy["legacy_parity_reports"]
-    } >= {
-        evidence["filename"] for evidence in legacy_release["parity_reports"]
-    }
-    with pytest.raises(ValueError, match="legacy deployment release evidence"):
-        verify_release(output)
-
-    valid_legacy_release = deepcopy(legacy_release)
-    legacy_release["parity_reports"][0]["filename"] = "missing-parity.json"
-    (output / "release_report.json").write_text(
-        json.dumps(legacy_release),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="legacy deployment release evidence"):
-        verify_release(output)
-    with pytest.raises(ValueError, match="evidence hash mismatch"):
-        verify_release(output, require_validated=False)
-    (output / "release_report.json").write_text(
-        json.dumps(valid_legacy_release),
-        encoding="utf-8",
-    )
-    migrated_path = record_successful_parity(
-        package_dir=output,
-        parity_report_path=write_parity(
-            "migrated-empty.json",
-            scene_mode="empty",
-            decision_count=140,
-            output_gcds=128,
-        ),
-    )
-    migrated = json.loads(migrated_path.read_text(encoding="utf-8"))
-    assert migrated["release_report_version"] == 3
-    assert migrated["status"] == "parity_in_progress"
-    assert len(migrated["parity_reports"]) == 1
-    assert {
-        evidence["filename"] for evidence in migrated["superseded_parity_reports"]
-    } >= {
-        evidence["filename"]
-        for evidence in valid_legacy_release["parity_reports"]
-        if evidence["scenario"] != "empty_128_gcd"
-    }
-    verify_release(output, require_validated=False)
-    (output / "release_report.json").write_bytes(release_before)
-
-    tampered_release = json.loads(release_before)
+    assert file_sha256(release_path) == release_before
+    assert file_sha256(scene_path) == scene_before
+    tampered_release = deepcopy(released)
     tampered_release["parity_reports"][0]["tolerance"] = 1.0
-    (output / "release_report.json").write_text(
-        json.dumps(tampered_release),
-        encoding="utf-8",
-    )
+    write_json(release_path, tampered_release)
     with pytest.raises(ValueError, match="requirements differ"):
         verify_release(output)
-    (output / "release_report.json").write_bytes(release_before)
+    write_json(release_path, released)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
@@ -653,7 +554,7 @@ def test_small_float16_model_exports_and_runs_on_strict_cuda(tmp_path, activatio
     assert all(field["dtype"] == "tensor(float)" for field in manifest["contract"]["tensor_inputs"] if "vectors" in field["name"] or field["name"] == "history_skill_features")
     assert manifest["model"]["compute_precision"] == "float16"
 
-    exported_model = onnx.load(output / "model.onnx")
+    exported_model = read_onnx(output / "model.onnx", onnx.load)
     assert exported_model.graph.output[0].name == "raw_logits"
     assert exported_model.graph.output[0].type.tensor_type.elem_type == onnx.TensorProto.FLOAT16
     # cap 仍在 FP32 运算；输出的最终舍入不能把 Tanh 本身降成 FP16。
@@ -667,7 +568,7 @@ def test_small_float16_model_exports_and_runs_on_strict_cuda(tmp_path, activatio
     for node in tanh_nodes:
         assert value_types[node.input[0]] == value_types[node.output[0]] == onnx.TensorProto.FLOAT
 
-    report = json.loads((output / "export_report.json").read_text(encoding="utf-8"))
+    report = read_json(output / "export_report.json")
     assert report["status"] == "graph_validated"
     assert report["ort_provider"] == "CUDAExecutionProvider"
     assert report["ort_cpu_fallback_disabled"] is True
@@ -733,7 +634,7 @@ def test_small_bf16_model_exports_and_runs_on_strict_cuda(tmp_path, activation):
         overwrite=False,
     ))
 
-    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    manifest = read_json(output / "manifest.json")
     assert manifest["manifest_version"] == DEPLOYMENT_MANIFEST_VERSION
     assert manifest["contract"]["contract_version"] == DEPLOYMENT_CONTRACT_VERSION
     assert manifest["contract"]["model_input_contract"] == json.loads(json.dumps(input_contract.to_dict()))
@@ -750,7 +651,7 @@ def test_small_bf16_model_exports_and_runs_on_strict_cuda(tmp_path, activation):
     assert manifest["model"]["onnx_float_initializer_dtype_counts"]["bfloat16"] > 0
     assert manifest["model"]["onnx_float_initializer_dtype_counts"]["float32"] > 1
     assert all(field["dtype"] == "tensor(float)" for field in manifest["contract"]["tensor_inputs"] if "vectors" in field["name"] or field["name"] == "history_skill_features")
-    exported_model = onnx.load(output / "model.onnx")
+    exported_model = read_onnx(output / "model.onnx", onnx.load)
     assert any(node.op_type == "Tanh" for node in exported_model.graph.node)
     assert not any(node.op_type == "LayerNormalization" for node in exported_model.graph.node)
     assert not any(".norm" in tensor.name for tensor in exported_model.graph.initializer)
@@ -763,7 +664,7 @@ def test_small_bf16_model_exports_and_runs_on_strict_cuda(tmp_path, activation):
     assert model_metadata["ffxiv.capacity_unit"] == "tokens"
     assert "ffxiv.history_capacity" not in model_metadata
     assert "ffxiv.scene_capacity" not in model_metadata
-    report = json.loads((output / "export_report.json").read_text(encoding="utf-8"))
+    report = read_json(output / "export_report.json")
     assert report["status"] == "graph_validated"
     assert report["release_gate"] == "requires_rollout_parity"
     assert report["ort_provider"] == "CUDAExecutionProvider"
@@ -832,9 +733,7 @@ def test_real_checkpoint_full_export_profile_and_ort(tmp_path):
     assert contract.vocab_entries == profile.vocab_entries
     assert contract.capacity.total_token_count == required_positions
 
-    report = json.loads(
-        (output / "export_report.json").read_text(encoding="utf-8")
-    )
+    report = read_json(output / "export_report.json")
     assert report["status"] == "graph_validated"
     assert report["onnx_checker"] == "passed"
     assert report["shape_inference"] == "passed"

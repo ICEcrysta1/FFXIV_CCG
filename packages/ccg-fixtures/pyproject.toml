@@ -14,7 +14,6 @@ dependencies = [
     "ccg-runtime",
     "ccg-training",
     "pytest>=8.0",
-    "pyyaml>=6.0",
 ]
 
 [tool.uv.sources]

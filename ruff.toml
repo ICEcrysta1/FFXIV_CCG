@@ -1,15 +1,10 @@
 [lint]
 extend-select = ["TID251", "RUF100", "PGH004"]
 
-[lint.per-file-ignores]
-"packages/ccg-kernels/**" = ["TID251"]
-
+# 仅 ccg-kernels 允许直接导入计算后端。
 [lint.flake8-tidy-imports.banned-api]
 "torch".msg = "PyTorch 统一经 ccg_kernels.pytorch.backend 导入，已有计算算子请使用 ccg_kernels 中的实现。"
 "triton".msg = "Triton 内核仅允许在 ccg-kernels 内部实现，调用方使用算子包的公开接口。"
-
-"ccg_kernels.pytorch.backend.torch.load".msg = "Checkpoint 和缓存读取统一使用 ccg_kernels.pytorch.serialization.safe_torch_load。"
-"ccg_kernels.pytorch.backend.torch.serialization.load".msg = "Checkpoint 和缓存读取统一使用 ccg_kernels.pytorch.serialization.safe_torch_load。"
 
 "ccg_kernels.pytorch.backend.F.scaled_dot_product_attention".msg = "请使用 ccg_kernels.attention.grouped_attention.scaled_dot_product_attention。"
 "ccg_kernels.pytorch.backend.nn.functional.scaled_dot_product_attention".msg = "请使用 ccg_kernels.attention.grouped_attention.scaled_dot_product_attention。"
@@ -18,3 +13,24 @@ extend-select = ["TID251", "RUF100", "PGH004"]
 "ccg_kernels.pytorch.backend.torch.optim.AdamW".msg = "请使用 ccg_kernels.adamw.optimizer.build_adamw。"
 "ccg_kernels.pytorch.backend.torch.optim.Muon".msg = "请使用 ccg_kernels.muon.optimizer.build_muon_adamw。"
 "ccg_kernels.pytorch.backend.torch.optim._muon.Muon".msg = "请使用 ccg_kernels.muon.optimizer.build_muon_adamw。"
+
+# 仅 ccg-config 负责文件读写。
+[lint.flake8-tidy-imports.extend-banned-api]
+"yaml".msg = "YAML 文件统一使用 ccg_config.yaml 的 read_yaml 和 write_yaml。"
+"brotli".msg = "压缩日志统一使用 ccg_config.json_br 的 read_json_br 和 write_json_br。"
+"json.load".msg = "JSON 文件统一使用 ccg_config.json.read_json。"
+"json.dump".msg = "JSON 文件统一使用 ccg_config.json.write_json。"
+"onnx.load".msg = "ONNX 文件统一使用 ccg_config.onnx.read_onnx。"
+"onnx.load_model".msg = "ONNX 文件统一使用 ccg_config.onnx.read_onnx。"
+"onnx.save".msg = "ONNX 文件统一使用 ccg_config.onnx.write_onnx。"
+"onnx.save_model".msg = "ONNX 文件统一使用 ccg_config.onnx.write_onnx。"
+"onnxruntime.InferenceSession".msg = "通过 ccg_runtime.onnx.session.create_ort_session 加载部署模型。"
+
+"torch.load".msg = "通过 ccg_kernels.pytorch.serialization.safe_torch_load 使用 ccg_config.pt 读取文件。"
+"torch.serialization.load".msg = "通过 ccg_kernels.pytorch.serialization.safe_torch_load 使用 ccg_config.pt 读取文件。"
+"torch.save".msg = "通过 ccg_kernels.pytorch.serialization.write_pt 使用 ccg_config.pt 写入文件。"
+"torch.serialization.save".msg = "通过 ccg_kernels.pytorch.serialization.write_pt 使用 ccg_config.pt 写入文件。"
+"ccg_kernels.pytorch.backend.torch.load".msg = "Checkpoint 和缓存读取统一使用 ccg_kernels.pytorch.serialization.safe_torch_load。"
+"ccg_kernels.pytorch.backend.torch.serialization.load".msg = "Checkpoint 和缓存读取统一使用 ccg_kernels.pytorch.serialization.safe_torch_load。"
+"ccg_kernels.pytorch.backend.torch.save".msg = "Checkpoint 和缓存写入统一使用 ccg_kernels.pytorch.serialization.write_pt。"
+"ccg_kernels.pytorch.backend.torch.serialization.save".msg = "Checkpoint 和缓存写入统一使用 ccg_kernels.pytorch.serialization.write_pt。"

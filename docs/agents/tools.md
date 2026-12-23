@@ -30,7 +30,7 @@ FFXIV_CCG/
 │   │   │   │   ├── black_mage.cjs                    黑魔循环、Proc、DoT 和资源证据；展示优先级不当作严重度
 │   │   │   │   ├── shared_rules.cjs                  通用读条中断、插入和连击问题定位
 │   │   │   │   └── machinist.cjs                     机工野火/超荷/整备/机器人窗口、冷却偏移和量谱历史
-│   │   │   ├── analyze.cjs                           执行上游分析器并生成分析契约，分析器版本由 Python 批次写入
+│   │   │   ├── analyze.cjs                           解析 Python 传入的 source_json，按 source_id 选定玩家，运行上游分析器并写入标注和桥接版本
 │   │   │   ├── attribution.cjs                       捕获规则实际命中的动作，在错误类别下保存事件引用并沿用整场等级
 │   │   │   ├── bootstrap.cjs                         复用上游 Babel 变换，补齐 DOM 与样式加载环境；禁用 jiti 共享磁盘缓存以避免权限和并发写入故障
 │   │   │   ├── pool.cjs                              单份和批量标注共用的 Node 入口，分发请求、管理超时、回收线程并按 RSS 软预算收缩
@@ -40,9 +40,10 @@ FFXIV_CCG/
 │   │   │   ├── serialize.cjs                         消息、Map 和证据数据序列化，不执行网页组件
 │   │   │   └── time.cjs                              标注统一使用战斗起点相对毫秒，事件、窗口和已声明证据时刻共用换算
 │   │   ├── __init__.py                               ccg_fflogs_action_quality 包入口
-│   │   ├── annotation.py                             定位原始数据目录，校验分析结果与复用条件，原子写入已标注 JSON
+│   │   ├── annotation.py                             通过 ccg_config.json_br 读写压缩日志，校验标注复用条件、分析结果和写回前的原始内容
+│   │   ├── config.py                                 加载分析器路径、工作树版本、Node 环境及并发与内存预算
 │   │   ├── inventory.py                              预检标注清单，复用未变化文件的校验结果并保存扫描进度
-│   │   └── node_pool.py                              按 CPU 和内存确定并发预算，隔离子进程环境，管理 Node 线程池与请求生命周期
+│   │   └── node_pool.py                              按批次向 Node 传递 ccg_config.versions 中的标注和桥接版本，逐次发送 JSON 文本和玩家 ID，管理并发与进程生命周期
 │   └── tests/                                        标注、增量预检、Node 客户端和分析器测试
 ├── packages/ccg-fflogs-convert/                      FFLogs 日志转换与训练缓存编译包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-convert 的包配置，setuptools 将 ccg_fflogs_convert 映射到 src/
@@ -78,6 +79,7 @@ FFXIV_CCG/
 │   │   │   ├── replay_samples.py                     统一按日志请求时间执行 Rust 批量回放，合成场景字段和监督标签，逐帧校验新增历史和死亡边界。同场样本只读共享场景与已冻结的历史行
 │   │   │   └── sample_builder.py                     把内存 training source 编码为最终 compiled cache 样本；历史只写完整 bank 的 end/length 引用，动作质量标签只存等级代码 1/2/3；编译侧按分片批量编码当前状态、固定动作监督与 scene，样本行互不重叠
 │   │   ├── __init__.py                               转换包入口
+│   │   ├── config.py                                 加载职业日志转换、GCD 检测、移动窗口和动作标签准入配置
 │   │   ├── pipeline.py                               报告→训练两级转换流水线；报告阶段从日志解析请求/读条，结合技能表与职业配置检测基础 GCD，再把整场时间线归一到最早请求为 0，训练阶段以 0 初始化后端并导出训练样本
 │   │   └── timing.py                                 统一日志动作、场景窗口和样本时间的舍入精度
 │   └── tests/                                        日志提取、场景、训练样本和缓存读写测试
@@ -102,7 +104,8 @@ FFXIV_CCG/
 │   │   │   ├── __init__.py                           I/O 子包入口
 │   │   │   ├── filenames.py                          单场与批量文件名构造及路径字符隔离
 │   │   │   └── urls.py                               FFLogs URL 的 report、fight 和 source 解析
-│   │   └── __init__.py                               FFLogs 下载包入口
+│   │   ├── __init__.py                               FFLogs 下载包入口
+│   │   └── config.py                                 加载 FFLogs 下载目标与验证集比例，按代号或 Zone ID 解析副本
 │   └── tests/                                        与 src/ 对应的下载、配置、格式契约及 I/O 测试
 ├── packages/ccg-models-analysis/                     模型分析与图表输出包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-models-analysis 的包配置，setuptools 将 ccg_models_analysis 映射到 src/
@@ -130,7 +133,7 @@ FFXIV_CCG/
 │   ├── src/                                          从 checkpoint 导出固定容量的纯 Tensor 策略，复用已有模型权重并输出宿主后处理前的 logits
 │   │   ├── io/                                       ONNX 部署产物公共 I/O
 │   │   │   ├── __init__.py                           产物处理子包入口
-│   │   │   ├── artifacts.py                          文件/确定性 JSON SHA-256、原子 JSON、确定性 golden NPZ 和 PyTorch 导出报告归一化
+│   │   │   ├── artifacts.py                          计算部署文件 SHA-256，写入确定性 golden NPZ，归一化 PyTorch 导出报告
 │   │   │   └── golden.py                             将部署验收张量无损编码为 NPZ 数组，保留 BF16 位模式
 │   │   ├── contracts/                                固定容量、部署契约和职业 profile
 │   │   │   ├── __init__.py                           契约子包入口
@@ -155,13 +158,14 @@ FFXIV_CCG/
 │   │   ├── release/                                  ONNX parity 证据与发布状态门禁
 │   │   │   ├── __init__.py                           发布子包入口
 │   │   │   ├── policy.py                             按配置的动作与 GCD 预算校验正式发布的场景请求
-│   │   │   └── evidence.py                           校验部署清单与发布证据，登记 parity 并审计状态，允许 ORT 后端复用已核验的清单
+│   │   │   └── evidence.py                           核验当前版本的部署清单和发布报告，登记 parity 证据并审计发布状态
 │   │   ├── runtime/                                  部署精度、目标环境和 PyTorch 与 ORT 一致性验收
 │   │   │   ├── __init__.py                           运行时子包入口
 │   │   │   ├── precision.py                          按共享张量精度映射 ORT 与 TensorProto 类型并定义一致性门槛
 │   │   │   ├── targets.py                            按导出时的 ORT 版本生成 Python 和 .NET 部署目标
 │   │   │   └── validation.py                         动态长度与固定容量的 CPU/CUDA/ORT padding 矩阵验收
 │   │   ├── __init__.py                               ONNX 模型导出包入口
+│   │   ├── config.py                                 解析 ONNX 导出、回放与发布验收的环境参数、路径、精度及动作预算
 │   │   └── manifest.schema.json                      ONNX 部署 manifest 的 JSON Schema
 │   └── tests/                                        部署契约、产物发布、纯 Tensor 策略与 ORT 运行时验证
 ├── packages/ccg-models-replay/                       状态机驱动的模型自回归回放包
@@ -174,7 +178,7 @@ FFXIV_CCG/
 │   │   ├── backends.py                               通过 ccg-models 恢复 PyTorch 权重，ORT 从部署契约获取已验证的模型配置，共用固定容量补位并比较输出、动作和运行指标
 │   │   ├── batch_replay.py                           多场景回放与历史消融入口 run_replays：单模型、共享引擎和有界缓存；每批先用同一引擎并行补编译，再按输入顺序输出结果
 │   │   ├── cache.py                                  按模型输入契约复用场景读取器与分片，跨回放会话共享有界缓存并按需补编译
-│   │   ├── config.py                                 回放配置加载，按 `.env` / CLI 选择 PyTorch checkpoint 或 ONNX 部署包；ORT 从 manifest 自动恢复职业和正式 history 容量，同时读取 scene、解码和时间轴参数；PyTorch 可显式覆盖分析精度，ORT 精度始终以 manifest 为准
+│   │   ├── config.py                                 定义回放配置，按 .env 或命令行参数选择 checkpoint 或 ONNX 部署包，恢复职业、容量及场景、解码和时间轴参数
 │   │   ├── context.py                                从缓存恢复场景张量和场景事实，读取决策观测，按历史窗口对齐死亡标记并构建模型输入，支持从冻结快照重算历史消融
 │   │   ├── parallel.py                               有界多队列调度：工作线程并行推进 Rust，调用线程合批模型输入；按场景、动作和死亡事件各自的轴补齐变长 mask，处理批次 KV 生命周期、任务顺序与失败唤醒；PPG、GRPO、普通回放及 parity 共用；支持批次准备、独立验收记录器和单轨迹推理失败隔离
 │   │   ├── parity.py                                 共用 PT/ORT 模型和引擎，按部署契约校验正式验收的精度和容差。每条轨迹独立输出对齐报告，由调用线程串行登记发布证据
@@ -183,13 +187,12 @@ FFXIV_CCG/
 │   │   └── scheduler.py                              直接调度引擎队列和场景事实，按绝对时间处理动作占用、场景边界和无合法动作时的下一事件
 │   └── tests/                                        回放配置、场景上下文、轨迹调度、历史消融、PPG 与 PT/ORT 一致性测试
 ├── packages/ccg-runtime/                             数据处理、训练、分析、导出和回放共享的运行工具
-│   ├── pyproject.toml                                声明配置、契约、Brotli 和原生引擎依赖
+│   ├── pyproject.toml                                声明配置、契约和原生引擎依赖
 │   ├── src/
 │   │   ├── __init__.py                               轻量包入口，不隐式导入可选依赖
 │   │   ├── data/                                     数据文件与字段处理
 │   │   │   ├── __init__.py                           数据工具包入口
 │   │   │   ├── file_inventory.py                     持久化文件校验结果，未变化文件只检查元数据，索引损坏时自动重建
-│   │   │   ├── json_io.py                            读取 Brotli 压缩的 JSON 数据，原子写入普通和压缩 JSON
 │   │   │   ├── layout.py                             定位数据阶段与副本、百分位目录，查找压缩 JSON 并映射输出路径
 │   │   │   └── numeric.py                            按调用方指定的过滤规则展开嵌套数值映射
 │   │   ├── engine/                                   进程内 Rust 战斗引擎接口

@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 
-from ccg_config.precision import PRECISION_BF16
-from ccg_config.repetition import repetition_config_from_checkpoint
+from ccg_contracts.precision import PRECISION_BF16
+from ccg_contracts.repetition import repetition_config_from_checkpoint
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import model_dtype
 from ccg_kernels.pytorch.serialization import safe_torch_load

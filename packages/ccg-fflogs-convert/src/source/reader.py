@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import math
 
+from ccg_config.versions import (
+    CANONICAL_CONTEXT_SCHEMA_VERSION,
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+    require_version,
+)
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.output import (
-    CANONICAL_CONTEXT_SCHEMA_VERSION,
     STATE_SNAPSHOTS,
     STATE_VECTOR_GROUP_SCHEMAS,
     build_output_context_schema_metadata,
@@ -14,8 +18,6 @@ from ccg_contracts.output import (
 from ccg_contracts.scene import SCENE_CONTEXT_ABSOLUTE_MODE
 from ccg_contracts.schema import (
     SCENE_WINDOW_ORDER,
-    TRAINING_SAMPLE_SCHEMA_VERSION,
-    TRAINING_SOURCE_FORMAT,
     SceneWindowSchema,
     StateFeatureGroup,
     TrainingSchema,
@@ -40,8 +42,7 @@ class TrainingSourceReader:
     """读取转换脚本生成的内存 training payload，不落盘中间格式。"""
 
     def __init__(self, payload: dict[str, object]):
-        if payload.get("sample_schema_version") != TRAINING_SAMPLE_SCHEMA_VERSION:
-            raise ValueError("unsupported training sample schema version; recompile raw source")
+        require_version(payload.get("sample_schema_version"), TRAINING_SAMPLE_SCHEMA_VERSION, "training sample schema")
         self._payload = payload
         samples = payload.get("samples")
         if not isinstance(samples, list) or not samples:
@@ -59,8 +60,7 @@ class TrainingSourceReader:
         current_tokens = []
         for sample_index in range(self._num_samples):
             context = self._sample_context(sample_index)
-            if context.get("schema_version") != CANONICAL_CONTEXT_SCHEMA_VERSION:
-                raise ValueError("unsupported canonical context schema version; recompile raw source")
+            require_version(context.get("schema_version"), CANONICAL_CONTEXT_SCHEMA_VERSION, "canonical context schema")
             for row in self._history_rows(sample_index):
                 if not isinstance(row, dict):
                     raise TypeError("skill history rows must contain mappings")
@@ -383,8 +383,7 @@ def _build_training_source_schema(payload: dict[str, object]) -> TrainingSchema:
     first_context = first_sample.get("context")
     if not isinstance(first_context, dict):
         raise TypeError("first training sample context must be a mapping")
-    if first_context.get("schema_version") != CANONICAL_CONTEXT_SCHEMA_VERSION:
-        raise ValueError("unsupported canonical context schema version; recompile raw source")
+    require_version(first_context.get("schema_version"), CANONICAL_CONTEXT_SCHEMA_VERSION, "canonical context schema")
 
     context_schema = build_output_context_schema_metadata(first_context)
     history_state_keys = context_schema["state_history_feature_keys"]
@@ -410,9 +409,6 @@ def _build_training_source_schema(payload: dict[str, object]) -> TrainingSchema:
         )
 
     return TrainingSchema(
-        serialization_format=TRAINING_SOURCE_FORMAT,
-        sample_schema_version=int(payload.get("sample_schema_version", 0)),
-        context_schema_version=int(context_schema["schema_version"]),
         scene_context_mode=SCENE_CONTEXT_ABSOLUTE_MODE,
         scene_windows=tuple(scene_windows),
         state_groups=tuple(StateFeatureGroup(group.group_key, group.feature_keys_field,

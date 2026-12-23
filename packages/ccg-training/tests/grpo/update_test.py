@@ -5,10 +5,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from ccg_config.grpo import GrpoConfig
-from ccg_config.repetition import RepetitionConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_fixtures.grpo import make_decision, make_rollout_contract
 from ccg_kernels.pytorch.backend import torch
+from ccg_training.grpo.config import GrpoConfig
 from ccg_training.grpo.storage import GrpoRolloutStore
 from ccg_training.grpo.update import (
     _update_policy,

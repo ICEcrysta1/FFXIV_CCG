@@ -5,9 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ccg_config.game import ActionKind
-from ccg_config.policy_actions import load_policy_actions
-from ccg_config.project import load_project_config
+from ccg_contracts.game import ActionKind, load_project_config
+from ccg_contracts.policy_actions import load_policy_actions
 
 from .skill_vocab import SkillVocab
 

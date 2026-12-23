@@ -9,7 +9,7 @@ from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models_analysis import context as analysis_context
 
 
@@ -82,7 +82,7 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     spec, saved = _write_small_checkpoint(checkpoint)
     payload = safe_torch_load(checkpoint)
     payload.update(metadata)
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     seen = {}
 
     if precision == "bf16":
@@ -176,7 +176,7 @@ def test_analysis_rejects_invalid_saved_parameter_precision(monkeypatch, tmp_pat
     _write_small_checkpoint(checkpoint)
     payload = safe_torch_load(checkpoint)
     payload["training_parameter_precision"] = parameter_precision
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     monkeypatch.setattr(analysis_context, "_resolve_analysis_source", lambda *_args, **_kwargs: pytest.fail(
         "参数精度元数据损坏时应先拒绝 checkpoint，不加载分析数据"
     ))

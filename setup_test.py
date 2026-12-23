@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shutil
 import subprocess
@@ -13,21 +12,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from ccg_config.json import read_json, write_json
+
 # 在安装依赖时停止或使用替身，测试不执行联网、系统安装或 GPU 依赖下载。
 DEPENDENCY_INSTALL_REACHED = 73
 NODE_DEPENDENCY_INSTALL_REACHED = 74
 FAKE_COMMAND = r'''
-import json
 import os
 import shutil
 import sys
 from pathlib import Path
+from ccg_config.json import read_json, write_json_line
 
 root = Path.cwd()
 command = Path(sys.argv[0])
 arguments = sys.argv[1:]
-with (root / "calls.jsonl").open("a", encoding="utf-8") as stream:
-    stream.write(json.dumps([str(command), arguments]) + "\n")
+write_json_line(root / "calls.jsonl", [str(command), arguments], append=True)
 
 if command.name == "uname":
     print("Linux" if arguments == ["-s"] else (root / "host_arch").read_text())
@@ -36,7 +36,7 @@ elif command.name == "curl":
         sys.exit(42)
     shutil.copyfile(root / "node-download" / arguments[-3].rsplit("/", 1)[-1], arguments[-1])
 elif command.name == "node":
-    metadata = json.loads((command.parent.parent / "runtime.json").read_text())
+    metadata = read_json(command.parent.parent / "runtime.json")
     if metadata.get("exit_code"):
         sys.exit(metadata["exit_code"])
     if arguments[0] == "-p":
@@ -103,7 +103,7 @@ class SetupTests(unittest.TestCase):
             env={**os.environ, "PATH": str(self.commands)},
             capture_output=True, text=True, check=False,
         )
-        calls = [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
+        calls = read_json(self.root / "calls.jsonl")
         return result, calls
 
     def assert_sync(self, result, calls, interpreter="python3"):
@@ -116,9 +116,9 @@ class SetupTests(unittest.TestCase):
 
     def prepare_node_runtime(self, runtime, *, platform="linux", arch="x64", version="22.0.0", exit_code=0):
         (runtime / "bin").mkdir(parents=True, exist_ok=True)
-        (runtime / "runtime.json").write_text(json.dumps({
+        write_json(runtime / "runtime.json", {
             "platform": platform, "arch": arch, "version": version, "exit_code": exit_code,
-        }), encoding="utf-8")
+        })
         shutil.copyfile(self.commands / "node", runtime / "bin/node")
         (runtime / "bin/node").chmod(0o755)
         return runtime
@@ -258,7 +258,7 @@ class SetupTests(unittest.TestCase):
         self.prepare_node_runtime(runtime, arch="x64")
         result, calls = self.run_setup()
         self.assert_node_ready(result, calls, downloaded=True)
-        self.assertEqual(json.loads((runtime / "runtime.json").read_text())["arch"], "arm64")
+        self.assertEqual(read_json(runtime / "runtime.json")["arch"], "arm64")
         (self.root / "calls.jsonl").unlink()
         (self.root / "host_arch").write_text("arm64", encoding="utf-8")
         result, calls = self.run_setup()

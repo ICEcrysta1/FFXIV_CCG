@@ -6,8 +6,8 @@ import math
 from collections import defaultdict
 from statistics import median
 
-from ccg_config.fflogs_convert import MovementDetectionConfig
 from ccg_contracts.scene import SCENE_EPSILON, SLIDECAST_WINDOW_SECONDS
+from ccg_fflogs_convert.config import MovementDetectionConfig
 
 from .movement_curve import sample_bezier_speed, threshold_windows
 

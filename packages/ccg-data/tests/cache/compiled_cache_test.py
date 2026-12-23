@@ -6,18 +6,16 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from ccg_config.json import write_json
+from ccg_config.json_br import write_json_br
+from ccg_config.versions import (
+    CACHE_FORMAT,
+)
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-from ccg_contracts.schema import (
-    TRAINING_SAMPLE_SCHEMA_VERSION,
-    TRAINING_SOURCE_FORMAT,
-    TrainingSchema,
-)
+from ccg_contracts.schema import TrainingSchema
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
-    CACHE_FORMAT,
-    CACHE_PICKLE_PROTOCOL,
     CompiledShardCache,
     build_cache_signature,
     cache_path_for_source,
@@ -34,8 +32,7 @@ from ccg_fixtures.model import (
 )
 from ccg_fixtures.training_cache import make_dataset, make_demo_pt
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
-from ccg_runtime.data.json_io import atomic_write_json
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_runtime.data.layout import map_dataset_output_path
 
 scene_cache = fixtures.scene_cache
@@ -142,7 +139,7 @@ def test_previous_state_layout_cache_is_rejected(tmp_path, old_contract):
         payload["skill_feature_names"] = (*payload["skill_feature_names"], "time_seconds")
         bank = payload["history_bank"]
         bank["skill_features"] = torch.cat((bank["skill_features"], bank["skill_features"][:, :1]), dim=1)
-    torch.save(payload, cache_path)
+    write_pt(cache_path, payload)
 
     assert load_compiled_cache(
         cache_path, signature=signature, shard_cache=CompiledShardCache(),
@@ -313,7 +310,7 @@ def test_compiled_scene_reader_keeps_empty_scenes_and_rejects_missing_fields(tmp
         payload["scene_types"] = torch.empty((0,), dtype=torch.int32)
     else:
         payload.pop("scene_vectors" if scene_case == "missing_values" else "scene_types")
-    torch.save(payload, shard_path, pickle_protocol=CACHE_PICKLE_PROTOCOL)
+    write_pt(shard_path, payload)
 
     if scene_case == "empty":
         values, types = reader.scene_tokens(0, float_dtype=torch.float16, int_dtype=torch.int64)
@@ -333,7 +330,7 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
 
     compiled_cache_module = importlib.import_module("ccg_data.cache.compiled_cache")
     source_path = tmp_path / "source.json"
-    source_path.write_text("{}", encoding="utf-8")
+    write_json(source_path, {})
     cache_path = cache_path_for_source(tmp_path, source_path)
     cache_path.write_bytes(b"empty manifest")
     normalizer = Normalizer()
@@ -418,7 +415,7 @@ def test_compiled_shard_requires_known_current_request_time(tmp_path, null_ancho
         mask = shard["samples"][0]["current_state_null_mask"]
     if null_anchor:
         mask[request_time_index] = True
-    torch.save(shard, shard_path)
+    write_pt(shard_path, shard)
     if null_anchor:
         with pytest.raises(ValueError, match="request_state.time_seconds must be known"):
             reader.sample(0)
@@ -478,9 +475,6 @@ def test_cache_uses_caller_action_contract_when_current_configuration_changes(tm
     spec = DataSpec("black_mage", len(space.action_keys), 1 + 6 * len(space.action_keys), 1, 0, 0, 0,
                     space.action_keys, (), space.action_to_vocab_id, space.action_is_gcd)
     schema = TrainingSchema(
-        serialization_format=TRAINING_SOURCE_FORMAT,
-        sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION,
         scene_context_mode="absolute", scene_windows=(),
         state_groups=make_state_groups({"player_state": ("request_state.time_seconds",)}, space.action_keys), state_snapshots=("previous_action_after", "request_state"), skill_history_fields=(),
     )
@@ -522,7 +516,7 @@ def test_cache_uses_caller_action_contract_when_current_configuration_changes(tm
 
 def test_cache_signature_requires_normalizer_public_contract(tmp_path):
     source = tmp_path / "fight.json.br"
-    atomic_write_json(source, {})
+    write_json_br(source, {})
     args = {"int_dtype": "int32", "float_dtype": "float32"}
     normalizer = Normalizer()
     assert build_cache_signature(source, normalizer=normalizer, **args)["normalizer"] == normalizer.cache_signature
@@ -561,7 +555,7 @@ def test_compiled_cache_compares_caller_config_map_without_reading_yaml(scene_ca
         payload["config_dependencies"] = saved
     else:
         payload.pop("config_dependencies", None)
-    torch.save(payload, artifact)
+    write_pt(artifact, payload)
     args = {"signature": payload["cache_signature"], "expected_action_space": ActionSpace.from_job_tag("black_mage"),
                 "shard_cache": CompiledShardCache(1)}
     assert load_compiled_cache(artifact, **args) is not None

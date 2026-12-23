@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_cli import grpo, menu, training
-from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models.checkpoint import (
     UNKNOWN_MAX_FILES,
     CheckpointCandidate,
@@ -85,7 +85,7 @@ def test_resume_unchanged_data_does_not_prompt_or_force(monkeypatch, monitor):
 
 def test_noninteractive_resume_never_reads_stdin(monkeypatch, monitor, tmp_path):
     saved = tmp_path / "saved.pt"
-    torch.save({"epoch": 2}, saved)
+    write_pt(saved, {"epoch": 2})
     monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("非交互 action 禁止读取 stdin"))
     calls = []
     monkeypatch.setattr(training, "run", calls.append)
@@ -129,7 +129,7 @@ def test_checkpoint_selection_sorts_best_last_and_keeps_grpo_namespace(monkeypat
 
 def test_grpo_checkpoint_is_rejected_for_bc_resume(monkeypatch, tmp_path):
     saved = tmp_path / "grpo.pt"
-    torch.save({"grpo_checkpoint": True}, saved)
+    write_pt(saved, {"grpo_checkpoint": True})
     monkeypatch.setattr(training, "run", lambda *_args, **_kwargs: pytest.fail("检查来源应早于监控和训练"))
     with pytest.raises(ValueError, match="仅支持 BC"):
         menu.invoke_tool("resume", checkpoint=saved)
@@ -166,13 +166,13 @@ def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     # best.pt 恰好在当前 max_epochs 生成时不可续训。
-    torch.save({"epoch": 12}, output_dir / "best.pt")
+    write_pt(output_dir / "best.pt", {"epoch": 12})
     # final.pt 的 epoch 是 8，把 max_epochs 提高到 12 后即可合法续训。
-    torch.save({"epoch": 8}, output_dir / "final.pt")
+    write_pt(output_dir / "final.pt", {"epoch": 8})
     # 文件名看起来是第 5 轮，载荷却是 20 轮，应按载荷判定。
-    torch.save({"epoch": 20}, output_dir / "epoch_005_val_ppg_500.00.pt")
+    write_pt(output_dir / "epoch_005_val_ppg_500.00.pt", {"epoch": 20})
     # 正常中间 checkpoint 仍然可续训。
-    torch.save({"epoch": 3}, output_dir / "epoch_003_val_ppg_480.00.pt")
+    write_pt(output_dir / "epoch_003_val_ppg_480.00.pt", {"epoch": 3})
 
     resumable, rejected, skipped = menu.collect_checkpoint_candidates(
         output_dir,
@@ -198,9 +198,9 @@ def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
 def test_collect_checkpoint_candidates_exposes_saved_data_counts(tmp_path):
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    torch.save(
-        {"epoch": 2, "run_config": {"max_files": 1280, "validation_files": 100}},
+    write_pt(
         output_dir / "epoch_002.pt",
+        {"epoch": 2, "run_config": {"max_files": 1280, "validation_files": 100}},
     )
 
     resumable, rejected, skipped = menu.collect_checkpoint_candidates(
@@ -219,11 +219,8 @@ def test_collect_checkpoint_candidates_distinguishes_unknown_and_explicit_unlimi
 ):
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    torch.save({"epoch": 1}, output_dir / "legacy.pt")
-    torch.save(
-        {"epoch": 2, "run_config": {"max_files": None}},
-        output_dir / "unlimited.pt",
-    )
+    write_pt(output_dir / "legacy.pt", {"epoch": 1})
+    write_pt(output_dir / "unlimited.pt", {"epoch": 2, "run_config": {"max_files": None}})
 
     resumable, rejected, skipped = menu.collect_checkpoint_candidates(
         output_dir,
@@ -260,7 +257,7 @@ def test_read_checkpoint_epoch_uses_mmap_without_loading_storages(tmp_path, monk
 def test_collect_checkpoint_candidates_rejects_invalid_inputs(tmp_path):
     """非法 checkpoint 载荷不中断扫描，非法轮数上限要直接报错。"""
     broken = tmp_path / "broken.pt"
-    torch.save({"epoch": 0}, broken)
+    write_pt(broken, {"epoch": 0})
 
     with pytest.raises(ValueError, match="epoch must be >= 1"):
         checkpoint_epoch({"epoch": 0})

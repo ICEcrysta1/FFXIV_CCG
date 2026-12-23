@@ -12,11 +12,11 @@ from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
+from ccg_config.json_br import write_json_br
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache import compiler, process_pool
 from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
 from ccg_kernels.pytorch.backend import torch
-from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.engine.backend import InProcessEngine, replay_policy_sequence
 
 
@@ -287,7 +287,7 @@ def _write_source(path: Path, *, events=None) -> Path:
              "abilityGameID": 152 if step % 2 == 0 else 154}
             for step in range(6)
         ]
-    atomic_write_json(path, {
+    write_json_br(path, {
         "source_id": 10, "report_code": "PROCESS", "fight_id": 1, "events": events,
     })
     return path.resolve()
@@ -310,7 +310,7 @@ def test_process_failures_match_serial_and_preserve_borrowed_engine(
     bad_brotli.write_bytes(b"invalid brotli")
     # 此错误发生在申请队列之后，覆盖 convert_raw_file 的队列释放路径。
     bad_events = tmp_path / "bad_events.json.br"
-    atomic_write_json(bad_events, {"source_id": 10, "events": None})
+    write_json_br(bad_events, {"source_id": 10, "events": None})
     sources = [bad_brotli, bad_events, empty, good]
     error_messages = []
     previous_children = {child.pid for child in multiprocessing.active_children()}

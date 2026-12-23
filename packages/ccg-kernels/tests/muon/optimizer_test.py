@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import math
 from copy import deepcopy
-from io import BytesIO
 
 import pytest
 import torch
-from ccg_config.optimizer import OptimizerConfig
-from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.optimizer import OptimizerConfig
+from ccg_contracts.policy import ModelConfig
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
 from ccg_training.optimizer import build_optimizer
@@ -149,7 +149,7 @@ def test_muon_step_and_scheduler_match_independent_native_optimizers(dtype, devi
 
 
 @pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
-def test_muon_restore_continues_both_states_and_scheduler(dtype):
+def test_muon_restore_continues_both_states_and_scheduler(dtype, tmp_path):
     torch.manual_seed(72)
     original = _model(dtype=dtype)
     optimizer = _build_optimizer(original)
@@ -159,13 +159,12 @@ def test_muon_restore_continues_both_states_and_scheduler(dtype):
         _set_gradients(original, step)
         optimizer.step()
         scheduler.step()
-    buffer = BytesIO()
-    torch.save({
+    path = tmp_path / "optimizer.pt"
+    write_pt(path, {
         "model": original.state_dict(), "optimizer": optimizer.state_dict(),
         "scheduler": scheduler.state_dict(),
-    }, buffer)
-    buffer.seek(0)
-    saved = torch.load(buffer, weights_only=True)
+    })
+    saved = safe_torch_load(path)
     restored = _model(dtype=dtype)
     restored.load_state_dict(saved["model"])
     restored_optimizer = _build_optimizer(restored)

@@ -3,21 +3,17 @@
 from __future__ import annotations
 
 import pytest
-import yaml
-from ccg_config.project import load_yaml_mapping
-from ccg_config.training import load_run_config
+from ccg_config.yaml import read_yaml, write_yaml
 from ccg_data.oversampling import SequenceOversampler, build_sample_weights
 from ccg_fixtures.training_cache import enabled_black_mage_config
+from ccg_training.bc.config import load_run_config
 
 
 @pytest.mark.parametrize("action", ["", " "])
 def test_oversampling_rejects_empty_action_in_sequence(tmp_path, action):
     """规则中的空动作必须在解析边界拒绝，不能靠后续过滤忽略。"""
     config_path = tmp_path / "oversampling.yaml"
-    config_path.write_text(
-        yaml.safe_dump({"oversampling": {"rules": [{"sequence": ["a", action], "weight": 2}]}}),
-        encoding="utf-8",
-    )
+    write_yaml(config_path, {"oversampling": {"rules": [{"sequence": ["a", action], "weight": 2}]}})
 
     with pytest.raises(ValueError, match="action pattern must not be empty"):
         load_run_config(config_path)
@@ -27,7 +23,7 @@ def test_black_mage_oversampling_strengthens_entire_matched_sequence(tmp_path):
     config_path = enabled_black_mage_config(tmp_path)
     oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
-    config = load_yaml_mapping(config_path)
+    config = read_yaml(config_path)
     configured_weights = {
         tuple(rule["sequence"]): int(rule["weight"])
         for rule in config["oversampling"]["rules"]
@@ -53,13 +49,7 @@ def test_black_mage_oversampling_strengthens_entire_matched_sequence(tmp_path):
 
 def test_oversampling_matches_cast_time_mode_for_entire_sequence(tmp_path):
     config_path = tmp_path / "oversampling.yaml"
-    config_path.write_text(
-        "oversampling:\n"
-        "  rules:\n"
-        "    - sequence: [fire_iii(1)]\n"
-        "      weight: 3\n",
-        encoding="utf-8",
-    )
+    write_yaml(config_path, {"oversampling": {"rules": [{"sequence": ["fire_iii(1)"], "weight": 3}]}})
     oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
 
@@ -73,14 +63,12 @@ def test_oversampling_matches_cast_time_mode_for_entire_sequence(tmp_path):
 
 def test_oversampling_ignores_actions_for_match_but_includes_them_in_weighted_span(tmp_path):
     config_path = tmp_path / "oversampling.yaml"
-    config_path.write_text(
-        "oversampling:\n"
-        "  ignored_actions: [high_thunder, high_thunder_ii]\n"
-        "  rules:\n"
-        "    - sequence: [transpose, paradox, fire_iii(0)]\n"
-        "      weight: 4\n",
-        encoding="utf-8",
-    )
+    write_yaml(config_path, {
+        "oversampling": {
+            "ignored_actions": ["high_thunder", "high_thunder_ii"],
+            "rules": [{"sequence": ["transpose", "paradox", "fire_iii(0)"], "weight": 4}],
+        },
+    })
     oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
 
@@ -99,15 +87,12 @@ def test_oversampling_ignores_actions_for_match_but_includes_them_in_weighted_sp
 
 def test_oversampling_uses_highest_weight_for_overlapping_sequences(tmp_path):
     config_path = tmp_path / "oversampling.yaml"
-    config_path.write_text(
-        "oversampling:\n"
-        "  rules:\n"
-        "    - sequence: [a, b]\n"
-        "      weight: 3\n"
-        "    - sequence: [b, c]\n"
-        "      weight: 5\n",
-        encoding="utf-8",
-    )
+    write_yaml(config_path, {
+        "oversampling": {"rules": [
+            {"sequence": ["a", "b"], "weight": 3},
+            {"sequence": ["b", "c"], "weight": 5},
+        ]},
+    })
     oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
 
@@ -118,13 +103,7 @@ def test_oversampling_uses_highest_weight_for_overlapping_sequences(tmp_path):
 
 def test_oversampling_does_not_match_across_pt_sources(tmp_path):
     config_path = tmp_path / "oversampling.yaml"
-    config_path.write_text(
-        "oversampling:\n"
-        "  rules:\n"
-        "    - sequence: [a, b]\n"
-        "      weight: 4\n",
-        encoding="utf-8",
-    )
+    write_yaml(config_path, {"oversampling": {"rules": [{"sequence": ["a", "b"], "weight": 4}]}})
     oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
     dataset = _OversamplingDataset(

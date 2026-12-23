@@ -5,6 +5,13 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
+from ccg_config.json import write_json
+from ccg_config.versions import (
+    CACHE_FORMAT,
+    CANONICAL_CONTEXT_SCHEMA_VERSION,
+    COLUMN_SHARD_LAYOUT,
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+)
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_fflogs_convert.source.reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
@@ -22,8 +29,6 @@ from ccg_runtime.data.file_inventory import FileInventory
 
 def _batch_source():
     from ccg_contracts.action_space import ActionSpace
-    from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-    from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 
     space = ActionSpace.from_job_tag("black_mage")
     metadata = {
@@ -197,7 +202,7 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
     ]
     source_reader = TrainingSourceReader(payload)
     source = tmp_path / "source.json"
-    source.write_text("{}", encoding="utf-8")
+    write_json(source, {})
     cache = tmp_path / "markers.compiled.pt"
     shard_cache = CompiledShardCache()
     written = write_compiled_cache_stream(
@@ -245,10 +250,6 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
 
 def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tmp_path):
     """兼容旧分片逐行的场景长度与质量等级，损坏的列不能错配到相邻样本。"""
-    from ccg_data.cache.compiled_cache import (
-        CACHE_FORMAT,
-        COLUMN_SHARD_LAYOUT,
-    )
     from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
 
     _, source, bank, builder = _batch_components("int64", "bfloat16")
@@ -257,7 +258,7 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
         rows[1][key] = rows[1][key][:0]
         rows[3][key] = rows[3][key][:1]
     source_path = tmp_path / "source.json"
-    source_path.write_text("{}", encoding="utf-8")
+    write_json(source_path, {})
     reader = write_compiled_cache_stream(
         tmp_path / "mixed.compiled.pt", source_path, source_stamp=FileInventory.snapshot([source_path]),
         signature={}, config_dependencies={},
@@ -299,7 +300,7 @@ def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(
         {"token": "<dead/>", "timestamp": 4.0, "after_history_length": 3, "step": 5},
     ]
     source = tmp_path / "source.json"
-    source.write_text("{}", encoding="utf-8")
+    write_json(source, {})
     normalizer = Normalizer()
     options = {"normalizer": normalizer, "int_dtype": torch.int32, "float_dtype": torch.float32}
     write_test_compiled_cache(source, payload, tmp_path / "cache", options)
@@ -375,11 +376,11 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
     float_dtype_name, normalize,
 ):
     """低精度缓存也必须保留技能数值差异，并能直接进入正式上下文编码。"""
-    from ccg_config.normalization import NormalizerConfig
     from ccg_contracts.context_fields import ENCODING_BANK_FIELDS
     from ccg_contracts.skill_vocab import SkillVocab
     from ccg_data.collator import TrainingCollator
     from ccg_data.encoding.context_encoding import ContextEncoder
+    from ccg_data.encoding.normalization import NormalizerConfig
     from ccg_data.encoding.normalizer import Normalizer
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank

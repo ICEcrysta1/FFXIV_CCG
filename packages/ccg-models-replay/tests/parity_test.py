@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from threading import get_ident
 from types import SimpleNamespace
 
 import pytest
-from ccg_config.repetition import RepetitionConfig
-from ccg_config.replay import AutoregressiveReplayConfig
+from ccg_config.json import read_json
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay import parity as parity_module
+from ccg_models_replay.config import AutoregressiveReplayConfig
 
 
 @pytest.mark.parametrize(
@@ -146,7 +146,7 @@ def test_parity_failure_writes_auditable_partial_report(
             output_paths=[output],
         )
 
-    report = json.loads(output.read_text(encoding="utf-8"))
+    report = read_json(output)
     expected_modes = [] if reference_mode is None else [reference_mode]
     assert reference.reference_modes == expected_modes
     assert prepared_actions == [ActionSpace.from_data_spec(reference.data_spec)]
@@ -191,7 +191,7 @@ def test_parity_failure_writes_auditable_partial_report(
             "parity_report_path": formal_output.resolve(),
         }
     ]
-    formal_report = json.loads(formal_output.read_text(encoding="utf-8"))
+    formal_report = read_json(formal_output)
     assert formal_report["release_gate"] == {"enabled": True, "version": 1}
 
     class EmptyFailReplay(FakeReplay):
@@ -208,7 +208,7 @@ def test_parity_failure_writes_auditable_partial_report(
             output_paths=[empty_output],
         )
 
-    empty_report = json.loads(empty_output.read_text(encoding="utf-8"))
+    empty_report = read_json(empty_output)
     assert empty_report["status"] == "failed"
     assert empty_report["parity"]["passed"] is False
     assert empty_report["parity"]["decision_count"] == 0
@@ -286,7 +286,7 @@ def test_parallel_parity_isolates_reports_and_registers_all_results_on_owner(pol
             onnx_package_path=candidate.package_dir, provider="CPUExecutionProvider",
             release_gate=True, workers=2,
         )
-    reports = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    reports = [read_json(path) for path in paths]
     assert [report["status"] for report in reports] == ["passed", "failed"]
     assert registered == paths
     assert len(engines) == 1 and engines[0]._engine is None

@@ -6,8 +6,8 @@ import random
 from copy import deepcopy
 
 import pytest
-from ccg_config.policy import ModelConfig
-from ccg_config.repetition import RepetitionConfig
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_fixtures.model import (

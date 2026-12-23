@@ -6,15 +6,14 @@ import logging
 from dataclasses import replace
 from pathlib import Path
 
-from ccg_config.grpo import load_grpo_run_config
-from ccg_config.policy import (
+from ccg_config.project import resolve_project_path
+from ccg_contracts.policy import (
     resolve_policy_checkpoint_path,
     resolve_policy_device,
-    resolve_policy_model_config_path,
-    resolve_policy_model_identity,
+    resolve_policy_model,
 )
-from ccg_config.project import resolve_project_path
 from ccg_data.cache.prepared_sources import load_training_sources
+from ccg_training.grpo.config import load_grpo_run_config
 from ccg_training.grpo.trainer import run_grpo_training
 
 logger = logging.getLogger(__name__)
@@ -32,9 +31,8 @@ def run(
     **overrides,
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    config_path = resolve_policy_model_config_path(config)
+    config_path, job_tag, model_variant = resolve_policy_model(config)
     policy, grpo = load_grpo_run_config(config_path)
-    job_tag, model_variant = resolve_policy_model_identity(config_path)
     if max_files is not None and max_files < 1:
         raise ValueError("--max-files must be >= 1")
     # 默认权重和监控目录始终基于 BC 配置，独立于本次后训练的输出目录。

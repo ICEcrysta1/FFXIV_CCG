@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from ccg_config.versions import (
+    CANONICAL_CONTEXT_SCHEMA_VERSION,
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+    TRAINING_SOURCE_FORMAT,
+    require_version,
+)
 
 from .output import SKILL_STATE_FIELDS
 from .scene import (
@@ -19,8 +26,6 @@ SCENE_TYPE_TARGETABLE = 0
 SCENE_TYPE_MOVEMENT = 1
 SCENE_TYPE_RAID_BUFF = 2
 SCENE_TYPE_TARGET_COUNT = 3
-TRAINING_SOURCE_FORMAT = "raw_training_source_v1"
-TRAINING_SAMPLE_SCHEMA_VERSION = 12
 
 
 @dataclass(frozen=True)
@@ -197,9 +202,10 @@ class StateFeatureLayout:
 class TrainingSchema:
     """raw 转换源与 compiled cache 共用的训练 schema。"""
 
-    serialization_format: str
-    sample_schema_version: int
-    context_schema_version: int
+    # 版本写入实例，避免旧 pickle 缺字段时退回当前类属性。
+    serialization_format: str = field(init=False, default_factory=lambda: TRAINING_SOURCE_FORMAT)
+    sample_schema_version: int = field(init=False, default_factory=lambda: TRAINING_SAMPLE_SCHEMA_VERSION)
+    context_schema_version: int = field(init=False, default_factory=lambda: CANONICAL_CONTEXT_SCHEMA_VERSION)
     scene_context_mode: str
     scene_windows: tuple[SceneWindowSchema, ...]
     state_groups: tuple[StateFeatureGroup, ...]
@@ -223,6 +229,10 @@ class TrainingSchema:
         """从训练缓存或 checkpoint 字段恢复训练 schema。"""
         if not isinstance(payload, Mapping):
             raise TypeError("training schema must be a mapping")
+        if payload.get("serialization_format") != TRAINING_SOURCE_FORMAT:
+            raise ValueError("unsupported training serialization format")
+        require_version(payload.get("sample_schema_version"), TRAINING_SAMPLE_SCHEMA_VERSION, "training sample schema")
+        require_version(payload.get("context_schema_version"), CANONICAL_CONTEXT_SCHEMA_VERSION, "canonical context schema")
         scene_windows = payload.get("scene_windows")
         state_groups = payload.get("state_groups")
         if not isinstance(scene_windows, (list, tuple)):
@@ -230,9 +240,6 @@ class TrainingSchema:
         if not isinstance(state_groups, (list, tuple)):
             raise TypeError("training schema state_groups must be an ordered list")
         return cls(
-            serialization_format=str(payload["serialization_format"]),
-            sample_schema_version=int(payload["sample_schema_version"]),
-            context_schema_version=int(payload["context_schema_version"]),
             scene_context_mode=str(payload["scene_context_mode"]),
             scene_windows=tuple(
                 SceneWindowSchema.from_dict(window) for window in scene_windows
@@ -247,21 +254,6 @@ class TrainingSchema:
 
     def assert_compatible_with(self, other: TrainingSchema) -> None:
         """显式校验两个训练 schema 是否兼容。"""
-        if self.serialization_format != other.serialization_format:
-            raise ValueError(
-                "training serialization format mismatch: "
-                f"{self.serialization_format!r} != {other.serialization_format!r}"
-            )
-        if self.sample_schema_version != other.sample_schema_version:
-            raise ValueError(
-                "training sample schema version mismatch: "
-                f"{self.sample_schema_version} != {other.sample_schema_version}"
-            )
-        if self.context_schema_version != other.context_schema_version:
-            raise ValueError(
-                "training context schema version mismatch: "
-                f"{self.context_schema_version} != {other.context_schema_version}"
-            )
         if self.scene_context_mode != other.scene_context_mode:
             raise ValueError(
                 "training scene context mode mismatch: "

@@ -6,18 +6,19 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
-from ccg_config.policy import ModelConfig
-from ccg_config.repetition import RepetitionConfig
-from ccg_config.replay import AutoregressiveReplayConfig
+from ccg_config.json_br import write_json_br
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_fflogs_convert.cache import compiler
 from ccg_fixtures.model import make_data_spec, make_input_contract
 from ccg_fixtures.training_cache import make_dataset, make_demo_pt
 from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models.input_contract import ModelInputContract
 from ccg_models_replay import parallel
-from ccg_runtime.data.json_io import atomic_write_json
+from ccg_models_replay.config import AutoregressiveReplayConfig
 from ccg_runtime.engine.backend import InProcessEngine
 
 
@@ -35,7 +36,8 @@ def prepare_replay_files(monkeypatch, tmp_path):
     checkpoint = tmp_path / "model.pt"
     scene = tmp_path / "scene.json.br"
     data_spec = make_data_spec()
-    torch.save(
+    write_pt(
+        checkpoint,
         {
             "job_tag": "black_mage",
             "model_variant": "artzip",
@@ -43,9 +45,8 @@ def prepare_replay_files(monkeypatch, tmp_path):
             "model_config": asdict(ModelConfig()),
             "input_contract": make_input_contract(data_spec).to_dict(),
         },
-        checkpoint,
     )
-    atomic_write_json(scene, {})
+    write_json_br(scene, {})
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_BACKEND", "pytorch")
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_CHECKPOINT", str(checkpoint))
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", str(scene))

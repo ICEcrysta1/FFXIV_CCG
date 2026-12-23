@@ -7,8 +7,9 @@ import math
 import pickle
 from pathlib import Path
 
-from ccg_config.policy import PolicyRunConfig, resolve_policy_cache_dir
+from ccg_config.versions import is_compiled_cache
 from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.policy import PolicyRunConfig, resolve_policy_cache_dir
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_kernels.pytorch.serialization import safe_torch_load
@@ -16,7 +17,6 @@ from ccg_runtime.data.layout import find_source_stage
 
 from ..encoding.normalizer import Normalizer
 from .compiled_cache import (
-    CACHE_FORMAT,
     DEFAULT_CACHE_MAX_SHARDS,
     DEFAULT_CACHE_SHARD_SIZE,
     MANIFEST_SCHEMA_GLOBALS,
@@ -161,7 +161,7 @@ def select_prepared_validation_sources(
                     manifest, mmap=True, map_location="meta",
                     safe_globals=MANIFEST_SCHEMA_GLOBALS,
                 )
-                if not isinstance(payload, dict) or payload.get("cache_format") != CACHE_FORMAT:
+                if not is_compiled_cache(payload):
                     continue
                 source_value = payload.get("source_path")
                 if not isinstance(source_value, str):

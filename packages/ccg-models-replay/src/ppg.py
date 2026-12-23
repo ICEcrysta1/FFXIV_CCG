@@ -216,7 +216,7 @@ def _infer_initial_base_gcd(reader, *, job_tag: str) -> float:
         if status_feature not in groups.get("buff_state", ()):
             raise ValueError("validation PPG initial state is missing Ley Lines status")
         if initial_value("buff_state", status_feature) >= 0.5:
-            from ccg_config.project import load_project_config
+            from ccg_contracts.game import load_project_config
 
             multiplier = float(load_project_config(job_tag=job_tag).job.timing["ley_lines_haste_multiplier"])
             if not math.isfinite(multiplier) or multiplier <= 0.0:

@@ -7,10 +7,10 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
+from ccg_config.json import write_json
+from ccg_config.versions import RELEASE_GATE_VERSION
 from ccg_contracts.action_space import ActionSpace
-from ccg_models_export.io.artifacts import write_json_atomic
 from ccg_models_export.release.evidence import (
-    RELEASE_GATE_VERSION,
     package_runtime_targets,
     parity_artifact_bindings,
     record_parity_result,
@@ -105,7 +105,7 @@ def run_rollout_parities(
             ), path
 
         for report, path in pool.map(run, tasks, prepare=prepare, policy_factory=policy_factory, isolate_errors=True):
-            write_json_atomic(path, report)
+            write_json(path, report)
             if release_gate:
                 try:
                     record_parity_result(package_dir=compared.package_dir, parity_report_path=path)

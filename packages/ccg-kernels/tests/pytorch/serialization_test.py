@@ -7,7 +7,7 @@ from pathlib import Path, PureWindowsPath, WindowsPath
 
 import pytest
 import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load, stringify_paths
+from ccg_kernels.pytorch.serialization import safe_torch_load, stringify_paths, write_pt
 
 _EXECUTED: list[bool] = []
 
@@ -23,7 +23,7 @@ class _MaliciousPayload:
 
 def test_safe_torch_load_rejects_executable_pickle(tmp_path: Path):
     checkpoint_path = tmp_path / "malicious.pt"
-    torch.save(_MaliciousPayload(), checkpoint_path)
+    write_pt(checkpoint_path, _MaliciousPayload())
 
     with pytest.raises(pickle.UnpicklingError):
         safe_torch_load(checkpoint_path)
@@ -33,7 +33,7 @@ def test_safe_torch_load_rejects_executable_pickle(tmp_path: Path):
 
 def test_safe_torch_load_allows_legacy_path_metadata(tmp_path: Path):
     checkpoint_path = tmp_path / "checkpoint.pt"
-    torch.save({"run_config": {"output_dir": tmp_path}}, checkpoint_path)
+    write_pt(checkpoint_path, {"run_config": {"output_dir": tmp_path}})
 
     payload = safe_torch_load(checkpoint_path)
 
@@ -48,7 +48,7 @@ class _LegacyWindowsPath:
 
 def test_safe_torch_load_reads_windows_checkpoint_paths_on_linux(tmp_path: Path):
     checkpoint_path = tmp_path / "windows.pt"
-    torch.save({"run_config": {"output_dir": _LegacyWindowsPath()}, "weight": torch.ones(2)}, checkpoint_path)
+    write_pt(checkpoint_path, {"run_config": {"output_dir": _LegacyWindowsPath()}, "weight": torch.ones(2)})
 
     loaded = safe_torch_load(checkpoint_path)
 
@@ -63,8 +63,8 @@ def test_stringify_paths_preserves_tensors_and_container_types(tmp_path: Path):
 
     saved = stringify_paths(original)
     checkpoint_path = tmp_path / "portable.pt"
-    torch.save(saved, checkpoint_path)
-    loaded = torch.load(checkpoint_path, weights_only=True)
+    write_pt(checkpoint_path, saved)
+    loaded = safe_torch_load(checkpoint_path)
 
     assert saved["values"][1] is weight
     assert original["config"]["root"] == tmp_path

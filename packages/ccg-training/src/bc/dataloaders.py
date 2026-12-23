@@ -5,11 +5,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from ccg_config.policy import resolve_policy_cache_dir
-from ccg_config.policy_actions import load_skill_values
-from ccg_config.training import RunConfig
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import resolve_policy_cache_dir
+from ccg_contracts.policy_actions import load_skill_values
+from ccg_contracts.training import RunConfig
 from ccg_data.cache.prepared_sources import select_prepared_validation_sources
 from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset

@@ -7,14 +7,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from ccg_config.policy import validate_policy_model_variant
 from ccg_config.project import (
     resolve_env_path,
     resolve_project_job_tag,
 )
-from ccg_config.repetition import repetition_config_from_checkpoint
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import validate_policy_model_variant
+from ccg_contracts.repetition import repetition_config_from_checkpoint
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.scene_source import find_prepared_scene_source
 from ccg_data.collator import TrainingCollator

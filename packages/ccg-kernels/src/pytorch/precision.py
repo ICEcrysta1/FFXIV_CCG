@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from ccg_config.precision import (
+from ccg_contracts.precision import (
     MODEL_DTYPES,
     load_precision_config,
     require_model_precision,

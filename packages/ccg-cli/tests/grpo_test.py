@@ -7,9 +7,9 @@ from dataclasses import replace
 
 import pytest
 from ccg_cli import grpo, menu
-from ccg_config.grpo import GrpoConfig
-from ccg_config.policy import PolicyRunConfig
+from ccg_contracts.policy import PolicyRunConfig
 from ccg_tensorboard import server
+from ccg_training.grpo.config import GrpoConfig
 
 
 @pytest.fixture
@@ -17,9 +17,8 @@ def grpo_cli(monkeypatch, tmp_path):
     config = PolicyRunConfig(raw_data_dir=tmp_path / "raw-default", output_dir=tmp_path / "bc", job_tag=None)
     calls = {}
     monkeypatch.setattr(server, "training_monitor", lambda *_args, **_kwargs: nullcontext())
-    monkeypatch.setattr(grpo, "resolve_policy_model_config_path", lambda value: tmp_path / "config.yaml")
+    monkeypatch.setattr(grpo, "resolve_policy_model", lambda value: (tmp_path / "config.yaml", "black_mage", "artzip"))
     monkeypatch.setattr(grpo, "load_grpo_run_config", lambda path: (config, GrpoConfig()))
-    monkeypatch.setattr(grpo, "resolve_policy_model_identity", lambda path: ("black_mage", "artzip"))
     monkeypatch.setattr(grpo, "resolve_policy_device", lambda value: "cpu")
     monkeypatch.setattr(grpo, "resolve_policy_checkpoint_path", lambda output_dir: output_dir / "best.pt")
 

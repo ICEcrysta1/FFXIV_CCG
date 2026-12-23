@@ -1,4 +1,4 @@
-"""项目 YAML、根目录 .env 与职业和模型变体解析测试。"""
+"""根目录 .env 与职业和模型变体解析测试。"""
 
 from __future__ import annotations
 
@@ -6,31 +6,8 @@ import os
 from pathlib import Path
 
 import pytest
-import yaml
 from ccg_config import project
-from ccg_config.project import load_root_dotenv, load_yaml_mapping, resolve_env_int
-
-
-@pytest.mark.parametrize("payload", [0, False, "", [], "scalar", [1]])
-def test_load_yaml_mapping_rejects_non_mapping_falsey_values(
-    tmp_path: Path,
-    payload: object,
-):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        yaml.safe_dump(payload, allow_unicode=True),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(TypeError, match="YAML config must be a mapping"):
-        load_yaml_mapping(config_path)
-
-
-def test_load_yaml_mapping_treats_empty_document_as_empty_mapping(tmp_path: Path):
-    config_path = tmp_path / "empty.yaml"
-    config_path.write_text("", encoding="utf-8")
-
-    assert load_yaml_mapping(config_path) == {}
+from ccg_config.project import load_root_dotenv, resolve_env_int
 
 
 def test_load_root_dotenv_uses_python_dotenv_parser(monkeypatch, tmp_path: Path):

@@ -7,7 +7,6 @@ from collections import OrderedDict
 from pathlib import Path
 from threading import RLock
 
-from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
@@ -19,6 +18,7 @@ from ccg_data.cache.compiled_cache import (
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_models_replay.config import AutoregressiveReplayConfig
 from ccg_runtime.data.file_inventory import FileInventory
 from ccg_runtime.engine.backend import InProcessEngine
 

@@ -11,14 +11,14 @@ from time import perf_counter
 from typing import Protocol
 
 from ccg_config.onnx import ORT_PROVIDER_CUDA
-from ccg_config.precision import PRECISION_BF16, PRECISION_FLOAT16
-from ccg_config.repetition import (
+from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.precision import PRECISION_BF16, PRECISION_FLOAT16
+from ccg_contracts.repetition import (
     RepetitionConfig,
     parse_repetition_config,
     repetition_config_from_checkpoint,
 )
-from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
-from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.onnx.tensors import run_ort_tensors
 from ccg_kernels.pytorch.backend import torch

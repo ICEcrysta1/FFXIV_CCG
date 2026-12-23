@@ -6,18 +6,18 @@ import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ccg_config.json import write_json
+from ccg_config.versions import DEPLOYMENT_MANIFEST_VERSION, GOLDEN_FORMAT
 from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.onnx.session import is_cpu_fallback_disabled
 
 from ..contracts.capacity import OUTPUT_NAMES, TENSOR_INPUT_NAMES
 from ..contracts.deployment_contract import (
-    DEPLOYMENT_MANIFEST_VERSION,
     MANIFEST_SCHEMA_FILENAME,
     DeploymentManifest,
 )
-from ..io.artifacts import file_sha256, write_deterministic_npz, write_json_atomic
+from ..io.artifacts import file_sha256, write_deterministic_npz
 from ..io.golden import (
-    GOLDEN_FORMAT,
     golden_encoding,
     tensor_to_golden_array,
 )
@@ -53,7 +53,7 @@ def write_package_documents(
     }
     write_deterministic_npz(package_dir / "golden_inputs.npz", input_arrays)
     write_deterministic_npz(package_dir / "golden_outputs.npz", output_arrays)
-    write_json_atomic(package_dir / "capacity_report.json", contracts.capacity_report)
+    write_json(package_dir / "capacity_report.json", contracts.capacity_report)
     schema_source = Path(__file__).resolve().parents[1] / MANIFEST_SCHEMA_FILENAME
     schema_target = package_dir / MANIFEST_SCHEMA_FILENAME
     shutil.copyfile(schema_source, schema_target)
@@ -89,7 +89,7 @@ def write_package_documents(
         "pytorch_padding_matrix": validation.pytorch_matrix,
         "ort_padding_matrix": validation.ort_matrix,
     }
-    write_json_atomic(package_dir / "export_report.json", report)
+    write_json(package_dir / "export_report.json", report)
 
     manifest = build_manifest(
         checkpoint_path=checkpoint_path,
@@ -103,7 +103,7 @@ def write_package_documents(
         artifacts=artifacts,
         schema_target=schema_target,
     )
-    write_json_atomic(package_dir / "manifest.json", manifest)
+    write_json(package_dir / "manifest.json", manifest)
     DeploymentManifest.load(package_dir / "manifest.json", verify_files=True)
 
 

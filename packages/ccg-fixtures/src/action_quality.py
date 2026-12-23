@@ -4,15 +4,19 @@ import shutil
 import subprocess
 
 import pytest
-from ccg_config import action_quality as config
+from ccg_config.json_br import write_json_br
+from ccg_config.versions import (
+    ACTION_QUALITY_BRIDGE_VERSION,
+    ACTION_QUALITY_SCHEMA_VERSION,
+)
+from ccg_fflogs_action_quality import config
 from ccg_fflogs_action_quality.node_pool import NodePool
-from ccg_runtime.data.json_io import atomic_write_json
 
 
 @pytest.fixture
 def raw_file(tmp_path):
     source = tmp_path / "black_mage/raw/FRU/00-10/fight.json.br"
-    atomic_write_json(source, {
+    write_json_br(source, {
         "source_id": 2, "fight_id": 5, "events_complete": True,
         "friendlies": [{"id": 2, "type": "BlackMage"}],
         "events": [{"type": "cast", "timestamp": 123, "ability": {"guid": 152}}],
@@ -26,11 +30,11 @@ def bridge_config(tmp_path):
     return config.BridgeConfig(tmp_path / "engine", tmp_path / "deps", "node", 30, 2, analyzer_commit="test-commit")
 
 
-def fake_process(monkeypatch, *, error=False, wrong_source=False, schema=2,
+def fake_process(monkeypatch, *, error=False, wrong_source=False, schema=ACTION_QUALITY_SCHEMA_VERSION,
                  origin="pull_start", mutate=None):
     def annotate(_pool, request, *, stop=None):
         analysis = {
-            "schema_version": schema, "bridge_version": 4, "status": "annotated",
+            "schema_version": schema, "bridge_version": ACTION_QUALITY_BRIDGE_VERSION, "status": "annotated",
             "training_ready": False,
             "source": {
                 "report_code": "wrong" if wrong_source else None,

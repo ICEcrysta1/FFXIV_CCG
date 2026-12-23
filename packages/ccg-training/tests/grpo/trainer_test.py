@@ -8,15 +8,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ccg_config.grpo import GrpoConfig
-from ccg_config.optimizer import OptimizerConfig
-from ccg_config.policy import ModelConfig, PolicyRunConfig
+from ccg_config.json import write_json
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.optimizer import OptimizerConfig
+from ccg_contracts.policy import ModelConfig, PolicyRunConfig
 from ccg_fixtures.grpo import TinyPolicy, make_decision, make_rollout_contract
 from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import write_pt
 from ccg_training.grpo import trainer
+from ccg_training.grpo.config import GrpoConfig
 from ccg_training.optimizer import build_optimizer
 
 
@@ -43,7 +45,7 @@ def _run_grpo_with_backend(
 ):
     """用轻量后端执行训练入口，捕获输出目录和回放会话。"""
     scene_path = tmp_path / "scene.json"
-    scene_path.write_text("{}", encoding="utf-8", newline="\n")
+    write_json(scene_path, {})
     prepared_actions = []
     monkeypatch.setattr(
         trainer.ReplayCacheStore, "prepare",
@@ -53,7 +55,7 @@ def _run_grpo_with_backend(
     captured["sessions"] = []
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint_payload = {**checkpoint_payload, "model_variant": config.model_variant}
-    torch.save(checkpoint_payload, checkpoint_path)
+    write_pt(checkpoint_path, checkpoint_payload)
 
     model = torch.nn.Linear(1, 1)
     model.config = config.model
@@ -329,9 +331,9 @@ def test_grpo_training_builds_its_own_optimizer_and_closes_engine(tmp_path, monk
         },
     }
     checkpoint_path = tmp_path / "source.pt"
-    torch.save(checkpoint, checkpoint_path)
+    write_pt(checkpoint_path, checkpoint)
     scene_path = tmp_path / "scene.json"
-    scene_path.write_text("{}", encoding="utf-8", newline="\n")
+    write_json(scene_path, {})
     backend = SimpleNamespace(
         model=model,
         data_spec=SimpleNamespace(job_tag="black_mage", num_actions=2),

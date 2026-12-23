@@ -7,17 +7,15 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from ccg_config import project
-from ccg_config.normalization import (
+from ccg_config.versions import NORMALIZER_CONTRACT_VERSION, require_version
+from ccg_contracts import game
+from ccg_contracts.policy_actions import load_policy_actions
+from ccg_contracts.precision import FP32_MAX, FP32_MIN_NORMAL
+from ccg_data.encoding.normalization import (
     FIELD_UNITS,
     NormalizerConfig,
     load_normalizer_config,
 )
-from ccg_config.policy_actions import load_policy_actions
-from ccg_config.precision import FP32_MAX, FP32_MIN_NORMAL
-
-# 4：字段单位统一声明，分别保存相对时间与绝对时长尺度，并冻结技能状态的注册充能上限。
-NORMALIZER_CONTRACT_VERSION = 4
 
 
 class Normalizer:
@@ -64,7 +62,7 @@ class Normalizer:
         if self._configured_job_tag == normalized_job_tag:
             return
 
-        project_config = project.load_project_config(job_tag=normalized_job_tag)
+        project_config = game.load_project_config(job_tag=normalized_job_tag)
         status_limits = {
             f"{source}.{status_key}": float(status.max_stacks)
             for source, statuses in (
@@ -134,12 +132,7 @@ class Normalizer:
         """从 checkpoint 中的归一化契约恢复，不访问项目 YAML。"""
         if not isinstance(contract, Mapping):
             raise TypeError("normalizer contract must be a mapping")
-        version = contract.get("version")
-        if int(version) != NORMALIZER_CONTRACT_VERSION:
-            raise ValueError(
-                "unsupported normalizer contract version: "
-                f"{version!r} != {NORMALIZER_CONTRACT_VERSION}"
-            )
+        require_version(contract.get("version"), NORMALIZER_CONTRACT_VERSION, "normalizer contract")
 
         config_payload = contract.get("config")
         if not isinstance(config_payload, Mapping):

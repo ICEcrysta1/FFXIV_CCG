@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import numpy as np
-from ccg_config.policy_actions import load_policy_actions
-from ccg_config.project import load_project_config
+from ccg_contracts.game import load_project_config
+from ccg_contracts.policy_actions import load_policy_actions
 from ccg_kernels.pytorch.backend import torch
 
 from .context import AnalysisContext, ModelAnalysisContext, analysis_batches

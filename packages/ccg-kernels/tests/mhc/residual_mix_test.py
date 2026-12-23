@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 import torch
-from ccg_config.policy import ModelConfig
+from ccg_contracts.policy import ModelConfig
 from ccg_fixtures.model import make_batch, make_data_spec
 from ccg_kernels.causal import encoder as causal_encoder
 from ccg_kernels.mhc import residual_mix

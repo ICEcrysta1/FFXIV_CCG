@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 
-from ccg_config.optimizer import OptimizerConfig
+from ccg_contracts.optimizer import OptimizerConfig
 from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.muon.optimizer import build_muon_adamw
 from ccg_kernels.pytorch.backend import nn, torch
