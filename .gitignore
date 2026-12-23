@@ -45,9 +45,4 @@ artifacts/
 .env
 
 # 其他数据
-docs/黑魔技能说明.md
-docs/fru-conversion-failures-2026-07-09.md
-docs/onnx-export-readiness-issues-2026-08-12.md
-docs/polyglot-debug-handoff-2026-07-09.md
 *.pdf
-docs/对比.md
