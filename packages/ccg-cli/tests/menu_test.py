@@ -101,11 +101,11 @@ def test_noninteractive_resume_never_reads_stdin(monkeypatch):
     assert "--force-resume-data-mismatch" in calls[1][1]
 
 
-@pytest.mark.parametrize("action, message", [("replay", "工具执行失败，Python 退出码：2"),
+@pytest.mark.parametrize("action, message", [("train", "工具执行失败，Python 退出码：2"),
                                             ("export", "ONNX 图已导出，但 PT/ORT parity 门禁未通过")])
 def test_tool_failure_returns_one_and_reports_error(monkeypatch, capsys, action, message):
     monkeypatch.setattr(menu, "configured_checkpoint", lambda _path: selected_checkpoint())
-    monkeypatch.setattr(menu, "run_module", lambda *_args: 2)
+    monkeypatch.setattr(menu, "run_module", lambda module, *_args: 0 if module == "scripts.tensorboard_server" else 2)
     assert menu.main(["--action", action]) == 1
     assert f"执行失败：{message}" in capsys.readouterr().err
 
@@ -115,7 +115,7 @@ def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, cap
         raise pickle.UnpicklingError("损坏的 checkpoint")
 
     monkeypatch.setattr(menu, "configured_checkpoint", load)
-    assert menu.main(["--action", "replay"]) == 1
+    assert menu.main(["--action", "export"]) == 1
     assert capsys.readouterr().err == "执行失败：损坏的 checkpoint\n"
 
 

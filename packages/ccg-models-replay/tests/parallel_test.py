@@ -4,8 +4,15 @@ from threading import get_ident
 
 import pytest
 import torch
+from ccg_models_replay import parallel
+from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
 
-from scripts.autoregressive_replay import parallel
+from common.policy.config import ModelConfig
+from common.policy.data import DataSpec, SkillVocab
+from common.policy.data.encoding.context_encoding import ContextEncoder
+from common.policy.model import CausalPolicyModel
+from common.pytorch.runtime import move_batch
+from training import TrainingCollator
 
 
 class FakeEngine:
@@ -49,12 +56,12 @@ def sample(value, length=1, dead_positions=()):
     }
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def fake_engine(monkeypatch):
     monkeypatch.setattr(parallel, "InProcessEngine", FakeEngine)
 
 
-def test_bounded_parallel_batches_preserve_order_and_cache_layout():
+def test_bounded_parallel_batches_preserve_order_and_cache_layout(fake_engine):
     policy = FakePolicy()
     seen = []
 
@@ -110,7 +117,7 @@ def test_collation_pads_registered_model_fields_and_keeps_supervision_rows():
 
 
 @pytest.mark.parametrize("failure", ["worker", "model"])
-def test_failure_wakes_other_queues_and_releases_engine(failure):
+def test_failure_wakes_other_queues_and_releases_engine(failure, fake_engine):
     policy = FakePolicy()
     if failure == "model":
         def fail(*args):
@@ -122,13 +129,15 @@ def test_failure_wakes_other_queues_and_releases_engine(failure):
             raise ValueError("worker failure")
         return client.raw_logits(sample(value), ("a", "b"))
 
-    with pytest.raises(ValueError, match=f"{failure} failure"):
-        with parallel.ParallelRollouts(policy, job_tag="test", workers=4) as pool:
-            list(pool.map(worker, range(10)))
+    with (
+        pytest.raises(ValueError, match=f"{failure} failure"),
+        parallel.ParallelRollouts(policy, job_tag="test", workers=4) as pool,
+    ):
+        list(pool.map(worker, range(10)))
     assert pool.engine.closed
 
 
-def test_fixed_batch_backend_still_services_all_parallel_queues():
+def test_fixed_batch_backend_still_services_all_parallel_queues(fake_engine):
     policy = FakePolicy()
     policy.supports_batch_inference = False
     with parallel.ParallelRollouts(policy, job_tag="test", workers=3) as pool:
@@ -138,7 +147,7 @@ def test_fixed_batch_backend_still_services_all_parallel_queues():
     assert all(batch["history_mask"].shape[0] == 1 for batch in policy.batches)
 
 
-def test_mixed_cache_modes_are_not_merged():
+def test_mixed_cache_modes_are_not_merged(fake_engine):
     policy = FakePolicy()
     def worker(item, client, engine):
         client.configure_cache(bool(item % 2))
@@ -149,7 +158,7 @@ def test_mixed_cache_modes_are_not_merged():
 
 
 @pytest.mark.parametrize("workers", [0, -1, True, 1.5])
-def test_invalid_capacity_is_rejected(workers):
+def test_invalid_capacity_is_rejected(workers, fake_engine):
     with pytest.raises(ValueError):
         parallel.ParallelRollouts(FakePolicy(), job_tag="test", workers=workers)
 
@@ -158,6 +167,7 @@ def test_shared_shard_cache_serializes_loading_and_survives_spawn_pickle():
     import pickle
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
+
     from common.policy.data.cache.compiled_cache import CompiledShardCache
 
     cache = CompiledShardCache(max_shards=2)
@@ -180,33 +190,7 @@ def test_shared_shard_cache_serializes_loading_and_survives_spawn_pickle():
     assert len(restored) == 2
 
 
-def test_backend_measurement_retains_bounded_samples(monkeypatch):
-    from scripts.autoregressive_replay import backends
-
-    monkeypatch.setattr(backends, "_process_peak_working_set_bytes", lambda: 123)
-    monkeypatch.setattr(backends, "perf_counter", lambda: 1.0)
-    backend = backends._MeasuredBackend()
-    for index in range(5000):
-        backend._finish_measurement(0 if index == 0 else 0.5)
-    metrics = backend.metrics()
-    assert len(backend._latencies_ms) == 4096
-    assert metrics.calls == 5000
-    assert metrics.latency_ms_max == 1000
-    assert metrics.latency_ms_p50 == 500
-    assert metrics.to_dict()["scope"] == "backend_lifetime"
-    assert metrics.to_dict()["memory_scope"] == "process_and_torch_device_peak"
-
-
-def test_linux_peak_memory_is_reported_in_bytes(monkeypatch):
-    import resource
-    from types import SimpleNamespace
-    from scripts.autoregressive_replay import backends
-
-    monkeypatch.setattr(resource, "getrusage", lambda _: SimpleNamespace(ru_maxrss=42))
-    assert backends._process_peak_working_set_bytes() == 42 * 1024
-
-
-def test_per_queue_policy_failure_does_not_cancel_other_audits():
+def test_per_queue_policy_failure_does_not_cancel_other_audits(fake_engine):
     shared = FakePolicy()
     policies = []
     prepared = []
@@ -235,3 +219,63 @@ def test_per_queue_policy_failure_does_not_cancel_other_audits():
     assert results == [0, "failed", 2]
     assert len(policies[0].batches) == len(policies[2].batches) == 3
     assert pool.engine.closed
+
+
+@pytest.mark.parametrize("use_cache", [False, True])
+@pytest.mark.parametrize("precision", ["float32", "bf16"])
+def test_real_model_variable_history_matches_serial(dataset, use_cache, precision):
+    if precision == "bf16" and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
+        pytest.skip("native CUDA BF16 is unavailable")
+    device = torch.device("cpu" if precision == "float32" else "cuda")
+    spec = DataSpec.from_dataset(dataset)
+    torch.manual_seed(81)
+    model = CausalPolicyModel(
+        spec, ModelConfig(d_model=16, n_heads=2, n_layers=1, ff_dim=32, dropout=0),
+        vocab_size=SkillVocab.build_from_job_tag(spec.job_tag).size(),
+    ).eval().to(device=device)
+    parameter_dtype = torch.float32 if precision == "float32" else torch.bfloat16
+    model.encoder.to(dtype=parameter_dtype)
+    model.output_head.to(dtype=parameter_dtype)
+    policy = TrainingPolicyBackend(model, data_spec=spec, device=device, precision=precision)
+    encoder = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout).to(device=device)
+    samples = [encoder.encode(move_batch(TrainingCollator()([dataset[index]]), device))
+               for index in range(min(3, len(dataset)))]
+    # 标签与训练监督字段不属于在线模型输入。
+    from scripts.onnx_export import TENSOR_INPUT_NAMES
+    live_keys = {*TENSOR_INPUT_NAMES, "action_legal_mask"}
+    samples = [{key: value for key, value in sample.items() if key in live_keys} for sample in samples]
+    samples = [{key: value.to(device) for key, value in sample.items()} for sample in samples]
+    with torch.inference_mode():
+        reference = []
+        for batch in samples:
+            policy.configure_cache(use_cache)
+            reference.append(policy.raw_logits(batch, spec.action_keys).clone())
+
+    def worker(item, client, engine):
+        client.configure_cache(use_cache)
+        # 轨迹在不同步数退出，剩余 batch 变化时不能误用已退出轨迹的 KV。
+        for _ in range(item + 1):
+            result = client.raw_logits(samples[item], spec.action_keys)
+        return result
+
+    with ParallelRollouts(policy, job_tag=spec.job_tag, workers=3) as pool:
+        actual = list(pool.map(worker, range(len(samples))))
+    for expected, result in zip(reference, actual, strict=True):
+        tolerance = 2e-6 if precision == "float32" else 0.01
+        torch.testing.assert_close(result, expected, atol=tolerance, rtol=tolerance * 10)
+
+
+def test_self_checks_share_one_engine_and_release_after_failure(cs_backend, monkeypatch, engines):
+    import main
+
+    monkeypatch.setattr(main, "InProcessEngine", parallel.InProcessEngine)
+    outputs = main.run_checks("smoke", "black_mage", queues=16)
+    assert len(outputs) == 16
+    assert all(output == outputs[0] for output in outputs)
+    assert len(engines) == 1 and engines[0]._engine is None
+    def fail(_backend):
+        raise RuntimeError("self check failure")
+    monkeypatch.setattr(main, "_check_smoke", fail)
+    with pytest.raises(RuntimeError, match="self check failure"):
+        main.run_checks("smoke", "black_mage", queues=4)
+    assert len(engines) == 2 and engines[1]._engine is None

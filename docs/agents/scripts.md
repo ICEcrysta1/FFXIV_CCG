@@ -13,11 +13,12 @@ FFXIV_CCG/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_cli 包入口
 │   │   ├── __main__.py                               python3 -m ccg_cli 入口，调用 menu.main
-│   │   ├── menu.py                                   解析菜单编号、--action 及下载、标注、转换和模型分析参数，选择 checkpoint、确认续训并分发命令。--action fflogs 支持交互下载或指定 single、batch、encounters
+│   │   ├── menu.py                                   解析菜单编号、--action 及下载、标注、转换、分析和回放参数，交互选择 checkpoint、确认续训并分发命令。--action fflogs 支持交互下载或指定 single、batch、encounters
 │   │   ├── annotate.py                               发现批量输入，调用 ccg_fflogs_action_quality 预检并调度缺失或过期的标注，报告进度、失败和退出状态
 │   │   ├── convert.py                                解析输入路径和模型配置，调用 ccg_fflogs_convert 按训练配额或指定文件编译缓存
-│   │   └── download.py                               校验下载参数，管理认证、请求中断和连接释放，调用 ccg_fflogs_download
-│   └── tests/                                        菜单、续训确认、Bash 入口、下载、标注和转换命令测试
+│   │   ├── download.py                               校验下载参数，管理认证、请求中断和连接释放，调用 ccg_fflogs_download
+│   │   └── replay.py                                 按交互选择的 checkpoint 或 --action replay 子参数调用 ccg_models_replay，编排多场景回放、历史消融和 PT/ORT 轨迹对比，输出 Markdown 或 parity JSON
+│   └── tests/                                        菜单、续训确认、Bash 入口、下载、标注、转换和回放命令测试
 ├── packages/ccg-fflogs-action-quality/               FFLogs 离线动作质量标注包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-action-quality 的包配置，setuptools 将 ccg_fflogs_action_quality 映射到 src/ 并打包 Node 运行时的 .cjs 文件
 │   ├── src/                                          按职业和副本选择分析模块，在原始 JSON 中加入 analysis，保存到 annotated 对应层级
@@ -135,6 +136,23 @@ FFXIV_CCG/
 │   │   ├── common.py                                 checkpoint/cache 加载、统一 YAML precision 的模型 dtype/autocast、loss 轻量上下文、缺失 cache 时委托同包编译入口、逐批释放 trace 的 hidden 提取、DataSpec 对齐、低内存 CPU PCA、分析角色显示标签与 magma 统一取色和统一图表布局
 │   │   └── token_metadata.py                         按实际历史/当前状态位置构造 step、label/prediction 索引、标签技能基础威力与 GCD/oGCD 分类、AF/UI、MP 和 label logit 元数据
 │   └── tests/                                        分析流程、缓存补编译、职业标签、token 元数据和图表测试
+├── packages/ccg-models-replay/                       状态机驱动的模型自回归回放包
+│   ├── pyproject.toml                                uv 工作区成员 ccg-models-replay 的包配置，setuptools 将 ccg_models_replay 映射到 src/
+│   ├── src/                                          PyTorch 与 ONNX Runtime 通过 PolicyBackend 共用输入、合法动作掩码、重复惩罚、采样和轨迹推进。并行轨迹各自持有可重置的 AutoregressiveReplaySession，共用进程内 Rust 多队列引擎和有界 ReplayCacheStore
+│   │   ├── outputs/                                  回放结果输出模块目录
+│   │   │   ├── __init__.py                           回放输出导出入口
+│   │   │   └── markdown.py                           输出 backend、实际 Execution Provider、模型来源、PPG、性能指标及逐步动作/合法 Top-K，宿主控制动作 `ogcd_wait` 简写为 `-`；历史消融结果额外输出完整轨迹动作对照列
+│   │   ├── __init__.py                               回放包导出入口
+│   │   ├── backends.py                               PyTorch/ORT 共用 policy backend 契约；ORT 在创建 session 前严格校验部署包和已有发布证明，集中执行固定容量补位、raw logits 与有序 Top-3 parity、宿主策略选择一致性及延迟/峰值内存统计
+│   │   ├── batch_replay.py                           多场景回放与历史消融入口 run_replays：单模型、共享引擎和有界缓存；每批先用同一引擎并行补编译，再按输入顺序输出结果
+│   │   ├── config.py                                 回放配置加载，按 `.env` / CLI 选择 PyTorch checkpoint 或 ONNX 部署包；ORT 从 manifest 自动恢复职业和正式 history 容量，同时读取 scene、解码和时间轴参数；PyTorch 可显式覆盖分析精度，ORT 精度始终以 manifest 为准
+│   │   ├── context.py                                使用 Rust 状态机后端实时历史/当前状态上下文，按绝对时间 cache scene 与空 scene 提交类型化外部事实；通过 `apply_external_events` 整批同步 Boss 可选中、移动、目标数与团辅窗口，移动窗口在结束前 0.5 秒进入滑步豁免；通过 `observe_at` 构建 live batch，将实际死亡回执映射至所选历史窗口；`build_from_canonical` 接收快照冻结的死亡标记，支持历史消融旁路重算
+│   │   ├── parallel.py                               有界多队列调度：工作线程并行推进 Rust，调用线程合批模型输入；按场景、动作和死亡事件各自的轴补齐变长 mask，处理批次 KV 生命周期、任务顺序与失败唤醒；PPG、GRPO、普通回放及 parity 共用；支持批次准备、独立验收记录器和单轨迹推理失败隔离
+│   │   ├── parity.py                                 多轨迹共用 PT/ORT 模型和引擎，每条轨迹独立记录逐决策结果；固定单条推理契约，发布状态由调用线程串行登记；拒绝非有限或负数容差，中途不因差异短路，成功或失败都输出绑定四类产物 SHA、目标运行库、raw logits、双方有序 Top-1/Top-3、宿主选择、首个分叉、性能、动作序列和 PPG 的完整 JSON；仅显式 workflow 门禁可登记部署包，普通 CLI 始终只写调试报告
+│   │   ├── ppg.py                                    训练期间的 PPG 评估：验证副本通过共享引擎并行回放和模型合批，none_ppg 使用同一接口运行单队列；保留完整时长、失败计零与逐副本平均语义
+│   │   ├── replay.py                                 状态机自回放与队列 session，显式借用共享引擎和模型后端，使用有界线程安全 cache；真实技能、策略等待及 scene 事实共用绝对时间调度，只有历史消融保存全程观测快照
+│   │   └── scheduler.py                              单轨迹绝对时间决策调度：动作占用、场景边界与无合法动作时的下一事件推进
+│   └── tests/                                        回放配置、场景上下文、轨迹调度、历史消融、PPG 与 PT/ORT 一致性测试
 ├── packages/ccg-runtime/                             命令行、下载、标注、转换、分析和回放共享的运行工具
 │   ├── pyproject.toml                                uv 工作区成员 ccg-runtime 的包配置，setuptools 将 ccg_runtime 映射到 src/
 │   ├── src/
@@ -147,23 +165,7 @@ FFXIV_CCG/
 │   │   ├── scene_state.py                            共享 raw FP32 场景执行视图、同刻事实批次和纯 ETA/停机剩余合成；两段使用各自冻结时间，不回写移动/scene token
 │   │   └── state_machine_types.py                    进程内 Rust 状态机 API 的不可变返回类型：时间线位置、动作提交/校验、外部事实、policy 决策和观测结果
 │   └── tests/                                        原生引擎适配、文件索引、JSON 读写和场景测试
-├── scripts/                                          模型回放、独立 ONNX 导出及原有命令入口
-│   ├── autoregressive_replay/                        状态机驱动的模型自回归回放包，通过共用 `PolicyBackend` 在 PyTorch checkpoint 与已验证 ONNX 部署包之间切换；Rust 状态机由进程内 `InProcessBackend` 直接调用，模型后端共用 live batch、重复惩罚、合法 mask、采样和轨迹推进，并支持逐决策 PT/ORT parity、性能/PPG 报告及固定完整轨迹上的历史长度消融；并行轨迹各持有独立 `AutoregressiveReplaySession`，共用一个多队列引擎与有界 `ReplayCacheStore`，单 session 也支持按轨迹 reset 复用
-│   │   ├── outputs/                                  回放结果输出模块目录
-│   │   │   ├── __init__.py                           回放输出导出入口
-│   │   │   └── markdown.py                           输出 backend、实际 Execution Provider、模型来源、PPG、性能指标及逐步动作/合法 Top-K，宿主控制动作 `ogcd_wait` 简写为 `-`；历史消融结果额外输出完整轨迹动作对照列
-│   │   ├── __init__.py                               回放包导出入口
-│   │   ├── __main__.py                               `python3 -m scripts.autoregressive_replay` 入口
-│   │   ├── backends.py                               PyTorch/ORT 共用 policy backend 契约；ORT 在创建 session 前严格校验部署包和已有发布证明，集中执行固定容量补位、raw logits 与有序 Top-3 parity、宿主策略选择一致性及延迟/峰值内存统计
-│   │   ├── batch_replay.py                           多场景回放与历史消融入口 run_replays：单模型、共享引擎和有界缓存；每批先用同一引擎并行补编译，再按输入顺序输出结果
-│   │   ├── config.py                                 回放配置加载，按 `.env` / CLI 选择 PyTorch checkpoint 或 ONNX 部署包；ORT 从 manifest 自动恢复职业和正式 history 容量，同时读取 scene、解码和时间轴参数；PyTorch 可显式覆盖分析精度，ORT 精度始终以 manifest 为准
-│   │   ├── context.py                                使用 Rust 状态机后端实时历史/当前状态上下文，按绝对时间 cache scene 与空 scene 提交类型化外部事实；通过 `apply_external_events` 整批同步 Boss 可选中、移动、目标数与团辅窗口，移动窗口在结束前 0.5 秒进入滑步豁免；通过 `observe_at` 构建 live batch，将实际死亡回执映射至所选历史窗口；`build_from_canonical` 接收快照冻结的死亡标记，支持历史消融旁路重算
-│   │   ├── main.py                                   回放 CLI 编排入口，支持 backend/ORT EP、PyTorch 显式分析精度、temperature/top-p、历史消融，以及 `--parity-onnx-package` 双后端完整轨迹验收
-│   │   ├── parallel.py                               有界多队列调度：工作线程并行推进 Rust，调用线程合批模型输入；按场景、动作和死亡事件各自的轴补齐变长 mask，处理批次 KV 生命周期、任务顺序与失败唤醒；PPG、GRPO、普通回放及 parity 共用；支持批次准备、独立验收记录器和单轨迹推理失败隔离
-│   │   ├── parity.py                                 多轨迹共用 PT/ORT 模型和引擎，每条轨迹独立记录逐决策结果；固定单条推理契约，发布状态由调用线程串行登记；拒绝非有限或负数容差，中途不因差异短路，成功或失败都输出绑定四类产物 SHA、目标运行库、raw logits、双方有序 Top-1/Top-3、宿主选择、首个分叉、性能、动作序列和 PPG 的完整 JSON；仅显式 workflow 门禁可登记部署包，普通 CLI 始终只写调试报告
-│   │   ├── ppg.py                                    训练期间的 PPG 评估：验证副本通过共享引擎并行回放和模型合批，none_ppg 使用同一接口运行单队列；保留完整时长、失败计零与逐副本平均语义
-│   │   ├── replay.py                                 状态机自回放与队列 session，显式借用共享引擎和模型后端，使用有界线程安全 cache；真实技能、策略等待及 scene 事实共用绝对时间调度，只有历史消融保存全程观测快照
-│   │   └── scheduler.py                              单轨迹绝对时间决策调度：动作占用、场景边界与无合法动作时的下一事件推进
+├── scripts/                                          独立 ONNX 导出、数据压缩、TensorBoard 服务及原有命令入口
 │   ├── convert_fflogs/
 │   │   └── cli.py                                    保留 python3 -m scripts.convert_fflogs.cli 命令，调用 ccg_cli.menu.run_conversion，未指定 --training-selection 时转换全部输入
 │   ├── onnx_export/                                  checkpoint 后处理 ONNX 导出脚本包，与训练循环解耦；纯 Tensor policy 复用已有模型权重并输出策略后处理前 logits
@@ -208,9 +210,10 @@ FFXIV_CCG/
 │   │   ├── __init__.py                               ONNX 导出脚本包入口
 │   │   ├── __main__.py                               `python3 -m scripts.onnx_export` 无参数导出入口
 │   │   ├── manifest.schema.json                      ONNX 部署 manifest 的 JSON Schema
-│   │   └── workflow.py                               根目录 Bash 菜单入口的 Python 工作流入口；empty/scene 验收共享模型与多队列引擎，普通 ONNX 回放复用批量入口
+│   │   └── workflow.py                               根目录 Bash 菜单的 ONNX 导出工作流，调用 ccg_models_replay 执行共享模型与多队列引擎的 empty/scene 验收和普通 ONNX 批量回放
 │   ├── __init__.py                                   scripts 包入口
 │   ├── action_quality.py                             保留 python3 -m scripts.action_quality 命令，调用 ccg_cli.menu.run_annotation
+│   ├── autoregressive_replay.py                      保留 python3 -m scripts.autoregressive_replay 命令，调用 ccg_cli.menu.run_replay
 │   ├── dataset_compression.py                        一次性迁移旧 raw/annotated 普通 JSON 到 `.json.br`；核对标注与原始战斗一致后移除旧 source SHA，默认保留原文件
 │   ├── fflogs_scraper.py                             保留 python3 -m scripts.fflogs_scraper 命令，调用 ccg_cli.menu.run_download
 │   ├── ffxiv_ccg.py                                  保留 python3 -m scripts.ffxiv_ccg 命令，调用 ccg_cli.menu

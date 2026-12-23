@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件集中记录 `packages/` 下的命令行、FFLogs 下载、标注、转换、模型分析、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
+本文件集中记录 `packages/` 下的命令行、FFLogs 下载、标注、转换、模型分析与回放、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
 
 ## 目录与覆盖职责
 
@@ -13,7 +13,8 @@ FFXIV_CCG/
 │   │   ├── menu_test.py                              菜单分发、checkpoint 选择、交互续训确认、监控回收和 Bash 入口帮助
 │   │   ├── annotate_test.py                          标注命令的清单预检、增量跳过、强制重跑、并发限制、缺省模型变体和中断处理
 │   │   ├── convert_test.py                           转换命令的输入路径与选项、默认训练配额、并发上限和空编译结果处理
-│   │   └── download_test.py                          下载命令帮助、参数校验与分发、认证和中断后的客户端回收
+│   │   ├── download_test.py                          下载命令帮助、参数校验与分发、认证和中断后的客户端回收
+│   │   └── replay_test.py                            回放命令的历史消融、多场景报告隔离及 PT/ORT 一致性参数
 │   ├── ccg-fflogs-action-quality/tests/              离线标注的 Python 和 Node 测试，与包内 src/ 的目录和模块对应
 │   │   ├── runtime/
 │   │   │   ├── extract/
@@ -138,6 +139,19 @@ FFXIV_CCG/
 │   │   ├── common_test.py                            场景来源、设备、输入契约、精度、trace 提取、token 预算和绘图工具
 │   │   ├── conftest.py                               分析 schema、绘图上下文和历史编码夹具
 │   │   └── token_metadata_test.py                    历史身份、当前状态位置和职业标签
+│   ├── ccg-models-replay/tests/                      自回归回放测试
+│   │   ├── outputs/
+│   │   │   └── markdown_test.py                      回放报告中的技能名、执行后端和历史消融对照
+│   │   ├── backends_test.py                          后端精度、性能统计、PT/ORT logits 对比及 ORT 输入
+│   │   ├── batch_replay_test.py                      冷缓存并行补编译、历史消融和 GRPO 并发采样一致性
+│   │   ├── config_test.py                            .env 加载与覆盖、checkpoint 和 ONNX manifest 路由、模式及上限校验
+│   │   ├── conftest.py                               环境隔离、最小 checkpoint 与场景、数据集、策略及共享引擎跟踪夹具
+│   │   ├── context_test.py                           场景模板归一化、目标数、可选中状态、移动与团辅同步和 live batch 构造
+│   │   ├── parallel_test.py                          多队列顺序和容量、变长 mask、故障唤醒、共享引擎与真实模型串并行合批等价性
+│   │   ├── parity_test.py                            PT/ORT 逐决策验收、失败轨迹审计、容差校验和多场景报告登记
+│   │   ├── ppg_test.py                               GCD 计数、直接与 DoT 威力累计、当前状态 GCD 恢复和固定动作顺序校验
+│   │   ├── replay_test.py                            解码、KV cache、历史消融、事件时间线、无合法动作推进和共享会话与缓存生命周期
+│   │   └── scheduler_test.py                         绝对时间推进、场景边界同步、读条及 GCD 与 oGCD 调度
 │   └── ccg-runtime/tests/                            共享运行工具测试
 │       ├── file_inventory_test.py                     持久校验复用、依赖变化、索引损坏回退和增量校验
 │       ├── inprocess_backend_test.py                  动作校验、读条覆盖、原生观测、批量回放包隔离、多线程共享引擎和队列生命周期
@@ -149,18 +163,6 @@ FFXIV_CCG/
 │   │   ├── test_grpo.py                              GRPO 配置、优势/loss、变长 batch、CLI 和优化器更新测试
 │   │   └── test_optimizer.py                         GRPO 优化器的磁盘与 CPU 快照回滚、FP32 主权重、双优化器状态和调度恢复测试
 │   ├── scripts/                                      脚本模块测试子目录
-│   │   ├── autoregressive_replay/                    自回归回放测试子目录
-│   │   │   ├── __init__.py                           子包入口
-│   │   │   ├── conftest.py                           回放测试共享 fixture：dotenv 隔离与最小 checkpoint/scene 文件构造
-│   │   │   ├── test_config.py                        回放配置加载测试，覆盖 dotenv 装配、env 覆盖、ONNX manifest 路由和非法模式/上限拒绝
-│   │   │   ├── test_context.py                       scene 上下文测试，覆盖 scene 模板归一化/目标数解析、targetable/移动/团辅同步和 live batch 构造
-│   │   │   ├── test_parallel.py                      并行调度容量、顺序、合批 mask、失败唤醒、固定 batch 后端、共享缓存和有界性能统计测试
-│   │   │   ├── test_parallel_integration.py          真实 Rust、Transformer FP32/CUDA BF16、KV cache、PPG 与 GRPO 随机流的串行／并行等价测试
-│   │   │   ├── test_parity.py                        PT/ORT parity 测试，覆盖 backend 对比失败报告、固定容量 batch device、完整失败轨迹审计、有限容差和 parity CLI
-│   │   │   ├── test_ppg.py                           自回归 PPG 的 GCD 计数、直接/DoT 威力累计、当前状态 GCD 恢复与固定动作顺序校验测试
-│   │   │   ├── test_replay.py                        回放核心逻辑测试，覆盖预测模式、解码、KV-cache 开关、历史消融、事件时间线、无合法动作推进、共享 session/cache 生命周期和 Markdown/CLI 输出
-│   │   │   ├── test_scheduler.py                     共享 `DecisionScheduler` 的绝对时间推进、scene 边界同步、读条/GCD/oGCD 调度与无法动作时间调度测试
-│   │   │   └── test_shared_entrypoints.py            冷缓存并行补编译与回放共用单引擎、显式资源归属、16 队列自检、历史消融及多场景 CLI/验收报告隔离测试
 │   │   ├── onnx_export/                              独立 ONNX 导出脚本测试子目录
 │   │   │   ├── __init__.py                           子包入口
 │   │   │   ├── test_config.py                        ONNX `.env` 合并、checkpoint→部署目录映射、无重复 history 容量和 parity 参数校验

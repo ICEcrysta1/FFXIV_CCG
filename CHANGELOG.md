@@ -23,6 +23,7 @@
 
 ### Changed
 
+- 模型自回归回放迁到 `packages/ccg-models-replay`，训练验证、GRPO 和 ONNX 导出共用该包。`./ffxiv_ccg.sh --action replay` 支持多场景回放、历史消融和一致性验收参数，保留原命令 `python3 -m scripts.autoregressive_replay`。
 - FFLogs 离线动作质量标注和 Node 桥接迁到 `packages/ccg-fflogs-action-quality`。`./ffxiv_ccg.sh --action annotate` 现在接受输入路径和标注参数，原命令 `python3 -m scripts.action_quality` 继续可用。
 - 模型分析迁到 `packages/ccg-models-analysis`。统一入口 `./ffxiv_ccg.sh --action analysis` 支持分析参数，保留原命令 `python3 -m scripts.model_analysis` 和默认输出目录。分析图和损失地形的元数据使用原子写入。
 - `packages/ccg-runtime` 统一提供原生战斗引擎适配、场景处理、数据文件读写和文件清单。下载、转换、分析和回放等工具共用这些实现。已有环境运行 `uv sync --locked` 即可安装新包。

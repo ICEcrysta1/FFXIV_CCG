@@ -1,8 +1,9 @@
+"""回放决策调度测试。"""
+
 from types import SimpleNamespace
 
 import pytest
-
-from scripts.autoregressive_replay.scheduler import DecisionScheduler, is_gcd_decision
+from ccg_models_replay.scheduler import DecisionScheduler, is_gcd_decision
 
 
 class Timeline:

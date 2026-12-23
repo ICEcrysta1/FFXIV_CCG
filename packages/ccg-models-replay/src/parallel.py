@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from itertools import islice
-from pathlib import Path
 from threading import Condition
 
 import torch
 from ccg_runtime.inprocess_backend import InProcessEngine
 
 from common.configuration.environment import resolve_positive_worker_count
+from common.policy.config import PROJECT_ROOT
 from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
 from common.pytorch.runtime import autocast_context
 
@@ -18,7 +18,7 @@ from common.pytorch.runtime import autocast_context
 def replay_worker_count() -> int:
     """机器并发参数统一从根目录 .env 读取。"""
     return resolve_positive_worker_count(
-        project_root=Path(__file__).resolve().parents[2],
+        project_root=PROJECT_ROOT,
         env_name="AUTOREGRESSIVE_REPLAY_WORKERS",
     )
 

@@ -6,10 +6,10 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
 from types import SimpleNamespace
 
 from common.configuration.yaml import load_yaml_mapping
+from common.game.config import DEFAULT_CONFIG_PATH
 
 DECISION_TIME_EPSILON = 1e-6
 
@@ -24,7 +24,7 @@ class DecisionTiming:
 @lru_cache(maxsize=1)
 def decision_timing() -> DecisionTiming:
     """调用方时序只读取 YAML；状态机不模拟动画锁。"""
-    config = load_yaml_mapping(Path(__file__).resolve().parents[2] / "config/default.yaml")
+    config = load_yaml_mapping(DEFAULT_CONFIG_PATH)
     values = config["decision_timing"]
     timing = DecisionTiming(**{key: float(values[key]) for key in DecisionTiming.__dataclass_fields__})
     if any(not math.isfinite(value) or value < 0 for value in vars(timing).values()):

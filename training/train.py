@@ -69,7 +69,7 @@ def _load_validation_sources(config) -> list[Path]:
 
 def _evaluate_training_metrics(*, model, dataset, data_spec, vocab, config, device):
     """按训练约定依次计算验证集 PPG 与空场景 PPG。"""
-    from scripts.autoregressive_replay.ppg import (
+    from ccg_models_replay.ppg import (
         evaluate_none_ppg,
         evaluate_validation_ppg,
     )

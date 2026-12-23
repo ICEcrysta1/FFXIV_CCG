@@ -35,7 +35,7 @@ FFXIV_CCG/
     │   └── training_loop.py                          BC 训练编排：模型/optimizer/scheduler 初始化、续训恢复、复用当前模型串行预热 CUDA 前后向并捕获训练图、逐轮调用、PPG 回调、监控与 checkpoint 生命周期；续训步号沿用 scheduler
     ├── __init__.py                                   训练包导出入口，仅暴露预训练 dataset / collator / sampler / oversampling
     ├── runtime.py                                    batch、输入编码、Attention/FFN、反向和优化器阶段的显存/耗时诊断
-    └── train.py                                      通用行为克隆训练入口，只读选择已编译数据；支持 `python3 training/train.py` 和 `python3 -m training.train`
+    └── train.py                                      行为克隆训练入口，只读选择已编译数据，调用 ccg_models_replay.ppg 评估验证场景与空场景 PPG。支持 `python3 training/train.py` 和 `python3 -m training.train`
 ```
 
 ## 相关入口

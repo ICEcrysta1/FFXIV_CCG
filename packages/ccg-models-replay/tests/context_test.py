@@ -6,25 +6,25 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_models_replay.context import (
+    LiveBatchBuilder,
+    SceneTemplateProvider,
+    _tail_history,
+)
 
 from common.context.contracts import SLIDECAST_WINDOW_SECONDS
-from common.policy.data import Normalizer
+from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.config import ModelConfig
+from common.policy.data import Normalizer
 from common.policy.data.schema import (
     SCENE_TYPE_MOVEMENT,
     SCENE_TYPE_RAID_BUFF,
     SCENE_TYPE_TARGET_COUNT,
     SCENE_TYPE_TARGETABLE,
-    SceneWindowSchema,
-    TrainingSchema,
-    StateFeatureGroup,
     TRAINING_SAMPLE_SCHEMA_VERSION,
-)
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-from scripts.autoregressive_replay.context import (
-    LiveBatchBuilder,
-    SceneTemplateProvider,
-    _tail_history,
+    SceneWindowSchema,
+    StateFeatureGroup,
+    TrainingSchema,
 )
 
 
@@ -53,6 +53,7 @@ class _SceneSchema:
     @staticmethod
     def scene_feature_dim():
         return 4
+
 
 class _SceneReader:
     num_samples = 3
@@ -716,6 +717,7 @@ def test_live_and_cached_decisions_use_identical_caller_phase():
     cached, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
     torch.testing.assert_close(batch["action_legal_mask"], cached["action_legal_mask"])
     torch.testing.assert_close(batch["current_state_vectors"], cached["current_state_vectors"])
+
 
 @pytest.mark.parametrize("reordered_fields", [False, True])
 @pytest.mark.parametrize("identical_snapshots", [False, True])

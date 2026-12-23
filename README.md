@@ -52,7 +52,7 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 ./ffxiv_ccg.sh
 ```
 
-在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、标注库 `ccg-fflogs-action-quality`、转换库 `ccg-fflogs-convert` 和分析库 `ccg-models-analysis` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。
+在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、标注库 `ccg-fflogs-action-quality`、转换库 `ccg-fflogs-convert`、分析库 `ccg-models-analysis` 和回放库 `ccg-models-replay` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。
 
 修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
 

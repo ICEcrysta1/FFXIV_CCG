@@ -8,6 +8,7 @@ dependencies = [
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
     "ccg-models-analysis",
+    "ccg-models-replay",
     "ccg-runtime",
     "fight-engine-native",
     "matplotlib>=3.7",
@@ -36,6 +37,7 @@ members = [
     "packages/ccg-fflogs-convert",
     "packages/ccg-fflogs-download",
     "packages/ccg-models-analysis",
+    "packages/ccg-models-replay",
     "packages/ccg-runtime",
 ]
 
@@ -45,6 +47,7 @@ ccg-fflogs-action-quality = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-fflogs-download = { workspace = true }
 ccg-models-analysis = { workspace = true }
+ccg-models-replay = { workspace = true }
 ccg-runtime = { workspace = true }
 fight-engine-native = { path = "packages/ccg-fight-engine-python" }
 torch = { index = "pytorch-cu132" }

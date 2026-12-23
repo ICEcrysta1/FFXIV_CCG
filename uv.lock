@@ -21,6 +21,7 @@ members = [
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
     "ccg-models-analysis",
+    "ccg-models-replay",
     "ccg-runtime",
     "ffxiv-ccg",
 ]
@@ -78,6 +79,7 @@ dependencies = [
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
     { name = "ccg-models-analysis" },
+    { name = "ccg-models-replay" },
     { name = "ccg-runtime" },
 ]
 
@@ -87,6 +89,7 @@ requires-dist = [
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },
+    { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
 ]
 
@@ -149,6 +152,23 @@ requires-dist = [
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },
+    { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
+]
+
+[[package]]
+name = "ccg-models-replay"
+version = "0.2.0"
+source = { editable = "packages/ccg-models-replay" }
+dependencies = [
+    { name = "ccg-fflogs-convert" },
+    { name = "ccg-runtime" },
+    { name = "torch" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
 ]
 
@@ -399,6 +419,7 @@ dependencies = [
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
     { name = "ccg-models-analysis" },
+    { name = "ccg-models-replay" },
     { name = "ccg-runtime" },
     { name = "fight-engine-native" },
     { name = "matplotlib" },
@@ -439,6 +460,7 @@ requires-dist = [
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },
+    { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
     { name = "matplotlib", specifier = ">=3.7" },

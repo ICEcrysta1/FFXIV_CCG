@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 from dataclasses import replace
 from pathlib import Path
 
 from common.policy.data import ActionSpace
+from scripts.onnx_export.io.artifact_io import write_json_atomic
 from scripts.onnx_export.release.release import (
     RELEASE_GATE_VERSION,
     package_runtime_targets,
@@ -20,6 +20,8 @@ from scripts.onnx_export.runtime.precision import parity_max_abs_tolerance
 from .backends import OrtPolicyBackend, ParityPolicyBackend, PyTorchPolicyBackend
 from .parallel import ParallelRollouts
 from .replay import AutoregressiveReplay, AutoregressiveReplaySession, ReplayCacheStore
+
+logger = logging.getLogger(__name__)
 
 
 def run_rollout_parities(
@@ -69,7 +71,7 @@ def run_rollout_parities(
                 )
             except Exception:
                 # 每个会话仍使用本引擎重试自己的来源，并将失败写入独立报告。
-                logging.getLogger(__name__).warning("parity 批量缓存准备失败，继续逐场景验收", exc_info=True)
+                logger.warning("parity 批量缓存准备失败，继续逐场景验收", exc_info=True)
 
         def policy_factory(_item):
             # 每条队列独立记录对齐结果，底层模型只加载一份。
@@ -83,6 +85,7 @@ def run_rollout_parities(
                 with AutoregressiveReplaySession(config, backend=policy, cache_store=cache, engine=engine) as session:
                     result = AutoregressiveReplay(config, session=session).run()
             except Exception as exc:
+                logger.exception("场景回放失败，保留已完成的验收记录 %s", path)
                 failure = exc
             return _build_report(
                 config, policy, result, failure, compared=compared,
@@ -91,12 +94,12 @@ def run_rollout_parities(
             ), path
 
         for report, path in pool.map(run, tasks, prepare=prepare, policy_factory=policy_factory, isolate_errors=True):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+            write_json_atomic(path, report)
             if release_gate:
                 try:
                     record_parity_result(package_dir=compared.package_dir, parity_report_path=path)
                 except Exception as exc:
+                    logger.exception("更新回放验收发布状态失败 %s", path)
                     failures.append(f"{path}: release state update failed: {exc}")
             if report["status"] != "passed":
                 failures.append(f"{path}: {report['error']['message']}")

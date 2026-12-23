@@ -6,10 +6,10 @@ import argparse
 import json
 from pathlib import Path
 
-from scripts.autoregressive_replay.batch_replay import run_replays
-from scripts.autoregressive_replay.config import load_replay_config
-from scripts.autoregressive_replay.outputs import write_markdown
-from scripts.autoregressive_replay.parity import run_rollout_parities
+from ccg_models_replay.batch_replay import run_replays
+from ccg_models_replay.config import load_replay_config
+from ccg_models_replay.outputs import write_markdown
+from ccg_models_replay.parity import run_rollout_parities
 
 from .config.config import load_export_config, load_parity_config
 from .contracts.deployment_contract import DeploymentManifest

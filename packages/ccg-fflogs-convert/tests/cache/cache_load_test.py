@@ -19,14 +19,14 @@ def capture_cases():
     from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
     from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
+    from ccg_models_replay.context import (
+        LiveBatchBuilder,
+        SceneTemplateProvider,
+    )
     from ccg_runtime.inprocess_backend import InProcessEngine
 
     from common.policy.config import ModelConfig
     from common.policy.data import Normalizer, SkillVocab
-    from scripts.autoregressive_replay.context import (
-        LiveBatchBuilder,
-        SceneTemplateProvider,
-    )
     from tests.helpers import (
         build_test_scene_context,
         forced_movement_window_token,
@@ -141,7 +141,7 @@ def main():
     source_paths = (
         "packages/ccg-fight-engine/src/outputs/tokens.rs",
         "packages/ccg-fflogs-convert/src/training/training.py",
-        "scripts/autoregressive_replay/context.py",
+        "packages/ccg-models-replay/src/context.py",
         "common/policy/data/encoding/context_encoding.py",
         "common/policy/data/encoding/normalizer.py",
     )

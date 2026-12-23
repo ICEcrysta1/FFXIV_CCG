@@ -8,12 +8,16 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_models_replay import config as replay_config_module
+from ccg_models_replay.config import load_replay_config
 from ccg_runtime.json_io import atomic_write_json
 
-from common.policy.config import load_model_config
+from common.policy.config import (
+    load_model_config,
+    load_policy_config,
+    resolve_policy_model_config_path,
+)
 from common.policy.data import ActionSpace, DataSpec
-from scripts.autoregressive_replay import config as replay_config_module
-from scripts.autoregressive_replay.config import load_replay_config
 
 
 def test_replay_scene_defaults_to_prepared_cache(monkeypatch, tmp_path):
@@ -222,6 +226,7 @@ def test_replay_config_routes_onnx_job_from_manifest(monkeypatch, tmp_path):
     monkeypatch.setenv("FFXIV_JOB_TAG", "black_mage")
     monkeypatch.delenv("AUTOREGRESSIVE_REPLAY_ORT_PROVIDER", raising=False)
 
+    training = load_policy_config(resolve_policy_model_config_path())["training"]
     config = load_replay_config(onnx_package=package)
 
     assert config.backend == "onnxruntime"
@@ -231,8 +236,8 @@ def test_replay_config_routes_onnx_job_from_manifest(monkeypatch, tmp_path):
     assert config.model_context_capacity == 2048
     assert config.max_history is None
     assert load_replay_config(onnx_package=package, max_history=4096).max_history == 4096
-    assert config.cache_shard_size == 768
-    assert config.cache_max_shards == 16
+    assert config.cache_shard_size == training["compiled_cache_shard_size"]
+    assert config.cache_max_shards == training["compiled_cache_max_shards"]
     assert config.device == "cpu"
     assert config.use_kv_cache is False
     assert config.ort_provider == "CUDAExecutionProvider"

@@ -10,6 +10,12 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import torch
+from ccg_models_replay.backends import PyTorchPolicyBackend
+from ccg_models_replay.parallel import ParallelRollouts
+from ccg_models_replay.replay import (
+    AutoregressiveReplaySession,
+    ReplayCacheStore,
+)
 
 from common.policy.config import (
     resolve_policy_cache_dir,
@@ -25,12 +31,6 @@ from common.training.tensorboard import (
     write_scalar_metrics,
 )
 from common.training.tensorboard_monitor import TensorBoardMonitor
-from scripts.autoregressive_replay.backends import PyTorchPolicyBackend
-from scripts.autoregressive_replay.parallel import ParallelRollouts
-from scripts.autoregressive_replay.replay import (
-    AutoregressiveReplaySession,
-    ReplayCacheStore,
-)
 
 from .checkpoint import (
     _restore_grpo_rollback_state,

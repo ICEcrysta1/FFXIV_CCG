@@ -728,9 +728,9 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     from copy import deepcopy
 
     import torch
+    from ccg_models_replay.context import SceneTemplateProvider
     from ccg_runtime.scene_state import SceneStateLookup, rewrite_scene_player_state
 
-    from scripts.autoregressive_replay.context import SceneTemplateProvider
     from tests.helpers import forced_movement_window_token
 
     scene = build_test_scene_context(

@@ -1,4 +1,4 @@
-"""自回归回放核心逻辑与 CLI 测试。"""
+"""自回归回放与会话生命周期测试。"""
 
 from __future__ import annotations
 
@@ -8,15 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-
-from common.policy.data import SkillVocab
-from common.policy.model import RepetitionConfig
-from common.policy.replay import AutoregressiveReplayConfig
-from common.pytorch.runtime import model_dtype
-from scripts.autoregressive_replay import main as replay_main_module
-from scripts.autoregressive_replay import replay as replay_module
-from scripts.autoregressive_replay.outputs.markdown import SKILL_NAMES, write_markdown
-from scripts.autoregressive_replay.replay import (
+from ccg_models_replay import replay as replay_module
+from ccg_models_replay.replay import (
     AutoregressiveReplay,
     AutoregressiveReplaySession,
     NoLegalActionError,
@@ -26,92 +19,14 @@ from scripts.autoregressive_replay.replay import (
     ReplaySnapshot,
     _resolve_device,
 )
+from ccg_runtime.inprocess_backend import InProcessEngine
+
+from common.policy.data import SkillVocab
+from common.policy.model import RepetitionConfig
+from common.policy.replay import AutoregressiveReplayConfig
 
 _FAKE_GCD_SKILL = SimpleNamespace(key="fire", kind=SimpleNamespace(value="gcd"))
 _FAKE_OGCD_SKILL = SimpleNamespace(key="ogcd_wait", kind=SimpleNamespace(value="ogcd"))
-
-
-@pytest.mark.parametrize("metadata,precision,expected_dtype", [
-    ({"training_parameter_precision": "float32"}, None, torch.float32),
-    ({"training_parameter_precision": "float32"}, "bf16", torch.bfloat16),
-    ({}, None, torch.bfloat16),
-])
-def test_backend_restores_parameter_precision_without_changing_bf16_compute(
-    tmp_path, monkeypatch, metadata, precision, expected_dtype,
-):
-    """真实 CPU 前向覆盖训练精度恢复；仅将后端的 CUDA 设备要求替换为 CPU 执行。"""
-    from scripts.autoregressive_replay import backends as backend_module
-    from scripts.onnx_export.contracts.contract import (
-        TENSOR_INPUT_NAMES,
-        CapacityContract,
-        make_inputs,
-    )
-    from tests.scripts.onnx_export.test_exporter import _write_small_checkpoint
-
-    checkpoint = tmp_path / "model.pt"
-    spec, _ = _write_small_checkpoint(checkpoint)
-    saved = torch.load(checkpoint, weights_only=True)
-    saved.update(training_precision="bf16", **metadata)
-    torch.save(saved, checkpoint)
-    original_to = backend_module.CausalPolicyModel.to
-    monkeypatch.setattr(backend_module, "_resolve_torch_device", lambda _name: torch.device("cuda"))
-    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
-    monkeypatch.setattr(backend_module.PyTorchPolicyBackend, "_synchronize", lambda _self: None)
-
-    def to_cpu(model, *, device):
-        assert device.type == "cuda"
-        return original_to(model, device="cpu")
-
-    monkeypatch.setattr(backend_module.CausalPolicyModel, "to", to_cpu)
-    contexts = []
-
-    def cpu_autocast(device, compute_precision):
-        contexts.append((device.type, compute_precision))
-        return torch.autocast(device_type="cpu", dtype=model_dtype(compute_precision))
-
-    monkeypatch.setattr(backend_module, "autocast_context", cpu_autocast)
-    backend = backend_module.PyTorchPolicyBackend(
-        checkpoint, device="cuda", use_kv_cache=False, precision=precision,
-    )
-    assert backend.precision == "bf16"
-    for name, parameter in backend.model.named_parameters():
-        parameter_dtype = torch.float32 if name.startswith(('input_encoder.', 'encoder.residual_mix.')) else expected_dtype
-        assert parameter.dtype == parameter_dtype, name
-        torch.testing.assert_close(parameter, saved["model_state_dict"][name].to(parameter_dtype), rtol=0, atol=0)
-    assert any(
-        not torch.equal(value, value.bfloat16().float())
-        for value in saved["model_state_dict"].values() if value.is_floating_point()
-    )
-    inputs = make_inputs(
-        spec, CapacityContract(context_capacity=12), vocab_size=8, scene_valid=1, history_valid=1,
-        state_layout=backend.input_contract.schema.state_layout(spec.action_keys),
-        dtype=torch.float32, seed=7,
-    )
-    batch = dict(zip(TENSOR_INPUT_NAMES, inputs, strict=True))
-    logits = backend.raw_logits(batch, spec.action_keys)
-    assert contexts == [("cuda", "bf16")]
-    assert logits.dtype == torch.float32 and torch.isfinite(logits).all()
-
-
-@pytest.mark.parametrize(("parameter_precision", "precision"), [
-    (None, None),
-    ("float64", None),
-    ("float64", "float32"),
-])
-def test_backend_rejects_invalid_saved_parameter_precision_even_with_explicit_override(
-    tmp_path, parameter_precision, precision,
-):
-    """显式部署精度也不能掩盖 checkpoint 中损坏的参数精度元数据。"""
-    from scripts.autoregressive_replay.backends import PyTorchPolicyBackend
-    from tests.scripts.onnx_export.test_exporter import _write_small_checkpoint
-
-    checkpoint = tmp_path / "model.pt"
-    _write_small_checkpoint(checkpoint)
-    saved = torch.load(checkpoint, weights_only=True)
-    saved["training_parameter_precision"] = parameter_precision
-    torch.save(saved, checkpoint)
-    with pytest.raises(ValueError, match="training_parameter_precision"):
-        PyTorchPolicyBackend(checkpoint, device="cpu", use_kv_cache=False, precision=precision)
 
 
 @pytest.mark.parametrize("scene_mode,initial_time", [("cache", None), ("none", None), ("cache", 0.0)])
@@ -119,12 +34,11 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
     """真实会话、场景同步和预读首个技能贯通，不需要训练或模型推理。"""
     from dataclasses import asdict
 
-    from ccg_runtime.inprocess_backend import InProcessEngine
+    from ccg_models_replay.backends import PyTorchPolicyBackend
 
     from common.policy.config import ModelConfig
     from common.policy.data import DataSpec, ModelInputContract
     from common.policy.model import CausalPolicyModel
-    from scripts.autoregressive_replay.backends import PyTorchPolicyBackend
     from tests.training._common_fixtures import make_dataset, make_demo_pt
 
     source = make_demo_pt(tmp_path, ["fire_iii"], fight_id="precast")
@@ -172,129 +86,6 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
             request_time = history["player_state_feature_keys"].index("request_state.time_seconds")
             assert history["tokens"][0]["player_state"][request_time] == pytest.approx(expected_start)
         assert backend.metrics().calls == 0
-
-
-@pytest.mark.parametrize("drift", ["reorder_disabled", "add_disabled", "remove_disabled"])
-@pytest.mark.parametrize("use_kv_cache", [False, True])
-def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift(tmp_path, monkeypatch, drift, use_kv_cache):
-    """真实模型、回放会话和 batcher 使用训练时词表，当前 YAML 改变不影响行身份。"""
-    from dataclasses import asdict
-
-    from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-    from common.game.config import load_project_config
-    from common.policy.config import ModelConfig
-    from common.policy.data import ActionSpace, DataSpec, ModelInputContract, Normalizer
-    from common.policy.data.contracts import skill_vocab as vocab_module
-    from common.policy.data.schema import (
-        TRAINING_SAMPLE_SCHEMA_VERSION,
-        SceneWindowSchema,
-        StateFeatureGroup,
-        TrainingSchema,
-    )
-    from common.policy.model import CausalPolicyModel
-    from scripts.autoregressive_replay.backends import PyTorchPolicyBackend
-    from scripts.autoregressive_replay.context import LiveBatchBuilder
-
-    project = load_project_config(job_tag="black_mage")
-    disabled = replace(project.job.skills[0], key="zzzz_disabled", game_id=900001, enabled=False)
-    original = replace(project, job=replace(project.job, skills=(*project.job.skills, disabled)))
-    vocab = SkillVocab.build_from_config(original)
-    actions = ActionSpace.from_config(original, skill_vocab=vocab)
-    keys = ("previous_action_after.time_seconds", "previous_action_after.mp",
-            "request_state.time_seconds", "request_state.mp")
-    keys += tuple(f"{prefix}.{field}" for prefix in ("previous_action_after", "request_state")
-                  for field in ("next_untargetable_in_seconds", "downtime_remaining_seconds"))
-    skill_state_keys = tuple(f"{prefix}.{key}.{field}" for prefix in ("previous_action_after", "request_state")
-                            for key in actions.action_keys
-                            for field in ("available", "current_charges", "next_cooldown_seconds"))
-    schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute",
-        scene_windows=(SceneWindowSchema.from_feature_keys(
-            context_key="targetable_window_context", scene_type_id=0,
-            feature_keys=("start_offset_seconds", "end_offset_seconds", "duration_seconds"),
-        ),), state_groups=(
-            StateFeatureGroup("player_state", "player_state_feature_keys", keys, "anchored_delta"),
-            StateFeatureGroup("skill_state", "skill_state_feature_keys", skill_state_keys, "absolute_numeric"),
-        ), state_snapshots=("previous_action_after", "request_state"),
-        skill_history_fields=("kind", "potency"),
-    )
-    layout = schema.state_layout(actions.action_keys)
-    spec = DataSpec(job_tag="black_mage", num_actions=len(actions.action_keys),
-                    state_dim=layout.state_dim, base_state_dim=layout.base_state_dim,
-                    scene_dim=3, skill_feature_dim=2, num_scene_types=1,
-                    action_keys=actions.action_keys, skill_feature_names=("kind", "potency"),
-                    action_to_vocab_id=actions.action_to_vocab_id, action_is_gcd=actions.action_is_gcd)
-    normalizer = Normalizer()
-    normalizer.ensure_job_resources("black_mage")
-    contract = ModelInputContract.from_training(data_spec=spec, schema=schema, normalizer=normalizer, skill_vocab=vocab)
-    config = ModelConfig(d_model=8, n_layers=1, n_heads=2, num_kv_heads=1, ff_dim=16,
-                         dropout=0.0, context_capacity=10, history_reset_keep=4)
-    with torch.random.fork_rng():
-        torch.manual_seed(20261004)
-        model = CausalPolicyModel(spec, config, vocab_size=vocab.size()).eval()
-    path = tmp_path / "model.pt"
-    torch.save({"data_spec": asdict(spec), "model_config": asdict(config),
-                "input_contract": contract.to_dict(), "model_state_dict": model.state_dict()}, path)
-    canonical = {
-        "schema_version": CANONICAL_CONTEXT_SCHEMA_VERSION,
-        "history_cursor": 3,
-        "action_keys": actions.action_keys, "action_legal_mask": [True] * len(actions.action_keys),
-        "skill_history_context": [
-            {"skill_id": 3577, "skill_key": "fire_iv", "kind": 1, "potency": 310},
-            {"skill_id": 900001, "skill_key": "zzzz_disabled", "kind": 1, "potency": 0},
-            {"skill_id": 0, "skill_key": "ogcd_wait", "kind": 0, "potency": 0},
-        ],
-        "state_history_context": {"player_state_feature_keys": keys, "tokens": [
-            {"player_state": [0.0, 10000.0, 1.0, 8000.0]},
-            {"player_state": [2.0, 8000.0, 3.0, 6000.0]},
-            {"player_state": [3.0, 6000.0, 4.0, 6000.0]},
-        ]},
-        "current_state_context": {"player_state_feature_keys": keys, "tokens": [
-            {"player_state": [4.0, 6000.0, 5.0, 6200.0]},
-        ]},
-    }
-
-    for name in ("state_history_context", "current_state_context"):
-        canonical[name]["skill_state_feature_keys"] = skill_state_keys
-        for token in canonical[name]["tokens"]:
-            token["player_state"].extend([0.0] * 4)
-            token["skill_state"] = [1, 1, 0] * (2 * spec.num_actions)
-
-    def build(saved_vocab, saved_normalizer):
-        return LiveBatchBuilder(
-            backend=None, vocab=saved_vocab, normalizer=saved_normalizer, schema=schema,
-            skill_feature_names=spec.skill_feature_names, device=torch.device("cpu"), max_history=4,
-            model_config=config,
-            action_keys=spec.action_keys, action_is_gcd=spec.action_is_gcd,
-            scene_provider=SimpleNamespace(at_time=lambda _: (torch.tensor([[0.0, 1.0, 1.0]]), torch.zeros(1, dtype=torch.long)),
-                                           state_at=lambda _: SimpleNamespace(next_downtime_eta=0.0, downtime_remaining=0.0)),
-        ).build_from_canonical(canonical, gcd_phase=True, max_history=4)[0]
-
-    before = build(vocab, contract.create_normalizer())
-    reference = PyTorchPolicyBackend(path, device="cpu", use_kv_cache=use_kv_cache)
-    expected = reference.raw_logits(before, spec.action_keys)
-    if drift == "reorder_disabled":
-        modified_skills = (*project.job.skills, replace(disabled, key="aaa_disabled"))
-    elif drift == "add_disabled":
-        modified_skills = (*original.job.skills, replace(disabled, key="aaa_new_disabled", game_id=900002))
-    else:
-        modified_skills = project.job.skills
-    changed = replace(project, job=replace(project.job, skills=modified_skills))
-    assert dict(SkillVocab.build_from_config(changed)) != dict(vocab)
-    monkeypatch.setattr(vocab_module, "load_project_config", lambda *_a, **_kw: changed)
-    monkeypatch.setattr(replay_module, "load_project_config", lambda *_a, **_kw: changed)
-    backend = PyTorchPolicyBackend(path, device="cpu", use_kv_cache=use_kv_cache)
-    replay_config = SimpleNamespace(job_tag="black_mage", cache_max_shards=1)
-    with AutoregressiveReplaySession(replay_config, backend=backend, engine=SimpleNamespace(job_tag="black_mage")) as session:
-        after = build(session.vocab, session.normalizer)
-        assert session.vocab.to_dict() == vocab.to_dict()
-        assert after["history_skill_ids"].tolist() == [[vocab.lookup(3577), vocab.lookup(900001), vocab.lookup(0)]]
-        assert after["history_skill_ids"][0, -1] > 0
-        for name in before:
-            if isinstance(before[name], torch.Tensor):
-                torch.testing.assert_close(after[name], before[name], atol=0, rtol=0)
-        torch.testing.assert_close(backend.raw_logits(after, spec.action_keys), expected, atol=0, rtol=0)
 
 
 class _FakeBackend:
@@ -927,7 +718,6 @@ def test_replay_event_timeline_advances_action_completion_and_gcd_window(cs_back
     assert after_window.gcd_remaining == pytest.approx(0.0)
 
 
-
 def test_replay_no_legal_candidate_waits_until_next_event_and_continues():
     replay = object.__new__(AutoregressiveReplay)
     replay._session = SimpleNamespace(reset=lambda _config, **_kwargs: None)
@@ -1035,112 +825,27 @@ def test_replay_rejects_unreached_max_gcd_target():
         replay._generate_full_trajectory()
 
 
-def test_markdown_output_and_cli_history_ablation(monkeypatch, tmp_path):
-    assert SKILL_NAMES["ogcd_wait"] == "-"
-    rows = (
-        ReplayRow(0, "fire_iii", 1.0, (("fire_iii", 0.0, 1.0, True),), forced=True),
-        ReplayRow(
-            1,
-            "fire_iv",
-            0.7,
-            (("fire_iv", 1.0, 0.7, True), ("blizzard_iii", -1.0, 0.2, False)),
-            reference_action_key="fire_iii",
-        ),
-    )
-    output = tmp_path / "nested" / "rollout.md"
-    path = write_markdown(
-        ReplayResult(
-            rows, Path("checkpoint.pt"), Path("scene.pt"), "cpu",
-            backend_metrics={"scope": "backend_lifetime"},
-        ),
-        output,
-    )
-    text = path.read_text(encoding="utf-8")
-    assert "爆炎（强制）" in text
-    assert "炽炎 0.700" in text
-    assert "冰封 0.200" in text
-    assert "共享后端累计；内存为进程/PyTorch 设备峰值" in text
+def test_queue_and_replay_require_explicit_shared_owners(policy_config):
+    from ccg_runtime.inprocess_backend import InProcessBackend
 
-    ort_output = tmp_path / "ort.md"
-    write_markdown(
-        ReplayResult(
-            rows,
-            None,
-            Path("scene.pt"),
-            "cpu",
-            backend_name="onnxruntime",
-            model_source_path=Path("model.onnx"),
-        ),
-        ort_output,
-    )
-    assert "checkpoint: `None`" not in ort_output.read_text(encoding="utf-8")
-
-    ablation_path = tmp_path / "ablation.md"
-    write_markdown(
-        ReplayResult(
-            rows,
-            Path("checkpoint.pt"),
-            Path("scene.pt"),
-            "cpu",
-            history_limit=2,
-            is_history_ablation=True,
-        ),
-        ablation_path,
-    )
-    assert "截断历史后的技能" in ablation_path.read_text(encoding="utf-8")
-
-    calls = []
-    config_kwargs = {}
-
-    def fake_load_replay_config(**kwargs):
-        config_kwargs.update(kwargs)
-        return SimpleNamespace(output_path=tmp_path / "rollout.md")
-
-    monkeypatch.setattr(
-        replay_main_module,
-        "load_replay_config",
-        fake_load_replay_config,
-    )
-    monkeypatch.setattr(replay_main_module, "write_markdown", lambda result, path: calls.append((result, path)) or path)
-    monkeypatch.setattr(
-        replay_main_module,
-        "argparse",
-        replay_main_module.argparse,
-    )
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "autoregressive_replay",
-            "--history-ablation",
-            "2",
-            "4",
-            "--temperature",
-            "0.3",
-            "--top-p",
-            "0.85",
-            "--backend",
-            "onnxruntime",
-            "--onnx-package",
-            "deployment",
-            "--ort-provider",
-            "CPUExecutionProvider",
-            "--no-use-kv-cache",
-        ],
-    )
-    def fake_replays(configs, *, workers, history_limits):
-        assert len(configs) == 1
-        calls.append(("ablation", history_limits))
-        yield (
-            ReplayResult((), Path("checkpoint.pt"), Path("scene.pt"), "cpu"),
-            ReplayResult((), Path("checkpoint.pt"), Path("scene.pt"), "cpu", history_limit=2),
-            ReplayResult((), Path("checkpoint.pt"), Path("scene.pt"), "cpu", history_limit=4),
-        )
-
-    monkeypatch.setattr(replay_main_module, "run_replays", fake_replays)
-    replay_main_module.main()
-    assert ("ablation", (2, 4)) in calls
-    assert config_kwargs["top_p"] == 0.85
-    assert config_kwargs["backend"] == "onnxruntime"
-    assert config_kwargs["onnx_package"] == Path("deployment")
-    assert config_kwargs["ort_provider"] == "CPUExecutionProvider"
-    assert config_kwargs["use_kv_cache"] is False
+    policy, config = policy_config
+    with pytest.raises(TypeError, match="engine"):
+        InProcessBackend("black_mage")
+    with pytest.raises(ValueError, match="shared engine"):
+        InProcessBackend("black_mage", engine=None)
+    with pytest.raises(TypeError, match="engine"):
+        AutoregressiveReplaySession(config, backend=policy)
+    with pytest.raises(ValueError, match="shared engine"):
+        AutoregressiveReplaySession(config, backend=policy, engine=None)
+    with pytest.raises(TypeError, match="session"):
+        AutoregressiveReplay(config)
+    with pytest.raises(ValueError, match="shared session"):
+        AutoregressiveReplay(config, session=None)
+    with InProcessEngine("black_mage", capacity=2) as engine:
+        with engine.create_backend(max_history=4) as other:
+            with AutoregressiveReplaySession(config, backend=policy, engine=engine) as session:
+                assert session.state_machine.submit_action(0, "fire_iii").accepted
+                assert engine.active_count == 2
+            assert engine.active_count == 1
+            assert other.submit_action(0, "blizzard_iii").accepted
+        assert engine.active_count == 0

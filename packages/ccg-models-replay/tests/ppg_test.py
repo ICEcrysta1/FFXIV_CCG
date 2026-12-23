@@ -4,23 +4,31 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import ccg_models_replay.ppg as ppg_module
 import pytest
 import torch
-
-import scripts.autoregressive_replay.ppg as ppg_module
-from scripts.autoregressive_replay.ppg import (
+from ccg_models_replay.context import LiveBatchBuilder
+from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
+from ccg_models_replay.ppg import (
     PpgResult,
     _infer_initial_base_gcd,
     _run_rollout,
     _run_rollout_until_time,
     _select_legal_action,
+    evaluate_validation_ppg,
 )
+from ccg_models_replay.replay import read_replay_cumulative_potency
+
 from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-from common.policy.data import Normalizer
 from common.policy.config import ModelConfig
-from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION, TrainingSchema, SceneWindowSchema, StateFeatureGroup, StateFeatureLayout
-from scripts.autoregressive_replay.context import LiveBatchBuilder
-from scripts.autoregressive_replay.replay import read_replay_cumulative_potency
+from common.policy.data import DataSpec, Normalizer, SkillVocab
+from common.policy.data.schema import (
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+    SceneWindowSchema,
+    StateFeatureGroup,
+    StateFeatureLayout,
+    TrainingSchema,
+)
 
 
 class _FakeState:
@@ -378,7 +386,6 @@ def test_validation_rollout_skips_fight_when_all_actions_are_illegal(caplog):
 @pytest.mark.parametrize("base_gcd,haste", ((2.4, False), (2.07, True)))
 def test_validation_ppg_recovers_initial_base_gcd_from_saved_current_state(base_gcd, haste):
     normalizer = Normalizer()
-    from common.policy.data.schema import TrainingSchema
     schema = TrainingSchema(
         serialization_format="raw_training_source_v1", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
         context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute_from_fight_scene_context", scene_windows=(),
@@ -438,9 +445,9 @@ def test_initial_ppg_state_cannot_silently_fall_back_to_local_gcd(missing_state,
 
 def test_real_validation_runs_to_end_with_a_small_history_window():
     """真实队列保留四条记录也必须跑完整场，最终 PPG 与完整记录相同。"""
+    from ccg_models_replay.scheduler import gcd_request_delay
     from ccg_runtime.inprocess_backend import InProcessEngine
 
-    from scripts.autoregressive_replay.scheduler import gcd_request_delay
     from tests.helpers import require_inprocess_backend
 
     require_inprocess_backend()
@@ -621,3 +628,84 @@ def test_validation_ppg_uses_context_budget_and_retains_complete_raw_history(
         ("reset", use_kv_cache),
         ("enable", cache_was_enabled),
     ]
+
+
+@pytest.mark.parametrize("workers", [1, 3, 16])
+def test_validation_real_queues_match_serial_and_release(dataset, monkeypatch, workers):
+    spec = DataSpec.from_dataset(dataset)
+    vocab = SkillVocab.build_from_job_tag(spec.job_tag)
+
+    class FixedPolicy(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.batch_sizes = []
+            self.config = ModelConfig(context_capacity=12, history_reset_keep=4)
+
+        def forward(self, batch):
+            self.batch_sizes.append(batch["action_legal_mask"].shape[0])
+            values = torch.full_like(batch["action_legal_mask"], -10, dtype=torch.float32)
+            for key, score in (("fire_iii", 4), ("blizzard_iii", 3), ("ogcd_wait", 2)):
+                values[:, spec.action_keys.index(key)] = score
+            return {"logits": values}
+
+    config = SimpleNamespace(
+        model=ModelConfig(context_capacity=12, history_reset_keep=4),
+        ppg=SimpleNamespace(enabled=True, normalization=1000, use_kv_cache=False),
+        precision="float32",
+    )
+    model = FixedPolicy()
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_WORKERS", "1")
+    kwargs = {
+        "model": model, "dataset": dataset, "data_spec": spec,
+        "vocab": vocab, "config": config, "device": torch.device("cpu"),
+    }
+    expected = evaluate_validation_ppg(**kwargs)
+    model.batch_sizes.clear()
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_WORKERS", str(workers))
+    actual = evaluate_validation_ppg(**kwargs)
+    assert actual == expected
+    assert actual["val_ppg_output_gcds"] > 0
+    assert max(model.batch_sizes) == min(workers, 3)
+
+
+def test_sixteen_real_queues_keep_bounded_history_for_180_seconds():
+    from ccg_models_replay.scheduler import gcd_request_delay
+
+    keys = ("heated_split_shot", "ogcd_wait")
+    batch_sizes = []
+    class FixedPolicy(torch.nn.Module):
+        config = ModelConfig(context_capacity=12, history_reset_keep=4)
+        def forward(self, batch):
+            size = batch["action_legal_mask"].shape[0]
+            batch_sizes.append(size)
+            return {"logits": torch.tensor([[2.0, 1.0]]).expand(size, -1)}
+    policy = TrainingPolicyBackend(
+        FixedPolicy(), data_spec=SimpleNamespace(action_keys=keys),
+        device=torch.device("cpu"), precision="float32",
+    )
+
+    def worker(index, client, engine):
+        with engine.create_backend(max_history=4, fight_remaining=180) as backend:
+            class Batcher:
+                def build(self, state):
+                    legal = backend.validate_at(state.time, keys[0]).legal
+                    wait = gcd_request_delay(state) > 1e-6
+                    return {"action_legal_mask": torch.tensor([[legal, wait]])}, keys
+            result = _run_rollout_until_time(
+                client, backend, Batcher(), scene_provider=None, end_time=180,
+                normalization=1000, precision="float32", device=torch.device("cpu"),
+                expected_action_keys=keys, source_label=str(index),
+            )
+            stats = backend.statistics()
+            assert stats["timestamp"] == pytest.approx(180)
+            assert stats["action_history_count"] <= 4
+            assert stats["policy_history_count"] <= 4
+            assert stats["pending_event_count"] <= 8
+            return result
+
+    with ParallelRollouts(policy, job_tag="machinist", workers=16) as pool:
+        results = list(pool.map(worker, range(17)))
+        assert pool.engine.active_count == 0
+    assert max(batch_sizes) == 16
+    assert all(result == results[0] for result in results)
+    assert results[0].output_gcds > 40

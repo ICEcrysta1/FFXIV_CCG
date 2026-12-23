@@ -331,11 +331,12 @@ def test_grpo_config_rejects_nonpositive_time_horizon():
 def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
     from dataclasses import replace
 
+    from ccg_models_replay.backends import PyTorchPolicyBackend
+
     from common.policy.config import ModelConfig
     from common.policy.data import ModelInputContract
     from common.policy.model import CausalPolicyModel
     from common.pytorch.serialization import safe_torch_load
-    from scripts.autoregressive_replay.backends import PyTorchPolicyBackend
     from tests.training._causal_fixtures import make_data_spec, make_input_contract
 
     spec = make_data_spec(num_actions=3, action_keys=("fire_iii", "fire_iv", "ogcd_wait"),

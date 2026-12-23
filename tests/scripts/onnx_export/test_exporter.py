@@ -12,6 +12,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from ccg_models_replay.backends import (
+    OrtPolicyBackend,
+    PyTorchPolicyBackend,
+    compare_backend_logits,
+)
 
 from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.config import ModelConfig
@@ -28,11 +33,6 @@ from common.policy.data.schema import (
 )
 from common.policy.model import CausalPolicyModel
 from common.pytorch.serialization import safe_torch_load
-from scripts.autoregressive_replay.backends import (
-    OrtPolicyBackend,
-    PyTorchPolicyBackend,
-    compare_backend_logits,
-)
 from scripts.onnx_export import TENSOR_INPUT_NAMES, CapacityContract, DeploymentManifest
 from scripts.onnx_export import export as export_module
 from scripts.onnx_export.contracts import contract as tensor_contract_module

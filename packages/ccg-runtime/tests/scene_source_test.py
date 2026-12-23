@@ -313,9 +313,10 @@ def test_default_replay_uses_saved_contract_without_recompiling(
 ):
     from dataclasses import asdict
 
+    from ccg_models_replay import config as config_module
+    from ccg_models_replay import replay as replay_module
+
     from common.policy.config import ModelConfig
-    from scripts.autoregressive_replay import config as config_module
-    from scripts.autoregressive_replay import replay as replay_module
 
     root, cache_dir, create = scene_cache
     normalizer = Normalizer()
@@ -388,11 +389,11 @@ def test_default_replay_uses_saved_contract_without_recompiling(
 @pytest.mark.parametrize("drift", ["enabled", "kind"])
 def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(scene_cache, monkeypatch, drift):
     from ccg_fflogs_convert.cache import cache_compile
+    from ccg_models_replay.replay import ReplayCacheStore
 
     from common.policy.data.cache.prepared_sources import (
         select_prepared_training_sources,
     )
-    from scripts.autoregressive_replay.replay import ReplayCacheStore
     from training import TrainingDataset
     from training.loop.dataloaders import _build_dataset
 
@@ -456,8 +457,7 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
 @pytest.mark.parametrize("drift", ["enabled", "kind"])
 def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cache, monkeypatch, existing_cache, drift):
     from ccg_fflogs_convert.cache import cache_compile
-
-    from scripts.autoregressive_replay.replay import ReplayCacheStore
+    from ccg_models_replay.replay import ReplayCacheStore
 
     _, cache_dir, create = scene_cache
     source = create("FRU/90-100/saved.json.br", invalid=None if existing_cache else "missing")
@@ -491,7 +491,7 @@ def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cach
 
 @pytest.mark.parametrize("payload,error_type", [(None, TypeError), ({"version": 1}, ValueError)])
 def test_default_replay_rejects_missing_or_old_contract(scene_cache, monkeypatch, payload, error_type):
-    from scripts.autoregressive_replay.config import _resolve_scene_json
+    from ccg_models_replay.config import _resolve_scene_json
 
     root, cache_dir, create = scene_cache
     create("FRU/90-100/current.json.br")
@@ -516,7 +516,7 @@ def _cache_with_inactive_vocab(scene_cache):
 
 
 def test_model_cache_reuses_complete_vocab_without_current_yaml(scene_cache, monkeypatch):
-    from scripts.autoregressive_replay.replay import ReplayCacheStore
+    from ccg_models_replay.replay import ReplayCacheStore
 
     source, cache_dir, saved_vocab = _cache_with_inactive_vocab(scene_cache)
     saved_actions = ActionSpace.from_job_tag("black_mage")

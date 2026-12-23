@@ -14,8 +14,8 @@ import grpo.trainer as trainer_module
 from common.policy.config import ModelConfig
 from common.training.optimizer import build_optimizer
 from common.training.optimizer_config import OptimizerConfig
-from grpo.config import GrpoConfig, GrpoRunConfig
 from grpo.checkpoint import _restore_grpo_rollback_state, _snapshot_optimizer_state
+from grpo.config import GrpoConfig, GrpoRunConfig
 
 
 class _TinyPolicy(nn.Module):
@@ -92,7 +92,7 @@ def test_grpo_training_builds_its_own_optimizer_and_closes_engine(tmp_path, monk
         raise SetupComplete
 
     monkeypatch.setattr(trainer_module, "PyTorchPolicyBackend", lambda *_args, **_kwargs: backend)
-    monkeypatch.setattr("scripts.autoregressive_replay.parallel.InProcessEngine", FakeSession)
+    monkeypatch.setattr("ccg_models_replay.parallel.InProcessEngine", FakeSession)
     monkeypatch.setattr(trainer_module, "create_tensorboard_writer", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(trainer_module, "resolve_policy_cache_dir", lambda _job: tmp_path / "cache")
     monkeypatch.setattr(trainer_module, "build_optimizer", spy_builder)

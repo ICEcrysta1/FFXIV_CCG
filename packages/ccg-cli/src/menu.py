@@ -340,6 +340,68 @@ def run_analysis(argv: list[str], *, checkpoint: Path | None = None, prog: str |
         print(path)
 
 
+def run_replay(argv: list[str], *, checkpoint: Path | None = None, prog: str | None = None) -> None:
+    parser = argparse.ArgumentParser(prog=prog, description="使用状态机和 checkpoint 执行模型自回归回放")
+    parser.add_argument("--backend", choices=("pytorch", "onnxruntime"))
+    parser.add_argument("--checkpoint", type=Path, default=checkpoint)
+    parser.add_argument("--onnx-package", type=Path)
+    parser.add_argument("--ort-provider")
+    parser.add_argument(
+        "--parity-onnx-package",
+        type=Path,
+        help="用同一状态机轨迹双跑 PyTorch/ORT，并输出 parity JSON",
+    )
+    parser.add_argument("--parity-output", type=Path)
+    parser.add_argument(
+        "--parity-tolerance",
+        type=float,
+        help="raw logits 最大绝对误差，默认按 manifest 精度选择",
+    )
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--scene-json", type=Path)
+    parser.add_argument("--scenes", type=Path, nargs="+", help="多个场景共用状态机引擎和模型，按输入顺序生成报告")
+    parser.add_argument("--workers", type=int, help="最大同时回放队列数，默认读取 .env")
+    parser.add_argument("--scene-mode", choices=("cache", "empty"))
+    parser.add_argument("--scene-sample", type=int)
+    parser.add_argument("--max-steps", type=int)
+    parser.add_argument("--max-gcds", type=int)
+    parser.add_argument("--top-k", type=int)
+    parser.add_argument("--top-p", type=float)
+    parser.add_argument("--temperature", type=float)
+    parser.add_argument("--max-history", type=int)
+    parser.add_argument(
+        "--history-ablation",
+        type=int,
+        nargs="+",
+        metavar="N",
+        help="先生成完整轨迹，再在相同决策点分别只保留最近 N 条历史",
+    )
+    parser.add_argument("--device", choices=("cpu", "cuda"))
+    parser.add_argument(
+        "--precision",
+        help=(
+            "PyTorch 回放权重精度（bf16、float32、float16），可用 --device cpu --precision float32 "
+            "显式分析 BF16 checkpoint，ONNX 精度仍以 manifest 为准"
+        ),
+    )
+    parser.add_argument(
+        "--use-kv-cache",
+        action=argparse.BooleanOptionalAction,
+        help="PyTorch 可开启模型内部 KV cache，ONNX Runtime v1 必须关闭",
+    )
+    args = parser.parse_args(argv)
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers 必须是正整数")
+    if args.scenes and args.scene_json:
+        parser.error("--scenes 不能与 --scene-json 一起使用")
+    if args.history_ablation and args.parity_onnx_package:
+        parser.error("parity 不能与历史消融一起使用")
+
+    from . import replay
+
+    replay.run(args, parser)
+
+
 def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: bool = False,
                 force_resume_data_mismatch: bool = False, action_args: list[str] | None = None) -> int:
     if action == "fflogs":
@@ -371,13 +433,14 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             if selected is None:
                 print("已取消操作。")
                 return 0
-        elif action != "analysis":
+        elif action not in {"analysis", "replay"}:
             selected = configured_checkpoint(checkpoint)
-    if action == "analysis":
-        run_analysis(
+    if action in {"analysis", "replay"}:
+        run = run_analysis if action == "analysis" else run_replay
+        run(
             action_args or [],
             checkpoint=Path(selected["path"]) if selected else checkpoint,
-            prog="./ffxiv_ccg.sh --action analysis",
+            prog=f"./ffxiv_ccg.sh --action {action}",
         )
         return 0
     if action == "resume":
@@ -390,7 +453,6 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
         "resume": ("training.train", ["--resume", selected["path"]] if selected else []),
         "grpo": ("grpo", ["--checkpoint", selected["path"]] if selected else []),
         "export": ("scripts.onnx_export.workflow", ["all", "--checkpoint", selected["path"]] if selected else []),
-        "replay": ("scripts.autoregressive_replay", ["--checkpoint", selected["path"]] if selected else []),
     }
     module, arguments = modules[action]
     if action == "resume" and force_resume_data_mismatch:
@@ -420,14 +482,14 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert 或 analysis 的参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert、analysis 或 replay 的参数。",
     )
     parser.add_argument("-h", "--help", action="store_true", help="显示帮助并退出")
     parser.add_argument("--action", default="menu", help="menu 或 " + ", ".join(action for action, _ in MENU_ENTRIES))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")
     parser.add_argument("--force-resume-data-mismatch", action="store_true", help="明确允许续训数据份数变化")
     args, extra = parser.parse_known_args(argv)
-    if args.action.strip().lower() in {"fflogs", "annotate", "convert", "analysis"}:
+    if args.action.strip().lower() in {"fflogs", "annotate", "convert", "analysis", "replay"}:
         if args.help:
             extra.append("--help")
     elif args.help:

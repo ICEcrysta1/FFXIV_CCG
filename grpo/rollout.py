@@ -8,15 +8,15 @@ from dataclasses import replace
 from pathlib import Path
 
 import torch
-
-from common.policy.model.repetition import apply_repetition_penalty
-from common.policy.replay import AutoregressiveReplayConfig
-from scripts.autoregressive_replay.replay import (
+from ccg_models_replay.replay import (
     AutoregressiveReplay,
     AutoregressiveReplaySession,
     NoLegalActionError,
     _apply_top_p,
 )
+
+from common.policy.model.repetition import apply_repetition_penalty
+from common.policy.replay import AutoregressiveReplayConfig
 
 from .constants import LOG_PROB_EPSILON
 from .storage import GrpoDecision
@@ -118,7 +118,7 @@ class _TrainableRolloutReplay(AutoregressiveReplay):
         selected_index: int,
     ):
         # 延迟导入避免复制 ReplayRow 的生产数据结构定义。
-        from scripts.autoregressive_replay.replay import ReplayRow
+        from ccg_models_replay.replay import ReplayRow
 
         return ReplayRow(
             gcd_step=gcd_step,
