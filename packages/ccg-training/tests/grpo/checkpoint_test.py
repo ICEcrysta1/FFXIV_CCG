@@ -12,6 +12,7 @@ from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig, PolicyRunConfig
 from ccg_fixtures.grpo import TinyPolicy
 from ccg_fixtures.model import make_data_spec, make_input_contract
+from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import ModelInputContract
@@ -62,7 +63,7 @@ def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
     config = PolicyRunConfig(raw_data_dir=tmp_path / "raw", output_dir=tmp_path,
                            job_tag="black_mage", model_variant="artzip", model=model_config)
     model = CausalPolicyModel(spec, model_config, vocab_size=5)
-    optimizer = torch.optim.AdamW(model.parameters())
+    optimizer = build_adamw(model, learning_rate=0.001, weight_decay=0.01)
     path = tmp_path / "iteration_001.pt"
     _save_grpo_checkpoint(tmp_path, model=model, optimizer=optimizer, scheduler=None, iteration=1, is_best=False,
                           config=config, grpo=GrpoConfig(), data_spec=spec, input_contract=input_contract,

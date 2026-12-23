@@ -17,6 +17,7 @@ from ccg_fixtures.model import make_data_spec
 from ccg_fixtures.training_cache import make_dataset, make_demo_pt
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import model_dtype
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models import repetition as repetition_module
 from ccg_models.model import CausalPolicyModel
 from ccg_models_replay import backends
@@ -52,7 +53,7 @@ def test_backend_restores_parameter_precision_without_changing_bf16_compute(
 
     checkpoint = tmp_path / "model.pt"
     spec, _ = _write_small_checkpoint(checkpoint)
-    saved = torch.load(checkpoint, weights_only=True)
+    saved = safe_torch_load(checkpoint)
     saved.update(training_precision="bf16", **metadata)
     torch.save(saved, checkpoint)
     original_to = CausalPolicyModel.to
@@ -108,7 +109,7 @@ def test_backend_rejects_invalid_saved_parameter_precision_even_with_explicit_ov
 
     checkpoint = tmp_path / "model.pt"
     _write_small_checkpoint(checkpoint)
-    saved = torch.load(checkpoint, weights_only=True)
+    saved = safe_torch_load(checkpoint)
     saved["training_parameter_precision"] = parameter_precision
     torch.save(saved, checkpoint)
     with pytest.raises(ValueError, match="training_parameter_precision"):
@@ -583,7 +584,7 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
 
     checkpoint, profile = tmp_path / "model.pt", tmp_path / "profile.json"
     spec, input_contract = _write_small_checkpoint(checkpoint)
-    saved = torch.load(checkpoint, weights_only=True)
+    saved = safe_torch_load(checkpoint)
     # profile 最多 3 个场景，加上 2 条完整历史和当前状态正好占满 8 个 token。
     saved["model_config"].update(context_capacity=8, history_reset_keep=2)
     torch.save(saved, checkpoint)

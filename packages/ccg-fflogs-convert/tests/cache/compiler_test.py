@@ -275,7 +275,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     from ccg_fflogs_convert.cache.config_dependencies import (
         build_conversion_config_dependencies,
     )
-    from ccg_kernels.pytorch.serialization import safe_torch_load
+
     stored = safe_torch_load(manifest)
     assert isinstance(stored["schema"], dict)
     assert stored["config_dependencies"] == build_conversion_config_dependencies(
@@ -596,12 +596,12 @@ def test_real_process_cache_compile_matches_serial_and_keeps_full_history(tmp_pa
 
     for source in sources:
         manifests = [cache_path_for_source(root, source) for root in cache_dirs]
-        payloads = [torch.load(path, weights_only=False) for path in manifests]
+        payloads = [safe_torch_load(path) for path in manifests]
         assert payloads[0]["num_samples"] >= 6
         for payload in payloads[1:]:
             assert_equal(payloads[0], payload)
         for shard in payloads[0]["shard_files"]:
-            shards = [torch.load(path.parent / shard, weights_only=False) for path in manifests]
+            shards = [safe_torch_load(path.parent / shard) for path in manifests]
             for shard_payload in shards[1:]:
                 assert_equal(shards[0], shard_payload)
 

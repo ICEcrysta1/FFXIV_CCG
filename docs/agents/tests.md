@@ -301,7 +301,7 @@ FFXIV_CCG/
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现
 ├── conftest.py                                       pytest 公共引导、独立临时目录、默认职业与模型变体，以及黑魔 cs_backend 与 cs_skill_book 共享夹具
 ├── main_test.py                                      根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
-├── pyproject_test.py                                 检查共享模块、模型和算子的依赖方向及 PyTorch 和 Triton 的导入边界
+├── pyproject_test.py                                 检查共享模块、模型和算子的依赖方向，限制 PyTorch 和 Triton 的依赖声明、直接导入和动态导入
 ├── pytest.ini                                        指定根目录测试文件、各包测试目录及缓存目录，采用 importlib 区分同名测试模块
 └── setup_test.py                                     验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
 ```

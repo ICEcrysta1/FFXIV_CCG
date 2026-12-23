@@ -255,6 +255,7 @@ FFXIV_CCG/
 ├── package.json                                      离线动作质量桥接的独立 DOM 依赖声明（jsdom），Node 依赖统一安装在项目根目录
 ├── pyproject.toml                                    uv 工作区成员、Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具与测试夹具、互斥的 ONNX Runtime 依赖组
 ├── README.md                                         项目命令说明文件
+├── ruff.toml                                         限制 PyTorch、Triton 导入及模型读取、注意力和优化器调用，只有 ccg-kernels 豁免 TID251
 ├── rust-toolchain.toml                               固定 Rust 1.100.1 工具链及 rustfmt、Clippy 组件
 ├── rustfmt.toml                                      工作区 Rust 代码格式设置
 ├── THIRD_PARTY_NOTICES.md                            第三方组件来源、使用范围及原始版权和许可文本

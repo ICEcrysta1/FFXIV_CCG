@@ -14,6 +14,7 @@ from ccg_config.policy import ModelConfig, PolicyRunConfig
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_fixtures.grpo import TinyPolicy, make_decision, make_rollout_contract
+from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.pytorch.backend import torch
 from ccg_training.grpo import trainer
 from ccg_training.optimizer import build_optimizer
@@ -380,7 +381,8 @@ def test_grpo_training_builds_its_own_optimizer_and_closes_engine(tmp_path, monk
         assert optimizer.state_dict()["format"] == "fp32_master_v1"
         assert all(parameter.dtype == torch.float32 for group in optimizer.param_groups for parameter in group["params"])
     elif name == "adamw":
-        assert type(optimizer) is torch.optim.AdamW
+        expected = build_adamw(model, learning_rate=grpo.learning_rate, weight_decay=grpo.weight_decay)
+        assert type(optimizer) is type(expected)
     if name == "muon":
         assert [group["optimizer_name"] for group in optimizer.param_groups] == ["muon", "adamw"]
         assert optimizer.param_groups[0]["momentum"] == grpo.optimizer.momentum

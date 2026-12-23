@@ -19,6 +19,7 @@ from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures.model import (
     make_state_groups,
 )
+from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import ModelInputContract
@@ -375,7 +376,7 @@ def test_checkpoint_records_forward_and_parameter_precision(
         parameter_precision
     ]
     model = torch.nn.Linear(1, 1, dtype=dtype)
-    optimizer = torch.optim.AdamW(model.parameters())
+    optimizer = build_adamw(model, learning_rate=0.001, weight_decay=0.01)
     monkeypatch.setattr("ccg_training.bc.checkpoint._capture_rng_state", dict)
     path = tmp_path / "checkpoint.pt"
 
@@ -403,7 +404,7 @@ def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
     from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 
     model = torch.nn.Linear(1, 1)
-    optimizer = torch.optim.AdamW(model.parameters())
+    optimizer = build_adamw(model, learning_rate=0.001, weight_decay=0.01)
     config = RunConfig(
         raw_data_dir=tmp_path,
         output_dir=tmp_path,
@@ -652,14 +653,14 @@ def test_restore_best_state_uses_checkpoint_metadata_and_best_fallback(tmp_path,
 
 def test_restore_scheduler_state_loads_saved_state():
     model = nn.Linear(1, 1)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=0.01)
+    optimizer = build_adamw(model, learning_rate=0.01, weight_decay=0.01)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1.0 / (step + 1))
     optimizer.step()
     scheduler.step()
     saved_state = scheduler.state_dict()
 
     restored_model = nn.Linear(1, 1)
-    restored_optimizer = torch.optim.AdamW(restored_model.parameters(), lr=0.01)
+    restored_optimizer = build_adamw(restored_model, learning_rate=0.01, weight_decay=0.01)
     restored_scheduler = torch.optim.lr_scheduler.LambdaLR(
         restored_optimizer,
         lambda step: 1.0 / (step + 1),

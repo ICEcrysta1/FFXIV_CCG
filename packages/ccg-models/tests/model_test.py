@@ -23,6 +23,7 @@ from ccg_fixtures.model import (
 )
 from ccg_fixtures.training_cache import make_dataset as _make_dataset
 from ccg_fixtures.training_cache import make_demo_pt as _make_demo_pt
+from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.attention.attention_masks import build_causal_attention_mask
 from ccg_kernels.causal.trace import trace_encoder
 from ccg_kernels.losses.primary import primary_loss
@@ -272,7 +273,7 @@ def test_swiglu_training_updates_all_ffn_projections_with_checkpointing(tmp_path
     from ccg_data.encoding.context_encoding import ContextEncoder
 
     batch = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout).to(device=device).encode(batch)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=0.01)
+    optimizer = build_adamw(model, learning_rate=0.01, weight_decay=0.01)
     weights_before = {
         (index, name): getattr(layer, name).weight.detach().clone()
         for index, layer in enumerate(model.encoder.layers)

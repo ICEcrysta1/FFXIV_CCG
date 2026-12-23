@@ -16,6 +16,7 @@ from ccg_fixtures.scene import (
 )
 from ccg_fixtures.training_cache import make_causal_source, make_sample_builder
 from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_runtime.data.file_inventory import FileInventory
 
 
@@ -208,7 +209,7 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
         shard_cache=shard_cache,
     )
     assert len(shard_cache) == 0
-    stored = torch.load(cache, weights_only=False)
+    stored = safe_torch_load(cache)
     assert stored["history_markers"] == tuple(payload["history_markers"])
     assert set(stored["history_bank"]) == set(bank)
     restored_cache = CompiledShardCache()
@@ -263,7 +264,7 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
         reader=source, sample_batches=[rows], num_samples=len(rows), vocab_signature=(),
         shard_size=len(rows), history_bank=bank,
     )
-    packed = torch.load(reader.shard_paths[0], weights_only=True)
+    packed = safe_torch_load(reader.shard_paths[0])
     assert packed["shard_layout"] == COLUMN_SHARD_LAYOUT
     legacy = {"cache_format": CACHE_FORMAT, "shard_index": 0, "samples": rows}
     _assert_compiled_equal(reader.decode_shard(legacy, 0), reader.samples(range(len(rows))))

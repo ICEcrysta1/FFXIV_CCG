@@ -1,0 +1,20 @@
+[lint]
+extend-select = ["TID251", "RUF100", "PGH004"]
+
+[lint.per-file-ignores]
+"packages/ccg-kernels/**" = ["TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+"torch".msg = "PyTorch 统一经 ccg_kernels.pytorch.backend 导入，已有计算算子请使用 ccg_kernels 中的实现。"
+"triton".msg = "Triton 内核仅允许在 ccg-kernels 内部实现，调用方使用算子包的公开接口。"
+
+"ccg_kernels.pytorch.backend.torch.load".msg = "Checkpoint 和缓存读取统一使用 ccg_kernels.pytorch.serialization.safe_torch_load。"
+"ccg_kernels.pytorch.backend.torch.serialization.load".msg = "Checkpoint 和缓存读取统一使用 ccg_kernels.pytorch.serialization.safe_torch_load。"
+
+"ccg_kernels.pytorch.backend.F.scaled_dot_product_attention".msg = "请使用 ccg_kernels.attention.grouped_attention.scaled_dot_product_attention。"
+"ccg_kernels.pytorch.backend.nn.functional.scaled_dot_product_attention".msg = "请使用 ccg_kernels.attention.grouped_attention.scaled_dot_product_attention。"
+"ccg_kernels.pytorch.backend.torch.nn.functional.scaled_dot_product_attention".msg = "请使用 ccg_kernels.attention.grouped_attention.scaled_dot_product_attention。"
+
+"ccg_kernels.pytorch.backend.torch.optim.AdamW".msg = "请使用 ccg_kernels.adamw.optimizer.build_adamw。"
+"ccg_kernels.pytorch.backend.torch.optim.Muon".msg = "请使用 ccg_kernels.muon.optimizer.build_muon_adamw。"
+"ccg_kernels.pytorch.backend.torch.optim._muon.Muon".msg = "请使用 ccg_kernels.muon.optimizer.build_muon_adamw。"

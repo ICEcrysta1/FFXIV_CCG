@@ -14,6 +14,7 @@ from ccg_config.policy import (
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models_replay import config as replay_config_module
 from ccg_models_replay.config import load_replay_config
 from ccg_runtime.data.json_io import atomic_write_json
@@ -123,7 +124,7 @@ def test_replay_config_reads_env_overrides(monkeypatch, tmp_path, prepare_replay
 
 def test_replay_capacity_follows_checkpoint_without_default_history_limit(prepare_replay_files):
     checkpoint, _scene = prepare_replay_files
-    payload = torch.load(checkpoint, weights_only=False)
+    payload = safe_torch_load(checkpoint)
     # 令 checkpoint 容量区别于本地训练配置和模型默认值。
     local_capacity = load_model_config(replay_config_module.resolve_policy_model_config_path()).context_capacity
     checkpoint_capacity = 2 * max(local_capacity, payload["model_config"]["context_capacity"])
@@ -168,7 +169,7 @@ def test_replay_config_validates_history_limit_at_construction(prepare_replay_fi
 @pytest.mark.parametrize("payload,error_type", [(None, TypeError), ({"version": 1}, ValueError)])
 def test_default_replay_rejects_missing_or_old_contract(prepare_replay_files, monkeypatch, payload, error_type):
     checkpoint, _scene = prepare_replay_files
-    saved = torch.load(checkpoint, weights_only=True)
+    saved = safe_torch_load(checkpoint)
     saved["input_contract"] = payload
     torch.save(saved, checkpoint)
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "")
@@ -178,7 +179,7 @@ def test_default_replay_rejects_missing_or_old_contract(prepare_replay_files, mo
 
 def test_replay_config_rejects_checkpoint_missing_model_config(prepare_replay_files):
     checkpoint, _scene = prepare_replay_files
-    payload = torch.load(checkpoint, weights_only=False)
+    payload = safe_torch_load(checkpoint)
     del payload["model_config"]
     torch.save(payload, checkpoint)
 
@@ -198,7 +199,7 @@ def test_replay_config_rejects_checkpoint_model_variant_mismatch(
     prepare_replay_files,
 ):
     checkpoint, _scene = prepare_replay_files
-    payload = torch.load(checkpoint, weights_only=False)
+    payload = safe_torch_load(checkpoint)
     payload["model_variant"] = "other_variant"
     torch.save(payload, checkpoint)
 
