@@ -8,18 +8,17 @@ from dataclasses import dataclass
 
 import torch
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-from ccg_runtime.data.numeric import flatten_numeric_mapping
-from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
-
-from common.policy.data.encoding.context_encoding import ContextEncoder, raw_state_delta
-from common.policy.data.encoding.history_window import (
+from ccg_data.encoding.context_encoding import ContextEncoder, raw_state_delta
+from ccg_data.encoding.history_window import (
     history_window_length,
     scene_window_end_times,
 )
-from common.policy.data.encoding.state_features import (
+from ccg_data.encoding.state_features import (
     read_state_tokens,
     validate_state_feature_keys,
 )
+from ccg_runtime.data.numeric import flatten_numeric_mapping
+from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
 
 from .scheduler import gcd_request_delay, is_gcd_decision
 

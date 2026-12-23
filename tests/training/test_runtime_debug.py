@@ -4,14 +4,14 @@ import json
 
 import pytest
 import torch
+from ccg_config.training import RuntimeDebugConfig
 
+from common.policy.model.attention.position_encoding import RotaryPositionEncoding
+from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
 from training.runtime import (
-    RuntimeDebugConfig,
     RuntimeDebugRecorder,
     aggregate_events,
 )
-from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
-from common.policy.model.attention.position_encoding import RotaryPositionEncoding
 
 
 def _read_report(path):

@@ -4,13 +4,13 @@ import pytest
 import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.tensorboard import TensorBoardConfig
+from ccg_contracts.skill_vocab import SkillVocab
 from google.protobuf import text_format
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 from tensorboard.plugins.custom_scalar.layout_pb2 import Layout
 from tensorboard.plugins.projector.projector_config_pb2 import ProjectorConfig
 from torch.utils.tensorboard import SummaryWriter
 
-from common.policy.data import SkillVocab
 from common.policy.model import CausalPolicyModel
 from common.training.tensorboard import write_scalar_metrics
 from common.training.tensorboard_labels import tensorboard_tag

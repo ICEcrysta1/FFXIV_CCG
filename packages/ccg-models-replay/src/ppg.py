@@ -7,10 +7,9 @@ import math
 from dataclasses import dataclass
 
 import torch
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_runtime.engine.backend import InProcessBackend
 from ccg_runtime.scene.state import SceneFactScheduler
-
-from common.policy.data import Normalizer
 
 from .context import LiveBatchBuilder, SceneTemplateProvider
 from .parallel import ParallelRollouts, TrainingPolicyBackend

@@ -9,129 +9,29 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.cache.compiled_cache import (
+    cache_path_for_source,
+    load_compiled_cache_for_source,
+)
+from ccg_data.cache.prepared_sources import select_prepared_training_sources
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache import compiler
 from ccg_fflogs_convert.cache.compiler import (
     precompile_raw_training_caches,
     prepare_training_and_validation_caches,
 )
-from ccg_fflogs_convert.cache.reader import load_raw_compiled_cache
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
 from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.pytorch.serialization import safe_torch_load
 
-from common.policy.data import (
-    ActionSpace,
-    Normalizer,
-    SkillVocab,
-)
-from common.policy.data.cache import prepared_sources
-from common.policy.data.cache.compiled_cache import (
-    CACHE_FORMAT,
-    build_cache_signature,
-    cache_path_for_source,
-)
-from common.policy.data.cache.prepared_sources import select_prepared_training_sources
-from common.policy.data.schema import (
-    StateFeatureGroup,
-    TrainingSchema,
-)
 from tests import _scene_cache_fixtures as fixtures
 from tests._scene_cache_fixtures import _cache_with_inactive_vocab
 from tests.helpers import build_test_scene_context, targetable_window_token
 
 scene_cache = fixtures.scene_cache
 
-
-
-def test_cache_signature_requires_normalizer_public_contract(tmp_path):
-    source = tmp_path / "fight.json.br"
-    atomic_write_json(source, {})
-    args = {"int_dtype": "int32", "float_dtype": "float32"}
-    normalizer = Normalizer()
-    assert build_cache_signature(source, normalizer=normalizer, **args)["normalizer"] == normalizer.cache_signature
-    with pytest.raises(AttributeError, match="cache_signature"):
-        build_cache_signature(source, normalizer=SimpleNamespace(_config={}), **args)
-
-
-def test_training_source_selection_requires_precompiled_cache(tmp_path, monkeypatch):
-    """训练侧只读取有效缓存，并按转换侧相同顺序从后备文件补位。"""
-    source_root = tmp_path / "annotated" / "FRU" / "00-10"
-    source_root.mkdir(parents=True)
-    sources = [source_root / f"{index}.json.br" for index in range(3)]
-    for source in sources:
-        source.write_text("{}", encoding="utf-8", newline="\n")
-
-    valid = {sources[1], sources[2]}
-    checked: list[Path] = []
-    monkeypatch.setattr(prepared_sources, "build_cache_signature", lambda path, **_kwargs: path)
-
-    def read_cache(_cache_dir, source, **_kwargs):
-        checked.append(source)
-        return SimpleNamespace(num_samples=3, job_tag="black_mage") if source in valid else None
-
-    monkeypatch.setattr(prepared_sources, "load_compiled_cache_for_source", read_cache)
-    selected = prepared_sources.select_prepared_training_sources(
-        tmp_path / "annotated", max_files=2, job_tag="black_mage",
-        int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
-    )
-    assert selected == [sources[2], sources[1]]
-    assert checked == [sources[0], sources[2], sources[1]]
-
-    valid.clear()
-    with pytest.raises(FileNotFoundError, match="先运行训练文件转换"):
-        prepared_sources.select_prepared_training_sources(
-            tmp_path / "annotated", max_files=2, job_tag="black_mage",
-            int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
-        )
-
-
-def test_validation_source_selection_requires_each_encounter_quota(tmp_path, monkeypatch):
-    """验证只读 VAL 的 PT；一个副本缺额时，即使另一副本富余也拒绝。"""
-    cache_dir = tmp_path / ".cache"
-    source_root = tmp_path / "annotated"
-    manifests = {}
-    for encounter, count in (("FRU", 3), ("M5S", 3)):
-        for index in range(count):
-            source = source_root / "VAL" / encounter / f"{index}.json.br"
-            source.parent.mkdir(parents=True, exist_ok=True)
-            source.write_text("{}", encoding="utf-8", newline="\n")
-            manifest = cache_path_for_source(cache_dir, source)
-            manifest.parent.mkdir(parents=True, exist_ok=True)
-            manifest.touch()
-            manifests[manifest] = source
-    raw_source = tmp_path / "raw" / "VAL" / "FRU" / "raw_only.json.br"
-    raw_source.parent.mkdir(parents=True)
-    raw_source.write_text("{}", encoding="utf-8", newline="\n")
-    raw_manifest = cache_path_for_source(cache_dir, raw_source)
-    raw_manifest.touch()
-    manifests[raw_manifest] = raw_source
-    monkeypatch.setattr(
-        prepared_sources, "safe_torch_load",
-        lambda path, **_kwargs: {"cache_format": CACHE_FORMAT, "source_path": str(manifests[path])},
-    )
-    monkeypatch.setattr(prepared_sources, "build_cache_signature", lambda path, **_kwargs: path)
-    valid = set(manifests.values())
-    monkeypatch.setattr(
-        prepared_sources, "load_compiled_cache_for_source",
-        lambda _cache_dir, source, **_kwargs: (
-            SimpleNamespace(num_samples=3, job_tag="black_mage") if source in valid else None
-        ),
-    )
-    selected = prepared_sources.select_prepared_validation_sources(
-        cache_dir, data_dir=source_root, max_files=4, job_tag="black_mage",
-        int_dtype="int32", float_dtype="float32",
-    )
-    assert len(selected) == 4
-    assert [sum(path.parent.name == name for path in selected) for name in ("FRU", "M5S")] == [2, 2]
-    assert all(path.parent.parent.parent == source_root for path in selected)
-
-    valid.remove(source_root / "VAL" / "FRU" / "0.json.br")
-    valid.remove(source_root / "VAL" / "FRU" / "1.json.br")
-    with pytest.raises(FileNotFoundError, match="FRU: 1/2"):
-        prepared_sources.select_prepared_validation_sources(
-            cache_dir, data_dir=source_root, max_files=4, job_tag="black_mage",
-            int_dtype="int32", float_dtype="float32",
-        )
 
 
 def test_joint_conversion_fills_failed_paths_in_the_same_encounter(tmp_path, monkeypatch):
@@ -262,14 +162,6 @@ def test_missing_validation_directory_is_reported_after_training_conversion(tmp_
     assert attempted == [source]
 
 
-def test_training_selector_rejects_explicit_val_root(tmp_path):
-    with pytest.raises(ValueError, match="训练输入不能指向验证目录"):
-        select_prepared_training_sources(
-            tmp_path / "annotated" / "VAL", max_files=1, job_tag="black_mage",
-            int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
-        )
-
-
 def test_precompile_rejects_workers_above_engine_capacity_before_loading_conversion(tmp_path, monkeypatch):
     def reject_work(*_args, **_kwargs):
         pytest.fail("越界并发数不得读取转换配置或创建引擎")
@@ -386,13 +278,8 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
         build_conversion_config_dependencies,
     )
     from ccg_runtime.pytorch.serialization import safe_torch_load
-
-    from common.policy.data.schema import (
-        SceneWindowSchema,
-        StateFeatureGroup,
-        TrainingSchema,
-    )
-    stored = safe_torch_load(manifest, safe_globals=(SceneWindowSchema, StateFeatureGroup, TrainingSchema))
+    stored = safe_torch_load(manifest)
+    assert isinstance(stored["schema"], dict)
     assert stored["config_dependencies"] == build_conversion_config_dependencies(
         "black_mage", downtime_gap_seconds=DEFAULT_DOWNTIME_GAP_SECONDS,
     )
@@ -433,7 +320,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     assert manifest.is_file()
     read_normalizer = Normalizer()
     read_normalizer.ensure_job_resources("black_mage")
-    reader = load_raw_compiled_cache(
+    reader = load_compiled_cache_for_source(
         raw_path,
         expected_action_space=ActionSpace.from_job_tag("black_mage"),
         normalizer=read_normalizer,
@@ -448,7 +335,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     assert sample["current_state_abs_values"].dtype == torch.float32
     assert float(sample["current_state_abs_values"].max()) >= 10000.0
     raw_path.write_text('{"changed": true}', encoding="utf-8", newline="\n")
-    assert load_raw_compiled_cache(
+    assert load_compiled_cache_for_source(
         raw_path, cache_dir=cache_dir, normalizer=Normalizer(),
         expected_action_space=ActionSpace.from_job_tag("black_mage"),
         int_dtype=torch.int32, float_dtype=torch.float32, shard_size=1,
@@ -621,10 +508,10 @@ def test_process_count_is_cpu_bounded_without_changing_inflight_limit(
 
 
 def test_valid_cache_does_not_start_engine(tmp_path, monkeypatch):
-    from ccg_fflogs_convert.cache import reader
+    from ccg_fflogs_convert.cache import inventory
 
     source = tmp_path / "fight.json.br"
-    monkeypatch.setattr(reader, "load_raw_compiled_cache", lambda *_args, **_kwargs:
+    monkeypatch.setattr(inventory, "load_compiled_cache_for_source", lambda *_args, **_kwargs:
                         SimpleNamespace(num_samples=3, job_tag="black_mage", shard_paths=()))
 
     def unexpected_engine(*_args, **_kwargs):
@@ -727,12 +614,13 @@ def test_real_raw_cache_reused_across_windows_and_random_crops(tmp_path, monkeyp
     """同一真实 raw source 只编译一次，读取参数变化仅改变视窗与重锚编码。"""
     from random import Random
 
-    from common.policy.data.encoding.context_encoding import ContextEncoder
-    from common.policy.data.encoding.history_window import (
+    from ccg_data.collator import TrainingCollator
+    from ccg_data.dataset import TrainingDataset
+    from ccg_data.encoding.context_encoding import ContextEncoder
+    from ccg_data.encoding.history_window import (
         history_window_length,
         scene_window_end_times,
     )
-    from training import TrainingCollator, TrainingDataset
 
     torch = pytest.importorskip("torch")
     source = tmp_path / "raw" / "reuse.json.br"
@@ -769,7 +657,7 @@ def test_real_raw_cache_reused_across_windows_and_random_crops(tmp_path, monkeyp
         )
         reader = dataset._readers[0]
         assert reader._cache_path == manifest
-        signatures.append(reader._payload["cache_signature"])
+        signatures.append(safe_torch_load(manifest, map_location="meta")["cache_signature"])
         total = reader.sample(len(dataset) - 1)["history_length"]
         sample = dataset[len(dataset) - 1]
         # 总预算窗口由完整前缀决定，不能受 DataLoader 的随机或批量读取顺序影响。
@@ -846,7 +734,7 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
         "float_dtype": torch.float32, "shard_size": 4,
     }
     assert precompile_raw_training_caches([source], job_tag="black_mage", max_workers=1, **cache_args) == [source]
-    reader = load_raw_compiled_cache(source, **cache_args)
+    reader = load_compiled_cache_for_source(source, **cache_args)
     assert reader is not None
     cs_backend.init(initial_timestamp=0.0, max_history=None)
     restored = SceneTemplateProvider.from_reader(reader).facts
@@ -868,14 +756,14 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
 
 
 def test_model_cache_rejects_inactive_row_drift_before_recompiling(scene_cache, monkeypatch):
-    from common.policy.data.cache.compiled_cache import (
+    from ccg_data.cache.compiled_cache import (
         CompiledShardCache,
         load_compiled_cache,
     )
 
     source, cache_dir, saved_vocab = _cache_with_inactive_vocab(scene_cache)
     path = cache_path_for_source(cache_dir, source)
-    payload = safe_torch_load(path, safe_globals=(TrainingSchema, StateFeatureGroup))
+    payload = safe_torch_load(path)
     entries = list(saved_vocab)
     entries[-2], entries[-1] = (entries[-2][0], entries[-1][1]), (entries[-1][0], entries[-2][1])
     changed = SkillVocab.from_entries(entries)
@@ -883,7 +771,7 @@ def test_model_cache_rejects_inactive_row_drift_before_recompiling(scene_cache, 
     torch.save(payload, path)
     actions = ActionSpace.from_job_tag("black_mage")
     # 输出动作、词表行数和 bank 形状都相同，完整 raw-id 映射仍然必须一致。
-    assert load_compiled_cache(path, source, signature=payload["cache_signature"], expected_action_space=actions,
+    assert load_compiled_cache(path, signature=payload["cache_signature"], expected_action_space=actions,
                                expected_skill_vocab=saved_vocab, shard_cache=CompiledShardCache(1)) is None
     before = {p: p.read_bytes() for p in cache_dir.rglob("*.pt")}
     monkeypatch.setattr(SkillVocab, "build_from_job_tag", lambda *_a, **_kw: changed)
@@ -905,7 +793,7 @@ def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(sc
     expected = {"movement": {"speed": 0.5}}
     for source, speed in ((stale, 0.6), (current, 0.5), (validation, 0.5)):
         artifact = cache_path_for_source(cache_dir, source)
-        payload = safe_torch_load(artifact, safe_globals=(TrainingSchema, StateFeatureGroup))
+        payload = safe_torch_load(artifact)
         payload["config_dependencies"] = {"movement": {"speed": speed}}
         torch.save(payload, artifact)
     monkeypatch.setattr(compiler, "build_conversion_config_dependencies", lambda *_a, **_kw: expected)
@@ -930,7 +818,7 @@ def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(
 
     def compile_worker(path, *, engine, config_dependencies, **_kwargs):
         assert engine.job_tag == "black_mage"
-        payload = safe_torch_load(artifact, safe_globals=(TrainingSchema, StateFeatureGroup))
+        payload = safe_torch_load(artifact)
         payload["config_dependencies"] = config_dependencies
         torch.save(payload, artifact)
         compiled.append(path)
@@ -948,5 +836,5 @@ def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(
     config_path.write_text("movement: {speed: 0.6, gap: 1}\n", encoding="utf-8", newline="\n")
     assert compiler.precompile_raw_training_caches([source], **args) == [source]
     assert compiled == [source, source]
-    payload = safe_torch_load(artifact, safe_globals=(TrainingSchema, StateFeatureGroup))
+    payload = safe_torch_load(artifact)
     assert payload["config_dependencies"] == {"movement": {"speed": 0.6, "gap": 1}}

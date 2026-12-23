@@ -9,16 +9,16 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
+from ccg_config.training import RunConfig
+from ccg_contracts.data_spec import DataSpec
+from ccg_models.input_contract import ModelInputContract
 from ccg_runtime.pytorch.serialization import (
     read_checkpoint_metadata,
     safe_torch_load,
     stringify_paths,
 )
 
-from common.policy.data import DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel
-
-from ..config import RunConfig
 
 logger = logging.getLogger(__name__)
 

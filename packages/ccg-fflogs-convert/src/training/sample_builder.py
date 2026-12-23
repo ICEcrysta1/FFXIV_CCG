@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from common.policy.data.encoding.context_encoding import raw_state_delta
+from ccg_data.encoding.context_encoding import raw_state_delta
 
 from .history_bank import history_reference
 

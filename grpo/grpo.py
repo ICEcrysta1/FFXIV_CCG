@@ -24,8 +24,8 @@ from ccg_config.policy import (
 )
 from ccg_config.precision import load_precision_config
 from ccg_config.project import resolve_project_path
+from ccg_data.cache.prepared_sources import select_prepared_training_sources
 
-from common.policy.data.cache.prepared_sources import select_prepared_training_sources
 from grpo.config import load_grpo_run_config
 from grpo.trainer import run_grpo_training
 

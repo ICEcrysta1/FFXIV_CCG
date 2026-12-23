@@ -32,11 +32,13 @@ from ccg_config.project import (
     resolve_project_path,
 )
 from ccg_config.replay import AutoregressiveReplayConfig
-from ccg_fflogs_convert.cache.scene_source import find_prepared_scene_source
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.data_spec import DataSpec
+from ccg_data.cache.scene_source import find_prepared_scene_source
+from ccg_models.input_contract import ModelInputContract
 from ccg_runtime.data.json_io import is_json_file
 from ccg_runtime.pytorch.serialization import read_checkpoint_metadata
 
-from common.policy.data import ActionSpace, DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel
 
 AUTOREGRESSIVE_REPLAY_BACKEND_ENV = "AUTOREGRESSIVE_REPLAY_BACKEND"

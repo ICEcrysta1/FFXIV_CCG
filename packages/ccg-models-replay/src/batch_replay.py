@@ -4,8 +4,7 @@ from itertools import chain
 from operator import attrgetter
 
 import torch
-
-from common.policy.data import ActionSpace
+from ccg_contracts.action_space import ActionSpace
 
 from .cache import ReplayCacheStore
 from .parallel import ParallelRollouts

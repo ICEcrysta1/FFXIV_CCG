@@ -7,6 +7,14 @@ from pathlib import Path
 from ccg_config.game import ActionKind, SkillBook
 from ccg_config.policy import ModelConfig
 from ccg_config.project import load_project_config
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.cache.compiled_cache import (
+    build_cache_signature,
+    cache_path_for_source,
+)
+from ccg_data.dataset import TrainingDataset
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
 from ccg_fflogs_convert.source.reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
@@ -14,13 +22,6 @@ from ccg_fflogs_convert.training.replay_samples import build_training_samples
 from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 from ccg_runtime.data.file_inventory import FileInventory
 from ccg_runtime.engine.backend import InProcessEngine
-
-from common.policy.data import ActionSpace, Normalizer, SkillVocab
-from common.policy.data.cache.compiled_cache import (
-    build_cache_signature,
-    cache_path_for_source,
-)
-from training import TrainingDataset
 
 _TEST_TRAINING_PAYLOADS: dict[Path, dict[str, object]] = {}
 

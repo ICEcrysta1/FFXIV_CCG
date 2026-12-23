@@ -16,10 +16,9 @@ from tests.helpers import (
 
 
 def _batch_source():
+    from ccg_contracts.action_space import ActionSpace
     from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-
-    from common.policy.data import ActionSpace
-    from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION
+    from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 
     space = ActionSpace.from_job_tag("black_mage")
     metadata = {
@@ -115,11 +114,10 @@ def _batch_source():
 
 def _batch_components(int_dtype_name="int32", float_dtype_name="float32"):
     import torch
+    from ccg_contracts.skill_vocab import SkillVocab
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
     from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
-
-    from common.policy.data import SkillVocab
 
     payload = _batch_source()
     reader = TrainingSourceReader(payload)
@@ -181,13 +179,12 @@ def test_source_reader_rejects_reordered_death_markers(field, value):
 
 
 def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
-    from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
-    from ccg_fflogs_convert.source.reader import TrainingSourceReader
-
-    from common.policy.data.cache.compiled_cache import (
+    from ccg_data.cache.compiled_cache import (
         CompiledCacheReader,
         CompiledShardCache,
     )
+    from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
+    from ccg_fflogs_convert.source.reader import TrainingSourceReader
 
     torch, payload, _, bank, builder = _batch_components()
     payload["history_markers"] = [
@@ -244,12 +241,11 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
 
 def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tmp_path):
     """兼容旧分片逐行的场景长度与质量等级，损坏的列不能错配到相邻样本。"""
-    from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
-
-    from common.policy.data.cache.compiled_cache import (
+    from ccg_data.cache.compiled_cache import (
         CACHE_FORMAT,
         COLUMN_SHARD_LAYOUT,
     )
+    from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
 
     torch, _, source, bank, builder = _batch_components("int64", "bfloat16")
     rows = builder.build_batch(source, 0, source.num_samples)
@@ -281,10 +277,12 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
 
 def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(tmp_path):
     import torch
+    from ccg_contracts.action_space import ActionSpace
+    from ccg_data.collator import TrainingCollator
+    from ccg_data.dataset import TrainingDataset
+    from ccg_data.encoding.normalizer import Normalizer
 
-    from common.policy.data import ActionSpace, Normalizer
     from tests.training._common_fixtures import write_test_compiled_cache
-    from training import TrainingCollator, TrainingDataset
 
     payload = _batch_source()
     for sample in payload["samples"]:
@@ -378,14 +376,14 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
     """低精度缓存也必须保留技能数值差异，并能直接进入正式上下文编码。"""
     import torch
     from ccg_config.normalization import NormalizerConfig
+    from ccg_contracts.context_fields import ENCODING_BANK_FIELDS
+    from ccg_contracts.skill_vocab import SkillVocab
+    from ccg_data.collator import TrainingCollator
+    from ccg_data.encoding.context_encoding import ContextEncoder
+    from ccg_data.encoding.normalizer import Normalizer
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
     from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
-
-    from common.policy.data import Normalizer, SkillVocab
-    from common.policy.data.contracts.context_fields import ENCODING_BANK_FIELDS
-    from common.policy.data.encoding.context_encoding import ContextEncoder
-    from training.data.collator import TrainingCollator
 
     payload = _batch_source()
     # 这两个威力值在 FP16/BF16 原料阶段就会合并，事后转回 FP32 无法恢复。

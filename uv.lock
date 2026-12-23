@@ -19,9 +19,11 @@ members = [
     "ccg-cli",
     "ccg-config",
     "ccg-contracts",
+    "ccg-data",
     "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
+    "ccg-models",
     "ccg-models-analysis",
     "ccg-models-export",
     "ccg-models-replay",
@@ -80,6 +82,7 @@ version = "0.2.0"
 source = { editable = "packages/ccg-cli" }
 dependencies = [
     { name = "ccg-config" },
+    { name = "ccg-data" },
     { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
@@ -93,6 +96,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-data", editable = "packages/ccg-data" },
     { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
@@ -137,6 +141,25 @@ dependencies = [
 requires-dist = [{ name = "ccg-config", editable = "packages/ccg-config" }]
 
 [[package]]
+name = "ccg-data"
+version = "0.2.0"
+source = { editable = "packages/ccg-data" }
+dependencies = [
+    { name = "ccg-config" },
+    { name = "ccg-contracts" },
+    { name = "ccg-runtime" },
+    { name = "torch" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+    { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
+]
+
+[[package]]
 name = "ccg-fflogs-action-quality"
 version = "0.2.0"
 source = { editable = "packages/ccg-fflogs-action-quality" }
@@ -158,6 +181,7 @@ source = { editable = "packages/ccg-fflogs-convert" }
 dependencies = [
     { name = "ccg-config" },
     { name = "ccg-contracts" },
+    { name = "ccg-data" },
     { name = "ccg-runtime" },
     { name = "numpy" },
 ]
@@ -166,6 +190,7 @@ dependencies = [
 requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-contracts", editable = "packages/ccg-contracts" },
+    { name = "ccg-data", editable = "packages/ccg-data" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "numpy", specifier = ">=1.24" },
 ]
@@ -188,12 +213,32 @@ requires-dist = [
 ]
 
 [[package]]
+name = "ccg-models"
+version = "0.2.0"
+source = { editable = "packages/ccg-models" }
+dependencies = [
+    { name = "ccg-config" },
+    { name = "ccg-contracts" },
+    { name = "ccg-data" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
+    { name = "ccg-data", editable = "packages/ccg-data" },
+]
+
+[[package]]
 name = "ccg-models-analysis"
 version = "0.2.0"
 source = { editable = "packages/ccg-models-analysis" }
 dependencies = [
     { name = "ccg-config" },
+    { name = "ccg-contracts" },
+    { name = "ccg-data" },
     { name = "ccg-fflogs-convert" },
+    { name = "ccg-models" },
     { name = "ccg-runtime" },
     { name = "matplotlib" },
     { name = "numpy" },
@@ -203,7 +248,10 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
+    { name = "ccg-data", editable = "packages/ccg-data" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
+    { name = "ccg-models", editable = "packages/ccg-models" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },
@@ -216,6 +264,8 @@ version = "0.2.0"
 source = { editable = "packages/ccg-models-export" }
 dependencies = [
     { name = "ccg-config" },
+    { name = "ccg-contracts" },
+    { name = "ccg-models" },
     { name = "ccg-runtime" },
     { name = "numpy" },
     { name = "torch" },
@@ -224,6 +274,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
+    { name = "ccg-models", editable = "packages/ccg-models" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
@@ -236,7 +288,9 @@ source = { editable = "packages/ccg-models-replay" }
 dependencies = [
     { name = "ccg-config" },
     { name = "ccg-contracts" },
+    { name = "ccg-data" },
     { name = "ccg-fflogs-convert" },
+    { name = "ccg-models" },
     { name = "ccg-models-export" },
     { name = "ccg-runtime" },
     { name = "torch" },
@@ -246,7 +300,9 @@ dependencies = [
 requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-contracts", editable = "packages/ccg-contracts" },
+    { name = "ccg-data", editable = "packages/ccg-data" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
+    { name = "ccg-models", editable = "packages/ccg-models" },
     { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
@@ -525,9 +581,11 @@ dependencies = [
     { name = "ccg-cli" },
     { name = "ccg-config" },
     { name = "ccg-contracts" },
+    { name = "ccg-data" },
     { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
+    { name = "ccg-models" },
     { name = "ccg-models-analysis" },
     { name = "ccg-models-export" },
     { name = "ccg-models-replay" },
@@ -568,9 +626,11 @@ requires-dist = [
     { name = "ccg-cli", editable = "packages/ccg-cli" },
     { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-contracts", editable = "packages/ccg-contracts" },
+    { name = "ccg-data", editable = "packages/ccg-data" },
     { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
+    { name = "ccg-models", editable = "packages/ccg-models" },
     { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },
     { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },

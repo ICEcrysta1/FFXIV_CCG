@@ -12,6 +12,7 @@ import pytest
 from ccg_config import action_quality as config
 from ccg_config.game import SkillBook
 from ccg_config.project import PROJECT_ROOT, load_project_config
+from ccg_config.training import load_run_config
 from ccg_fflogs_action_quality import annotation, node_pool
 from ccg_fflogs_action_quality.node_pool import NodePool
 from ccg_fflogs_convert.extraction.actions import _get_ability_id
@@ -19,7 +20,6 @@ from ccg_fflogs_convert.pipeline import convert_report_payload
 from ccg_runtime.data.json_io import atomic_write_json, read_json
 
 from tests import _action_quality_fixtures as fixtures
-from training.config import load_run_config
 
 raw_file = fixtures.raw_file
 bridge_config = fixtures.bridge_config

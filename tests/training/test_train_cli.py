@@ -32,23 +32,13 @@ class StubRunConfig:
 
 def _install_fake_training_modules(monkeypatch):
     """安装 CLI 测试用的轻量训练模块，隔离重量级训练依赖。"""
-    fake_training = types.ModuleType("training")
-    fake_training.__path__ = [str(PROJECT_ROOT / "training")]
-    fake_config = types.ModuleType("training.config")
     fake_training_loop = types.ModuleType("training.loop")
-    for name in (
-        "load_run_config",
-    ):
-        setattr(fake_config, name, None)
-    setattr(fake_training_loop, "run_training", None)
-
-    monkeypatch.setitem(sys.modules, "training", fake_training)
-    monkeypatch.setitem(sys.modules, "training.config", fake_config)
+    fake_training_loop.run_training = None
     monkeypatch.setitem(sys.modules, "training.loop", fake_training_loop)
 
 
 def _load_train_cli(monkeypatch):
-    """在假的 training.config/training.loop 上加载 CLI，隔离重量级训练依赖。"""
+    """替换训练循环后加载 CLI。"""
     _install_fake_training_modules(monkeypatch)
 
     module_name = "training.train"

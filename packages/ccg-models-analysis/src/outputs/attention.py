@@ -7,11 +7,11 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from ccg_data.collator import TrainingCollator
 from matplotlib import colormaps
 from matplotlib.colors import Normalize
 
 from common.policy.model.layers.input_encoder import ROLE_SCENE
-from training import TrainingCollator
 
 from ..context import AnalysisContext
 from ..plotting import (

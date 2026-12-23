@@ -12,12 +12,11 @@ from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache import compiler, process_pool
 from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
 from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.engine.backend import InProcessEngine, replay_policy_sequence
-
-from common.policy.data import Normalizer
 
 
 class _FakeBackend:

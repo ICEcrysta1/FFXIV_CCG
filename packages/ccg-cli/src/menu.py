@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from training.config import RunConfig
+    from ccg_config.training import RunConfig
+
     from training.loop.checkpoint import CheckpointCandidate
 
 MENU_ENTRIES = (
@@ -52,8 +53,8 @@ def interactive_checkpoint(*, resumable_only: bool) -> tuple[CheckpointCandidate
         resolve_policy_model_config_path,
         resolve_policy_model_identity,
     )
+    from ccg_config.training import load_run_config
 
-    from training.config import load_run_config
     from training.loop.checkpoint import collect_checkpoint_candidates
 
     config_path = resolve_policy_model_config_path()

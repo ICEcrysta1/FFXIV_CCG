@@ -6,15 +6,15 @@ from dataclasses import asdict
 import pytest
 import torch
 from ccg_config.policy import TRANSFORMER_ACTIVATIONS, ModelConfig
+from ccg_config.training import load_run_config
+from ccg_contracts.data_spec import DataSpec
 from torch import nn
 from torch.nn import functional as F
 
-from common.policy.data.contracts.spec import DataSpec
 from common.policy.model.layers.input_encoder import CausalInputEncoder
 from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
 from common.policy.model.model import CausalPolicyModel
 from tests.training._causal_fixtures import make_checkpoint
-from training.config import load_run_config
 
 
 def test_swiglu_local_recomputation_keeps_only_low_precision_hidden_and_exact_gradients():

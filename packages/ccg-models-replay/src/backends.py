@@ -24,6 +24,10 @@ from ccg_config.repetition import (
     parse_repetition_config,
     repetition_config_from_checkpoint,
 )
+from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_models.input_contract import ModelInputContract
 from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
 from ccg_models_export.contracts.deployment_contract import DeploymentManifest
 from ccg_models_export.release.evidence import (
@@ -36,8 +40,6 @@ from ccg_runtime.onnx.tensors import run_ort_tensors
 from ccg_runtime.pytorch.execution import autocast_context
 from ccg_runtime.pytorch.serialization import safe_torch_load
 
-from common.policy.data import DataSpec, ModelInputContract, SkillVocab
-from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
 from common.policy.model import CausalPolicyModel
 
 _CPU_DEVICE = torch.device("cpu")

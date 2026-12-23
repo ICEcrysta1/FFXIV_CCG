@@ -9,12 +9,15 @@ import pytest
 import torch
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig
+from ccg_config.training import RunConfig
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.schema import TrainingSchema
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_models.input_contract import ModelInputContract
 from ccg_runtime.pytorch.serialization import safe_torch_load
 
-from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
-from common.policy.data.schema import TrainingSchema
 from tests.training._causal_fixtures import make_state_groups
-from training.config import RunConfig
 from training.loop.checkpoint import _save_checkpoint, _validate_resume_checkpoint
 
 
@@ -374,3 +377,72 @@ def test_checkpoint_records_forward_and_parameter_precision(
     assert saved["run_config"]["raw_data_dir"] == str(config.raw_data_dir)
     assert saved["run_config"]["output_dir"] == str(config.output_dir)
     assert saved["model_state_dict"]["weight"].dtype == dtype
+
+
+def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
+    from ccg_contracts.data_spec import DataSpec
+    from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+    from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION, TrainingSchema
+    from ccg_models.input_contract import ModelInputContract
+
+    from training.loop.checkpoint import _save_checkpoint
+
+    torch = pytest.importorskip("torch")
+    model = torch.nn.Linear(1, 1)
+    optimizer = torch.optim.AdamW(model.parameters())
+    config = RunConfig(
+        raw_data_dir=tmp_path,
+        output_dir=tmp_path,
+        job_tag=None,
+        model_variant="artzip",
+    )
+    data_spec = DataSpec(
+        job_tag="black_mage",
+        num_actions=1,
+        state_dim=7,
+        base_state_dim=1,
+        scene_dim=0,
+        skill_feature_dim=1,
+        num_scene_types=0,
+        action_keys=("fire",),
+        action_to_vocab_id=(1,),
+        action_is_gcd=(True,),
+        skill_feature_names=("id",),
+    )
+    normalizer = Normalizer()
+    normalizer.configure_job_resources("black_mage")
+    normalizer = Normalizer.from_contract({
+        **normalizer.normalization_contract, "skill_charge_limits": {"fire": 2},
+    })
+    input_contract = ModelInputContract.from_training(
+        skill_vocab=SkillVocab.from_entries([(1001, 1)]),
+        data_spec=data_spec,
+        schema=TrainingSchema(
+            serialization_format="test",
+            sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
+            context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION,
+            scene_context_mode="absolute",
+            scene_windows=(),
+            state_groups=make_state_groups({"player_state": ("request_state.time_seconds",)}, ("fire",)),
+            state_snapshots=("previous_action_after", "request_state"),
+            skill_history_fields=("id",),
+        ),
+        normalizer=normalizer,
+    )
+    checkpoint_path = tmp_path / "checkpoint.pt"
+
+    _save_checkpoint(
+        checkpoint_path,
+        model,
+        optimizer,
+        1,
+        config,
+        data_spec,
+        {},
+        input_contract=input_contract,
+    )
+    payload = safe_torch_load(checkpoint_path)
+
+    assert payload["job_tag"] == "black_mage"
+    assert payload["model_variant"] == "artzip"
+    assert payload["data_spec"]["job_tag"] == "black_mage"

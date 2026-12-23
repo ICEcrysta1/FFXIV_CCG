@@ -7,12 +7,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.skill_vocab import SkillVocab
 from ccg_models_analysis import context as analysis_context
 from ccg_models_analysis import features, token_metadata
 from ccg_models_analysis.outputs import history_embedding
 from ccg_models_analysis.token_metadata import build_decision_metadata
-
-from common.policy.data import DataSpec, SkillVocab
 
 
 @pytest.mark.parametrize(("label_index", "potency", "gcd_type"), [(0, 290.0, "GCD"), (1, 0.0, "oGCD")])
@@ -55,11 +55,11 @@ def test_model_analysis_metadata_and_black_mage_fallbacks(
 def test_compact_causal_analysis_preserves_gathered_skill_ids_and_absolute_state_labels(monkeypatch, tmp_path):
     """职业标签取未归一化的绝对状态，历史图使用正式编码器还原的技能身份。"""
     from ccg_config.policy import ModelConfig
+    from ccg_data.collator import TrainingCollator
+    from ccg_data.encoding.context_encoding import ContextEncoder
 
-    from common.policy.data.encoding.context_encoding import ContextEncoder
     from common.policy.model import CausalPolicyModel
     from tests.training._common_fixtures import make_dataset, make_demo_pt
-    from training import TrainingCollator
 
     source = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "blizzard_iii"], fight_id="compact_analysis")
     dataset = make_dataset([source], max_history=4, history_reset_keep=2)

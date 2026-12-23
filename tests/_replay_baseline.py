@@ -15,6 +15,8 @@ def capture_cases():
     from ccg_config.game import SkillBook
     from ccg_config.policy import ModelConfig
     from ccg_config.project import load_project_config
+    from ccg_contracts.skill_vocab import SkillVocab
+    from ccg_data.encoding.normalizer import Normalizer
     from ccg_fflogs_convert.scene.builders import (
         build_target_count_window_token as target_count_window_token,
     )
@@ -27,7 +29,6 @@ def capture_cases():
     )
     from ccg_runtime.engine.backend import InProcessEngine
 
-    from common.policy.data import Normalizer, SkillVocab
     from tests.helpers import (
         build_test_scene_context,
         forced_movement_window_token,
@@ -143,8 +144,8 @@ def main():
         "packages/ccg-fight-engine/src/outputs/tokens.rs",
         "packages/ccg-fflogs-convert/src/training/replay_samples.py",
         "packages/ccg-models-replay/src/context.py",
-        "common/policy/data/encoding/context_encoding.py",
-        "common/policy/data/encoding/normalizer.py",
+        "packages/ccg-data/src/encoding/context_encoding.py",
+        "packages/ccg-data/src/encoding/normalizer.py",
     )
     artifact = {
         "origin_commit": args.origin_commit,

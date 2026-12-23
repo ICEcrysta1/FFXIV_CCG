@@ -11,6 +11,10 @@ import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.precision import model_dtype
 from ccg_config.repetition import RepetitionConfig
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.collator import TrainingCollator
+from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_models_replay import backends
 from ccg_models_replay import replay as replay_module
 from ccg_models_replay.backends import (
@@ -19,13 +23,10 @@ from ccg_models_replay.backends import (
 )
 from ccg_models_replay.replay import AutoregressiveReplaySession
 
-from common.policy.data import DataSpec, SkillVocab
-from common.policy.data.encoding.context_encoding import ContextEncoder
 from common.policy.model import CausalPolicyModel
 from common.policy.model import repetition as repetition_module
 from tests.training._causal_fixtures import make_data_spec
 from tests.training._common_fixtures import make_dataset, make_demo_pt
-from training import TrainingCollator
 
 
 def test_replay_device_rejects_unavailable_cuda(monkeypatch):
@@ -123,17 +124,18 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
     from dataclasses import asdict
 
     from ccg_config.project import load_project_config
+    from ccg_contracts import skill_vocab as vocab_module
+    from ccg_contracts.action_space import ActionSpace
     from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-    from ccg_models_replay.context import LiveBatchBuilder
-
-    from common.policy.data import ActionSpace, ModelInputContract, Normalizer
-    from common.policy.data.contracts import skill_vocab as vocab_module
-    from common.policy.data.schema import (
+    from ccg_contracts.schema import (
         TRAINING_SAMPLE_SCHEMA_VERSION,
         SceneWindowSchema,
         StateFeatureGroup,
         TrainingSchema,
     )
+    from ccg_data.encoding.normalizer import Normalizer
+    from ccg_models.input_contract import ModelInputContract
+    from ccg_models_replay.context import LiveBatchBuilder
 
     project = load_project_config(job_tag="black_mage")
     disabled = replace(project.job.skills[0], key="zzzz_disabled", game_id=900001, enabled=False)
@@ -477,6 +479,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
     """同一真实状态机上下文经三条消费链路，只允许部署目标 dtype 引入舍入。"""
     from dataclasses import asdict
 
+    from ccg_models.input_contract import ModelInputContract
     from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
@@ -486,7 +489,6 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
     from ccg_models_replay.backends import build_fixed_ort_inputs
     from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
 
-    from common.policy.data import ModelInputContract
     from grpo.storage import GrpoDecision, GrpoRolloutStore
     from tests.training._common_fixtures import _TEST_TRAINING_PAYLOADS
 
@@ -575,12 +577,12 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
     """读侧删除过期场景后进入八槽部署图；宿主只接收紧凑或右补齐输入。"""
     ort = pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxscript")
+    from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
     from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
     from ccg_models_export.export.checkpoint import load_policy_contracts
     from ccg_models_replay.backends import build_fixed_ort_inputs
     from ccg_runtime.onnx.tensors import run_ort_tensors
 
-    from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
     from tests._onnx_export_fixtures import (
         _write_small_checkpoint,
         _write_small_profile,

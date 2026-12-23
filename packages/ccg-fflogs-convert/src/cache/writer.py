@@ -4,19 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from contextlib import ExitStack
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ccg_runtime.data.file_inventory import FileInventory
-from ccg_runtime.pytorch.dependencies import import_torch
-
-from common.policy.data.cache.compiled_cache import (
+from ccg_data.cache.compiled_cache import (
     CACHE_FORMAT,
     CACHE_PICKLE_PROTOCOL,
     CompiledCacheReader,
     CompiledShardCache,
     pack_compiled_shard,
 )
+from ccg_runtime.data.file_inventory import FileInventory
+from ccg_runtime.pytorch.dependencies import import_torch
 
 
 def write_compiled_cache_stream(
@@ -69,7 +69,7 @@ def write_compiled_cache_stream(
             "source_path": str(Path(source_path).resolve()),
             "cache_signature": signature,
             "config_dependencies": config_dependencies,
-            "schema": reader.schema,
+            "schema": asdict(reader.schema),
             "job_tag": reader.job_tag,
             "fight_id": reader.fight_id,
             "num_samples": written_samples,

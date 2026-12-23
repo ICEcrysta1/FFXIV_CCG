@@ -7,24 +7,12 @@ import logging
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from ccg_config.training import RuntimeDebugConfig
 
 logger = logging.getLogger(__name__)
-
-__all__ = ["RuntimeDebugConfig", "RuntimeDebugRecorder"]
-
-
-@dataclass(frozen=True)
-class RuntimeDebugConfig:
-    """控制训练运行时显存调试，默认关闭以保持正常训练路径不变。"""
-
-    enabled: bool = False
-    max_steps: int = 1
-    synchronize: bool = True
-    output_filename: str = "runtime_memory.jsonl"
 
 
 class RuntimeDebugRecorder:

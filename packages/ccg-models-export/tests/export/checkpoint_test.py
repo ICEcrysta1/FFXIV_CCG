@@ -6,11 +6,11 @@ import json
 
 import pytest
 import torch
+from ccg_models.input_contract import INPUT_CONTRACT_VERSION
 from ccg_models_export.contracts.deployment_contract import DeploymentContract
 from ccg_models_export.export.checkpoint import load_policy, load_policy_contracts
 from ccg_runtime.pytorch.serialization import safe_torch_load
 
-from common.policy.data.contracts.input_contract import INPUT_CONTRACT_VERSION
 from tests._onnx_export_fixtures import _write_small_checkpoint, _write_small_profile
 
 
@@ -44,7 +44,7 @@ def test_export_rejects_scene_without_room_for_saved_history_reset(tmp_path, con
 
 @pytest.mark.parametrize(("context_capacity", "history_reset_keep"), ((12, 4), (8, 2)))
 def test_export_accepts_exact_scene_and_saved_history_reset_budget(tmp_path, context_capacity, history_reset_keep):
-    from common.policy.data.encoding.history_window import history_window_length
+    from ccg_data.encoding.history_window import history_window_length
 
     checkpoint, profile = tmp_path / "checkpoint.pt", tmp_path / "profile.json"
     _write_small_checkpoint(checkpoint)

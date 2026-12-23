@@ -52,7 +52,9 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 ./ffxiv_ccg.sh
 ```
 
-在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。`ccg-config` 统一读取 YAML 和根目录 `.env`，提供共享的游戏与模型配置。`ccg-contracts` 根据 `config/schema.yaml` 定义引擎输出和场景窗口的字段与顺序。
+在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。`ccg-config` 统一读取 YAML 和根目录 `.env`，提供共享的游戏、模型与训练配置。`ccg-contracts` 根据 `config/schema.yaml` 定义引擎输出和场景窗口字段，并维护训练样本、动作词表与模型输入规格。
+
+`ccg-data` 负责训练缓存、数据集、采样、合批与输入编码。`ccg-models` 负责 checkpoint 输入契约的保存和校验。
 
 统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、标注库 `ccg-fflogs-action-quality`、转换库 `ccg-fflogs-convert`、分析库 `ccg-models-analysis` 和回放库 `ccg-models-replay` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。训练、分析、回放和导出通过 `ccg_runtime.pytorch` 读取 PyTorch checkpoint。
 

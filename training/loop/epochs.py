@@ -5,16 +5,17 @@ from __future__ import annotations
 from contextlib import nullcontext
 
 import torch
+from ccg_config.action_quality import ActionQualityLossConfig
 from ccg_config.repetition import RepetitionConfig
+from ccg_config.training import ValuePreferenceConfig
+from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_runtime.pytorch.execution import autocast_context, move_batch
 
-from common.policy.data.encoding.context_encoding import ContextEncoder
 from common.policy.model.repetition import prepare_repetition_penalty
 from common.training.metrics import MetricAccumulator
 from common.training.tensorboard import write_scalar_metrics
 from common.training.tensorboard_monitor import TensorBoardMonitor
 
-from ..config import ActionQualityLossConfig, ValuePreferenceConfig
 from ..runtime import RuntimeDebugRecorder
 from .loss import LossBreakdown, compose_training_loss, configured_auxiliary_losses
 from .progress import EpochProgress

@@ -12,9 +12,8 @@ from ccg_config.policy import (
     resolve_policy_model_config_path,
     resolve_policy_model_identity,
 )
+from ccg_config.training import load_run_config
 from ccg_runtime.data.json_io import atomic_write_json
-
-from training.config import load_run_config
 
 from .context import load_model_analysis_context
 from .features import extract_layer_features

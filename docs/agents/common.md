@@ -9,28 +9,7 @@
 ```text
 FFXIV_CCG/
 └── common/                                           跨顶层共享组件，按职责分包；模块内部 helper 留在所属顶层模块
-    ├── policy/                                       跨预训练、GRPO、回放和 ONNX 共用的策略模型、输入契约与数据组件
-    │   ├── data/                                     按输入契约、编码和缓存分类的策略数据组件
-    │   │   ├── contracts/                            固定动作词表、输入字段和 checkpoint 输入契约
-    │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── action_space.py                   启用技能与 policy 动作的固定输出顺序、词表行映射和 GCD 类型元数据
-    │   │   │   ├── context_fields.py                 上下文字段的阶段、dtype、逻辑轴/shape、padding 与 cache/raw 命名映射；数据读取、合批、编码及 ONNX 共用
-    │   │   │   ├── input_contract.py                 checkpoint 输入契约、独立 token 编码描述、schema 与归一化规则的序列化/恢复
-    │   │   │   ├── skill_vocab.py                    正式技能与 policy 动作组成的模型技能词表
-    │   │   │   └── spec.py                           从保存的 StateFeatureLayout 推导并核验基础/合并宽度和动作规格
-    │   │   ├── encoding/                             模型外共享输入编码、归一化与历史窗口
-    │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── context_encoding.py               模型外共享 FP32 编码：窗口 gather、绝对状态、时间重锚与有符号 DELTA、场景裁剪差分；缩放统一委托 normalizer
-    │   │   │   ├── history_window.py                 完整历史游标到分段窗口长度的纯函数；场景、状态／动作和死亡事件共享预算，超限保留最近 K 条动作后重新累积
-    │   │   │   ├── normalizer.py                     字段归一化规则与统一 FP32 截断/除法入口；保存相对时间与绝对时长尺度、职业单位及独立技能状态的注册充能上限
-    │   │   │   └── state_features.py                 canonical 状态的唯一 reader 与编码后唯一拼接器；拒绝错序、非有限值和非二值可用性
-    │   │   ├── cache/                                compiled cache 读取与转换、训练共享的数据来源选择
-    │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── compiled_cache.py                 raw FP32 ABS/DELTA 完整 bank、列式 PT 分片编解码、按读取器实例隔离的分片缓存、原行式分片读取、签名与目录定位；统一比较缓存签名与生效配置依赖，拒绝旧平铺和归一化状态缓存
-    │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
-    │   │   │   └── source_selection.py               转换与训练共用的副本比例配额、区间均分和同区间失败补位候选顺序
-    │   │   ├── __init__.py                           策略数据契约导出入口
-    │   │   └── schema.py                             稳定 schema 类型：有序 StateFeatureGroup、快照顺序与 StateFeatureLayout；raw source、cache 和模型共用，保留序列化模块路径
+    ├── policy/                                       跨预训练、GRPO、回放和 ONNX 共用的策略模型
     │   ├── model/                                    按注意力、网络层和执行路径分类的策略模型组件
     │   │   ├── attention/                            注意力计算、可见性 mask 与位置编码
     │   │   │   ├── __init__.py                       轻量包入口
@@ -126,7 +105,7 @@ FFXIV_CCG/
 │   │   ├── common.md                                 共享组件、配置、数据目录及仓库公共文件
 │   │   ├── fight-engine.md                           Rust 核心、职业和原生绑定及状态机运行边界
 │   │   ├── tools.md                                  统一命令行、数据下载、标注、转换、回放、模型分析、导出、TensorBoard 服务及共享运行工具
-│   │   ├── training.md                               BC 预训练数据管线与训练循环
+│   │   ├── training.md                               BC 数据加载、损失与训练循环
 │   │   └── index.md                                  类索引，按任务定位相关文档
 │   ├── fflogs-timestamp-semantics-2026-09-14.md      FFLogs raw JSON 时间戳真实语义实测：begincast=读条开始+实际读条时长、cast=服务器提前结算、damage=落地按技能固定偏移、DoT 3s 节拍与 prepull 裁剪无负时间戳；转换层正常硬读条直接取 begincast，瞬发取 cast，仅开怪首个预读按配置 0.5s 滑步窗口恢复请求，随后统一归零
 │   └── 命令行使用说明.md                               统一菜单及 FFLogs 下载、标记、转换、训练、GRPO、ONNX 导出、模型分析、自回归回放和 TensorBoard 服务的命令参数
@@ -138,11 +117,11 @@ FFXIV_CCG/
 │   └── Training/                                     旧训练代码与配置
 ├── packages/
 │   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择、下载、标注、转换、模型分析、ONNX 导出、回放和 TensorBoard 启停
-│   ├── ccg-config/                                   uv 工作区成员，统一读取 Python 端的 YAML 和根目录 .env，装配游戏与策略配置
+│   ├── ccg-config/                                   uv 工作区成员，统一读取 Python 端的 YAML 和根目录 .env，装配游戏、策略与训练配置
 │   │   ├── pyproject.toml                            将 ccg_config 映射到 src/，声明 python-dotenv、PyYAML 和可选的 PyTorch 依赖
 │   │   ├── src/
 │   │   │   ├── __init__.py                           轻量包入口
-│   │   │   ├── action_quality.py                     解析动作标注的分析器路径、版本、超时和资源限制
+│   │   │   ├── action_quality.py                     解析标注分析器的路径与资源限制，以及训练损失的排名衰减曲线与等级权重
 │   │   │   ├── fflogs_convert.py                     加载职业日志转换、GCD 检测、移动窗口和动作标签准入配置
 │   │   │   ├── fflogs_download.py                    加载 FFLogs 下载目标与验证集比例，按代号或 Zone ID 解析副本
 │   │   │   ├── game.py                               系统、职业、状态和技能数据类，职业契约校验与 SkillBook 技能索引
@@ -156,14 +135,42 @@ FFXIV_CCG/
 │   │   │   ├── project.py                            统一读取 YAML 映射和根目录 .env，解析项目路径、并发数与端口，装配系统和职业配置，缓存 schema 与决策时序
 │   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
 │   │   │   ├── replay.py                             自回归回放配置数据类
-│   │   │   └── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
-│   │   └── tests/                                    游戏、策略、FFLogs 与 ONNX 配置及 YAML 读取测试
+│   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
+│   │   │   └── training.py                           复用策略清单装配 BC 运行配置，解析历史裁剪、运行时诊断、价值偏好、PPG、优化器和数据加载参数
+│   │   └── tests/                                    游戏、策略、BC 训练、FFLogs 与 ONNX 配置及 YAML 读取测试
 │   ├── ccg-contracts/                                uv 工作区成员，依照 config/schema.yaml 定义引擎输出、日志转换与模型输入共用的上下文契约
 │   │   ├── pyproject.toml                            将 ccg_contracts 映射到 src/，依赖 ccg-config 读取共享 schema
-│   │   └── src/
-│   │       ├── __init__.py                           上下文契约包入口
-│   │       ├── output.py                             引擎桥接版本、canonical 输出字段与版本、状态快照和向量分组元数据
-│   │       └── scene.py                              场景窗口键、时间误差、滑步时长、字段模板及团辅来源
+│   │   ├── src/
+│   │   │   ├── __init__.py                           轻量契约包入口
+│   │   │   ├── action_space.py                       启用技能与 policy 动作的固定输出顺序、词表行映射和 GCD 类型元数据
+│   │   │   ├── context_fields.py                     数据读取、合批、编码和 ONNX 共用的张量字段、类型、逻辑轴及填充值
+│   │   │   ├── data_spec.py                          从保存的 StateFeatureLayout 推导并核验基础/合并宽度和动作规格
+│   │   │   ├── output.py                             引擎桥接版本、canonical 输出字段与版本、状态快照和向量分组元数据
+│   │   │   ├── scene.py                              场景窗口键、滑步时长、字段模板、团辅来源和时间列索引校验
+│   │   │   ├── schema.py                             训练样本、场景窗口、状态字段、快照顺序与死亡标记校验，恢复缓存和 checkpoint 中的训练结构
+│   │   │   └── skill_vocab.py                        正式技能与 policy 动作组成的模型技能词表
+│   │   └── tests/                                    状态布局、动作、词表与模型输入规格测试
+│   ├── ccg-data/                                     uv 工作区成员，负责训练数据选择、缓存读写格式、样本合批和模型输入编码
+│   │   ├── pyproject.toml                            将 ccg_data 映射到 src/，声明配置、契约、运行工具和 PyTorch 依赖
+│   │   ├── src/
+│   │   │   ├── cache/                                转换、训练和回放共享的数据来源与缓存格式
+│   │   │   │   ├── __init__.py                       轻量包入口
+│   │   │   │   ├── compiled_cache.py                 校验缓存签名、清单和 FP32 历史数据，恢复字典或旧版序列化结构，编解码列式分片并按读取器隔离缓存
+│   │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
+│   │   │   │   ├── scene_source.py                   为模型分析与回放选择可读的高百分位参考场景，逐片验证样本
+│   │   │   │   └── source_selection.py               转换与训练共用的副本比例配额、区间均分和同区间失败补位候选顺序
+│   │   │   ├── encoding/                             模型外的输入编码与历史窗口
+│   │   │   │   ├── __init__.py                       轻量包入口
+│   │   │   │   ├── context_encoding.py               FP32 窗口提取、绝对状态编码、时间重锚、差分与场景裁剪，缩放由 normalizer 处理
+│   │   │   │   ├── history_window.py                 完整历史游标到分段窗口长度的纯函数；场景、状态／动作和死亡事件共享预算，超限保留最近 K 条动作后重新累积
+│   │   │   │   ├── normalizer.py                     字段归一化规则与统一 FP32 截断/除法入口；保存相对时间与绝对时长尺度、职业单位及独立技能状态的注册充能上限
+│   │   │   │   └── state_features.py                 canonical 状态的唯一 reader 与编码后唯一拼接器；拒绝错序、非有限值和非二值可用性
+│   │   │   ├── __init__.py                           轻量包入口
+│   │   │   ├── collator.py                           按 `history_bank_id` 合并历史引用，补齐历史和场景，预计算可见场景宽度、历史动作数、死亡标记数和有效 token 总数，堆叠当前状态和固定动作监督
+│   │   │   ├── dataset.py                            训练数据集，负责 cache schema 校验、skill vocab 映射、分片批量读取、相同场景窗口终点复用、历史窗口裁剪和 structured tensor 输出
+│   │   │   ├── oversampling.py                       按职业过采样规则匹配动作序列并计算样本权重
+│   │   │   └── sampler.py                            shard-aware batch sampler，按已编译缓存 shard 组织训练/验证 batch
+│   │   └── tests/                                    选择、缓存、编码、数据集、合批与采样测试
 │   ├── ccg-fflogs-action-quality/                    uv 工作区成员，负责 FFLogs 离线动作质量标注、增量预检和 Node 分析线程池管理
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
 │   ├── ccg-fflogs-download/                          uv 工作区成员，负责 FFLogs API 查询、报告解析和单场及批量下载
@@ -171,10 +178,16 @@ FFXIV_CCG/
 │   ├── ccg-fight-engine-black-mage/                  黑魔职业库与黑魔回放基线
 │   ├── ccg-fight-engine-machinist/                   机工职业库与机工回放基线
 │   ├── ccg-fight-engine-python/                      装配核心及两个职业库的 PyO3 原生扩展
+│   ├── ccg-models/                                   uv 工作区成员，管理策略模型的 checkpoint 输入契约
+│   │   ├── pyproject.toml                            将 ccg_models 映射到 src/，声明配置、契约和数据包依赖
+│   │   ├── src/
+│   │   │   ├── __init__.py                           轻量包入口
+│   │   │   └── input_contract.py                     checkpoint 输入契约、独立 token 编码描述、schema 与归一化规则的序列化/恢复
+│   │   └── tests/                                    模型输入契约的序列化、恢复和一致性测试
 │   ├── ccg-models-analysis/                          uv 工作区成员，负责模型分析、缓存补编译与分析图输出
 │   ├── ccg-models-export/                            uv 工作区成员，负责 ONNX 导出、部署契约、ORT 运行时验证与发布状态校验
 │   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证
-│   ├── ccg-runtime/                                  uv 工作区成员，提供上下文字段索引、数据文件处理、战斗引擎适配、PyTorch 与 ONNX Runtime 执行及场景调度
+│   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、战斗引擎适配、PyTorch 与 ONNX Runtime 执行及场景调度
 │   └── ccg-tensorboard/                              uv 工作区成员，负责 BC 和 GRPO 的 TensorBoard 服务、就绪检查和进程回收
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交

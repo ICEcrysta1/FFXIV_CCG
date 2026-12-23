@@ -7,6 +7,7 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
+from ccg_contracts.action_space import ActionSpace
 from ccg_models_export.io.artifacts import write_json_atomic
 from ccg_models_export.release.evidence import (
     RELEASE_GATE_VERSION,
@@ -15,8 +16,6 @@ from ccg_models_export.release.evidence import (
     record_parity_result,
 )
 from ccg_models_export.runtime.precision import parity_max_abs_tolerance
-
-from common.policy.data import ActionSpace
 
 from .backends import OrtPolicyBackend, ParityPolicyBackend, PyTorchPolicyBackend
 from .cache import ReplayCacheStore

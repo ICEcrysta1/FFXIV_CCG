@@ -10,9 +10,8 @@ from pathlib import Path
 
 import torch
 from ccg_config.policy import PolicyRunConfig
+from ccg_contracts.data_spec import DataSpec
 from ccg_runtime.pytorch.serialization import safe_torch_load, stringify_paths
-
-from common.policy.data import DataSpec
 
 from .config import GrpoConfig
 

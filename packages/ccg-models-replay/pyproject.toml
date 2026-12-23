@@ -2,12 +2,14 @@
 name = "ccg-models-replay"
 version = "0.2.0"
 requires-python = ">=3.12"
-dependencies = ["ccg-config", "ccg-contracts", "ccg-fflogs-convert", "ccg-models-export", "ccg-runtime", "torch"]
+dependencies = ["ccg-config", "ccg-contracts", "ccg-data", "ccg-fflogs-convert", "ccg-models", "ccg-models-export", "ccg-runtime", "torch"]
 
 [tool.uv.sources]
 ccg-config = { workspace = true }
 ccg-contracts = { workspace = true }
+ccg-data = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
+ccg-models = { workspace = true }
 ccg-models-export = { workspace = true }
 ccg-runtime = { workspace = true }
 

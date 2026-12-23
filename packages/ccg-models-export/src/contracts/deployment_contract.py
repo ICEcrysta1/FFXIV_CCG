@@ -11,13 +11,13 @@ import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.precision import SUPPORTED_PRECISIONS
 from ccg_config.repetition import parse_repetition_config
-
-from common.policy.data import DataSpec, ModelInputContract, SkillVocab
-from common.policy.data.contracts.context_fields import (
+from ccg_contracts.context_fields import (
     MODEL_INPUT_FIELDS,
     tensor_dimensions,
 )
-from common.policy.data.contracts.input_contract import residual_composition_contract
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_models.input_contract import ModelInputContract, residual_composition_contract
 
 from ..io.artifacts import file_sha256
 from ..io.golden import golden_encoding

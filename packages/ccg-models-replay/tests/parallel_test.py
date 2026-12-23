@@ -5,14 +5,15 @@ from threading import get_ident
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.collator import TrainingCollator
+from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_models_replay import parallel
 from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
 from ccg_runtime.pytorch.execution import move_batch
 
-from common.policy.data import DataSpec, SkillVocab
-from common.policy.data.encoding.context_encoding import ContextEncoder
 from common.policy.model import CausalPolicyModel
-from training import TrainingCollator
 
 
 class FakeEngine:
@@ -168,7 +169,7 @@ def test_shared_shard_cache_serializes_loading_and_survives_spawn_pickle():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    from common.policy.data.cache.compiled_cache import CompiledShardCache
+    from ccg_data.cache.compiled_cache import CompiledShardCache
 
     cache = CompiledShardCache(max_shards=2)
     calls = []

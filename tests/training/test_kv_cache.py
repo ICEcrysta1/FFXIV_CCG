@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
+from ccg_contracts.data_spec import DataSpec
 
-from common.policy.data import DataSpec
 from common.policy.model import CausalPolicyModel
 from tests.training._causal_fixtures import make_state_groups
 
@@ -124,14 +124,13 @@ def _make_batch(history_length: int, *, current_state_offset: float = 0.0, chang
 def test_shared_context_reanchor_and_scene_clip_rebuild_kv(full_attention_residuals):
     """分块重置重新选择 ABS 锚点和 scene view，完整前向与 KV 前向保持一致。"""
     from ccg_config.normalization import NormalizerConfig
-
-    from common.policy.data.encoding.context_encoding import (
+    from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
+    from ccg_data.encoding.context_encoding import (
         ContextEncoder,
         raw_state_delta,
     )
-    from common.policy.data.encoding.history_window import history_window_length
-    from common.policy.data.encoding.normalizer import Normalizer
-    from common.policy.data.schema import SceneWindowSchema, TrainingSchema
+    from ccg_data.encoding.history_window import history_window_length
+    from ccg_data.encoding.normalizer import Normalizer
 
     schema = TrainingSchema(
         serialization_format="test", sample_schema_version=11, context_schema_version=14,

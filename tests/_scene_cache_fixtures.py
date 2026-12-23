@@ -1,26 +1,27 @@
 """转换、场景选择和模型回放测试共用的最小缓存与分片。"""
 
+from dataclasses import asdict
 
 import pytest
 import torch
 from ccg_config.precision import load_precision_config
+from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-from ccg_runtime.data.json_io import atomic_write_json
-from ccg_runtime.pytorch.serialization import safe_torch_load
-
-from common.policy.data import Normalizer, SkillVocab
-from common.policy.data.cache.compiled_cache import (
-    CACHE_FORMAT,
-    build_cache_signature,
-    cache_path_for_source,
-)
-from common.policy.data.contracts.action_space import ActionSpace
-from common.policy.data.schema import (
+from ccg_contracts.schema import (
     TRAINING_SAMPLE_SCHEMA_VERSION,
     TRAINING_SOURCE_FORMAT,
     StateFeatureGroup,
     TrainingSchema,
 )
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.cache.compiled_cache import (
+    CACHE_FORMAT,
+    build_cache_signature,
+    cache_path_for_source,
+)
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_runtime.data.json_io import atomic_write_json
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 
 def _scene_data_spec():
@@ -108,7 +109,7 @@ def scene_cache(tmp_path):
         payload = {
             "cache_format": CACHE_FORMAT, "cache_signature": signature,
             "source_path": str(source.resolve()),
-            "schema": _scene_schema(), "job_tag": "black_mage", "num_samples": 1,
+            "schema": asdict(_scene_schema()), "job_tag": "black_mage", "num_samples": 1,
             "num_actions": actions["num_actions"], "skill_feature_names": ["potency"],
             "action_keys": actions["action_keys"], "action_to_vocab_id": actions["action_to_vocab_id"],
             "action_is_gcd": actions["action_is_gcd"], "shard_size": 768,
@@ -140,7 +141,7 @@ def _cache_with_inactive_vocab(scene_cache):
     base = SkillVocab.build_from_job_tag("black_mage")
     vocab = SkillVocab.from_entries([*base, (900001, base.size()), (900002, base.size() + 1)])
     path = cache_path_for_source(cache_dir, source)
-    payload = safe_torch_load(path, safe_globals=(TrainingSchema, StateFeatureGroup))
+    payload = safe_torch_load(path)
     payload["vocab_signature"] = tuple(vocab)
     torch.save(payload, path)
     return source, cache_dir, vocab

@@ -14,6 +14,8 @@ from ccg_config.policy import (
 )
 from ccg_config.precision import load_precision_config
 from ccg_config.project import resolve_env_int
+from ccg_config.training import load_run_config
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache.compiler import (
     precompile_raw_training_caches,
     prepare_training_and_validation_caches,
@@ -21,9 +23,6 @@ from ccg_fflogs_convert.cache.compiler import (
 from ccg_runtime.data.json_io import is_json_file
 from ccg_runtime.data.layout import find_dataset_json_files
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY
-
-from common.policy.data import Normalizer
-from training.config import load_run_config
 
 logger = logging.getLogger(__name__)
 

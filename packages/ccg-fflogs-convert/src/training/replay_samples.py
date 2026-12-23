@@ -7,13 +7,12 @@ from collections import deque
 from dataclasses import asdict
 
 from ccg_contracts.scene import SCENE_EPSILON
+from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 from ccg_runtime.engine.backend import replay_policy_sequence
 from ccg_runtime.scene.state import (
     SceneFactScheduler,
     rewrite_scene_player_state,
 )
-
-from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 
 from ..scene.builders import normalize_scene_context
 from ..scene.queries import resolve_anchor

@@ -14,9 +14,14 @@ from ccg_config.fflogs_convert import (
 )
 from ccg_config.game import SkillBook
 from ccg_config.project import load_project_config
+from ccg_config.training import load_run_config
+from ccg_contracts.action_space import ActionSpace
+from ccg_data.cache.compiled_cache import load_compiled_cache_for_source
+from ccg_data.collator import TrainingCollator
+from ccg_data.dataset import TrainingDataset
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache import compiler
 from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
-from ccg_fflogs_convert.cache.reader import load_raw_compiled_cache
 from ccg_fflogs_convert.extraction.action_quality import (
     attach_action_quality_labels,
 )
@@ -24,11 +29,6 @@ from ccg_fflogs_convert.extraction.fight_payload import build_fight_payload
 from ccg_fflogs_convert.pipeline import convert_report_payload
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
 
-from common.policy.data.contracts.action_space import ActionSpace
-from common.policy.data.encoding.normalizer import Normalizer
-from training import TrainingDataset
-from training.config import load_run_config
-from training.data.collator import TrainingCollator
 from training.loop.losses.action_quality import action_quality_sample_weights
 
 REASON = "blm.rotation-watchdog.suggestions.coldf3.content"
@@ -263,7 +263,7 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
         cache_dir=cache_root, shard_size=1, max_workers=1,
     )
     assert paths == [source]
-    reader = load_raw_compiled_cache(
+    reader = load_compiled_cache_for_source(
         source, cache_dir=cache_root, normalizer=normalizer,
         expected_action_space=ActionSpace.from_job_tag("black_mage"),
         int_dtype=torch.int32, float_dtype=torch.float32, shard_size=1,

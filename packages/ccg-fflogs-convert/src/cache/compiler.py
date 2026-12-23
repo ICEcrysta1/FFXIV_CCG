@@ -13,26 +13,24 @@ from itertools import islice
 from pathlib import Path
 
 from ccg_config.fflogs_convert import DEFAULT_DOWNTIME_GAP_SECONDS
-from ccg_runtime.data.file_inventory import FileInventory
-from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
-from ccg_runtime.pytorch.dependencies import import_torch
-
-from common.policy.data.cache.compiled_cache import (
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.cache.compiled_cache import (
     DEFAULT_CACHE_MAX_SHARDS,
     DEFAULT_CACHE_SHARD_SIZE,
     CompiledShardCache,
     build_cache_signature,
     cache_path_for_source,
 )
-from common.policy.data.cache.prepared_sources import cached_candidates_for_group
-from common.policy.data.cache.source_selection import (
+from ccg_data.cache.source_selection import (
     RawTrainingPathGroup,
     select_training_raw_path_groups,
     select_validation_raw_path_groups,
 )
-from common.policy.data.contracts.action_space import ActionSpace
-from common.policy.data.contracts.skill_vocab import SkillVocab
-from common.policy.data.encoding.normalizer import Normalizer
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_runtime.data.file_inventory import FileInventory
+from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
+from ccg_runtime.pytorch.dependencies import import_torch
 
 from ..source.ranking import source_ranking
 from ..source.raw_file import convert_raw_file
@@ -40,8 +38,8 @@ from ..source.reader import TrainingSourceReader
 from ..training.history_bank import build_history_bank
 from ..training.sample_builder import TrainingSampleBuilder
 from .config_dependencies import build_conversion_config_dependencies
+from .inventory import ConversionCacheInventory
 from .process_pool import ProcessCompilePool
-from .reader import ConversionCacheInventory
 from .writer import write_compiled_cache_stream
 
 logger = logging.getLogger(__name__)
@@ -129,15 +127,8 @@ def _compile_training_path_groups(
         {
             "group": group,
             "valid": {
-                path.resolve() for path in cached_candidates_for_group(
-                    group, job_tag=job_tag, normalizer=normalizer,
-                    expected_action_space=action_space,
-                    expected_skill_vocab=skill_vocab,
-                    int_dtype=int_dtype, float_dtype=float_dtype,
-                    cache_dir=cache_dir, shard_size=shard_size, shard_cache=shard_cache,
-                    expected_config=config_dependencies,
-                    cache_validator=inventory.is_current,
-                )
+                path.resolve()
+                for path in islice(filter(inventory.is_current, group.candidates), group.target_count)
             },
         }
         for group in groups

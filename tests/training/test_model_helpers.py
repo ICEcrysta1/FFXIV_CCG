@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-import yaml
+from ccg_config.action_quality import ActionQualityLossConfig
 from ccg_config.policy import ModelConfig
 from ccg_config.precision import model_dtype
 from ccg_config.repetition import (
@@ -19,17 +19,20 @@ from ccg_config.repetition import (
     repetition_config_from_checkpoint,
 )
 from ccg_config.tensorboard import TensorBoardConfig
+from ccg_config.training import RunConfig, ValuePreferenceConfig
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.cache import source_selection as cache_paths_module
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_models.input_contract import ModelInputContract
 from ccg_runtime.pytorch.serialization import safe_torch_load
 from torch import nn
 
-import training.config as config_module
 import training.loop as training_module
 import training.loop.checkpoint as checkpoint_module
 import training.loop.dataloaders as dataloaders_module
 import training.loop.training_loop as training_loop_impl
-from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
-from common.policy.data.cache import source_selection as cache_paths_module
-from common.policy.data.schema import SceneWindowSchema, TrainingSchema
 from common.policy.model import build_causal_attention_mask
 from common.policy.model.attention.position_encoding import RotaryPositionEncoding
 from common.policy.model.execution.trace import trace_encoder
@@ -45,7 +48,6 @@ from tests.training._causal_fixtures import (
     make_input_contract,
     make_state_groups,
 )
-from training.config import ActionQualityLossConfig, RunConfig, ValuePreferenceConfig
 from training.loop.loss import compose_training_loss, configured_auxiliary_losses
 
 
@@ -55,12 +57,6 @@ def _attach_rope(encoder):
         encoder.layers[0].self_attn.head_dim
     )
     return encoder
-
-
-def _write_config(tmp_path: Path, payload: object) -> Path:
-    path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
-    return path
 
 
 @pytest.mark.parametrize("seed", (0, 42, -7))
@@ -124,243 +120,12 @@ def test_compile_warmup_preserves_rng_parameters_and_existing_gradients(tmp_path
         torch.testing.assert_close(parameter.grad, saved, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize(
-    ("payload", "message"),
-    [
-        (["invalid"], "training config must be a mapping"),
-        ({"model": [1]}, "model and training config sections must be mappings"),
-        ({"training": [1]}, "model and training config sections must be mappings"),
-        ({"model": {"state_dim": 1}}, "cache-derived dimensions"),
-        ({"model": {"pair_embedding_dim": 0}}, "model.pair_embedding_dim is removed"),
-        ({"model": {"pair_embedding_dim": 192}}, "model.pair_embedding_dim is removed"),
-        (
-            {"model": {"n_heads": 6, "num_kv_heads": 4}},
-            "model.n_heads must be divisible by model.num_kv_heads",
-        ),
-        ({"model": {"transformer_activation": "swish"}}, "transformer_activation must be gelu, relu or swiglu"),
-        ({"model": {"ff_dim": 0}}, "model.ff_dim must be positive"),
-        (
-            {
-                "model": {
-                    "full_attention_residuals": True,
-                    "transformer_norm_first": False,
-                }
-            },
-            "requires transformer_norm_first=true",
-        ),
-        (
-            {"model": {"full_attention_residuals": "maybe"}},
-            "model.full_attention_residuals must be a boolean",
-        ),
-        (
-            {"model": {"full_attention_residuals": 2}},
-            "model.full_attention_residuals must be a boolean",
-        ),
-        (
-            {"model": {"position_encoding": "absolute"}},
-            "model.position_encoding is removed",
-        ),
-        (
-            {"model": {"max_sequence_length": 128}},
-            "model.max_sequence_length is removed",
-        ),
-        (
-            {"model": {"max_history": 128}},
-            "model.max_history is removed",
-        ),
-        (
-            {"model": {"context_capacity": -1}},
-            "model.context_capacity must be a non-negative integer",
-        ),
-        ({"model": {"context_capacity": True}}, "model.context_capacity must be a non-negative integer"),
-        ({"model": {"context_capacity": 16}}, "model.context_capacity must be >= 2"),
-        ({"model": {"history_reset_keep": 0}}, "model.history_reset_keep must be >= 1"),
-        ({"model": {"history_capacity": 300}}, "removed model capacity options: history_capacity"),
-        ({"model": {"scene_capacity": 200}}, "removed model capacity options: scene_capacity"),
-        ({"model": {"max_history_actions": 128}}, "model.max_history_actions is removed"),
-        (
-            {"model": {"scorer_use_raw_projection": True}},
-            "removed model options",
-        ),
-        (
-            {"training": {"max_history": 128}},
-            "training.max_history is removed",
-        ),
-        ({"training": {"num_workers": -1}}, "num_workers must be >= 0"),
-        ({"training": {"prefetch_factor": 0}}, "prefetch_factor must be >= 1"),
-        ({"training": {"compiled_cache_shard_size": 0}}, "compiled_cache_shard_size must be >= 1"),
-        ({"training": {"compiled_cache_max_shards": 0}}, "compiled_cache_max_shards must be >= 1"),
-        ({"training": {"compiled_cache_workers": 4}}, "CONVERT_FFLOGS_WORKERS"),
-        ({"training": {"history_truncation": [1]}}, "history_truncation must be a mapping"),
-        ({"training": {"history_truncation": {"probability": 1.1}}}, "probability must be between 0 and 1"),
-        ({"training": {"history_truncation": {"min_recent": 0}}}, "history_min_recent must be >= 1"),
-        ({"training": {"candidate_shuffle": [1]}}, "removed training options"),
-        ({"training": {"candidate_shuffle": {"probability": -0.1}}}, "removed training options"),
-        ({"training": {"value_preference": [1]}}, "value_preference must be a mapping"),
-        ({"training": {"value_preference": {"loss_weight": -1}}}, "loss_weight must be >= 0"),
-        ({"training": {"value_preference": {"margin_scale": 0}}}, "margin_scale must be > 0"),
-        ({"training": {"ppg": [1]}}, "training.ppg must be a mapping"),
-        ({"training": {"ppg": {"gcd_count": 0}}}, "gcd_count must be >= 1"),
-        ({"training": {"ppg": {"normalization": 0}}}, "normalization must be > 0"),
-        ({"training": {"max_files": 0}}, "max_files must be >= 1 or null"),
-        ({"training": {"max_files": -3}}, "max_files must be >= 1 or null"),
-        (
-            {"training": {"max_files": True}},
-            "max_files must be a positive integer or null",
-        ),
-        (
-            {"training": {"max_files": "many"}},
-            "max_files must be a positive integer or null",
-        ),
-        (
-            {"training": {"max_files": 1.9}},
-            "max_files must be a positive integer or null",
-        ),
-        (
-            {"training": {"max_files": 1.0}},
-            "max_files must be a positive integer or null",
-        ),
-        (
-            {"training": {"max_files": "12"}},
-            "max_files must be a positive integer or null",
-        ),
-        ({"training": {"validation_files": 0}}, "validation_files must be a positive integer"),
-        ({"training": {"validation_files": True}}, "validation_files must be a positive integer"),
-        ({"training": {"validation_files": 1.5}}, "validation_files must be a positive integer"),
-        ({"training": {"precision": "int8"}}, "precision must be one of"),
-    ],
-)
-def test_load_run_config_rejects_invalid_values(tmp_path, payload, message):
-    error_type = TypeError if message in {
-        "training config must be a mapping",
-        "model and training config sections must be mappings",
-        "history_truncation must be a mapping",
-        "value_preference must be a mapping",
-        "training.ppg must be a mapping",
-    } else ValueError
-    with pytest.raises(error_type, match=message):
-        config_module.load_run_config(_write_config(tmp_path, payload))
-
-
-def test_load_run_config_parses_max_files(tmp_path: Path):
-    """training.max_files 只限制训练文件数，验证文件数单独配置。"""
-    unlimited = config_module.load_run_config(
-        _write_config(tmp_path, {"training": {"max_files": None}})
-    )
-    assert unlimited.max_files is None
-
-    limited = config_module.load_run_config(
-        _write_config(tmp_path, {"training": {"max_files": 12}})
-    )
-    assert limited.max_files == 12
-    assert limited.validation_files == 100
-    fixed_validation = config_module.load_run_config(
-        _write_config(tmp_path, {"training": {"max_files": 12, "validation_files": 20}})
-    )
-    assert fixed_validation.max_files == 12
-    assert fixed_validation.validation_files == 20
-
-
-@pytest.mark.parametrize(
-    ("raw_value", "expected"),
-    [
-        ("true", True),
-        ("YES", True),
-        ("1", True),
-        (1, True),
-        ("false", False),
-        (" No ", False),
-        ("0", False),
-        (0, False),
-    ],
-)
-def test_load_run_config_parses_full_attention_residuals_string_aliases(
-    tmp_path: Path,
-    raw_value: object,
-    expected: bool,
-):
-    config = config_module.load_run_config(
-        _write_config(tmp_path, {"model": {"full_attention_residuals": raw_value}})
-    )
-
-    assert config.model.full_attention_residuals is expected
-
-
-def test_load_run_config_parses_ppg_settings(tmp_path, monkeypatch):
-    monkeypatch.delenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, raising=False)
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
-    config = config_module.load_run_config(
-        _write_config(
-            tmp_path,
-            {"training": {"ppg": {"enabled": False, "gcd_count": 64, "normalization": 800}}},
-        )
-    )
-
-    assert config.ppg.enabled is False
-    assert config.ppg.gcd_count == 64
-    assert config.ppg.normalization == pytest.approx(800.0)
-    assert config.ppg.use_kv_cache is False
-
-
-def test_load_run_config_reads_val_ppg_kv_cache_from_dotenv(tmp_path, monkeypatch):
-    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
-    monkeypatch.delenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, raising=False)
-    (tmp_path / ".env").write_text(
-        f"{config_module.VAL_PPG_USE_KV_CACHE_ENV}=true\n", encoding="utf-8", newline="\n"
-    )
-    path = _write_config(tmp_path, {})
-
-    assert config_module.load_run_config(path).ppg.use_kv_cache is True
-
-    monkeypatch.setenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, "false")
-    assert config_module.load_run_config(path).ppg.use_kv_cache is False
-    monkeypatch.delenv(config_module.VAL_PPG_USE_KV_CACHE_ENV)
-
-
-@pytest.mark.parametrize("value", ["TRUE", "yes", "1", "false", "No", "0"])
-def test_load_run_config_parses_val_ppg_kv_cache_env(tmp_path, monkeypatch, value):
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
-    monkeypatch.setenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, value)
-    config = config_module.load_run_config(_write_config(tmp_path, {}))
-    assert config.ppg.use_kv_cache is (value.lower() in {"true", "yes", "1"})
-
-
-def test_load_run_config_rejects_invalid_val_ppg_kv_cache_env(tmp_path, monkeypatch):
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
-    monkeypatch.setenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, "maybe")
-    with pytest.raises(ValueError, match=config_module.VAL_PPG_USE_KV_CACHE_ENV):
-        config_module.load_run_config(_write_config(tmp_path, {}))
-
-
 def test_attention_rejects_negative_token_lengths():
     with pytest.raises(ValueError, match="non-negative"):
         build_causal_attention_mask(
             token_count=-1,
             device=torch.device("cpu"),
         )
-
-
-def test_data_spec_from_dict_and_mismatch_error():
-    payload = {
-        "job_tag": "black_mage",
-        "num_actions": 2,
-        "base_state_dim": 3,
-        "state_dim": 7,
-        "scene_dim": 1,
-        "skill_feature_dim": 4,
-        "num_scene_types": 1,
-        "action_keys": ["fire_iii", "fire_iv"],
-        "action_to_vocab_id": [1, 2],
-        "action_is_gcd": [True, True],
-        "skill_feature_names": ["potency", "cast_time.seconds", "gcd_window.seconds", "value"],
-    }
-    spec = DataSpec.from_dict(payload)
-    assert spec.action_keys == ("fire_iii", "fire_iv")
-    assert spec.skill_feature_names[-1] == "value"
-
-    other = DataSpec.from_dict({**payload, "state_dim": 8})
-    with pytest.raises(ValueError, match=r"training data spec mismatch: state_dim: 7 != 8"):
-        spec.assert_compatible_with(other)
 
 
 def test_repetition_config_checkpoint_and_disabled_mask_paths():
@@ -1117,35 +882,6 @@ def test_checkpoint_save_rejects_missing_model_variant(tmp_path):
             {},
             input_contract=None,
         )
-
-
-def test_select_training_raw_paths_covers_grouped_selection_branches(tmp_path):
-    first = tmp_path / "FRU"
-    second = tmp_path / "M12s"
-    first.mkdir()
-    second.mkdir()
-    for index in range(3):
-        (first / f"fight-{index}.json.br").touch()
-    (second / "fight-0.json.br").touch()
-
-    assert len(cache_paths_module.select_training_raw_paths(tmp_path, max_files=None)) == 4
-    selected = cache_paths_module.select_training_raw_paths(tmp_path, max_files=3)
-    assert len(selected) == 3
-    assert sum(path.parent.name == "FRU" for path in selected) == 2
-    assert sum(path.parent.name == "M12s" for path in selected) == 1
-
-
-def test_select_training_raw_paths_reports_internal_allocation_mismatch(tmp_path, monkeypatch):
-    group = tmp_path / "FRU"
-    other_group = tmp_path / "M12s"
-    group.mkdir()
-    other_group.mkdir()
-    (group / "fight.json.br").touch()
-    (other_group / "fight.json.br").touch()
-    monkeypatch.setattr(cache_paths_module, "zip", lambda *_args: iter(()), raising=False)
-
-    with pytest.raises(RuntimeError, match="proportional raw selection mismatch"):
-        cache_paths_module.select_training_raw_paths(tmp_path, max_files=1)
 
 
 def _fake_training_dataset(job_tag: str = "black_mage", *, actions=("a", "b")):

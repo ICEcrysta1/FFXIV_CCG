@@ -6,13 +6,14 @@ from copy import deepcopy
 
 import pytest
 import torch
+from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
+from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
+from ccg_contracts.skill_vocab import SkillVocab
 from ccg_fflogs_convert.source.reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
 from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 
-from common.policy.data import ActionSpace, SkillVocab
-from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 from tests.helpers import build_test_scene_context, targetable_window_token
 
 
@@ -244,7 +245,7 @@ def test_history_bank_accepts_unchanged_history_between_multiple_settlements():
 
 
 def test_raw_state_bank_preserves_signed_mp_bool_and_damage_deltas_without_normalizing():
-    from common.policy.data.encoding.normalizer import Normalizer
+    from ccg_data.encoding.normalizer import Normalizer
 
     payload = _source(history_length=3)
     keys = payload["samples"][0]["context"]["current_state_context"]["player_state_feature_keys"]

@@ -5,14 +5,12 @@ from __future__ import annotations
 import pytest
 import torch
 import torch.nn.functional as F
+from ccg_config.action_quality import (
+    ActionQualityLossConfig,
+)
+from ccg_config.training import ValuePreferenceConfig
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from training.config import (
-    ActionQualityLossConfig,
-    ValuePreferenceConfig,
-    load_run_config,
-)
-from training.config.action_quality import parse_action_quality_loss_config
 from training.loop.loss import (
     AuxiliaryLoss,
     compose_training_loss,
@@ -92,16 +90,6 @@ def test_auxiliary_metric_names_must_be_unique():
         compose_training_loss(output, batch, terms)
 
 
-def test_quality_config_uses_current_manifest_for_curve_and_severity():
-    config = load_run_config("config/models/black_mage/artzip/config.yaml")
-    assert config.action_quality_loss == ActionQualityLossConfig(
-        enabled=True,
-        scale=0.6,
-        exponent=4.0,
-        severity_weights=(0.25, 0.5, 1.0),
-    )
-
-
 def test_quality_weights_only_discount_tagged_actions_and_take_strongest_error():
     batch = {
         "label_index": torch.zeros(4, dtype=torch.long),
@@ -141,21 +129,6 @@ def test_quality_empty_labels_preserve_regular_bc_weight():
     assert action_quality_sample_weights(
         batch, ActionQualityLossConfig(enabled=True)
     ).tolist() == [1.0, 1.0]
-
-
-def test_quality_config_rejects_invalid_curve_or_missing_severity():
-    with pytest.raises(ValueError, match="function"):
-        parse_action_quality_loss_config(
-            {"action_quality_loss": {"percentile_decay": {"function": "unknown"}}},
-            {"severity_weights": {"minor": 0.25, "medium": 0.5, "major": 1.0}},
-        )
-    with pytest.raises(TypeError, match="severity_weights.major"):
-        parse_action_quality_loss_config(
-            {"action_quality_loss": {"percentile_decay": {
-                "function": "exp_negative_power", "scale": 0.6, "exponent": 4
-            }}},
-            {"severity_weights": {"minor": 0.25, "medium": 0.5}},
-        )
 
 
 def test_quality_loss_gates_ce_and_value_preference_together():

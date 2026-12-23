@@ -9,7 +9,6 @@ from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_runtime.pytorch.execution import move_batch
 
-from common.policy.data.encoding.context_encoding import ContextEncoder, raw_state_delta
 from common.policy.model import repetition as repetition_module
 from common.policy.model.attention import (
     attention_variants as attention_variants_module,
@@ -22,9 +21,7 @@ from common.training.metrics import MetricAccumulator
 from tests.training._causal_fixtures import (
     make_batch,
     make_data_spec,
-    make_input_contract,
 )
-from training.data.collator import TrainingCollator
 from training.loop import epochs
 
 
@@ -357,125 +354,6 @@ def test_repetition_cache_is_bounded_and_policy_changes_rebuild_mask():
     prepared["history_action_keys"] = [["b"]]
     refreshed = repetition_module.prepare_repetition_penalty(prepared, first)
     assert not refreshed["repetition_penalty_mask"].any()
-
-
-def _sample(history_length, scene_length):
-    spec = make_data_spec(base_state_dim=3, scene_dim=3)
-    values = make_batch(spec, history_length=history_length, scene_length=scene_length)
-    sample = {key: value[0] for key, value in values.items()}
-    sample.update(metadata={}, label_action_key=spec.action_keys[0], label_index=0)
-    sample["action_keys"] = list(spec.action_keys)
-    sample["history_action_keys"] = [spec.action_keys[0]] * history_length
-    sample["action_values"] = torch.ones(spec.num_actions)
-    states = torch.arange(history_length * 3, dtype=torch.float32).reshape(history_length, 3)
-    nulls = torch.zeros_like(states, dtype=torch.bool)
-    deltas, resets = raw_state_delta(states, nulls)
-    if history_length > 1:
-        deltas[1:], resets[1:] = raw_state_delta(states[1:], nulls[1:], states[:-1], nulls[:-1])
-    sample = {key: value for key, value in sample.items() if not key.startswith("history_")}
-    for name, value in (
-        ("skill_ids", torch.arange(1, history_length + 1, dtype=torch.int32)),
-        ("skill_features", torch.zeros(history_length, spec.skill_feature_dim)),
-        ("state_abs_values", states), ("state_delta_values", deltas),
-        ("state_null_mask", nulls), ("state_delta_reset_mask", resets),
-        ("state_skill_state", torch.zeros((history_length, spec.state_dim - spec.base_state_dim), dtype=torch.float32)),
-    ):
-        sample["history_bank_" + name] = torch.cat((value.new_zeros((1, *value.shape[1:])), value))
-    sample.update(history_length=history_length, history_end=history_length + 1,
-                  history_bank_id=str(id(sample)),
-                  history_bank_action_keys=("", *([spec.action_keys[0]] * history_length)))
-    combined = sample.pop("current_state_vectors")
-    sample["current_state_abs_values"] = combined[:spec.base_state_dim]
-    sample["current_state_skill_state"] = combined[spec.base_state_dim:]
-    sample.pop("current_state_reset_mask")
-    sample["current_state_delta_values"] = torch.zeros(spec.base_state_dim)
-    sample["current_state_delta_reset_mask"] = torch.zeros(spec.base_state_dim, dtype=torch.bool)
-    sample["_history_budget"] = {
-        "context_capacity": ModelConfig.context_capacity,
-        "total_history": history_length,
-        "request_times": tuple(states[:, 0].tolist()),
-        "scene_end_times": (200.0,) * scene_length,
-        "current_request_time": float(sample["current_state_abs_values"][0]),
-    }
-    sample.pop("scene_vectors")
-    sample["scene_abs_values"] = torch.tensor([0.0, 200.0, 200.0]).expand(scene_length, -1).clone()
-    return sample
-
-
-@pytest.mark.parametrize("lengths", (((0, 0), (0, 0)), ((1, 2), (3, 0)), ((2, 1), (2, 1))))
-def test_native_padding_preserves_values_dtypes_empty_shapes_and_null_mask(lengths):
-    samples = [_sample(*length) for length in lengths]
-    originals = deepcopy(samples)
-    contract = make_input_contract(make_data_spec(base_state_dim=3, scene_dim=3))
-    encoder = ContextEncoder(contract.create_normalizer(), contract.schema, layout=contract.schema.state_layout(tuple(contract.data_spec["action_keys"])))
-    expected = [encoder.encode(TrainingCollator()([sample])) for sample in samples]
-    prepared = TrainingCollator(plan_packing=True)(samples)
-    batch = encoder.encode(prepared)
-    assert prepared["_scene_width"] == batch["scene_mask"].shape[1]
-    assert prepared["_packed_count"] == int(
-        batch["scene_mask"].sum() + 2 * batch["history_mask"].sum() + batch["history_dead_mask"].sum()
-    ) + len(samples)
-    for kind, key in (("history", "history_skill_ids"), ("scene", "scene_vectors")):
-        sizes = [sample[key].shape[1] for sample in expected]
-        expected_mask = [[index < length for index in range(max(sizes))] for length in sizes]
-        assert batch[f"{kind}_mask"].tolist() == expected_mask
-    for key, pad_value in (("history_skill_ids", 0), ("history_skill_features", 0), ("history_state_vectors", 0), ("history_state_null_mask", True), ("scene_vectors", 0), ("scene_types", 0)):
-        assert batch[key].dtype == expected[0][key].dtype
-        for index, sample in enumerate(expected):
-            length = sample[key].shape[1]
-            torch.testing.assert_close(batch[key][index, :length], sample[key][0])
-            assert (batch[key][index, length:] == pad_value).all()
-    for index, sample in enumerate(samples):
-        for key, value in sample.items():
-            if isinstance(value, torch.Tensor):
-                assert torch.equal(value, originals[index][key])
-
-
-def test_compact_padding_mask_and_history_truncation_stay_aligned():
-    sample = _sample(3, 0)
-    compact = dict(sample, history_bank_action_keys=("", "a", "b", "ogcd_wait"))
-
-    class KeepTwo:
-        def random(self):
-            return 0.0
-
-        def randint(self, _start, _end):
-            return 2
-
-    collator = TrainingCollator(
-        history_truncation_enabled=True, history_truncation_probability=1.0, rng=KeepTwo(), plan_packing=True,
-    )
-    batch = collator([compact, dict(compact, history_end=0, history_length=0)])
-    assert batch["_packed_count"] == 6
-    assert batch["history_lengths"].tolist() == [2, 0]
-    assert batch["history_mask"].tolist() == [[True, True], [False, False]]
-    assert batch["history_action_keys"] == [["b", "ogcd_wait"], []]
-    assert batch["history_bank_skill_ids"].data_ptr() == compact["history_bank_skill_ids"].data_ptr()
-
-
-def test_repetition_preparation_follows_history_truncation_in_fixed_action_space():
-    class Augmentation:
-        def random(self):
-            return 0.0
-
-        def randint(self, _start, _end):
-            return 2
-
-    sample = _sample(3, 0)
-    sample["history_bank_action_keys"] = ("", "a", "b", "ogcd_wait")
-    sample["action_keys"] = ["a", "b", "ogcd_wait"]
-    sample["label_action_key"] = "a"
-    sample["action_values"] = torch.ones(3)
-    sample["action_legal_mask"] = torch.ones(3, dtype=torch.bool)
-    collator = TrainingCollator(
-        history_truncation_enabled=True, history_truncation_probability=1.0,
-        rng=Augmentation(),
-    )
-    config = RepetitionConfig("blacklist", ("b",), 1.0)
-    prepared = repetition_module.prepare_repetition_penalty(collator([sample]), config)
-    assert prepared["history_action_keys"] == [["b", "ogcd_wait"]]
-    assert prepared["action_keys"] == [["a", "b", "ogcd_wait"]]
-    assert prepared["repetition_penalty_mask"].tolist() == [[False, True, False]]
 
 
 def test_metric_accumulator_reads_once_and_does_not_retain_graph(monkeypatch):

@@ -11,11 +11,11 @@ import torch
 from ccg_config.game import SkillBook
 from ccg_config.project import decision_timing, load_project_config
 from ccg_config.replay import AutoregressiveReplayConfig
+from ccg_contracts.action_space import ActionSpace
 from ccg_runtime.data.json_io import read_json
 from ccg_runtime.engine.backend import InProcessEngine
 from ccg_runtime.engine.types import ObservationResult
 
-from common.policy.data import ActionSpace
 from common.policy.model.repetition import apply_repetition_penalty
 
 from .backends import (

@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 from ccg_config.tensorboard import TensorBoardConfig
+from ccg_config.training import load_run_config
 
 from common.training import tensorboard
 from grpo.config import load_grpo_run_config
-from training.config import load_run_config
 
 
 def test_bc_and_grpo_yaml_tensorboard_settings():

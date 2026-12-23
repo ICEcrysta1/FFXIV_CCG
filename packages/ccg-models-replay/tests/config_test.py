@@ -12,11 +12,11 @@ from ccg_config.policy import (
     load_policy_config,
     resolve_policy_model_config_path,
 )
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.data_spec import DataSpec
 from ccg_models_replay import config as replay_config_module
 from ccg_models_replay.config import load_replay_config
 from ccg_runtime.data.json_io import atomic_write_json
-
-from common.policy.data import ActionSpace, DataSpec
 
 
 def test_replay_scene_defaults_to_prepared_cache(monkeypatch, tmp_path):

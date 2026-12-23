@@ -6,10 +6,11 @@ from pathlib import Path
 
 import pytest
 import torch
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_models_analysis import context as analysis_context
 from ccg_runtime.pytorch.serialization import safe_torch_load
-
-from common.policy.data import ActionSpace, Normalizer, SkillVocab
 
 
 def test_analysis_scene_uses_independent_env_and_cli_override(monkeypatch, tmp_path):

@@ -8,13 +8,13 @@ from contextlib import nullcontext
 import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
-from torch import nn
-
-from ..data.contracts.input_contract import (
+from ccg_contracts.data_spec import DataSpec
+from ccg_models.input_contract import (
     HYPER_CONNECTION_CONFIG_FIELDS,
     ModelInputContract,
 )
-from ..data.contracts.spec import DataSpec
+from torch import nn
+
 from .attention.position_encoding import RotaryPositionEncoding
 from .execution.causal_encoder import run_causal_encoder
 from .execution.kv_cache import TransformerKVCache, encode_with_kv_cache

@@ -6,8 +6,7 @@ from collections.abc import Mapping
 
 import torch
 import torch.nn.functional as F
-
-from ...config import ValuePreferenceConfig
+from ccg_config.training import ValuePreferenceConfig
 
 
 def compute_value_preference_loss(

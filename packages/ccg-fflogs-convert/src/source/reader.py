@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.output import (
     CANONICAL_CONTEXT_SCHEMA_VERSION,
     STATE_SNAPSHOTS,
@@ -11,23 +12,21 @@ from ccg_contracts.output import (
     build_output_context_schema_metadata,
 )
 from ccg_contracts.scene import SCENE_CONTEXT_ABSOLUTE_MODE
-from ccg_runtime.pytorch.dependencies import import_torch
-
-from common.policy.data.cache.compiled_cache import _read_history_marker_bank
-from common.policy.data.contracts.action_space import ActionSpace
-from common.policy.data.encoding.state_features import (
-    StateTokenTensors,
-    read_state_tokens,
-    validate_state_feature_keys,
-)
-from common.policy.data.schema import (
+from ccg_contracts.schema import (
     SCENE_WINDOW_ORDER,
     TRAINING_SAMPLE_SCHEMA_VERSION,
     TRAINING_SOURCE_FORMAT,
     SceneWindowSchema,
     StateFeatureGroup,
     TrainingSchema,
+    read_history_markers,
 )
+from ccg_data.encoding.state_features import (
+    StateTokenTensors,
+    read_state_tokens,
+    validate_state_feature_keys,
+)
+from ccg_runtime.pytorch.dependencies import import_torch
 
 from .skill_features import (
     SKILL_HISTORY_FIELDS,
@@ -92,7 +91,7 @@ class TrainingSourceReader:
         # 当前状态逐行验证元数据、一次转换数值，供编译分片批量读取；公开单样本入口仍独立读取。
         self._current_states = self.state_matrix_from_tokens(current_tokens, dtype=self._torch.float32)
         self._skill_feature_names = derive_skill_feature_names(self)
-        self._history_markers = _read_history_marker_bank(
+        self._history_markers = read_history_markers(
             payload.get("history_markers", ()), num_samples=self._num_samples,
         )
         for marker in self._history_markers:

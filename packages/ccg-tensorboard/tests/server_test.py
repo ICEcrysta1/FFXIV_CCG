@@ -6,10 +6,10 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from ccg_config import training as training_config_module
 from ccg_tensorboard import server as tensorboard_server
 
 from grpo import config as grpo_config_module
-from training import config as training_config_module
 
 
 def test_server_uses_dotenv_selected_model_tensorboard_root(
@@ -112,21 +112,20 @@ def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope
     from types import SimpleNamespace
 
     original_import = builtins.__import__
-    selected_namespace = None
+    selected_module = None
     imported_stages = []
 
     def stage_import(name, *args, **kwargs):
-        namespace = name.split(".", 1)[0]
-        if namespace in {"training", "grpo"}:
-            assert namespace == selected_namespace, f"unexpected training dependency: {name}"
-            imported_stages.append(namespace)
+        if name == "ccg_config.training" or name.partition(".")[0] in {"training", "grpo"}:
+            assert name == selected_module, f"unexpected training dependency: {name}"
+            imported_stages.append(name)
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", stage_import)
     spec = importlib.util.spec_from_file_location("_tensorboard_scope_test", tensorboard_server.__file__)
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
-    selected_namespace = "training" if scope == "bc" else "grpo"
+    selected_module = "ccg_config.training" if scope == "bc" else "grpo.config"
     config = SimpleNamespace(output_dir=tmp_path, tensorboard=SimpleNamespace(enabled=False))
     if scope == "bc":
         monkeypatch.setattr(training_config_module, "load_run_config", lambda _path: config)
@@ -136,7 +135,7 @@ def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope
     monkeypatch.setattr(server, "resolve_policy_model_config_path", lambda _path: tmp_path / "config.yaml")
 
     assert server.start(if_enabled=True, scope=scope) == 0
-    assert imported_stages == [selected_namespace]
+    assert imported_stages == [selected_module]
 
 
 def test_background_server_waits_for_readiness(monkeypatch, tmp_path):

@@ -4,6 +4,11 @@ from subprocess import CompletedProcess
 
 import pytest
 from ccg_config import action_quality as config
+from ccg_config.action_quality import (
+    ActionQualityLossConfig,
+    parse_action_quality_loss_config,
+)
+from ccg_config.training import load_run_config
 from ccg_runtime.data.json_io import atomic_write_json
 
 
@@ -82,3 +87,28 @@ def test_invalid_parallel_worker_env_is_rejected(tmp_path, monkeypatch, value):
     monkeypatch.setenv("ACTION_QUALITY_WORKERS", value)
     with pytest.raises(ValueError, match="ACTION_QUALITY_WORKERS"):
         config.load_bridge_config()
+
+
+def test_quality_config_uses_current_manifest_for_curve_and_severity():
+    config = load_run_config("config/models/black_mage/artzip/config.yaml")
+    assert config.action_quality_loss == ActionQualityLossConfig(
+        enabled=True,
+        scale=0.6,
+        exponent=4.0,
+        severity_weights=(0.25, 0.5, 1.0),
+    )
+
+
+def test_quality_config_rejects_invalid_curve_or_missing_severity():
+    with pytest.raises(ValueError, match="function"):
+        parse_action_quality_loss_config(
+            {"action_quality_loss": {"percentile_decay": {"function": "unknown"}}},
+            {"severity_weights": {"minor": 0.25, "medium": 0.5, "major": 1.0}},
+        )
+    with pytest.raises(TypeError, match="severity_weights.major"):
+        parse_action_quality_loss_config(
+            {"action_quality_loss": {"percentile_decay": {
+                "function": "exp_negative_power", "scale": 0.6, "exponent": 4
+            }}},
+            {"severity_weights": {"minor": 0.25, "medium": 0.5}},
+        )

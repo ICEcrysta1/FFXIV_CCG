@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import random
-from collections import Counter
-from pathlib import Path
-
 import pytest
 from ccg_config.policy import ModelConfig
 from ccg_config.precision import model_dtype
+from ccg_config.training import (
+    ValuePreferenceConfig,
+)
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.collator import TrainingCollator
 from ccg_runtime.pytorch.execution import autocast_context, move_batch
 
-from common.policy.data import DataSpec, SkillVocab
-from common.policy.data.cache.source_selection import select_training_raw_paths
 from common.policy.model import (
     CausalPolicyModel,
     build_causal_attention_mask,
@@ -21,11 +21,6 @@ from common.policy.model.layers.input_encoder import build_position_ids
 from tests.training._causal_fixtures import make_batch, make_data_spec
 from tests.training._common_fixtures import make_dataset as _make_dataset
 from tests.training._common_fixtures import make_demo_pt as _make_demo_pt
-from training import TrainingCollator
-from training.config import (
-    ValuePreferenceConfig,
-    load_run_config,
-)
 from training.loop.dataloaders import _load_skill_values
 from training.loop.losses.primary import primary_loss
 from training.loop.losses.value_preference import (
@@ -248,25 +243,6 @@ def test_action_supervision_metadata_does_not_enter_transformer():
     assert model.input_encoder(batch)["tokens"].shape[1] == 6
 
 
-def test_select_training_raw_paths_uses_directory_proportions(tmp_path):
-    directory_counts = {"FRU": 4, "M5s": 6, "M11s": 10, "M12s": 8}
-    for directory_name, count in directory_counts.items():
-        directory = tmp_path / directory_name
-        directory.mkdir()
-        for index in range(count):
-            (directory / f"sample_{index:03d}.json.br").touch()
-
-    selected = select_training_raw_paths(tmp_path, max_files=14)
-
-    assert len(selected) == 14
-    assert Counter(path.parent.name for path in selected) == {
-        "FRU": 2,
-        "M5s": 3,
-        "M11s": 5,
-        "M12s": 4,
-    }
-
-
 def test_common_model_uses_pt_dimensions_and_job_route(tmp_path):
     pytest.importorskip("torch")
     pt_path = _make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="model_demo")
@@ -279,7 +255,7 @@ def test_common_model_uses_pt_dimensions_and_job_route(tmp_path):
         vocab_size=SkillVocab.build_from_job_tag(data_spec.job_tag).size(),
     ).eval()
     batch = TrainingCollator()([dataset[0], dataset[1]])
-    from common.policy.data.encoding.context_encoding import ContextEncoder
+    from ccg_data.encoding.context_encoding import ContextEncoder
 
     batch = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout).encode(batch)
 
@@ -319,7 +295,7 @@ def test_swiglu_training_updates_all_ffn_projections_with_checkpointing(tmp_path
     model.enable_activation_checkpoint_attention()
     model.enable_activation_checkpoint_ffn()
     batch = move_batch(TrainingCollator()([dataset[0], dataset[1]]), device)
-    from common.policy.data.encoding.context_encoding import ContextEncoder
+    from ccg_data.encoding.context_encoding import ContextEncoder
 
     batch = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout).to(device=device).encode(batch)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.01)
@@ -497,189 +473,6 @@ def test_model_encode_with_attention_returns_per_head_weights():
     assert encoded["tokens"].shape[1] == 4
 
 
-def test_job_model_config_loads_training_precision(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "output_dir: artifacts/checkpoints/test\n"
-        "model:\n"
-        "  d_model: 192\n"
-        "  full_attention_residuals: true\n"
-        "training:\n"
-        "  precision: bf16\n",
-        encoding="utf-8",
-    )
-
-    config = load_run_config(config_path)
-
-    assert config.precision == "bf16"
-    assert config.model.d_model == 192
-    assert config.model.full_attention_residuals is True
-    assert config.model.transformer_norm_first is True
-    assert config.model.transformer_activation == "gelu"
-
-
-def test_job_model_config_loads_ffn_activation_checkpoint_switch(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n"
-        "  activation_checkpoint_ffn: true\n",
-        encoding="utf-8",
-    )
-
-    config = load_run_config(config_path)
-
-    assert config.activation_checkpoint_ffn is True
-
-
-def test_job_model_config_loads_attention_activation_checkpoint_switch(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n"
-        "  activation_checkpoint_attention: true\n",
-        encoding="utf-8",
-    )
-
-    config = load_run_config(config_path)
-
-    assert config.activation_checkpoint_attention is True
-    assert config.activation_checkpoint_attention_block is False
-
-
-def test_job_model_config_loads_attention_checkpoint_block_switch(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n"
-        "  activation_checkpoint_attention: true\n"
-        "  activation_checkpoint_attention_block: true\n",
-        encoding="utf-8",
-    )
-
-    config = load_run_config(config_path)
-
-    assert config.activation_checkpoint_attention_block is True
-
-
-def test_job_model_config_loads_runtime_debug_switch(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n"
-        "  runtime_debug:\n"
-        "    enabled: true\n"
-        "    max_steps: 3\n"
-        "    synchronize: false\n"
-        "    output_filename: memory-debug.jsonl\n",
-        encoding="utf-8",
-    )
-
-    config = load_run_config(config_path)
-
-    assert config.runtime_debug.enabled is True
-    assert config.runtime_debug.max_steps == 3
-    assert config.runtime_debug.synchronize is False
-    assert config.runtime_debug.output_filename == "memory-debug.jsonl"
-
-
-def test_black_mage_artzip_uses_current_mainline_architecture():
-    config = load_run_config(Path("config/models/black_mage/artzip/config.yaml"))
-
-    assert config.model.d_model == 384
-    assert config.model.n_layers == 6
-    assert config.model.n_heads == 6
-    assert config.model.num_kv_heads == 1
-    assert config.model.ff_dim == 1536
-    assert config.model.transformer_norm_first is True
-    assert config.model.transformer_activation == "swiglu"
-    assert config.model.context_capacity == 512
-    assert config.model.full_attention_residuals is False
-    assert "candidate_shuffle_enabled" not in config.__dict__
-    assert "candidate_order_file" not in config.__dict__
-
-
-def test_job_model_config_loads_history_truncation_switch(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n"
-        "  history_truncation:\n"
-        "    enabled: true\n"
-        "    probability: 0.25\n"
-        "    min_recent: 2\n",
-        encoding="utf-8",
-    )
-
-    config = load_run_config(config_path)
-
-    assert config.history_truncation_enabled is True
-    assert config.history_truncation_probability == 0.25
-    assert config.history_min_recent == 2
-
-
-def test_job_model_config_rejects_removed_candidate_shuffle(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n  candidate_shuffle:\n    enabled: false\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="candidate_shuffle"):
-        load_run_config(config_path)
-
-
-def test_job_model_config_rejects_removed_candidate_order(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n  candidate_order_file: candidate_order.yaml\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="candidate_order_file"):
-        load_run_config(config_path)
-
-
-def test_training_collator_requires_current_state_action_values(tmp_path):
-    pt_path = _make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="value_batch_demo")
-    dataset = _make_dataset([pt_path])
-    sample = dict(dataset[0])
-    assert "value" not in dataset.skill_feature_names
-    sample.pop("action_values")
-    with pytest.raises(KeyError, match="action_values"):
-        TrainingCollator()([sample])
-
-
-def test_training_collator_preserves_dynamic_action_values_from_state(tmp_path):
-    torch = pytest.importorskip("torch")
-    pt_path = _make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="dynamic_value_batch_demo")
-    sample = dict(_make_dataset([pt_path])[0])
-    runtime_values = torch.arange(len(sample["action_keys"]), dtype=sample["action_values"].dtype)
-    sample["action_values"] = runtime_values
-    batch = TrainingCollator()([sample])
-    torch.testing.assert_close(batch["action_values"][0], runtime_values)
-
-
-def test_job_model_config_loads_value_preference_switch(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n"
-        "  value_preference:\n"
-        "    enabled: true\n"
-        "    loss_weight: 0.1\n"
-        "    margin_scale: 0.5\n",
-        encoding="utf-8",
-    )
-
-    config = load_run_config(config_path)
-
-    assert config.value_preference.enabled is True
-    assert config.value_preference.loss_weight == 0.1
-    assert config.value_preference.margin_scale == 0.5
-
-
 def test_value_preference_only_pushes_high_value_label_against_lower_value_legal_actions():
     torch = pytest.importorskip("torch")
     config = ValuePreferenceConfig(enabled=True, loss_weight=0.05, margin_scale=0.25)
@@ -722,103 +515,3 @@ def test_value_preference_loads_values_from_job_yaml():
     assert values["full_metal_field"] == pytest.approx(2.0)
     assert values["heated_split_shot"] == pytest.approx(1.0)
     assert values["ogcd_wait"] == pytest.approx(1.0)
-
-
-def test_training_collator_truncates_only_early_history_and_preserves_scene(tmp_path):
-    torch = pytest.importorskip("torch")
-    pt_path = _make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="history_demo")
-    dataset = _make_dataset([pt_path])
-    sample = dict(dataset[1])
-    state_width = sample["history_bank_state_abs_values"].shape[-1]
-    feature_width = sample["history_bank_skill_features"].shape[-1]
-    sample["history_action_keys"] = ["old", "middle", "latest"]
-    sample["history_end"] = 4
-    sample["history_length"] = 3
-    sample["history_bank_action_keys"] = ("", "old", "middle", "latest")
-    sample["history_bank_skill_ids"] = torch.tensor([0, 1, 2, 3], dtype=torch.int32)
-    sample["history_bank_skill_features"] = torch.zeros((4, feature_width))
-    sample["history_bank_state_abs_values"] = torch.zeros((4, state_width))
-    sample["history_bank_state_abs_values"][:, 0] = torch.tensor([0.0, 10.0, 20.0, 30.0])
-    sample["history_bank_state_null_mask"] = torch.zeros((4, state_width), dtype=torch.bool)
-    sample["history_bank_state_delta_values"] = torch.zeros((4, state_width))
-    sample["history_bank_state_delta_reset_mask"] = torch.zeros((4, state_width), dtype=torch.bool)
-    request_time_index = dataset.state_layout.request_time_index
-    sample["_history_budget"] = {
-        **sample["_history_budget"],
-        "total_history": 3,
-        "request_times": tuple(sample["history_bank_state_abs_values"][1:, request_time_index].tolist()),
-    }
-    scene_before = sample["scene_abs_values"].clone()
-    decision_before = {
-        key: sample[key].clone()
-        for key in (
-            "current_state_abs_values",
-            "current_state_null_mask",
-            "action_values",
-            "action_legal_mask",
-        )
-    }
-
-    batch = TrainingCollator(
-        history_truncation_enabled=True,
-        history_truncation_probability=1.0,
-        history_min_recent=1,
-        rng=random.Random(0),
-    )([sample])
-
-    history_length = int(batch["history_lengths"][0].item())
-    assert 1 <= history_length < 3
-    assert batch["history_action_keys"][0][-1] == "latest"
-    assert batch["history_bank_state_abs_values"][batch["history_ends"][0] - 1, 0].item() == 30.0
-    assert torch.equal(batch["scene_abs_values"][0, : scene_before.shape[0]], scene_before)
-    for key, expected in decision_before.items():
-        assert torch.equal(batch[key][0], expected)
-
-
-def test_training_collator_preserves_fixed_output_order_and_label_mapping(tmp_path):
-    torch = pytest.importorskip("torch")
-    pt_path = _make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="fixed_action_demo")
-    dataset = _make_dataset([pt_path])
-    samples = [dataset[1], dataset[0]]
-    batch = TrainingCollator(rng=random.Random(0))(samples)
-    for index, sample in enumerate(samples):
-        assert tuple(batch["action_keys"][index]) == dataset.action_keys
-        label_index = batch["label_index"][index].item()
-        assert batch["action_keys"][index][label_index] == sample["label_action_key"]
-        for name in ("action_values", "action_legal_mask", "current_state_abs_values", "current_state_null_mask"):
-            torch.testing.assert_close(batch[name][index], sample[name])
-
-
-def test_job_model_config_loads_repetition_policy(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n"
-        "  repetition:\n"
-        "    mode: whitelist\n"
-        "    skills: [fire_iv, flare]\n"
-        "    penalty: 1.25\n",
-        encoding="utf-8",
-    )
-
-    config = load_run_config(config_path)
-
-    assert config.repetition.mode == "whitelist"
-    assert config.repetition.skills == ("fire_iv", "flare")
-    assert config.repetition.penalty == 1.25
-
-
-def test_job_model_config_loads_bounded_compiled_cache(tmp_path):
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "raw_data_dir: data/human/job/black_mage/raw/FRU\n"
-        "training:\n"
-        "  compiled_cache_shard_size: 128\n"
-        "  compiled_cache_max_shards: 3\n",
-        encoding="utf-8",
-    )
-
-    config = load_run_config(config_path)
-
-    assert config.compiled_cache_shard_size == 128
-    assert config.compiled_cache_max_shards == 3

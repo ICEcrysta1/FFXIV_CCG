@@ -3,9 +3,9 @@
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
+from ccg_contracts.data_spec import DataSpec
 from torch import nn
 
-from common.policy.data.contracts.spec import DataSpec
 from common.policy.model.layers import input_encoder
 from common.policy.model.model import CausalPolicyModel
 

@@ -10,12 +10,14 @@ import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_config.replay import AutoregressiveReplayConfig
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.skill_vocab import SkillVocab
 from ccg_fflogs_convert.cache import compiler
+from ccg_models.input_contract import ModelInputContract
 from ccg_models_replay import parallel
 from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.engine.backend import InProcessEngine
 
-from common.policy.data import DataSpec, ModelInputContract, SkillVocab
 from tests.training._causal_fixtures import make_data_spec, make_input_contract
 from tests.training._common_fixtures import make_dataset, make_demo_pt
 

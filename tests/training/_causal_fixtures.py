@@ -7,16 +7,18 @@ from dataclasses import asdict
 import torch
 from ccg_config.normalization import NormalizerConfig
 from ccg_config.policy import ModelConfig
+from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
-
-from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
-from common.policy.data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION
-from common.policy.data.schema import (
+from ccg_contracts.schema import (
     TRAINING_SAMPLE_SCHEMA_VERSION,
     SceneWindowSchema,
     StateFeatureGroup,
+    StateFeatureLayout,
     TrainingSchema,
 )
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION, Normalizer
+from ccg_models.input_contract import ModelInputContract
 
 
 def make_data_spec(**overrides) -> DataSpec:
@@ -115,3 +117,10 @@ def make_checkpoint(data_spec=None, config=None, *, model_state_dict=None) -> di
     return {"model_config": asdict(config), "data_spec": asdict(spec),
             "input_contract": make_input_contract(spec, vocab_size=vocab_size).to_dict(),
             "model_state_dict": {} if model_state_dict is None else model_state_dict}
+
+
+def make_state_layout(actions=("ice", "fire", "wait")):
+    return StateFeatureLayout(
+        make_state_groups({"player_state": ("previous_action_after.mp", "request_state.time_seconds")}, actions),
+        ("previous_action_after", "request_state"), actions,
+    )

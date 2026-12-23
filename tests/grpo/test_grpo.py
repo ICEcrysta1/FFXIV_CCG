@@ -12,8 +12,9 @@ import pytest
 import torch
 from ccg_config.policy import PolicyRunConfig
 from ccg_config.repetition import RepetitionConfig
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.data_spec import DataSpec
 
-from common.policy.data import ActionSpace, DataSpec
 from grpo.checkpoint import _save_grpo_checkpoint
 from grpo.config import GrpoConfig, load_grpo_run_config
 from grpo.rollout import _detach_batch_to_cpu
@@ -332,10 +333,10 @@ def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
     from dataclasses import replace
 
     from ccg_config.policy import ModelConfig
+    from ccg_models.input_contract import ModelInputContract
     from ccg_models_replay.backends import PyTorchPolicyBackend
     from ccg_runtime.pytorch.serialization import safe_torch_load
 
-    from common.policy.data import ModelInputContract
     from common.policy.model import CausalPolicyModel
     from tests.training._causal_fixtures import make_data_spec, make_input_contract
 

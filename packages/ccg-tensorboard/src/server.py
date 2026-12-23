@@ -175,7 +175,7 @@ def _settings(
     port = resolve_tensorboard_port()
     config_path = resolve_policy_model_config_path(config)
     if scope == "bc":
-        from training.config import load_run_config
+        from ccg_config.training import load_run_config
 
         run_config = load_run_config(config_path)
         settings = run_config.tensorboard

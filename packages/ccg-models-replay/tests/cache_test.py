@@ -6,20 +6,19 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.cache.compiled_cache import (
+    CACHE_FORMAT,
+    cache_path_for_source,
+)
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_models.input_contract import ModelInputContract
 from ccg_models_replay import cache as cache_module
 from ccg_models_replay.cache import ReplayCacheStore
 from ccg_runtime.pytorch.serialization import safe_torch_load
 
-from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
-from common.policy.data.cache.compiled_cache import (
-    CACHE_FORMAT,
-    cache_path_for_source,
-)
-from common.policy.data.contracts.action_space import ActionSpace
-from common.policy.data.schema import (
-    StateFeatureGroup,
-    TrainingSchema,
-)
 from tests import _scene_cache_fixtures as fixtures
 from tests._scene_cache_fixtures import (
     _cache_with_inactive_vocab,
@@ -57,7 +56,7 @@ def test_replay_compiles_missing_cache_and_retries(monkeypatch, tmp_path):
         load_calls.append((args, kwargs))
         return None if len(load_calls) == 1 else reader
 
-    monkeypatch.setattr(cache_module, "load_raw_compiled_cache", fake_load)
+    monkeypatch.setattr(cache_module, "load_compiled_cache_for_source", fake_load)
     monkeypatch.setattr(
         cache_module,
         "precompile_raw_training_caches",
@@ -109,7 +108,7 @@ def test_replay_cache_store_reuses_reader_for_unchanged_scene(monkeypatch, tmp_p
 
     monkeypatch.setattr(
         cache_module,
-        "load_raw_compiled_cache",
+        "load_compiled_cache_for_source",
         lambda *args, **kwargs: load_calls.append((args, kwargs)) or reader,
     )
 
@@ -217,12 +216,12 @@ def test_default_replay_uses_saved_contract_without_recompiling(
 
 @pytest.mark.parametrize("drift", ["enabled", "kind"])
 def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(scene_cache, monkeypatch, drift):
-    from ccg_fflogs_convert.cache import compiler
-
-    from common.policy.data.cache.prepared_sources import (
+    from ccg_data.cache.prepared_sources import (
         select_prepared_training_sources,
     )
-    from training import TrainingDataset
+    from ccg_data.dataset import TrainingDataset
+    from ccg_fflogs_convert.cache import compiler
+
     from training.loop.dataloaders import _build_dataset
 
     root, cache_dir, create = scene_cache
@@ -318,7 +317,7 @@ def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cach
     if existing_cache:
         # 请求旧模型契约，但已有 cache 是当前 YAML 的另一套动作契约。
         manifest = cache_path_for_source(cache_dir, source)
-        payload = safe_torch_load(manifest, safe_globals=(TrainingSchema, StateFeatureGroup))
+        payload = safe_torch_load(manifest)
         payload.update(action_keys=changed.action_keys, action_to_vocab_id=changed.action_to_vocab_id,
                        action_is_gcd=changed.action_is_gcd, num_actions=len(changed.action_keys))
         torch.save(payload, manifest)

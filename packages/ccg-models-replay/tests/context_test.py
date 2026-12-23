@@ -10,14 +10,7 @@ import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
-from ccg_models_replay.context import (
-    LiveBatchBuilder,
-    SceneTemplateProvider,
-    _tail_history,
-)
-
-from common.policy.data import Normalizer
-from common.policy.data.schema import (
+from ccg_contracts.schema import (
     SCENE_TYPE_MOVEMENT,
     SCENE_TYPE_RAID_BUFF,
     SCENE_TYPE_TARGET_COUNT,
@@ -26,6 +19,12 @@ from common.policy.data.schema import (
     SceneWindowSchema,
     StateFeatureGroup,
     TrainingSchema,
+)
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_models_replay.context import (
+    LiveBatchBuilder,
+    SceneTemplateProvider,
+    _tail_history,
 )
 
 
@@ -601,7 +600,7 @@ def test_live_batch_rejects_same_width_state_field_drift(context_key, change):
 
 @pytest.mark.parametrize("raw_id", [None, 900001])
 def test_live_history_does_not_map_missing_or_unknown_skill_to_padding(raw_id):
-    from common.policy.data import SkillVocab
+    from ccg_contracts.skill_vocab import SkillVocab
 
     builder, canonical = _live_builder_fixture()
     builder._vocab = SkillVocab.from_entries([(3577, 1), (0, 2)])

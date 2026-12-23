@@ -21,12 +21,12 @@ from ccg_config.policy import (
     resolve_policy_model_identity,
 )
 from ccg_config.precision import load_precision_config
-
-from common.policy.data.cache.prepared_sources import (
+from ccg_config.training import load_run_config
+from ccg_data.cache.prepared_sources import (
     select_prepared_training_sources,
     select_prepared_validation_sources,
 )
-from training.config import load_run_config
+
 from training.loop import run_training
 
 logger = logging.getLogger(__name__)

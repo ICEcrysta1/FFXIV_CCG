@@ -10,9 +10,9 @@ import pytest
 import torch
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig
+from ccg_contracts.data_spec import DataSpec
 from torch import nn
 
-from common.policy.data import DataSpec
 from common.policy.model import CausalPolicyModel
 from common.training.optimizer import build_optimizer
 

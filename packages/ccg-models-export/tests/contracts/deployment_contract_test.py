@@ -10,6 +10,10 @@ from pathlib import Path
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
+from ccg_models.input_contract import (
+    INPUT_CONTRACT_VERSION,
+    TOKEN_ENCODING_CONTRACT,
+)
 from ccg_models_export.contracts.capacity import (
     TENSOR_INPUT_NAMES,
     CapacityContract,
@@ -23,10 +27,6 @@ from ccg_models_export.contracts.deployment_contract import (
 )
 from ccg_models_export.export.checkpoint import load_policy, load_policy_contracts
 
-from common.policy.data.contracts.input_contract import (
-    INPUT_CONTRACT_VERSION,
-    TOKEN_ENCODING_CONTRACT,
-)
 from tests._onnx_export_fixtures import _write_small_checkpoint, _write_small_profile
 
 

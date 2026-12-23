@@ -10,9 +10,8 @@ from ccg_config import fflogs_convert as convert_config
 from ccg_config import policy_actions
 from ccg_config import project as project_config
 from ccg_config.project import load_yaml_mapping
+from ccg_data.cache.compiled_cache import changed_config_dependencies
 from ccg_fflogs_convert.cache import config_dependencies
-
-from common.policy.data.cache.compiled_cache import changed_config_dependencies
 
 
 @pytest.fixture
@@ -208,9 +207,8 @@ def test_policy_action_order_requires_rebuild(config_root):
 def test_normalizer_and_precision_are_checked_by_existing_cache_signature(config_root):
     """精度和归一化仍由正式签名校验，配置快照不重复保存第二份。"""
     from ccg_config.precision import load_precision_config
-
-    from common.policy.data.cache.compiled_cache import build_cache_signature
-    from common.policy.data.encoding.normalizer import Normalizer
+    from ccg_data.cache.compiled_cache import build_cache_signature
+    from ccg_data.encoding.normalizer import Normalizer
 
     saved = dependencies()
     source = config_root / "source.json.br"

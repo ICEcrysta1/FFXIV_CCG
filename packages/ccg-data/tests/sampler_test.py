@@ -1,0 +1,110 @@
+"""分片内采样、加权重复和训练加载器。"""
+
+from __future__ import annotations
+
+import pytest
+from ccg_config.precision import load_precision_config
+from ccg_config.training import RunConfig, load_run_config
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_data.sampler import ShardBatchSampler, WeightedShardBatchSampler
+
+from tests.training._common_fixtures import (
+    enabled_black_mage_config,
+    make_demo_pt,
+    write_test_compiled_cache,
+)
+from training.loop import build_dataloaders
+
+
+def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    first_pt = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="loader_first")
+    second_pt = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="loader_second")
+    config_path = enabled_black_mage_config(tmp_path)
+    config = RunConfig(
+        raw_data_dir=tmp_path,
+        output_dir=tmp_path,
+        job_tag="black_mage",
+        batch_size=1,
+        compiled_cache_shard_size=4,
+        oversampling=load_run_config(config_path).oversampling,
+    )
+    precision = load_precision_config()
+    cache_dir = tmp_path / "cache"
+    for source_path in (first_pt, second_pt):
+        from tests.training._common_fixtures import _TEST_TRAINING_PAYLOADS
+
+        write_test_compiled_cache(
+            source_path,
+            _TEST_TRAINING_PAYLOADS[source_path.resolve()],
+            cache_dir,
+            {
+                "normalizer": Normalizer(),
+                "int_dtype": precision.resolve_int_dtype(),
+                "float_dtype": precision.resolve_float_dtype(),
+                "compiled_cache_shard_size": config.compiled_cache_shard_size,
+            },
+        )
+    train_loader, val_loader, _, _ = build_dataloaders(
+        [first_pt],
+        config,
+        validation_paths=[second_pt],
+        int_dtype=precision.resolve_int_dtype(),
+        float_dtype=precision.resolve_float_dtype(),
+        cache_dir=cache_dir,
+    )
+
+    assert isinstance(train_loader.batch_sampler, WeightedShardBatchSampler)
+    assert isinstance(val_loader.batch_sampler, ShardBatchSampler)
+    assert all(reader.shard_size == config.compiled_cache_shard_size for reader in train_loader.dataset._readers)
+    assert all(reader.shard_size == config.compiled_cache_shard_size for reader in val_loader.dataset._readers)
+    assert next(iter(train_loader))["label_index"].shape == (1,)
+
+
+def test_shard_batch_sampler_keeps_batches_local_and_shuffles_each_epoch():
+    sampler = ShardBatchSampler(
+        [(0, 1, 2, 3), (4, 5, 6, 7)],
+        batch_size=2,
+        seed=42,
+        shuffle=True,
+    )
+
+    first_epoch = list(sampler)
+    second_epoch = list(sampler)
+
+    assert len(sampler) == 4
+    assert sorted(index for batch in first_epoch for index in batch) == list(range(8))
+    assert all(len({index // 4 for index in batch}) == 1 for batch in first_epoch)
+    assert first_epoch != second_epoch
+    assert first_epoch == [[7, 5], [6, 4], [3, 2], [0, 1]]
+    assert second_epoch == [[5, 4], [7, 6], [2, 0], [1, 3]]
+
+
+def test_weighted_shard_batch_sampler_repeats_rare_samples_without_crossing_shards():
+    sampler = WeightedShardBatchSampler(
+        [(0, 1), (2, 3)],
+        (1, 3, 1, 1),
+        batch_size=2,
+        seed=42,
+        shuffle=False,
+    )
+
+    batches = list(sampler)
+
+    assert sum(len(batch) for batch in batches) == 6
+    assert sum(index == 1 for batch in batches for index in batch) == 3
+    assert all(len({0 if index < 2 else 1 for index in batch}) == 1 for batch in batches)
+
+
+def test_weighted_shard_batch_sampler_preserves_seeded_epoch_order():
+    """固定权重和种子时，重复样本的两轮顺序保持不变。"""
+    sampler = WeightedShardBatchSampler(
+        [(0, 1), (2, 3)],
+        (1, 3, 1, 1),
+        batch_size=2,
+        seed=42,
+        shuffle=True,
+    )
+
+    assert list(sampler) == [[3, 2], [1, 1], [0, 1]]
+    assert list(sampler) == [[2, 3], [0, 1], [1, 1]]
