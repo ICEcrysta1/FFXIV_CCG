@@ -1,0 +1,3 @@
+# 测试代码允许用 expect 和 unwrap 直接断言。
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true

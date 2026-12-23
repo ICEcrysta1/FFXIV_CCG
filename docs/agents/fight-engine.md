@@ -2,79 +2,90 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件记录 Rust 状态机工程 `fight-engine/` 的目录和运行边界。Python 适配器见[脚本](./scripts.md)，测试工程见[tests](./tests.md)，模型输入与缓存契约见[公共](./common.md)。
+本文件记录 `packages/` 下四个 Rust 状态机包的目录和运行边界。Python 适配器见[脚本](./scripts.md)，测试工程见[tests](./tests.md)，模型输入与缓存契约见[公共](./common.md)。
 
 ## 目录与职责
 
 ### Rust 状态机
 
-`fight-engine/` 是独立的 Cargo library crate，包名为 `fight-engine`，Rust 导入名为 `fight_engine`，使用 Rust 2024 edition。`jobs/` 下各职业分别是依赖核心的独立 crate，核心不引用它们，也不以 workspace 成员关系绑定它们。正式 Python 调用通过 `python/` 的 PyO3 扩展接入 Rust；旧 C# 工程已移除，冻结 JSON 基线保留来源记录。核心、黑魔和机工库源码及其编译代码部分适用根目录 `LICENSE-FightEngine-Linking-Exception` 的 `1.1` 版附加许可，Python 绑定不自动适用，具体边界以许可正文为准。
+仓库根目录的 `Cargo.toml` 将核心、两个职业库和 PyO3 扩展列为同一工作区的四个平级成员，共用根目录的 `Cargo.lock` 和 `target/`。核心包名为 `fight-engine`，Rust 导入名为 `fight_engine`，使用 Rust 2024 edition。两个职业库分别依赖核心，核心不依赖职业库。Python 通过 `ccg-fight-engine-python` 的 PyO3 扩展接入 Rust。旧 C# 工程已移除，冻结 JSON 基线保留来源记录。核心、黑魔和机工库源码及其编译代码部分适用根目录 `LICENSE-FightEngine-Linking-Exception` 的 `1.1` 版附加许可，Python 绑定不自动适用，具体边界以许可正文为准。
 
 ```text
-fight-engine/
-├── Cargo.toml                                       包元数据、依赖声明及根目录 GPL 文本的打包路径
-├── Cargo.lock                                       Cargo 生成的依赖版本锁文件
-├── LICENSE-FightEngine-Linking-Exception              指向根目录例外全文的相对符号链接，Cargo 打包时展开为普通文件
+packages/ccg-fight-engine/
+├── Cargo.toml                                       核心库 fight-engine 的包元数据、依赖和 tests/lib_test.rs 集成测试入口
+├── LICENSE                                          指向根目录 GPL 正文的相对符号链接
+├── LICENSE-FightEngine-Linking-Exception            指向根目录链接例外正文的相对符号链接
 ├── src/
 │   ├── lib.rs                                       核心库模块入口
-│   ├── config.rs                                    配置装配、通用定义、技能索引、策略配置与输出 schema
 │   ├── config/
+│   │   ├── mod.rs                                   声明配置子模块，导出配置类型
+│   │   ├── project.rs                               配置装配、通用定义、技能索引、策略配置与输出 schema
 │   │   └── yaml.rs                                  保留标量样式、别名和多文档校验的 YAML 读取
 │   ├── contracts.rs                                 职业接口、惰性注册、职业状态装配、计时回调与资源投影
-│   ├── engine.rs                                    从注册表装配规则，动作校验、排队判定、时序计划、效果与历史
 │   ├── engine/
+│   │   ├── mod.rs                                   声明引擎子模块，导出规则和动作计划类型
+│   │   ├── rules.rs                                 从注册表装配规则，动作校验、排队判定、时序计划、效果与历史
 │   │   ├── simulator.rs                             单队列时钟、动作生命周期、外部批次、死亡取消及 snapshot/fork
 │   │   ├── sessions.rs                              共享引擎、容量、独立队列锁、重置关闭和原子观测回执
 │   │   └── replay.rs                                绝对动作序列、SplitMix64 固定种子随机回放与完整快照缓存
-│   ├── outputs.rs                                   状态上下文、冻结历史、canonical 装配及按 Arc 身份复用缓存
 │   ├── outputs/
+│   │   ├── mod.rs                                   声明输出子模块，导出上下文、格式和 token 接口
+│   │   ├── context.rs                               状态上下文、冻结历史、canonical 装配及按 Arc 身份复用缓存
 │   │   ├── tokens.rs                                动态 schema 的状态与技能 token
 │   │   └── format.rs                                秒/GCD 快照、canonical/tensor、场景与 schema 元数据
-│   ├── policy.rs                                    策略等待、冻结决策、合并历史、完整及增量向量观测
 │   ├── policy/
+│   │   ├── mod.rs                                   声明策略子模块，导出决策和会话类型
+│   │   ├── session.rs                               策略等待、冻结决策、合并历史、完整及增量向量观测
 │   │   └── replay.rs                                绝对时间批量请求与同刻事实、等待及死亡标记回放
-│   ├── state.rs                                     公共状态、职业状态容器、绝对截止时刻与不可变历史快照
 │   ├── state/
+│   │   ├── mod.rs                                   声明状态子模块，导出状态、事件和快照类型
+│   │   ├── combat.rs                                公共状态、职业状态容器、绝对截止时刻与不可变历史快照
 │   │   ├── resources.rs                             职业资源注册、初始化、限值、归一化及前后转换
 │   │   ├── skills.rs                                独立技能状态注册，复用合法性与冷却查询冻结可用性、当前充能及恢复时间
 │   │   └── status.rs                                系统和职业各自复用的 Buff 定义、层数与删除前到期钩子
-│   ├── system.rs                                    公共校验、动作时序、冷却、MP、DoT、外部事实及威力规则
 │   └── system/
+│       ├── mod.rs                                   声明系统子模块，导出系统规则和零值容差
+│       ├── rules.rs                                 公共校验、动作时序、冷却、MP、DoT、外部事实及威力规则
 │       └── timeline.rs                              唯一时钟、稳定事件排序、到期待结算事实和 snapshot/fork
-├── jobs/
-│   ├── black-mage/                                  黑魔独立 crate：fight-engine-black-mage
-│   │   ├── Cargo.toml / Cargo.lock                   只依赖上级核心；固定独立构建依赖
-│   │   ├── LICENSE-FightEngine-Linking-Exception      指向根目录例外全文的相对符号链接
-│   │   ├── src/lib.rs                               BlackMage 工厂、元素、瞬发、MP、通晓和死亡规则
-│   │   └── tests/                                   本职业的真实 C# JSON 基线对比
-│   └── machinist/                                   机工独立 crate：fight-engine-machinist
-│       ├── Cargo.toml / Cargo.lock                   只依赖上级核心；固定独立构建依赖
-│       ├── LICENSE-FightEngine-Linking-Exception      指向根目录例外全文的相对符号链接
-│       ├── src/lib.rs                               Machinist 工厂、连击、整备、过热、野火和冷却规则
-│       └── tests/                                   本职业的真实 C# JSON 基线对比
-├── python/                                          独立 Python 原生扩展，装配核心与两个职业 crate
-│   ├── Cargo.toml / Cargo.lock                       PyO3 与本地 Rust crate 依赖及锁文件
-│   ├── pyproject.toml                               Maturin 构建入口，默认 release 模式
-│   └── src/
-│       ├── lib.rs                                   原生引擎/队列句柄、职业注册及基础值回执
-│       └── packet.rs                                私有 pickle 2 基础值编码，不复用可变容器
 └── tests/                                           纯 Rust 行为测试；不编译或执行 C#
-    ├── foundation.rs                                配置、技能查询、倒计时和克隆隔离对比
-    ├── system.rs                                    事件排序、同刻刷新、待结算事实、快照与错误路径对比
-    ├── resources.rs                                 职业资源类型、限值、浮点精度和转换对比
-    ├── shared_system.rs                             独立系统规则、外部事实、死亡复活及职业状态隔离对比
-    ├── job_contracts.rs                             惰性注册、职业计时器、到期顺序及回调排程对比
-    ├── engine.rs                                    通用职业探针的动作、外部事实、冻结历史和分支对比
-    ├── observations.rs                              秒/GCD/canonical/tensor、动态特征、场景及打包边界
-    ├── policy_sessions.rs                           策略等待、增量历史、批量回放和多队列生命周期
-    ├── replays.rs                                   回放决策顺序、整段队列锁、快照副本与缓存分支对比
-    ├── common.rs                                    离散值严格检查与浮点容差比较
-    ├── common/jobs.rs                               职业 crate 共用的通用回放对照驱动，不引用具体职业
-    ├── common/probe.rs                              通用测试职业和明确输入构造，复用引擎与输出测试
+    ├── lib_test.rs                                  核心集成测试入口，显式声明各测试模块
+    ├── contracts_test.rs                            职业注册、计时器、到期顺序及回调排程
+    ├── config/                                      配置、技能查询及 YAML 解析
+    ├── engine/                                      模拟器、队列和回放快照
+    ├── outputs/                                     上下文、场景、输出格式和数值精度
+    ├── policy/                                      策略会话、历史增量和批量回放
+    ├── state/                                       战斗状态、资源和技能状态
+    ├── system/                                      公共规则和时间线
+    ├── common/                                      基线比较、职业回放、旧字段投影和通用职业探针
     └── fixtures/                                    原 C# 实现生成的 JSON 基线，记录来源提交
+
+packages/ccg-fight-engine-black-mage/
+├── Cargo.toml                                       fight-engine-black-mage 的核心库依赖及测试依赖
+├── LICENSE                                          指向根目录 GPL 正文的相对符号链接
+├── LICENSE-FightEngine-Linking-Exception            指向根目录链接例外正文的相对符号链接
+├── src/lib.rs                                       BlackMage 工厂、元素、瞬发、MP、通晓和死亡规则
+├── tests/lib_test.rs                                注册黑魔并运行回放对比
+└── tests/fixtures/jobs_black_mage.json              黑魔回放基线
+
+packages/ccg-fight-engine-machinist/
+├── Cargo.toml                                       fight-engine-machinist 的核心库依赖及测试依赖
+├── LICENSE                                          指向根目录 GPL 正文的相对符号链接
+├── LICENSE-FightEngine-Linking-Exception            指向根目录链接例外正文的相对符号链接
+├── src/lib.rs                                       Machinist 工厂、连击、整备、过热、野火和冷却规则
+├── tests/lib_test.rs                                注册机工并运行回放对比
+└── tests/fixtures/jobs_machinist.json               机工回放基线
+
+packages/ccg-fight-engine-python/
+├── Cargo.toml                                       fight-engine-python 的 PyO3、核心库与职业库依赖
+├── pyproject.toml                                   Maturin 构建入口，默认以 release 模式构建 fight-engine-native
+└── src/
+    ├── lib.rs                                       原生引擎/队列句柄、职业注册及基础值回执
+    └── packet.rs                                    私有 pickle 2 基础值编码，不复用可变容器
 ```
 
-模块采用 `名称.rs` 配合 `名称/子模块.rs` 的布局，不使用 `mod.rs`；模块文件直接实现归属逻辑，不建立空转发文件，子模块仍按职责分类；模块使用 `snake_case` 命名。系统核心与职业实现必须分离：核心不得引用或写死具体职业，职业通过接口和注册机制接入；移除职业代码后，核心仍须能独立编译并执行系统逻辑。内部时间、计算及 canonical 输出保留 `f64`；通用 `format_tensors`／`pack_tensor_payload` 显式接收已从 `config/precision.yaml` 加载的 `PrecisionConfig`，在输出末端按 `float_dtype` 量化为 FP32／FP16／BF16，整数与缺失掩码保持原布局。模型输入与 raw bank 仍固定 FP32；事件序号和索引保留所需位宽。行为比较严格检查离散结果、事件与动作顺序，浮点按误差验证，不要求旧舍入结果逐字节一致。
+目录模块的 `mod.rs` 只声明子模块并导出必要接口，具体实现按职责放在同目录的 `snake_case` 源文件中。核心集成测试由 `tests/lib_test.rs` 统一注册，各业务测试目录的 `mod.rs` 声明对应的 `*_test.rs` 模块。核心包的 `tests/common/baseline.rs` 负责定位仓库根目录和比较基线。两个职业包复用该文件及同目录的 `jobs.rs` 驱动，读取各自包内的回放基线。
+
+核心不得引用或写死具体职业，职业通过接口和注册机制接入。内部时间、计算及 canonical 输出保留 `f64`；通用 `format_tensors`／`pack_tensor_payload` 显式接收已从 `config/precision.yaml` 加载的 `PrecisionConfig`，在输出末端按 `float_dtype` 量化为 FP32／FP16／BF16，整数与缺失掩码保持原布局。模型输入与 raw bank 仍固定 FP32；事件序号和索引保留所需位宽。行为比较严格检查离散结果、事件与动作顺序，浮点按误差验证，不要求旧舍入结果逐字节一致。
 
 `EngineRules::from_project` 先注册启用技能的目标 DoT，再经注入的 `JobRegistry` 构造职业；核心注册表没有内置职业。`Simulator` 为每个队列独立持有时间线，排队动作冻结请求时的校验和时序；Buff 的事件顺序按授予顺序，上下文输出顺序按定义注册顺序。职业计时回调的状态、取消和排程统一转换进该时间线，不反向依赖动作载荷。历史条目与模型 frame 通过不可变 `Arc` 共享，列表写入使用写时复制隔离 fork。
 
@@ -88,15 +99,15 @@ Rust `SimulationEngine` 注入一份共享 `EngineRules` 与 `PolicyActionRegist
 
 `engine::replay` 的绝对序列与随机回放都在同一队列锁内执行整段操作。序列只在最后推进到已接受动作的最晚效果时刻，返回真实动作词表的 canonical；随机回放复用既有合法动作排序，SplitMix64 使用溢出回绕算术，仅选择动作时推进随机数，没有合法动作时显式推进下一内部事件。`ReplayStateCache` 从独立 fork 开始，保存完整快照并返回独立副本；缓存不拥有第二套时钟或推进规则。
 
-基线生成与实时 C# 差分工具只用于迁移，放在不入库的 `.tmp/rust-migration/`；Rust 源码和测试目录只包含 Rust 与 JSON 数据。构建产物位于 `fight-engine/target/`，由根目录 `.gitignore` 忽略。从仓库根目录验证工程：
+基线生成与实时 C# 差分工具只用于迁移，放在不入库的 `.tmp/rust-migration/`；Rust 源码和测试目录只包含 Rust 与 JSON 数据。从仓库根目录运行以下命令验证工作区。
 
 ```bash
-cargo test --offline --locked --manifest-path fight-engine/Cargo.toml
-cargo fmt --manifest-path fight-engine/Cargo.toml --check
-cargo clippy --offline --locked --manifest-path fight-engine/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --offline --workspace
+cargo fmt --all --check
+cargo clippy --locked --offline --workspace --all-targets
 ```
 
-职业独立验证时将 `--manifest-path` 分别换成 `fight-engine/jobs/black-mage/Cargo.toml` 和 `fight-engine/jobs/machinist/Cargo.toml`；原生绑定使用 `fight-engine/python/Cargo.toml`。各自的 `target/` 均被忽略；删除 `jobs/` 和绑定不影响核心清单解析、构建或系统测试。
+单独验证核心时运行 `cargo test --locked --offline -p fight-engine`。验证职业库或原生绑定时，将包名换成 `fight-engine-black-mage`、`fight-engine-machinist` 或 `fight-engine-python`。Cargo 解析工作区时仍需所有成员的清单。
 
 ## 多队列入口与生命周期
 
@@ -125,7 +136,7 @@ with InProcessEngine("black_mage", capacity=16) as engine:
 
 ## Python 桥接
 
-`fight-engine/python` 只装配职业并转换边界值，所有核心执行、锁等待和观测编码均在 PyO3 `detach` 中释放 GIL；独立队列可以并行准备数据。原生扩展返回 `bytes`，Python 通过标准库 `pickle.loads` 批量还原现有 dict/list 契约。编码器只产生基础值指令，输入仅来自当前扩展生成的观测，不读取外部 pickle 文件。Python 容器还原及后续 Python 逻辑仍受 GIL 约束，不能把多线程等同于整条转换流程完全并行。每次观测的可变容器保持独立，只有不可变字符串在单个包内复用。
+`packages/ccg-fight-engine-python/` 只装配职业并转换边界值，所有核心执行、锁等待和观测编码均在 PyO3 `detach` 中释放 GIL；独立队列可以并行准备数据。原生扩展返回 `bytes`，Python 通过标准库 `pickle.loads` 批量还原现有 dict/list 契约。编码器只产生基础值指令，输入仅来自当前扩展生成的观测，不读取外部 pickle 文件。Python 容器还原及后续 Python 逻辑仍受 GIL 约束，不能把多线程等同于整条转换流程完全并行。每次观测的可变容器保持独立，只有不可变字符串在单个包内复用。
 
 原生扩展在编译时嵌入 `config/schema.yaml` 的运行时契约版本；Python 首次使用时惰性导入并核对该版本，拒绝旧构建产物。修改 Rust 或 schema 后运行 `uv sync --locked --reinstall-package fight-engine-native` 并重启已加载扩展的进程。转换的 spawn worker 只导入适配器，通过父进程 RPC 使用共享引擎，不加载原生扩展。
 

@@ -323,7 +323,7 @@ onnx-gpu = [
 requires-dist = [
     { name = "brotli", specifier = ">=1.1" },
     { name = "curl-cffi", specifier = ">=0.7" },
-    { name = "fight-engine-native", directory = "fight-engine/python" },
+    { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "python-dotenv", specifier = ">=1.0" },
@@ -358,7 +358,7 @@ onnx-gpu = [
 [[package]]
 name = "fight-engine-native"
 version = "0.2.0"
-source = { directory = "fight-engine/python" }
+source = { directory = "packages/ccg-fight-engine-python" }
 
 [[package]]
 name = "filelock"

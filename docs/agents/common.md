@@ -166,7 +166,13 @@ FFXIV_CCG/
 │   ├── State_Machine/                                旧状态机实现与相关资源
 │   ├── Tools/                                        旧工具脚本和辅助程序
 │   └── Training/                                     旧训练代码与配置
+├── packages/
+│   ├── ccg-fight-engine/                             Rust 状态机核心和共享基线测试工具
+│   ├── ccg-fight-engine-black-mage/                  黑魔职业库与黑魔回放基线
+│   ├── ccg-fight-engine-machinist/                   机工职业库与机工回放基线
+│   └── ccg-fight-engine-python/                      装配核心及两个职业库的 PyO3 原生扩展
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
+├── target/                                           Cargo 工作区共享构建产物，不提交
 ├── third_party/                                      外部项目源码目录，子模块版本由主仓库固定，我们的适配代码放在子模块外
 │   └── xivanalysis/                                  MIT 许可的外部日志分析器 Git 子模块，用于后续离线动作质量标注；保留上游结构与 LICENSE
 ├── .env                                              本机环境变量覆盖文件，维护 FFLogs 路由、职业与模型变体、TensorBoard Web 端口、raw 数据根目录、compiled cache、模型 checkpoint、训练设备和回放解码参数等本地默认值，默认不提交
@@ -176,11 +182,17 @@ FFXIV_CCG/
 ├── .gitmodules                                       Git 子模块路径和上游地址声明，记录 third_party/ 下的外部依赖
 ├── .node-version                                     项目要求的 Node 主版本，setup.sh 首次安装时选择最新 22.x
 ├── AGENTS.md                                         本地协作规范文件，记录开发约束、发布约定和项目架构说明
+├── Cargo.toml                                        Cargo 工作区成员、共享依赖与检查规则
+├── Cargo.lock                                        工作区所有 Rust 包共用的依赖锁文件
 ├── CHANGELOG.md                                      项目变更说明文件，记录当前重构后的里程碑和后续变更
+├── clippy.toml                                       Clippy 对测试中 expect 和 unwrap 的检查设置
+├── deny.toml                                         cargo-deny 的依赖安全公告、许可证、版本与来源检查规则
 ├── package-lock.json                                 离线动作质量桥接的 DOM 依赖锁文件，Node 依赖统一安装在项目根目录
 ├── package.json                                      离线动作质量桥接的独立 DOM 依赖声明（jsdom），Node 依赖统一安装在项目根目录
 ├── pyproject.toml                                    Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具和互斥的 ONNX Runtime 依赖组
 ├── README.md                                         项目命令说明文件
+├── rust-toolchain.toml                               固定 Rust 1.100.1 工具链及 rustfmt、Clippy 组件
+├── rustfmt.toml                                      工作区 Rust 代码格式设置
 ├── THIRD_PARTY_NOTICES.md                            第三方组件来源、使用范围及原始版权和许可文本
 └── uv.lock                                           uv 生成的 Python 依赖锁文件
 ```

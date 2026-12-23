@@ -26,7 +26,7 @@ default-groups = ["dev", "onnx-gpu"]
 conflicts = [[{ group = "onnx-cpu" }, { group = "onnx-gpu" }]]
 
 [tool.uv.sources]
-fight-engine-native = { path = "fight-engine/python" }
+fight-engine-native = { path = "packages/ccg-fight-engine-python" }
 torch = { index = "pytorch-cu132" }
 
 [[tool.uv.index]]

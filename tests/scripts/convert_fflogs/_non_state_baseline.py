@@ -5,24 +5,32 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 
 def capture_cases():
     """只用两个小型固定轨迹，经过真实桥接、raw bank 和正式 live 编码器。"""
     import torch
+
     from common.policy.config import ModelConfig
     from common.policy.data import Normalizer, SkillVocab
-    from scripts.autoregressive_replay.context import LiveBatchBuilder, SceneTemplateProvider
+    from scripts.autoregressive_replay.context import (
+        LiveBatchBuilder,
+        SceneTemplateProvider,
+    )
     from scripts.common.inprocess_backend import InProcessEngine
     from scripts.convert_fflogs import build_training_samples
+    from scripts.convert_fflogs.scene.scene_context import (
+        build_target_count_window_token as target_count_window_token,
+    )
     from scripts.convert_fflogs.source.source_reader import TrainingSourceReader
-    from scripts.convert_fflogs.scene.scene_context import build_target_count_window_token as target_count_window_token
     from scripts.convert_fflogs.training.history_bank import build_history_bank
     from scripts.convert_fflogs.utils import build_skill_book, load_job_project_config
     from tests.helpers import (
-        build_test_scene_context, forced_movement_window_token, raid_buff_window_token,
+        build_test_scene_context,
+        forced_movement_window_token,
+        raid_buff_window_token,
         targetable_window_token,
     )
 
@@ -131,7 +139,7 @@ def main():
     if not output.name.lower().endswith(JSON_BROTLI_SUFFIX):
         parser.error(f"baseline output must end with {JSON_BROTLI_SUFFIX}")
     source_paths = (
-        "fight-engine/src/outputs/tokens.rs",
+        "packages/ccg-fight-engine/src/outputs/tokens.rs",
         "scripts/convert_fflogs/training/training.py",
         "scripts/autoregressive_replay/context.py",
         "common/policy/data/encoding/context_encoding.py",

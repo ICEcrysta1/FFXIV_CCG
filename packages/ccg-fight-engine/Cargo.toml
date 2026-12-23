@@ -1,0 +1,22 @@
+[package]
+name = "fight-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[[test]]
+name = "lib_test"
+path = "tests/lib_test.rs"
+
+[dependencies]
+indexmap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml_ng = { workspace = true }
+unsafe-libyaml = { workspace = true }
+
+[lints]
+workspace = true

@@ -35,7 +35,7 @@
 
 ## 🚀 通过命令快速开始
 
-项目面向 Linux／WSL2，使用 uv 管理 Python 依赖。先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.12+ 及对应的开发头文件、通过 rustup 管理的 Rust stable（含 Cargo）、C 编译器、Git、curl、tar、xz，以及支持 CUDA 13.x 的 NVIDIA 驱动。`setup.sh` 按 `uv.lock` 同步根目录 `.venv`，以 release 模式构建 Rust 原生扩展，并安装项目专用的 Node 22 和 pnpm 10。详细参数见 [命令行使用说明](./docs/命令行使用说明.md)。
+项目面向 Linux／WSL2，使用 uv 管理 Python 依赖。先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.12+ 及对应的开发头文件、rustup、C 编译器、Git、curl、tar、xz，以及支持 CUDA 13.x 的 NVIDIA 驱动。rustup 按根目录的 `rust-toolchain.toml` 选择 Rust 工具链。`setup.sh` 按 `uv.lock` 同步根目录 `.venv`，以 release 模式构建 Rust 原生扩展，并安装项目专用的 Node 22 和 pnpm 10。详细参数见 [命令行使用说明](./docs/命令行使用说明.md)。
 
 ```bash
 # 1) 准备项目环境，默认安装 GPU 依赖和开发工具
@@ -111,7 +111,8 @@ General Public License v3.0 only (GPL-3.0-only); see LICENSE. Third-party
 materials remain under their own applicable licenses.
 
 The Rust core and the Black Mage and Machinist library sources under
-`fight-engine/`, together with their compiled code portions, have the
+`packages/ccg-fight-engine/src/`, `packages/ccg-fight-engine-black-mage/src/`,
+and `packages/ccg-fight-engine-machinist/src/`, together with their compiled code portions, have the
 additional permission in [FightEngine GPLv3 Linking Exception, Version 1.1](./LICENSE-FightEngine-Linking-Exception).
 Independent Modules need not disclose their source solely because they are
 combined with the library; the GPLv3 source obligations for the library and

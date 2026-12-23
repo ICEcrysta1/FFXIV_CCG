@@ -2,18 +2,36 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件集中记录 `fight-engine/` 的纯 Rust 测试、`tests/` 下的 Python 与 Node 测试，以及 pytest 配置和测试产物。目录按原有位置展示。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
+本文件集中记录 `packages/ccg-fight-engine*/` 各包的 Rust 测试、`tests/` 下的 Python 与 Node 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
 
 ## 目录与覆盖职责
 
 ```text
 FFXIV_CCG/
-├── fight-engine/
-│   ├── tests/                                       核心配置、状态、系统规则、职业契约、动作、输出、策略与多队列对比；不依赖具体职业 crate
-│   │   ├── common.rs / common/jobs.rs               通用比较及职业回放驱动，直接放实现，不使用 mod.rs
-│   │   └── fixtures/                                JSON 基线记录来源提交、输入和预期结果
-│   ├── jobs/{black-mage,machinist}/tests/            各职业注册后独立验证；核心可在无职业代码时运行系统测试
-│   └── python/src/packet.rs                         私有编码单测：整数位宽、IEEE 浮点及可变容器不复用
+├── packages/
+│   ├── ccg-fight-engine/tests/                      核心集成测试，目录与 src/ 对应，不依赖具体职业 crate
+│   │   ├── lib_test.rs                              核心 Cargo.toml 显式指定的集成测试入口，声明各测试模块
+│   │   ├── contracts_test.rs                        职业注册、计时器和到期回调
+│   │   ├── config/                                  mod.rs 注册 project_test.rs 和 yaml_test.rs，验证配置装配和 YAML 解析
+│   │   ├── engine/                                  mod.rs 注册 simulator_test.rs、sessions_test.rs 和 replay_test.rs，验证动作、队列及回放
+│   │   ├── outputs/                                 mod.rs 注册 context_test.rs 和 format_test.rs，验证观测缓存、输出布局及精度
+│   │   ├── policy/                                  mod.rs 注册 session_test.rs 和 replay_test.rs，验证策略历史及批量回放顺序
+│   │   ├── state/                                   mod.rs 注册 combat_test.rs、resources_test.rs 和 skills_test.rs，验证状态快照、资源及技能充能
+│   │   ├── system/                                  mod.rs 注册 rules_test.rs 和 timeline_test.rs，验证公共规则、事件排序和到期结算
+│   │   ├── common/
+│   │   │   ├── mod.rs                               声明核心测试共用模块，导出比较、根目录定位及历史字段投影函数
+│   │   │   ├── baseline.rs                          从包清单目录定位仓库根目录，逐字段比较基线，供核心和职业测试共用
+│   │   │   ├── jobs.rs                              两个职业库共用的回放对照驱动
+│   │   │   ├── legacy.rs                            加载多组测试共用的历史基线，将当前模型状态投影到旧基线可比较的字段
+│   │   │   └── probe.rs                             构造通用测试职业、规则、策略注册表和初始状态，提取会话摘要
+│   │   └── fixtures/                                核心 JSON 基线记录来源提交、输入和预期结果
+│   ├── ccg-fight-engine-black-mage/tests/
+│   │   ├── lib_test.rs                              注册黑魔，复用核心的基线比较和职业回放工具
+│   │   └── fixtures/jobs_black_mage.json            黑魔回放基线
+│   ├── ccg-fight-engine-machinist/tests/
+│   │   ├── lib_test.rs                              注册机工，复用核心的基线比较和职业回放工具
+│   │   └── fixtures/jobs_machinist.json             机工回放基线
+│   └── ccg-fight-engine-python/src/packet.rs        私有编码单测，覆盖整数位宽、IEEE 浮点及可变容器不复用
 ├── tests/                                            测试目录，按源代码模块拆分，并包含根目录公共工具回归测试
 │   ├── fixtures/                                     固定提交采集的回归基线
 │   │   └── state_refactor_non_state_baseline.json.br  重构前 canonical/raw/model 非状态字段及来源提交、源码哈希
