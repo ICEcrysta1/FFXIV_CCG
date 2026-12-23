@@ -8,7 +8,12 @@ from bisect import bisect_right
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 
-from common.context.contracts import (
+from ccg_contracts.output import (
+    CURRENT_STATE_CONTEXT_KEY,
+    STATE_HISTORY_CONTEXT_KEY,
+    STATE_SNAPSHOTS,
+)
+from ccg_contracts.scene import (
     FORCED_MOVEMENT_CONTEXT_KEY,
     RAID_BUFF_WINDOW_CONTEXT_KEY,
     SCENE_EPSILON,
@@ -16,7 +21,8 @@ from common.context.contracts import (
     TARGET_COUNT_WINDOW_CONTEXT_KEY,
     TARGETABLE_WINDOW_CONTEXT_KEY,
 )
-from common.context.output import STATE_SNAPSHOTS
+
+from ..context.window import feature_index_map
 
 BOSS_TARGETABLE_CHANGED = "boss_targetable_changed"
 MOVEMENT_CHANGED = "movement_changed"
@@ -174,16 +180,16 @@ def _submit_batch(backend, facts) -> None:
 def rewrite_scene_player_state(canonical: dict[str, object], *, scene_state_at) -> dict[str, object]:
     """纯合成两段各自时刻的 ETA/剩余；共享原对象及所有非状态 token 保持不变。"""
     result = canonical
-    for context_key in ("state_history_context", "current_state_context"):
+    for context_key in (STATE_HISTORY_CONTEXT_KEY, CURRENT_STATE_CONTEXT_KEY):
         context = canonical.get(context_key)
         if not isinstance(context, dict):
             raise TypeError(f"{context_key} must be a mapping")
         keys = context.get("player_state_feature_keys")
         if not isinstance(keys, (list, tuple)) or not all(isinstance(key, str) for key in keys):
             raise ValueError(f"{context_key} lacks player_state_feature_keys")
-        if len(set(keys)) != len(keys):
+        positions = feature_index_map(tuple(keys))
+        if len(positions) != len(keys):
             raise ValueError(f"{context_key} has duplicate player state feature keys")
-        positions = {key: index for index, key in enumerate(keys)}
         prefixes = STATE_SNAPSHOTS
         fields = ("next_untargetable_in_seconds", "downtime_remaining_seconds")
         for prefix in prefixes:
@@ -262,9 +268,9 @@ def _windows(scene_context, context_key: str, value_key: str | None = None) -> t
     keys, tokens = window.get("feature_keys"), window.get("tokens")
     if not isinstance(keys, (list, tuple)) or not isinstance(tokens, (list, tuple)):
         raise TypeError(f"{context_key} requires feature_keys and tokens")
-    if len(set(keys)) != len(keys):
+    positions = feature_index_map(tuple(keys))
+    if len(positions) != len(keys):
         raise ValueError(f"{context_key} has duplicate feature keys")
-    positions = {key: index for index, key in enumerate(keys)}
     for field in ("start_offset_seconds", "end_offset_seconds", *((value_key,) if value_key else ())):
         if field not in positions:
             raise ValueError(f"{context_key} lacks {field}")

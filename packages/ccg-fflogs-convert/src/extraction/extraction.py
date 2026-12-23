@@ -7,8 +7,7 @@ import statistics
 from collections import Counter
 
 from ccg_config.game import ActionKind
-
-from common.context.contracts import SCENE_EPSILON, SLIDECAST_WINDOW_SECONDS
+from ccg_contracts.scene import SCENE_EPSILON, SLIDECAST_WINDOW_SECONDS
 
 from ..config.config import GcdDetectionConfig
 from ..config.constants import (

@@ -12,14 +12,14 @@ from threading import Barrier
 from types import ModuleType
 
 import pytest
+from ccg_contracts.output import (
+    CANONICAL_CONTEXT_SCHEMA_VERSION,
+    build_output_context_schema_metadata,
+)
 from ccg_fflogs_convert.training.training import build_training_samples
 from ccg_runtime.engine import backend as backend_module
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
-from common.context.output import (
-    CANONICAL_CONTEXT_SCHEMA_VERSION,
-    build_output_context_schema_metadata,
-)
 from tests.helpers import (
     build_test_scene_context,
     require_inprocess_backend,

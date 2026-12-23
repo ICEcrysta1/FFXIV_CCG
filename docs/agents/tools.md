@@ -67,7 +67,7 @@ FFXIV_CCG/
 │   │   │   └── movement_curve.py                     转换模块内部的三次贝塞尔连续速度曲线与水平阈值交点；控制点限制相邻速度范围，避免负值与额外峰值
 │   │   ├── scene/                                    scene window 子包：窗口构造、输入规范化与绝对时间查询
 │   │   │   ├── __init__.py                           场景窗口子包入口
-│   │   │   ├── scene_builders.py                     scene window 构造、输入规范化和 token 生成；从实际双目标命中事件生成仅含 `target_count >= 2` 的辅助标记，按 2s 观测超时切段并在最后事件后保留 1.5s，不生成单目标/停机填充 token
+│   │   │   ├── scene_builders.py                     按 ccg_contracts.scene 构造窗口、规范化场景输入并生成 token。build_scene_context() 默认创建空场景。仅在实际命中多个目标时生成 target_count >= 2 的标记，按 2s 观测超时切段，在最后事件后保留 1.5s
 │   │   │   └── scene_queries.py                      查询绝对时间场景窗口中的动作锚点与停手总时长
 │   │   ├── source/                                   raw source 子包：raw JSON 只读解析与内存训练源读取
 │   │   │   ├── __init__.py                           原始数据和内存训练源子包入口
@@ -195,6 +195,9 @@ FFXIV_CCG/
 │   ├── pyproject.toml                                将 ccg_runtime 映射到 src/，声明工作区依赖与可选的 PyTorch 依赖
 │   ├── src/
 │   │   ├── __init__.py                               轻量包入口，不隐式导入可选依赖
+│   │   ├── context/                                  上下文字段索引
+│   │   │   ├── __init__.py                           上下文工具包入口
+│   │   │   └── window.py                             缓存字段名到列索引的映射，校验并定位窗口的起始、结束与持续时间字段
 │   │   ├── data/                                     数据文件与字段处理
 │   │   │   ├── __init__.py                           数据工具包入口
 │   │   │   ├── file_inventory.py                     持久化文件校验结果，未变化文件只检查元数据，索引损坏时自动重建

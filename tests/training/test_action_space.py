@@ -7,8 +7,8 @@ from dataclasses import replace
 import pytest
 import torch
 from ccg_config.project import load_project_config
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data import ActionSpace, DataSpec, SkillVocab
 from common.policy.data.cache.compiled_cache import (
     CACHE_FORMAT,

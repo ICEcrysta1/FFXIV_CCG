@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from ccg_config.game import SkillBook
 from ccg_config.project import load_project_config
+from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
 from ccg_fflogs_convert.config.config import GcdDetectionConfig
 from ccg_fflogs_convert.extraction.extraction import (
     annotate_action_movement,
@@ -13,7 +14,6 @@ from ccg_fflogs_convert.extraction.extraction import (
     extract_supported_actions,
 )
 
-from common.context.contracts import SLIDECAST_WINDOW_SECONDS
 from tests.helpers import DEFAULT_BASE_GCD
 
 

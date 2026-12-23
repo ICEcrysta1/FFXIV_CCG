@@ -9,12 +9,6 @@
 ```text
 FFXIV_CCG/
 └── common/                                           跨顶层共享组件，按职责分包；模块内部 helper 留在所属顶层模块
-    ├── context/                                      引擎输出、转换与模型输入共用的上下文契约
-    │   ├── __init__.py                               轻量包入口
-    │   ├── contracts.py                              从共享 YAML 装配 scene、滑步与桥接版本常量
-    │   ├── output.py                                 canonical 输出 schema、状态向量分组和有序元数据
-    │   ├── scene.py                                  scene_context 窗口字段模板与稳定空壳
-    │   └── window.py                                 scene 窗口 feature key 索引缓存与必填字段校验
     ├── policy/                                       跨预训练、GRPO、回放和 ONNX 共用的策略模型、输入契约与数据组件
     │   ├── data/                                     按输入契约、编码和缓存分类的策略数据组件
     │   │   ├── contracts/                            固定动作词表、输入字段和 checkpoint 输入契约
@@ -160,6 +154,12 @@ FFXIV_CCG/
 │   │   │   ├── replay.py                             自回归回放配置数据类
 │   │   │   └── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
 │   │   └── tests/                                    游戏配置、策略清单和 YAML 读取测试
+│   ├── ccg-contracts/                                uv 工作区成员，依照 config/schema.yaml 定义引擎输出、日志转换与模型输入共用的上下文契约
+│   │   ├── pyproject.toml                            将 ccg_contracts 映射到 src/，依赖 ccg-config 读取共享 schema
+│   │   └── src/
+│   │       ├── __init__.py                           上下文契约包入口
+│   │       ├── output.py                             引擎桥接版本、canonical 输出字段与版本、状态快照和向量分组元数据
+│   │       └── scene.py                              场景窗口键、时间误差、滑步时长、字段模板及团辅来源
 │   ├── ccg-fflogs-action-quality/                    uv 工作区成员，负责 FFLogs 离线动作质量标注、增量预检和 Node 分析线程池管理
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
 │   ├── ccg-fflogs-download/                          uv 工作区成员，负责 FFLogs API 查询、报告解析和单场及批量下载
@@ -170,7 +170,7 @@ FFXIV_CCG/
 │   ├── ccg-models-analysis/                          uv 工作区成员，负责模型分析、缓存补编译与分析图输出
 │   ├── ccg-models-export/                            uv 工作区成员，负责 ONNX 导出、部署契约、ORT 运行时验证与发布状态校验
 │   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证
-│   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、进程内战斗引擎适配、PyTorch 执行与序列化、场景选择与调度
+│   ├── ccg-runtime/                                  uv 工作区成员，提供上下文字段索引、数据文件处理、进程内战斗引擎适配、PyTorch 执行与序列化、场景选择与调度
 │   └── ccg-tensorboard/                              uv 工作区成员，负责 BC 和 GRPO 的 TensorBoard 服务、就绪检查和进程回收
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交

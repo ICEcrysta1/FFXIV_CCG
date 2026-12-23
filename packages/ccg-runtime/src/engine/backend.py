@@ -8,8 +8,7 @@ import threading
 from typing import Any, Self
 
 from ccg_config.project import PROJECT_ROOT
-
-from common.context.contracts import SIDECAR_CONTRACT_VERSION
+from ccg_contracts.output import SIDECAR_CONTRACT_VERSION
 
 from .types import (
     ActionSubmissionResult,

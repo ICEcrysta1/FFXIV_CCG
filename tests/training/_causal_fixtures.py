@@ -7,8 +7,8 @@ from dataclasses import asdict
 import torch
 from ccg_config.normalization import NormalizerConfig
 from ccg_config.policy import ModelConfig
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
 
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
 from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
 from common.policy.data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION
 from common.policy.data.schema import (
@@ -20,9 +20,18 @@ from common.policy.data.schema import (
 
 
 def make_data_spec(**overrides) -> DataSpec:
-    values = dict(job_tag="black_mage", num_actions=2, base_state_dim=4, scene_dim=4,
-                  skill_feature_dim=2, num_scene_types=1, action_keys=("first", "second"),
-                  skill_feature_names=("kind", "potency"), action_to_vocab_id=(1, 2), action_is_gcd=(True, True))
+    values = {
+        "job_tag": "black_mage",
+        "num_actions": 2,
+        "base_state_dim": 4,
+        "scene_dim": 4,
+        "skill_feature_dim": 2,
+        "num_scene_types": 1,
+        "action_keys": ("first", "second"),
+        "skill_feature_names": ("kind", "potency"),
+        "action_to_vocab_id": (1, 2),
+        "action_is_gcd": (True, True),
+    }
     values.update(overrides)
     values.setdefault("state_dim", values["base_state_dim"] + 2 * len(SKILL_STATE_FIELDS) * values["num_actions"])
     return DataSpec(**values)

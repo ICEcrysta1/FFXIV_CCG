@@ -8,12 +8,11 @@ import numpy as np
 import pytest
 from ccg_config.game import SkillBook
 from ccg_config.project import load_project_config
+from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
 from ccg_fflogs_convert.config.config import load_convert_fflogs_config
 from ccg_fflogs_convert.extraction import movement as movement_module
 from ccg_fflogs_convert.extraction.movement import detect_forced_movement_windows
 from ccg_fflogs_convert.pipeline import convert_report_payload
-
-from common.context.contracts import SLIDECAST_WINDOW_SECONDS
 
 
 def _position(timestamp, x, *, y=100, actor=7, target=False):

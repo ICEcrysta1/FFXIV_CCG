@@ -22,9 +22,8 @@ from tests.helpers import build_test_scene_context
 def test_scene_lookup_cache_preserves_boundaries_is_bounded_and_releases_owner():
     import weakref
 
+    from ccg_contracts.scene import FORCED_MOVEMENT_CONTEXT_KEY, SCENE_EPSILON
     from ccg_runtime.scene import state as module
-
-    from common.context.contracts import FORCED_MOVEMENT_CONTEXT_KEY, SCENE_EPSILON
 
     scene = build_test_scene_context(targetable_tokens=[
         build_targetable_window_token(0, 10, targetable=True, segment_kind="combat"),
@@ -332,9 +331,8 @@ def test_scene_rewrite_only_copies_changed_state_fields_and_is_idempotent():
     (20.0, 10.0, "start <= end"),
 ])
 def test_scene_execution_rejects_invalid_bounds_before_scheduling(start, end, error):
+    from ccg_contracts.scene import FORCED_MOVEMENT_CONTEXT_KEY
     from ccg_runtime.scene.state import SceneStateLookup
-
-    from common.context.contracts import FORCED_MOVEMENT_CONTEXT_KEY
     scene = {FORCED_MOVEMENT_CONTEXT_KEY: {
         "feature_keys": ["start_offset_seconds", "end_offset_seconds"], "tokens": [[start, end]],
     }}

@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
 from ccg_models_replay.context import (
     LiveBatchBuilder,
     SceneTemplateProvider,
     _tail_history,
 )
 
-from common.context.contracts import SLIDECAST_WINDOW_SECONDS
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data import Normalizer
 from common.policy.data.schema import (
     SCENE_TYPE_MOVEMENT,

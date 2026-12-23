@@ -6,13 +6,13 @@ import math
 from collections import deque
 from dataclasses import asdict
 
+from ccg_contracts.scene import SCENE_EPSILON
 from ccg_runtime.engine.backend import replay_policy_sequence
 from ccg_runtime.scene.state import (
     SceneFactScheduler,
     rewrite_scene_player_state,
 )
 
-from common.context.contracts import SCENE_EPSILON
 from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 
 from ..config.constants import _round_time

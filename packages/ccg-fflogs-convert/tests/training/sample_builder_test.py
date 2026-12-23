@@ -16,7 +16,8 @@ from tests.helpers import (
 
 
 def _batch_source():
-    from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+    from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+
     from common.policy.data import ActionSpace
     from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data import ModelInputContract, Normalizer, SkillVocab
 from common.policy.data.contracts.input_contract import (
     HYPER_CONNECTION_CONFIG_FIELDS,

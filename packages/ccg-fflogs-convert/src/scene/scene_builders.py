@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from common.context.scene import (
+from ccg_contracts.scene import (
     FORCED_MOVEMENT_CONTEXT_KEY,
     FORCED_MOVEMENT_FEATURE_KEYS,
     RAID_BUFF_WINDOW_CONTEXT_KEY,
@@ -15,8 +15,7 @@ from common.context.scene import (
     TARGETABLE_SEGMENT_KINDS,
     TARGETABLE_WINDOW_CONTEXT_KEY,
     TARGETABLE_WINDOW_FEATURE_KEYS,
-    build_empty_scene_context,
-    build_window_context,
+    WINDOW_TIME_FIELDS,
     raid_buff_window_feature_keys,
 )
 
@@ -25,6 +24,24 @@ from ..config.constants import (
     MULTI_TARGET_OBSERVATION_TIMEOUT_SECONDS,
     _round_time,
 )
+
+_DEFAULT_WINDOW_FIELDS = {
+    TARGETABLE_WINDOW_CONTEXT_KEY: TARGETABLE_WINDOW_FEATURE_KEYS,
+    FORCED_MOVEMENT_CONTEXT_KEY: FORCED_MOVEMENT_FEATURE_KEYS,
+    RAID_BUFF_WINDOW_CONTEXT_KEY: RAID_BUFF_WINDOW_FEATURE_KEYS,
+    TARGET_COUNT_WINDOW_CONTEXT_KEY: TARGET_COUNT_WINDOW_FEATURE_KEYS,
+}
+
+
+def _build_window_context(
+    feature_keys: tuple[str, ...],
+    tokens: list[list[float]] | None = None,
+) -> dict[str, object]:
+    """构造统一的窗口上下文结构。"""
+    return {
+        "feature_keys": list(feature_keys),
+        "tokens": [] if tokens is None else tokens,
+    }
 
 
 def build_scene_context(
@@ -35,16 +52,16 @@ def build_scene_context(
     target_count_window_context: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """组装完整 scene_context。"""
-    scene_context = build_empty_scene_context()
-    if targetable_window_context is not None:
-        scene_context[TARGETABLE_WINDOW_CONTEXT_KEY] = targetable_window_context
-    if forced_movement_context is not None:
-        scene_context[FORCED_MOVEMENT_CONTEXT_KEY] = forced_movement_context
-    if raid_buff_window_context is not None:
-        scene_context[RAID_BUFF_WINDOW_CONTEXT_KEY] = raid_buff_window_context
-    if target_count_window_context is not None:
-        scene_context[TARGET_COUNT_WINDOW_CONTEXT_KEY] = target_count_window_context
-    return scene_context
+    windows = {
+        TARGETABLE_WINDOW_CONTEXT_KEY: targetable_window_context,
+        FORCED_MOVEMENT_CONTEXT_KEY: forced_movement_context,
+        RAID_BUFF_WINDOW_CONTEXT_KEY: raid_buff_window_context,
+        TARGET_COUNT_WINDOW_CONTEXT_KEY: target_count_window_context,
+    }
+    return {
+        key: window if window is not None else _build_window_context(_DEFAULT_WINDOW_FIELDS[key])
+        for key, window in windows.items()
+    }
 
 
 def build_targetable_window_context(
@@ -55,13 +72,13 @@ def build_targetable_window_context(
     """把可输出/停手窗口转换成向量 token 上下文。"""
     duration = fight_end - fight_start
     if duration <= 0:
-        return build_window_context(TARGETABLE_WINDOW_FEATURE_KEYS, [])
+        return _build_window_context(TARGETABLE_WINDOW_FEATURE_KEYS)
 
     tokens: list[list[float]] = []
     cursor = 0.0
     if not downtime_windows:
         tokens.append(build_targetable_window_token(0.0, duration, targetable=True, segment_kind="combat"))
-        return build_window_context(TARGETABLE_WINDOW_FEATURE_KEYS, tokens)
+        return _build_window_context(TARGETABLE_WINDOW_FEATURE_KEYS, tokens)
 
     for window in downtime_windows:
         relative_start = float(window["start"]) - fight_start
@@ -94,7 +111,7 @@ def build_targetable_window_context(
                 segment_kind="combat_final",
             )
         )
-    return build_window_context(TARGETABLE_WINDOW_FEATURE_KEYS, tokens)
+    return _build_window_context(TARGETABLE_WINDOW_FEATURE_KEYS, tokens)
 
 
 def build_forced_movement_context(
@@ -107,7 +124,7 @@ def build_forced_movement_context(
         build_forced_movement_window_token(start - fight_start, end - fight_start)
         for start, end in merged_windows
     ]
-    return build_window_context(FORCED_MOVEMENT_FEATURE_KEYS, tokens)
+    return _build_window_context(FORCED_MOVEMENT_FEATURE_KEYS, tokens)
 
 
 def build_target_count_window_context(
@@ -127,7 +144,7 @@ def build_target_count_window_context(
     """
     duration = max(0.0, float(fight_end) - float(fight_start))
     if duration <= 0.0:
-        return build_window_context(TARGET_COUNT_WINDOW_FEATURE_KEYS, [])
+        return _build_window_context(TARGET_COUNT_WINDOW_FEATURE_KEYS)
 
     aoe_game_ids = {
         int(skill.game_id)
@@ -145,7 +162,7 @@ def build_target_count_window_context(
         build_target_count_window_token(start, end, count)
         for start, end, count in _build_multi_target_segments(duration, observed_counts)
     ]
-    return build_window_context(TARGET_COUNT_WINDOW_FEATURE_KEYS, tokens)
+    return _build_window_context(TARGET_COUNT_WINDOW_FEATURE_KEYS, tokens)
 
 
 def _collect_target_count_observations(
@@ -256,30 +273,18 @@ def build_raid_buff_window_context(
                 source_keys=source_keys,
             )
         )
-    return build_window_context(feature_keys, tokens)
+    return _build_window_context(feature_keys, tokens)
 
 
 def normalize_scene_context(scene_context_payload: object) -> dict[str, object]:
     """校验并规范化 scene_context 载荷。"""
-    normalized = build_empty_scene_context()
     payload = scene_context_payload if isinstance(scene_context_payload, dict) else {}
-    normalized[TARGETABLE_WINDOW_CONTEXT_KEY] = _normalize_window_context(
-        payload.get(TARGETABLE_WINDOW_CONTEXT_KEY),
-        expected_feature_keys=TARGETABLE_WINDOW_FEATURE_KEYS,
-    )
-    normalized[FORCED_MOVEMENT_CONTEXT_KEY] = _normalize_window_context(
-        payload.get(FORCED_MOVEMENT_CONTEXT_KEY),
-        expected_feature_keys=FORCED_MOVEMENT_FEATURE_KEYS,
-    )
-    raid_buff_payload = payload.get(RAID_BUFF_WINDOW_CONTEXT_KEY)
-    normalized[RAID_BUFF_WINDOW_CONTEXT_KEY] = _normalize_window_context(
-        raid_buff_payload,
-        expected_feature_keys=_resolve_raid_buff_feature_keys(raid_buff_payload),
-    )
-    normalized[TARGET_COUNT_WINDOW_CONTEXT_KEY] = _normalize_window_context(
-        payload.get(TARGET_COUNT_WINDOW_CONTEXT_KEY),
-        expected_feature_keys=TARGET_COUNT_WINDOW_FEATURE_KEYS,
-    )
+    normalized = {}
+    for key, feature_keys in _DEFAULT_WINDOW_FIELDS.items():
+        window = payload.get(key)
+        if key == RAID_BUFF_WINDOW_CONTEXT_KEY:
+            feature_keys = _resolve_raid_buff_feature_keys(window)
+        normalized[key] = _normalize_window_context(window, expected_feature_keys=feature_keys)
     return normalized
 
 
@@ -288,21 +293,18 @@ def _resolve_raid_buff_feature_keys(window_context_payload: object) -> tuple[str
     if not isinstance(window_context_payload, dict):
         return RAID_BUFF_WINDOW_FEATURE_KEYS
     raw_feature_keys = window_context_payload.get("feature_keys")
-    if not isinstance(raw_feature_keys, list) or len(raw_feature_keys) < 4:
+    time_count = len(WINDOW_TIME_FIELDS)
+    if not isinstance(raw_feature_keys, list) or len(raw_feature_keys) <= time_count:
         return RAID_BUFF_WINDOW_FEATURE_KEYS
     feature_keys = tuple(str(feature_key) for feature_key in raw_feature_keys)
-    if feature_keys[:3] != (
-        "start_offset_seconds",
-        "end_offset_seconds",
-        "duration_seconds",
-    ):
+    if feature_keys[:time_count] != WINDOW_TIME_FIELDS:
         return RAID_BUFF_WINDOW_FEATURE_KEYS
     source_keys = tuple(
         feature_key.removeprefix("source.")
-        for feature_key in feature_keys[3:]
+        for feature_key in feature_keys[time_count:]
         if feature_key.startswith("source.") and feature_key.removeprefix("source.")
     )
-    if len(source_keys) != len(feature_keys) - 3 or len(set(source_keys)) != len(source_keys):
+    if len(source_keys) != len(feature_keys) - time_count or len(set(source_keys)) != len(source_keys):
         return RAID_BUFF_WINDOW_FEATURE_KEYS
     return raid_buff_window_feature_keys(source_keys)
 
@@ -313,7 +315,7 @@ def _normalize_window_context(
     expected_feature_keys: tuple[str, ...],
 ) -> dict[str, object]:
     if not isinstance(window_context_payload, dict):
-        return build_window_context(expected_feature_keys, [])
+        return _build_window_context(expected_feature_keys)
 
     raw_tokens = window_context_payload.get("tokens", [])
     normalized_tokens: list[list[float]] = []
@@ -322,7 +324,7 @@ def _normalize_window_context(
         for token in raw_tokens:
             if isinstance(token, list) and len(token) == expected_size:
                 normalized_tokens.append([float(value) for value in token])
-    return build_window_context(expected_feature_keys, normalized_tokens)
+    return _build_window_context(expected_feature_keys, normalized_tokens)
 
 
 def build_targetable_window_token(

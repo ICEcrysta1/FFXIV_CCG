@@ -8,6 +8,7 @@ import ccg_models_replay.ppg as ppg_module
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
 from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
 from ccg_models_replay.ppg import (
@@ -19,7 +20,6 @@ from ccg_models_replay.ppg import (
 )
 from ccg_models_replay.replay import read_replay_cumulative_potency
 
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data import DataSpec, Normalizer, SkillVocab
 from common.policy.data.schema import (
     TRAINING_SAMPLE_SCHEMA_VERSION,

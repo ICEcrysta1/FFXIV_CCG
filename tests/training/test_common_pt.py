@@ -943,7 +943,8 @@ def test_quality_padding_preserves_all_empty_and_missing_labels():
 
 
 def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
-    from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+    from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+
     from common.policy.data import DataSpec, ModelInputContract
     from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION, TrainingSchema
     from training.loop.checkpoint import _save_checkpoint

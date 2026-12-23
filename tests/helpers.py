@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from ccg_fflogs_convert.scene import scene_builders
-
-from common.context.scene import (
+from ccg_contracts.scene import (
     FORCED_MOVEMENT_CONTEXT_KEY,
     RAID_BUFF_WINDOW_CONTEXT_KEY,
     TARGET_COUNT_WINDOW_CONTEXT_KEY,
     TARGETABLE_WINDOW_CONTEXT_KEY,
-    build_empty_scene_context,
 )
+from ccg_fflogs_convert.scene import scene_builders
 
 DEFAULT_BASE_GCD = 2.5
 forced_movement_window_token = scene_builders.build_forced_movement_window_token
@@ -25,7 +23,7 @@ def build_test_scene_context(
     raid_buff_tokens: list[list[float]] | None = None,
     target_count_tokens: list[list[float]] | None = None,
 ) -> dict[str, object]:
-    scene_context = build_empty_scene_context()
+    scene_context = scene_builders.build_scene_context()
     if targetable_tokens is not None:
         scene_context[TARGETABLE_WINDOW_CONTEXT_KEY]["tokens"] = targetable_tokens
     if forced_movement_tokens is not None:

@@ -10,11 +10,10 @@ from collections.abc import Callable, Mapping, Sequence
 from itertools import accumulate, pairwise
 from pathlib import Path
 
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_runtime.data.layout import map_dataset_output_path
 from ccg_runtime.pytorch.dependencies import import_torch
 from ccg_runtime.pytorch.serialization import safe_torch_load
-
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 
 from ..contracts.action_space import ActionSpace
 from ..contracts.context_fields import (

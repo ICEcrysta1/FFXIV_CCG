@@ -239,7 +239,7 @@ FFXIV_CCG/
 │   ├── _onnx_export_fixtures.py                      导出、回放和模型分析测试共用的真实 checkpoint 路径和契约检查、小模型 checkpoint 与部署 profile 构造
 │   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
 │   ├── setup_test.py                                 验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
-│   ├── test_common_boundaries.py                     检查共享组件的导入边界，验证 ccg_config 和公共基础组件冷启动时不隐式加载 PyTorch
+│   ├── test_common_boundaries.py                     检查公共组件的依赖方向，验证单独导入共享配置、上下文契约与窗口索引等模块时不会加载训练入口或 PyTorch
 │   └── test_main.py                                  根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现

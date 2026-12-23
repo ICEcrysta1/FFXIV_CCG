@@ -18,6 +18,7 @@ conflicts = [[
 members = [
     "ccg-cli",
     "ccg-config",
+    "ccg-contracts",
     "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
@@ -125,6 +126,17 @@ requires-dist = [
 provides-extras = ["torch"]
 
 [[package]]
+name = "ccg-contracts"
+version = "0.2.0"
+source = { editable = "packages/ccg-contracts" }
+dependencies = [
+    { name = "ccg-config" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "ccg-config", editable = "packages/ccg-config" }]
+
+[[package]]
 name = "ccg-fflogs-action-quality"
 version = "0.2.0"
 source = { editable = "packages/ccg-fflogs-action-quality" }
@@ -145,6 +157,7 @@ version = "0.2.0"
 source = { editable = "packages/ccg-fflogs-convert" }
 dependencies = [
     { name = "ccg-config" },
+    { name = "ccg-contracts" },
     { name = "ccg-runtime" },
     { name = "numpy" },
 ]
@@ -152,6 +165,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "numpy", specifier = ">=1.24" },
 ]
@@ -221,6 +235,7 @@ version = "0.2.0"
 source = { editable = "packages/ccg-models-replay" }
 dependencies = [
     { name = "ccg-config" },
+    { name = "ccg-contracts" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-models-export" },
     { name = "ccg-runtime" },
@@ -230,6 +245,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
@@ -243,6 +259,7 @@ source = { editable = "packages/ccg-runtime" }
 dependencies = [
     { name = "brotli" },
     { name = "ccg-config" },
+    { name = "ccg-contracts" },
     { name = "fight-engine-native" },
 ]
 
@@ -255,6 +272,7 @@ torch = [
 requires-dist = [
     { name = "brotli", specifier = ">=1.1" },
     { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
     { name = "torch", marker = "extra == 'torch'", index = "https://download.pytorch.org/whl/cu132" },
 ]
@@ -506,6 +524,7 @@ default-groups = ["dev", "onnx-gpu"]
 dependencies = [
     { name = "ccg-cli" },
     { name = "ccg-config" },
+    { name = "ccg-contracts" },
     { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
@@ -548,6 +567,7 @@ onnx-gpu = [
 requires-dist = [
     { name = "ccg-cli", editable = "packages/ccg-cli" },
     { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
     { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },

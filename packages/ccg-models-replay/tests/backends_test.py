@@ -123,9 +123,9 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
     from dataclasses import asdict
 
     from ccg_config.project import load_project_config
+    from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
     from ccg_models_replay.context import LiveBatchBuilder
 
-    from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
     from common.policy.data import ActionSpace, ModelInputContract, Normalizer
     from common.policy.data.contracts import skill_vocab as vocab_module
     from common.policy.data.schema import (

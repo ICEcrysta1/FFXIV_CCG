@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from common.context.contracts import SCENE_EPSILON
-from common.context.scene import (
+from ccg_contracts.scene import (
     FORCED_MOVEMENT_CONTEXT_KEY,
     RAID_BUFF_WINDOW_CONTEXT_KEY,
+    SCENE_EPSILON,
     TARGETABLE_WINDOW_CONTEXT_KEY,
 )
-from common.context.window import feature_index_map
+from ccg_runtime.context.window import feature_index_map
 
 from ..config.constants import _round_time
 

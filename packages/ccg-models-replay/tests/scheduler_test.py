@@ -95,9 +95,8 @@ def test_no_weave_candidate_advances_to_gcd_request_then_next_event():
 def test_scene_fp32_boundary_below_decision_epsilon_still_advances(request_time):
     import struct
 
+    from ccg_contracts.scene import FORCED_MOVEMENT_CONTEXT_KEY
     from ccg_runtime.scene.state import SceneFactScheduler
-
-    from common.context.contracts import FORCED_MOVEMENT_CONTEXT_KEY
 
     boundary = struct.unpack("f", struct.pack("f", request_time))[0]
     assert 0.0 < boundary - request_time < 1e-6

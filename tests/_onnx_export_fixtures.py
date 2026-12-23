@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
+from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_runtime.pytorch.serialization import safe_torch_load
 
-from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
 from common.policy.data.contracts.input_contract import INPUT_CONTRACT_VERSION
 from common.policy.data.schema import (

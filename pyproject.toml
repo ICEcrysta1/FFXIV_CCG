@@ -5,6 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
     "ccg-cli",
     "ccg-config",
+    "ccg-contracts",
     "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
@@ -35,6 +36,7 @@ conflicts = [[{ group = "onnx-cpu" }, { group = "onnx-gpu" }]]
 members = [
     "packages/ccg-cli",
     "packages/ccg-config",
+    "packages/ccg-contracts",
     "packages/ccg-fflogs-action-quality",
     "packages/ccg-fflogs-convert",
     "packages/ccg-fflogs-download",
@@ -48,6 +50,7 @@ members = [
 [tool.uv.sources]
 ccg-cli = { workspace = true }
 ccg-config = { workspace = true }
+ccg-contracts = { workspace = true }
 ccg-fflogs-action-quality = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-fflogs-download = { workspace = true }

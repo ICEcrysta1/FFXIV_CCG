@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import math
 
-from ccg_runtime.pytorch.dependencies import import_torch
-
-from common.context.contracts import SCENE_CONTEXT_ABSOLUTE_MODE
-from common.context.output import (
+from ccg_contracts.output import (
     CANONICAL_CONTEXT_SCHEMA_VERSION,
     STATE_SNAPSHOTS,
     STATE_VECTOR_GROUP_SCHEMAS,
     build_output_context_schema_metadata,
 )
+from ccg_contracts.scene import SCENE_CONTEXT_ABSOLUTE_MODE
+from ccg_runtime.pytorch.dependencies import import_torch
+
 from common.policy.data.cache.compiled_cache import _read_history_marker_bank
 from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.encoding.state_features import (
@@ -82,9 +82,6 @@ class TrainingSourceReader:
             current = context.get("current_state_context")
             if not isinstance(current, dict) or len(current.get("tokens", ())) != 1:
                 raise ValueError("current_state_context must contain exactly one request state token")
-            current_metadata = build_output_context_schema_metadata(context)
-            if current_metadata["current_state_feature_keys"] != current_metadata["state_history_feature_keys"]:
-                raise ValueError("current request and history state feature keys must match")
             validate_state_feature_keys(current, self._state_layout)
             tokens = current.get("tokens")
             if not isinstance(tokens, (list, tuple)):

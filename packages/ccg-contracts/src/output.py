@@ -1,8 +1,4 @@
-"""canonical 输出 context schema 定义。
-
-顶层 keys、状态向量分组与版本由 `config/schema.yaml` 提供
-（Rust 与 Python 单一事实来源）；`top_level_keys` 顺序即定义。
-"""
+"""引擎桥接版本、规范输出字段与状态向量分组，字段顺序由 `config/schema.yaml` 定义。"""
 
 from __future__ import annotations
 
@@ -10,7 +6,10 @@ from dataclasses import dataclass
 
 from ccg_config.project import load_schema_config
 
-_output = load_schema_config()["canonical_output"]
+_schema = load_schema_config()
+_output = _schema["canonical_output"]
+
+SIDECAR_CONTRACT_VERSION = int(_schema["contracts"]["sidecar_contract_version"])
 
 CANONICAL_CONTEXT_SCHEMA_VERSION = int(_output["schema_version"])
 
@@ -25,7 +24,7 @@ ACTION_LEGAL_MASK_KEY = CANONICAL_CONTEXT_TOP_LEVEL_KEYS[7]
 ACTION_VALUES_KEY = CANONICAL_CONTEXT_TOP_LEVEL_KEYS[8]
 STATE_CONTEXT_TOKEN_KEY = str(_output["token_key"])
 STATE_SNAPSHOTS = tuple(str(value) for value in _output["state_snapshots"])
-SKILL_STATE_FIELDS = tuple(str(value) for value in load_schema_config()["state_vector_fields"]["skill_state"])
+SKILL_STATE_FIELDS = tuple(str(value) for value in _schema["state_vector_fields"]["skill_state"])
 
 
 @dataclass(frozen=True)
