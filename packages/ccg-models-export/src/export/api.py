@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ccg_config.onnx import OnnxExportConfig
+from ccg_models_export.config import OnnxExportConfig
 
 from .checkpoint import load_policy_contracts
 from .documents import write_package_documents

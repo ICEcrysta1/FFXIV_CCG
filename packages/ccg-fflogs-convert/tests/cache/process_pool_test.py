@@ -12,12 +12,12 @@ from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
+from ccg_config.json_br import write_json_br
+from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache import compiler, process_pool
 from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
-from ccg_runtime.data.json_io import atomic_write_json
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.engine.backend import InProcessEngine, replay_policy_sequence
-
-from common.policy.data import Normalizer
 
 
 class _FakeBackend:
@@ -183,7 +183,7 @@ def test_process_pool_rejects_mismatched_engine(job_tag, count):
 
 def _child_diagnostics():
     """在真正的 spawn worker 内检查运行时，避免只验证父进程配置。"""
-    import torch
+    from ccg_kernels.pytorch.backend import torch
     from ccg_runtime.engine import backend
 
     return {
@@ -287,7 +287,7 @@ def _write_source(path: Path, *, events=None) -> Path:
              "abilityGameID": 152 if step % 2 == 0 else 154}
             for step in range(6)
         ]
-    atomic_write_json(path, {
+    write_json_br(path, {
         "source_id": 10, "report_code": "PROCESS", "fight_id": 1, "events": events,
     })
     return path.resolve()
@@ -304,14 +304,13 @@ def test_process_failures_match_serial_and_preserve_borrowed_engine(
     tmp_path, monkeypatch, caplog, cs_backend,
 ):
     """子进程的单文件异常沿用原文案，并释放自己的队列后继续后续源。"""
-    torch = pytest.importorskip("torch")
     good = _write_source(tmp_path / "good.json.br")
     empty = _write_source(tmp_path / "empty.json.br", events=[])
     bad_brotli = tmp_path / "bad_brotli.json.br"
     bad_brotli.write_bytes(b"invalid brotli")
     # 此错误发生在申请队列之后，覆盖 convert_raw_file 的队列释放路径。
     bad_events = tmp_path / "bad_events.json.br"
-    atomic_write_json(bad_events, {"source_id": 10, "events": None})
+    write_json_br(bad_events, {"source_id": 10, "events": None})
     sources = [bad_brotli, bad_events, empty, good]
     error_messages = []
     previous_children = {child.pid for child in multiprocessing.active_children()}

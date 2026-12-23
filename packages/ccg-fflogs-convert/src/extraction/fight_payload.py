@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ccg_config.fflogs_convert import MovementDetectionConfig
+from ccg_config.versions import FIGHT_DATA_SCHEMA_VERSION
+from ccg_fflogs_convert.config import MovementDetectionConfig
 
 from ..scene.builders import (
     build_forced_movement_context,
@@ -217,7 +218,7 @@ def build_fight_payload(
     downtime_total = compute_downtime_total(targetable_window_context)
 
     return {
-        "data_schema_version": 4,
+        "data_schema_version": FIGHT_DATA_SCHEMA_VERSION,
         "job_tag": job_tag,
         "fight_id": fight_id,
         "report_code": report_code,

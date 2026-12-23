@@ -1,0 +1,18 @@
+[project]
+name = "ccg-models"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = ["ccg-config", "ccg-contracts", "ccg-data", "ccg-kernels"]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
+ccg-contracts = { workspace = true }
+ccg-data = { workspace = true }
+ccg-kernels = { workspace = true }
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_models = "src" }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import torch
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_analysis import plotting, token_metadata
 from ccg_models_analysis.outputs import hidden_statistics as hidden_output
 from ccg_models_analysis.outputs import history_embedding as history_output

@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from ccg_config.json_br import read_json_br, write_json_br
 from ccg_fflogs_download.api.client import FFLogsV2Client
 from ccg_fflogs_download.contracts.rankings import HistoricalReport
 from ccg_fflogs_download.download import batch
@@ -13,7 +14,6 @@ from ccg_fflogs_download.download.sampling import (
     _allocate_percentile_quotas,
     _iter_historical_reports,
 )
-from ccg_runtime.data.json_io import atomic_write_json, read_json
 
 SELECTION = {"encounter_id": 1079, "spec_name": "BlackMage", "partition": None, "bracket": 0, "metric": "rdps"}
 
@@ -54,7 +54,7 @@ def test_stratified_download_saves_full_analysis_context(monkeypatch, tmp_path, 
     )
     assert result["success"] == 1
     assert result["counts"] == {"90-100": 1}
-    payload = read_json(next(tmp_path.rglob("*.json.br")))
+    payload = read_json_br(next(tmp_path.rglob("*.json.br")))
     assert payload["source_id"] == 1
     assert payload["lang"] == "cn"
     assert payload["events_complete"] is (mode != "damage-only")
@@ -80,7 +80,7 @@ def test_batch_download_uses_combined_metadata_and_player_query(monkeypatch, tmp
     )
 
     assert calls == [("ABC123", 33)]
-    payload = read_json(next(tmp_path.rglob("*.json.br")))
+    payload = read_json_br(next(tmp_path.rglob("*.json.br")))
     assert payload["source_id"] == 1
     assert "playerDetails" not in payload
 
@@ -103,7 +103,7 @@ def test_stratified_download_saves_bucket_metadata_and_replaces_failed_candidate
     assert set(result["counts"].values()) == {1}
     assert len(list(tmp_path.rglob("*.json.br"))) == 10
     for path in tmp_path.rglob("*.json.br"):
-        payload = read_json(path)
+        payload = read_json_br(path)
         assert payload["ranking"]["percentile_bucket"] == path.parent.name
         assert payload["ranking"]["metric"] == "rdps"
         assert payload["ranking"]["timeframe"] == "historical"
@@ -121,7 +121,7 @@ def test_complete_quotas_stop_before_requesting_another_candidate(monkeypatch, t
 
     result = batch._stratified_batch_download(client, candidates(), {"90-100": 1}, str(tmp_path), selection=SELECTION)
     assert result["counts"] == {"90-100": 1}
-    assert read_json(next(tmp_path.rglob("*.json.br")))["report_code"] == "FIRST"
+    assert read_json_br(next(tmp_path.rglob("*.json.br")))["report_code"] == "FIRST"
 
 
 def test_batch_uses_distinct_characters_before_repeating_one_bucket(tmp_path, analysis_meta):
@@ -182,15 +182,15 @@ def test_incomplete_existing_file_does_not_count_and_survives_failed_replacement
     directory = tmp_path / "90-100"
     directory.mkdir()
     output = directory / "fflogs_ABC123_f33_Player.json.br"
-    original = '{"events_complete": false}\n'
-    output.write_text(original, encoding="utf-8")
+    original = {"events_complete": False}
+    write_json_br(output, original)
     def fail(*args, **kwargs):
         raise RuntimeError("不完整事件")
     monkeypatch.setattr(client, "get_fight_events", fail)
     result = batch._stratified_batch_download(client, [_record("ABC123", 95)], {"90-100": 1}, str(tmp_path), selection=SELECTION)
     assert result["counts"] == {"90-100": 0}
     assert result["failed"] == 1
-    assert output.read_text(encoding="utf-8") == original
+    assert read_json_br(output) == original
 
 
 def test_missing_bucket_does_not_borrow_surplus_from_another(monkeypatch, tmp_path, capsys, analysis_meta):
@@ -202,7 +202,7 @@ def test_missing_bucket_does_not_borrow_surplus_from_another(monkeypatch, tmp_pa
         selection=SELECTION,
     )
     assert result["counts"] == {"90-100": 1, "00-10": 0}
-    assert [read_json(path)["report_code"] for path in tmp_path.rglob("*.json.br")] == ["TOP1"]
+    assert [read_json_br(path)["report_code"] for path in tmp_path.rglob("*.json.br")] == ["TOP1"]
     assert "00-10: 0/1" in capsys.readouterr().out
 
 
@@ -322,7 +322,7 @@ def test_existing_valid_inventory_fills_quota_without_querying_reports(monkeypat
             pytest.fail("本地配额已满时不应请求历史候选")
 
     monkeypatch.setattr(client, "get_report_fights", lambda *args, **kwargs: pytest.fail("不应重新下载"))
-    monkeypatch.setattr(batch, "read_json", lambda *_args: pytest.fail("索引命中不应解压旧报告"))
+    monkeypatch.setattr(batch, "read_json_br", lambda *_args: pytest.fail("索引命中不应解压旧报告"))
     second = batch._stratified_batch_download(
         client, UnexpectedReports(), {"90-100": 1}, tmp_path, "events-only",
         selection=SELECTION,
@@ -350,7 +350,7 @@ def test_percentile_drift_does_not_download_same_report_into_another_bucket(
     )
     assert second["counts"] == {"30-40": 1, "40-50": 1}
     assert second["existing"] == 1 and second["success"] == 1
-    assert [read_json(path)["report_code"] for path in (tmp_path / "40-50").glob("*.json.br")] == ["OTHER"]
+    assert [read_json_br(path)["report_code"] for path in (tmp_path / "40-50").glob("*.json.br")] == ["OTHER"]
 
 
 def test_inventory_revalidates_changed_reports_and_only_fills_missing(monkeypatch, tmp_path, analysis_meta):
@@ -359,11 +359,11 @@ def test_inventory_revalidates_changed_reports_and_only_fills_missing(monkeypatc
     records = [_record(code, 95) for code in ("FIRST", "STALE", "LAST")]
     batch._stratified_batch_download(client, records, {"90-100": 3}, tmp_path, "events-only", selection=SELECTION)
     stale = tmp_path / "90-100" / batch._build_batch_output_filename("STALE", 33, "Player")
-    payload = read_json(stale)
+    payload = read_json_br(stale)
     payload["events_complete"] = False
-    atomic_write_json(stale, payload)
+    write_json_br(stale, payload)
     reads, requested = [], []
-    original_read, original_metadata = batch.read_json, client.get_report_fights
+    original_read, original_metadata = batch.read_json_br, client.get_report_fights
 
     def read(path):
         reads.append(Path(path))
@@ -373,7 +373,7 @@ def test_inventory_revalidates_changed_reports_and_only_fills_missing(monkeypatc
         requested.append(code)
         return original_metadata(code, **kwargs)
 
-    monkeypatch.setattr(batch, "read_json", read)
+    monkeypatch.setattr(batch, "read_json_br", read)
     monkeypatch.setattr(client, "get_report_fights", metadata)
     result = batch._stratified_batch_download(
         client, [*records, _record("NEW", 95)], {"90-100": 4}, tmp_path, "events-only",
@@ -414,7 +414,7 @@ def test_validation_download_is_flat_and_rejects_wrong_report_region(monkeypatch
     files = list(output.glob("*.json.br"))
     assert len(files) == 1
     assert not (output / "90-100").exists()
-    payload = read_json(files[0])
+    payload = read_json_br(files[0])
     assert payload["ranking"]["server_region"] == "NA"
     assert payload["ranking"]["percentile_bucket"] == "90-100"
     assert payload["report_region"] == "NA"

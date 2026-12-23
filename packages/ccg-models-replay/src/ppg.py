@@ -6,11 +6,10 @@ import logging
 import math
 from dataclasses import dataclass
 
-import torch
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.engine.backend import InProcessBackend
 from ccg_runtime.scene.state import SceneFactScheduler
-
-from common.policy.data import Normalizer
 
 from .context import LiveBatchBuilder, SceneTemplateProvider
 from .parallel import ParallelRollouts, TrainingPolicyBackend
@@ -34,6 +33,15 @@ class PpgResult:
     cumulative_dot_potency: float
     ppg: float
     normalized_ppg: float
+
+
+def evaluate_training_metrics(*, model, dataset, data_spec, vocab, config, device) -> dict[str, float]:
+    """依次评估真实验证场景和空场景，分别保留两组 PPG。"""
+    inputs = {
+        "model": model, "dataset": dataset, "data_spec": data_spec,
+        "vocab": vocab, "config": config, "device": device,
+    }
+    return {**evaluate_validation_ppg(**inputs), **evaluate_none_ppg(**inputs)}
 
 
 def evaluate_none_ppg(
@@ -208,7 +216,7 @@ def _infer_initial_base_gcd(reader, *, job_tag: str) -> float:
         if status_feature not in groups.get("buff_state", ()):
             raise ValueError("validation PPG initial state is missing Ley Lines status")
         if initial_value("buff_state", status_feature) >= 0.5:
-            from ccg_config.project import load_project_config
+            from ccg_contracts.game import load_project_config
 
             multiplier = float(load_project_config(job_tag=job_tag).job.timing["ley_lines_haste_multiplier"])
             if not math.isfinite(multiplier) or multiplier <= 0.0:

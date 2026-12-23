@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ccg_config.project import decision_timing
+from ccg_contracts.game import decision_timing
 from ccg_runtime.scene.state import SceneFactScheduler
 
 DECISION_TIME_EPSILON = 1e-6

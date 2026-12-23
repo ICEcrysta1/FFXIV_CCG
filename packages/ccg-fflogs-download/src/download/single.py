@@ -3,7 +3,7 @@
 import logging
 import os
 
-from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, is_json_file
+from ccg_config.json_br import JSON_BROTLI_SUFFIX, is_brotli_json, write_json_br
 
 from ..api.client import FFLogsV2Client
 from ..api.validation import _validate_report_code
@@ -25,7 +25,7 @@ def download_single(
     output: str | None, output_dir: str, mode: str,
 ) -> str:
     """单报告下载。"""
-    if output and not is_json_file(output):
+    if output and not is_brotli_json(output):
         raise ValueError(f"FFLogs 输出文件必须以 {JSON_BROTLI_SUFFIX} 结尾")
     if url:
         parsed = parse_fflogs_url(url)
@@ -55,7 +55,7 @@ def download_single(
     output_path = output or os.path.join(
         output_dir, _build_output_filename(report_code, result["fight_id"], source_id),
     )
-    atomic_write_json(output_path, result)
+    write_json_br(output_path, result)
     logger.info("已写入 -> %s", output_path)
     return output_path
 

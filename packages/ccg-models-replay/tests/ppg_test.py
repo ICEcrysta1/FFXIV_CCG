@@ -6,9 +6,17 @@ from types import SimpleNamespace
 
 import ccg_models_replay.ppg as ppg_module
 import pytest
-import torch
-from ccg_config.policy import ModelConfig
-from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.schema import (
+    SceneWindowSchema,
+    StateFeatureGroup,
+    StateFeatureLayout,
+    TrainingSchema,
+)
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
 from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
 from ccg_models_replay.ppg import (
@@ -19,15 +27,6 @@ from ccg_models_replay.ppg import (
     evaluate_validation_ppg,
 )
 from ccg_models_replay.replay import read_replay_cumulative_potency
-
-from common.policy.data import DataSpec, Normalizer, SkillVocab
-from common.policy.data.schema import (
-    TRAINING_SAMPLE_SCHEMA_VERSION,
-    SceneWindowSchema,
-    StateFeatureGroup,
-    StateFeatureLayout,
-    TrainingSchema,
-)
 
 
 class _FakeState:
@@ -140,11 +139,10 @@ def test_real_ppg_counts_queued_gcds_and_masks_policy_wait(cs_backend, monkeypat
     groups = {group: state_context[f"{group}_feature_keys"]
               for group in ("player_state", "buff_state", "target_buff_state", "resource_state")}
     keys = tuple(canonical["action_keys"])
-    from common.policy.data.contracts.action_space import ActionSpace
+    from ccg_contracts.action_space import ActionSpace
     action_space = ActionSpace.from_job_tag("black_mage")
     schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute",
+        scene_context_mode="absolute",
         state_groups=tuple(StateFeatureGroup(group, f"{group}_feature_keys", tuple(fields), "anchored_delta")
                            for group, fields in groups.items()) + (
             StateFeatureGroup("skill_state", "skill_state_feature_keys",
@@ -312,8 +310,7 @@ def test_validation_rollout_skips_fight_when_all_actions_are_illegal(caplog):
 @pytest.mark.parametrize("base_gcd,haste", ((2.4, False), (2.07, True)))
 def test_validation_ppg_recovers_initial_base_gcd_from_saved_current_state(base_gcd, haste):
     schema = TrainingSchema(
-        serialization_format="raw_training_source_v1", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute_from_fight_scene_context", scene_windows=(),
+        scene_context_mode="absolute_from_fight_scene_context", scene_windows=(),
         state_groups=(
             StateFeatureGroup("player_state", "player_state_feature_keys",
                 ("previous_action_after.current_gcd_seconds", "request_state.current_gcd_seconds", "request_state.time_seconds"), "anchored_delta"),
@@ -366,10 +363,9 @@ def test_initial_ppg_state_cannot_silently_fall_back_to_local_gcd(missing_state,
 
 def test_real_validation_runs_to_end_with_a_small_history_window():
     """真实队列保留四条记录也必须跑完整场，最终 PPG 与完整记录相同。"""
+    from ccg_fixtures.scene import require_inprocess_backend
     from ccg_models_replay.scheduler import gcd_request_delay
     from ccg_runtime.engine.backend import InProcessEngine
-
-    from tests.helpers import require_inprocess_backend
 
     require_inprocess_backend()
     results = []

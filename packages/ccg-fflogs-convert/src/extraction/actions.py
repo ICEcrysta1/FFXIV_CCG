@@ -6,9 +6,9 @@ import math
 import statistics
 from collections import Counter
 
-from ccg_config.fflogs_convert import GcdDetectionConfig
-from ccg_config.game import ActionKind
+from ccg_contracts.game import ActionKind
 from ccg_contracts.scene import SCENE_EPSILON, SLIDECAST_WINDOW_SECONDS
+from ccg_fflogs_convert.config import GcdDetectionConfig
 
 from ..timing import round_time
 

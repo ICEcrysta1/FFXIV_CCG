@@ -3,9 +3,9 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from ..api.validation import validate_integer
+from ccg_config.versions import DOWNLOAD_SCHEMA_VERSION
 
-DOWNLOAD_SCHEMA_VERSION = 2
+from ..api.validation import validate_integer
 
 
 @dataclass

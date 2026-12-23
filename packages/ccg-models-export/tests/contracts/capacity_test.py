@@ -5,18 +5,17 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-import torch
+from ccg_contracts.context_fields import MODEL_INPUT_FIELDS
+from ccg_fixtures.model import (
+    make_data_spec,
+    make_input_contract,
+)
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.contracts import capacity as tensor_contract_module
 from ccg_models_export.contracts.capacity import (
     CapacityContract,
     make_inputs,
     slice_dynamic_inputs,
-)
-
-from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS
-from tests.training._causal_fixtures import (
-    make_data_spec,
-    make_input_contract,
 )
 
 

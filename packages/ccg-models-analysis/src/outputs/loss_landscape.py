@@ -7,22 +7,19 @@ from pathlib import Path
 from time import perf_counter
 
 import numpy as np
-import torch
-from ccg_config.precision import model_dtype
-from ccg_runtime.data.json_io import atomic_write_json
-from matplotlib import colormaps
-from matplotlib.cm import ScalarMappable
-from matplotlib.colors import Normalize
-from torch import nn
-from torch.nn import functional as F
-
-from common.policy.model import CausalPolicyModel
-from common.policy.model.execution.causal_encoder import (
+from ccg_config.json import write_json
+from ccg_kernels.causal.encoder import (
     collapse_encoder_state,
     initialize_encoder_state,
     run_causal_layer,
 )
-from common.policy.model.repetition import build_repetition_penalty_mask
+from ccg_kernels.pytorch.backend import F, nn, torch
+from ccg_kernels.pytorch.precision import model_dtype
+from ccg_models.model import CausalPolicyModel
+from ccg_models.repetition import build_repetition_penalty_mask
+from matplotlib import colormaps
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import Normalize
 
 from ..context import ModelAnalysisContext, analysis_batches
 from ..plotting import (
@@ -176,7 +173,7 @@ def plot_loss_landscape(
         "baseline_loss": baseline_loss,
         "layers": direction_metadata,
     }
-    atomic_write_json(metadata_path, metadata)
+    write_json(metadata_path, metadata)
     return [surface_path, contour_path, values_path, metadata_path]
 
 

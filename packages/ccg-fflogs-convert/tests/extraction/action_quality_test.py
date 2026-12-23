@@ -8,28 +8,32 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from ccg_config.fflogs_convert import (
+from ccg_config.json import write_json
+from ccg_config.versions import (
+    ACTION_QUALITY_BRIDGE_VERSION,
+    ACTION_QUALITY_SCHEMA_VERSION,
+)
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.game import SkillBook, load_project_config
+from ccg_data.cache.compiled_cache import load_compiled_cache_for_source
+from ccg_data.collator import TrainingCollator
+from ccg_data.dataset import TrainingDataset
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_fflogs_convert.cache import compiler
+from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
+from ccg_fflogs_convert.config import (
     load_action_quality_skill_policy,
     load_convert_fflogs_config,
 )
-from ccg_config.game import SkillBook
-from ccg_config.project import load_project_config
-from ccg_fflogs_convert.cache import compiler
-from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
-from ccg_fflogs_convert.cache.reader import load_raw_compiled_cache
 from ccg_fflogs_convert.extraction.action_quality import (
     attach_action_quality_labels,
 )
 from ccg_fflogs_convert.extraction.fight_payload import build_fight_payload
 from ccg_fflogs_convert.pipeline import convert_report_payload
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
-
-from common.policy.data.contracts.action_space import ActionSpace
-from common.policy.data.encoding.normalizer import Normalizer
-from training import TrainingDataset
-from training.config import load_run_config
-from training.data.collator import TrainingCollator
-from training.loop.losses.action_quality import action_quality_sample_weights
+from ccg_kernels.losses.action_quality import action_quality_sample_weights
+from ccg_kernels.pytorch.backend import torch
+from ccg_training.bc.config import load_run_config
 
 REASON = "blm.rotation-watchdog.suggestions.coldf3.content"
 
@@ -51,7 +55,7 @@ def test_machinist_annotated_report_converts_with_skill_labels_disabled():
     report = {
         "fight_id": 3, "events": events,
         "analysis": {
-            "schema_version": 2, "bridge_version": 4,
+            "schema_version": ACTION_QUALITY_SCHEMA_VERSION, "bridge_version": ACTION_QUALITY_BRIDGE_VERSION,
             "actor": {"id": "7"},
             "job_tag": "machinist",
             "source": {"fight_id": 3},
@@ -95,7 +99,7 @@ def _annotated_report() -> dict[str, object]:
         "fight_id": 3,
         "events": events,
         "analysis": {
-            "schema_version": 2, "bridge_version": 4,
+            "schema_version": ACTION_QUALITY_SCHEMA_VERSION, "bridge_version": ACTION_QUALITY_BRIDGE_VERSION,
             "actor": {"id": "7"},
             "job_tag": "black_mage",
             "source": {"fight_id": 3},
@@ -183,7 +187,7 @@ def test_legacy_weighted_annotation_must_be_regenerated():
     with pytest.raises(ValueError, match="bridge version 4"):
         attach_action_quality_labels(report, [{"raw_event_index": 1, "skill_id": 152}],
                                      job_tag="black_mage", source_id=7)
-    report["analysis"]["bridge_version"] = 4
+    report["analysis"]["bridge_version"] = ACTION_QUALITY_BRIDGE_VERSION
     with pytest.raises(ValueError, match="regenerate annotation"):
         attach_action_quality_labels(report, [{"raw_event_index": 1, "skill_id": 152}],
                                      job_tag="black_mage", source_id=7)
@@ -226,7 +230,6 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
     cs_backend, cs_skill_book, tmp_path: Path, monkeypatch,
     annotation_status, with_labels, expected_status, percentile, bucket,
 ):
-    torch = pytest.importorskip("torch")
     labels = ([
         {"reason_id": REASON, "severity": "minor", "raw_event_index": 1},
         {"reason_id": "medium.error", "severity": "medium", "raw_event_index": 1},
@@ -236,7 +239,7 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
         "time_offset": 0.0, "request_time_offset": 0.0, "action_key": "fire_iii",
         "raw_event_index": 1, "quality_labels": labels,
     }
-    from tests.helpers import build_test_scene_context, targetable_window_token
+    from ccg_fixtures.scene import build_test_scene_context, targetable_window_token
 
     fight = {
         "fight_id": "quality_pt", "job_tag": "black_mage", "duration": 10.0,
@@ -252,7 +255,7 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
     training_payload = build_training_samples(cs_backend, cs_skill_book, fight)
     source = tmp_path / "annotated" / "FRU" / bucket / "quality.json"
     source.parent.mkdir(parents=True)
-    source.write_text("{}", encoding="utf-8")
+    write_json(source, {})
     monkeypatch.setattr(compiler, "convert_raw_file", lambda *_args, **_kwargs: (training_payload, {}))
     cache_root = tmp_path / ".cache"
     normalizer = Normalizer()
@@ -263,7 +266,7 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
         cache_dir=cache_root, shard_size=1, max_workers=1,
     )
     assert paths == [source]
-    reader = load_raw_compiled_cache(
+    reader = load_compiled_cache_for_source(
         source, cache_dir=cache_root, normalizer=normalizer,
         expected_action_space=ActionSpace.from_job_tag("black_mage"),
         int_dtype=torch.int32, float_dtype=torch.float32, shard_size=1,

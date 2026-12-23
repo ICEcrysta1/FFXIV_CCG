@@ -7,8 +7,8 @@ from ccg_contracts.scene import (
     RAID_BUFF_WINDOW_CONTEXT_KEY,
     SCENE_EPSILON,
     TARGETABLE_WINDOW_CONTEXT_KEY,
+    feature_index_map,
 )
-from ccg_runtime.context.window import feature_index_map
 
 from ..timing import round_time
 

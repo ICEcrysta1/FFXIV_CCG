@@ -6,24 +6,24 @@ from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
-import torch
-from ccg_config.policy import (
+from ccg_config.json import write_json
+from ccg_config.json_br import write_json_br
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import (
     load_model_config,
     load_policy_config,
-    resolve_policy_model_config_path,
 )
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models_replay import config as replay_config_module
 from ccg_models_replay.config import load_replay_config
-from ccg_runtime.data.json_io import atomic_write_json
-
-from common.policy.data import ActionSpace, DataSpec
 
 
 def test_replay_scene_defaults_to_prepared_cache(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", " ")
     monkeypatch.setenv("MODEL_ANALYSIS_SCENE_JSON", "analysis.json.br")
     scene = tmp_path / "90-100" / "scene.json.br"
-    atomic_write_json(scene, {})
+    write_json_br(scene, {})
     calls = []
 
     def select(root, **kwargs):
@@ -33,13 +33,11 @@ def test_replay_scene_defaults_to_prepared_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(replay_config_module, "find_prepared_scene_source", select)
     normalizer, vocab = object(), object()
     spec = DataSpec("black_mage", 2, 5, 1, 1, 1, 1, ("a", "b"), ("kind",), (1, 2), (True, False))
-    monkeypatch.setattr(
-        replay_config_module.ModelInputContract, "from_dict",
-        lambda _payload: SimpleNamespace(data_spec=asdict(spec), create_normalizer=lambda: normalizer,
-                                        create_skill_vocab=lambda: vocab),
+    contract = SimpleNamespace(
+        data_spec=asdict(spec), create_normalizer=lambda: normalizer, create_skill_vocab=lambda: vocab,
     )
     kwargs = {"raw_root": tmp_path, "cache_dir": tmp_path / ".cache",
-              "job_tag": "black_mage", "cache_shard_size": 768, "input_contract_payload": {}}
+              "job_tag": "black_mage", "cache_shard_size": 768, "input_contract": contract}
     assert replay_config_module._resolve_scene_json(None, **kwargs) == scene
     assert calls == [(tmp_path, {
         "cache_dir": tmp_path / ".cache", "job_tag": "black_mage", "cache_shard_size": 768,
@@ -48,7 +46,7 @@ def test_replay_scene_defaults_to_prepared_cache(monkeypatch, tmp_path):
     })]
 
     explicit = tmp_path / "explicit.json.br"
-    atomic_write_json(explicit, {})
+    write_json_br(explicit, {})
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", str(scene))
     assert replay_config_module._resolve_scene_json(explicit, **kwargs) == explicit
     assert len(calls) == 1
@@ -57,12 +55,12 @@ def test_replay_scene_defaults_to_prepared_cache(monkeypatch, tmp_path):
 def test_replay_config_loads_dotenv_before_resolving_backend(monkeypatch, tmp_path):
     package = tmp_path / "deployment"
     package.mkdir()
-    (package / "manifest.json").write_text(
-        '{"contract":{"job_tag":"black_mage","capacity":{"context_capacity":1024}},"model":{"model_variant":"artzip"}}',
-        encoding="utf-8",
-    )
+    write_json(package / "manifest.json", {
+        "contract": {"job_tag": "black_mage", "capacity": {"context_capacity": 1024}},
+        "model": {"model_variant": "artzip"},
+    })
     scene = tmp_path / "scene.json.br"
-    atomic_write_json(scene, {})
+    write_json_br(scene, {})
 
     for name in (
         "AUTOREGRESSIVE_REPLAY_BACKEND",
@@ -125,12 +123,12 @@ def test_replay_config_reads_env_overrides(monkeypatch, tmp_path, prepare_replay
 
 def test_replay_capacity_follows_checkpoint_without_default_history_limit(prepare_replay_files):
     checkpoint, _scene = prepare_replay_files
-    payload = torch.load(checkpoint, weights_only=False)
+    payload = safe_torch_load(checkpoint)
     # 令 checkpoint 容量区别于本地训练配置和模型默认值。
-    local_capacity = load_model_config(replay_config_module.resolve_policy_model_config_path()).context_capacity
+    local_capacity = load_model_config().context_capacity
     checkpoint_capacity = 2 * max(local_capacity, payload["model_config"]["context_capacity"])
     payload["model_config"]["context_capacity"] = checkpoint_capacity
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
 
     config = load_replay_config()
     assert config.model_context_capacity == checkpoint_capacity
@@ -143,8 +141,7 @@ def test_replay_capacity_follows_checkpoint_without_default_history_limit(prepar
 
 
 def test_replay_does_not_parse_unused_local_model_config(monkeypatch, prepare_replay_files):
-    path = replay_config_module.resolve_policy_model_config_path()
-    local = replay_config_module.load_policy_config(path)
+    local = load_policy_config()
     local["model"] = {"context_capacity": 1, "n_heads": 0}
     monkeypatch.setattr(replay_config_module, "load_policy_config", lambda _path: local)
 
@@ -167,11 +164,22 @@ def test_replay_config_validates_history_limit_at_construction(prepare_replay_fi
         load_replay_config(max_history=value)
 
 
+@pytest.mark.parametrize("payload,error_type", [(None, TypeError), ({"version": 1}, ValueError)])
+def test_default_replay_rejects_missing_or_old_contract(prepare_replay_files, monkeypatch, payload, error_type):
+    checkpoint, _scene = prepare_replay_files
+    saved = safe_torch_load(checkpoint)
+    saved["input_contract"] = payload
+    write_pt(checkpoint, saved)
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "")
+    with pytest.raises(error_type, match="input[_ ]contract"):
+        load_replay_config()
+
+
 def test_replay_config_rejects_checkpoint_missing_model_config(prepare_replay_files):
     checkpoint, _scene = prepare_replay_files
-    payload = torch.load(checkpoint, weights_only=False)
+    payload = safe_torch_load(checkpoint)
     del payload["model_config"]
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
 
     with pytest.raises(TypeError, match="checkpoint missing model_config"):
         load_replay_config()
@@ -189,9 +197,9 @@ def test_replay_config_rejects_checkpoint_model_variant_mismatch(
     prepare_replay_files,
 ):
     checkpoint, _scene = prepare_replay_files
-    payload = torch.load(checkpoint, weights_only=False)
+    payload = safe_torch_load(checkpoint)
     payload["model_variant"] = "other_variant"
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
 
     with pytest.raises(ValueError, match="checkpoint model_variant"):
         load_replay_config()
@@ -210,19 +218,19 @@ def test_replay_config_allows_explicit_float32_cpu_analysis(prepare_replay_files
 def test_replay_config_routes_onnx_job_from_manifest(monkeypatch, tmp_path):
     package = tmp_path / "deployment"
     package.mkdir()
-    (package / "manifest.json").write_text(
-        '{"contract":{"job_tag":"black_mage","capacity":{"context_capacity":2048}},"model":{"model_variant":"artzip"}}',
-        encoding="utf-8",
-    )
+    write_json(package / "manifest.json", {
+        "contract": {"job_tag": "black_mage", "capacity": {"context_capacity": 2048}},
+        "model": {"model_variant": "artzip"},
+    })
     scene = tmp_path / "scene.json.br"
-    atomic_write_json(scene, {})
+    write_json_br(scene, {})
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_BACKEND", "onnxruntime")
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", str(scene))
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_MODE", "empty")
     monkeypatch.setenv("FFXIV_JOB_TAG", "black_mage")
     monkeypatch.delenv("AUTOREGRESSIVE_REPLAY_ORT_PROVIDER", raising=False)
 
-    training = load_policy_config(resolve_policy_model_config_path())["training"]
+    training = load_policy_config()["training"]
     config = load_replay_config(onnx_package=package)
 
     assert config.backend == "onnxruntime"
@@ -249,14 +257,13 @@ def test_replay_config_derives_onnx_package_from_explicit_checkpoint(monkeypatch
     checkpoint.write_bytes(b"checkpoint")
     package = tmp_path / "artifacts" / "exports" / "black_mage" / "artzip_hotstart"
     package.mkdir(parents=True)
-    (package / "manifest.json").write_text(
-        '{"contract":{"job_tag":"black_mage","capacity":{"context_capacity":1024}},'
-        '"model":{"model_variant":"artzip","filename":"model.onnx"}}',
-        encoding="utf-8",
-    )
+    write_json(package / "manifest.json", {
+        "contract": {"job_tag": "black_mage", "capacity": {"context_capacity": 1024}},
+        "model": {"model_variant": "artzip", "filename": "model.onnx"},
+    })
     default_package = tmp_path / "artifacts" / "exports" / "black_mage" / "artzip_bc"
     scene = tmp_path / "scene.json.br"
-    atomic_write_json(scene, {})
+    write_json_br(scene, {})
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_BACKEND", "onnxruntime")
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", str(scene))
     monkeypatch.setenv("FFXIV_JOB_TAG", "black_mage")
@@ -282,35 +289,35 @@ def test_replay_config_derives_onnx_package_from_explicit_checkpoint(monkeypatch
     ("manifest", "message"),
     [
         (
-            '{"contract":{"job_tag":"machinist","capacity":{"context_capacity":1024}},"model":{"model_variant":"artzip"}}',
+            {"contract": {"job_tag": "machinist", "capacity": {"context_capacity": 1024}}, "model": {"model_variant": "artzip"}},
             "ONNX job_tag",
         ),
         (
-            '{"contract":{"job_tag":"black_mage","capacity":{"context_capacity":1024}},"model":{"model_variant":"other_variant"}}',
+            {"contract": {"job_tag": "black_mage", "capacity": {"context_capacity": 1024}}, "model": {"model_variant": "other_variant"}},
             "ONNX model_variant",
         ),
         (
-            '{"contract":{"job_tag":"black_mage","capacity":{"context_capacity":1024}},"model":{}}',
+            {"contract": {"job_tag": "black_mage", "capacity": {"context_capacity": 1024}}, "model": {}},
             "missing model_variant; re-export the package",
         ),
         (
-            '{"contract":{"capacity":{"context_capacity":1024}},"model":{"model_variant":"artzip"}}',
+            {"contract": {"capacity": {"context_capacity": 1024}}, "model": {"model_variant": "artzip"}},
             "missing replay routing field 'job_tag'",
         ),
         (
-            '{"model":{"model_variant":"artzip"}}',
+            {"model": {"model_variant": "artzip"}},
             "missing replay routing field 'contract'",
         ),
         (
-            '{"contract":{"job_tag":"black_mage","capacity":{"context_capacity":1024}}}',
+            {"contract": {"job_tag": "black_mage", "capacity": {"context_capacity": 1024}}},
             "missing replay routing field 'model'",
         ),
         (
-            '{"contract":{"job_tag":"black_mage"},"model":{"model_variant":"artzip"}}',
+            {"contract": {"job_tag": "black_mage"}, "model": {"model_variant": "artzip"}},
             "missing replay routing field 'capacity'",
         ),
         (
-            '{"contract":{"job_tag":"black_mage","capacity":{}},"model":{"model_variant":"artzip"}}',
+            {"contract": {"job_tag": "black_mage", "capacity": {}}, "model": {"model_variant": "artzip"}},
             "missing replay routing field 'context_capacity'",
         ),
     ],
@@ -323,7 +330,7 @@ def test_replay_config_rejects_invalid_onnx_routing(
 ):
     package = tmp_path / "deployment"
     package.mkdir()
-    (package / "manifest.json").write_text(manifest, encoding="utf-8")
+    write_json(package / "manifest.json", manifest)
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_BACKEND", "onnxruntime")
     monkeypatch.setenv("FFXIV_JOB_TAG", "black_mage")
 

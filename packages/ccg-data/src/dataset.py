@@ -1,0 +1,325 @@
+"""从最终 compiled cache 读取训练样本的数据集。"""
+
+from __future__ import annotations
+
+from bisect import bisect_right
+from functools import cached_property
+from pathlib import Path
+
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.context_fields import (
+    HISTORY_BANK_FIELDS,
+    HISTORY_BANK_METADATA_NAMES,
+    RAW_SCENE_FIELDS,
+)
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.backend import Dataset
+
+from .cache.compiled_cache import (
+    DEFAULT_CACHE_MAX_SHARDS,
+    DEFAULT_CACHE_SHARD_SIZE,
+    CompiledCacheReader,
+    CompiledShardCache,
+    load_compiled_cache_for_source,
+)
+from .encoding.history_window import (
+    history_window_length,
+    scene_window_end_times,
+)
+from .encoding.normalizer import Normalizer
+
+
+class TrainingDataset(Dataset):
+    """按 raw source 对应的最终 compiled cache 读取训练样本。"""
+
+    def __init__(
+        self,
+        source_paths: list[Path],
+        *,
+        expected_action_space: ActionSpace,
+        normalizer: Normalizer,
+        job_tag: str | None = None,
+        skill_vocab: SkillVocab | None = None,
+        max_history: int | None = None,
+        context_capacity: int,
+        history_reset_keep: int = 8,
+        int_dtype,
+        float_dtype,
+        cache_dir: Path,
+        compiled_cache_shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
+        compiled_cache_max_shards: int = DEFAULT_CACHE_MAX_SHARDS,
+    ):
+        if not source_paths:
+            raise ValueError("TrainingDataset requires at least one raw source path")
+        if cache_dir is None:
+            raise ValueError("TrainingDataset requires a compiled cache directory")
+
+        self._source_paths = tuple(Path(source_path) for source_path in source_paths)
+        self._int_dtype = int_dtype
+        self._float_dtype = float_dtype
+        self._normalizer = normalizer
+        self._expected_action_space = expected_action_space
+        if job_tag is not None:
+            normalizer.ensure_job_resources(job_tag)
+        self._max_history = max_history
+        self._context_capacity = context_capacity
+        self._history_reset_keep = history_reset_keep
+        self._context_request_times: dict[str, tuple[float, ...]] = {}
+        if type(context_capacity) is not int or context_capacity < 1:
+            raise ValueError("context_capacity must be a positive integer")
+        if compiled_cache_shard_size < 1:
+            raise ValueError("compiled_cache_shard_size must be >= 1")
+        if compiled_cache_max_shards < 1:
+            raise ValueError("compiled_cache_max_shards must be >= 1")
+        self._compiled_cache_shard_size = int(compiled_cache_shard_size)
+        self._compiled_cache_max_shards = int(compiled_cache_max_shards)
+        self._cache_dir = Path(cache_dir).resolve()
+        self._shard_cache = CompiledShardCache(self._compiled_cache_max_shards)
+
+        self._readers: list[CompiledCacheReader] = []
+        reference_reader = None
+        for source_path in self._source_paths:
+            reader = self._load_required_reader(source_path)
+            if reference_reader is None:
+                reference_reader = reader
+                self._schema = reader.schema
+                self._job_tag = reader.job_tag
+                self._num_actions = reader.num_actions
+                self._skill_feature_names = reader.skill_feature_names
+                self._action_keys = reader.action_keys
+                self._action_to_vocab_id = reader.action_to_vocab_id
+                self._action_is_gcd = reader.action_is_gcd
+                self._skill_vocab = skill_vocab or SkillVocab.build_from_job_tag(self._job_tag)
+
+            self._assert_reader_compatible(reader)
+            self._skill_vocab.assert_matches(reader.vocab_signature, context=f"compiled cache {source_path}")
+            self._readers.append(reader)
+
+        self._sample_offsets = [0]
+        for reader in self._readers:
+            self._sample_offsets.append(self._sample_offsets[-1] + reader.num_samples)
+
+    @property
+    def schema(self):
+        return self._schema
+
+    @property
+    def skill_vocab(self) -> SkillVocab:
+        return self._skill_vocab
+
+    @property
+    def skill_feature_names(self) -> tuple[str, ...]:
+        return self._skill_feature_names
+
+    @property
+    def job_tag(self) -> str:
+        """训练数据中的职业标识。"""
+        return self._job_tag
+
+    @property
+    def normalizer(self) -> Normalizer:
+        """返回构建当前数据集时使用的归一化器。"""
+        return self._normalizer
+
+    @property
+    def num_actions(self) -> int:
+        """固定动作输出词表的宽度。"""
+        return self._num_actions
+
+    @property
+    def state_dim(self) -> int:
+        """训练数据定义的状态向量维度。"""
+        return self.state_layout.state_dim
+
+    @cached_property
+    def state_layout(self):
+        return self._schema.state_layout(self.action_keys)
+
+    @property
+    def base_state_dim(self) -> int:
+        return self.state_layout.base_state_dim
+
+    @property
+    def scene_dim(self) -> int:
+        """训练数据定义的 scene 向量维度。"""
+        return self._schema.scene_feature_dim()
+
+    @property
+    def num_scene_types(self) -> int:
+        """训练数据定义的 scene 类型数量。"""
+        if not self._schema.scene_windows:
+            return 0
+        return max(window.scene_type_id for window in self._schema.scene_windows) + 1
+
+    @property
+    def action_keys(self) -> tuple[str, ...]:
+        """固定动作输出词表的索引顺序。"""
+        return self._action_keys
+
+    @property
+    def action_to_vocab_id(self) -> tuple[int, ...]:
+        return self._action_to_vocab_id
+
+    @property
+    def action_is_gcd(self) -> tuple[bool, ...]:
+        return self._action_is_gcd
+
+    def __len__(self) -> int:
+        return self._sample_offsets[-1]
+
+    def compiled_shard_indices(self) -> tuple[range, ...]:
+        """返回按源缓存 shard 分组的全局样本索引。"""
+        return tuple(
+            range(start, min(start + reader.shard_size, indices.stop))
+            for reader, indices in zip(self._readers, self.iter_source_index_ranges(), strict=True)
+            for start in range(indices.start, indices.stop, reader.shard_size)
+        )
+
+    def iter_source_index_ranges(self):
+        """按 raw source 依次返回连续全局样本索引，供序列级采样规则使用。"""
+        for reader_index, reader in enumerate(self._readers):
+            start = self._sample_offsets[reader_index]
+            yield range(start, start + reader.num_samples)
+
+    def iter_source_readers(self):
+        """按 source 返回只读 compiled cache reader，供整场验证回放使用。"""
+        return iter(tuple(self._readers))
+
+    def __getstate__(self):
+        """Windows worker 只传递 raw source 路径，避免 pickle 整份 cache payload。"""
+        state = self.__dict__.copy()
+        state["_readers"] = None
+        state["_shard_cache"] = None
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._shard_cache = CompiledShardCache(self._compiled_cache_max_shards)
+        self._readers = [self._load_required_reader(source_path) for source_path in self._source_paths]
+
+    def _load_required_reader(self, source_path: Path) -> CompiledCacheReader:
+        reader = load_compiled_cache_for_source(
+            source_path,
+            cache_dir=self._cache_dir,
+            int_dtype=self._int_dtype,
+            float_dtype=self._float_dtype,
+            normalizer=self._normalizer,
+            shard_size=self._compiled_cache_shard_size,
+            expected_action_space=self._expected_action_space,
+            shard_cache=self._shard_cache,
+        )
+
+        if reader is None:
+            raise FileNotFoundError(
+                f"compiled cache not found or stale for raw source: {source_path}"
+            )
+        return reader
+
+    def _assert_reader_compatible(self, reader) -> None:
+        self._schema.assert_compatible_with(reader.schema)
+        if reader.job_tag != self._job_tag:
+            raise ValueError(f"compiled cache job_tag mismatch: {reader.job_tag!r} != {self._job_tag!r}")
+        if reader.num_actions != self._num_actions:
+            raise ValueError(
+                f"compiled cache action count mismatch: {reader.num_actions} != {self._num_actions}"
+            )
+        if reader.skill_feature_names != self._skill_feature_names:
+            raise ValueError("compiled cache skill numeric feature layout mismatch")
+        if reader.action_keys != self._action_keys or reader.action_to_vocab_id != self._action_to_vocab_id or reader.action_is_gcd != self._action_is_gcd:
+            raise ValueError("compiled cache action output mapping mismatch")
+
+    def __getitem__(self, index: int) -> dict[str, object]:
+        reader_index, sample_idx = self._resolve_sample_ref(index)
+        reader = self._readers[reader_index]
+        return self._prepare_sample(reader.sample(sample_idx), reader, sample_idx)
+
+    def __getitems__(self, indices: list[int]) -> list[dict[str, object]]:
+        """批量读取 DataLoader 请求，避免同一 shard 重复执行单样本查找。"""
+        if not indices:
+            return []
+        references = [self._resolve_sample_ref(index) for index in indices]
+        grouped: dict[int, list[tuple[int, int]]] = {}
+        for output_index, (reader_index, sample_idx) in enumerate(references):
+            grouped.setdefault(reader_index, []).append((output_index, sample_idx))
+
+        results: list[dict[str, object] | None] = [None] * len(indices)
+        for reader_index, grouped_indices in grouped.items():
+            reader = self._readers[reader_index]
+            samples = reader.samples([sample_idx for _, sample_idx in grouped_indices])
+            previous = None
+            for (output_index, sample_idx), sample in zip(grouped_indices, samples, strict=True):
+                previous = self._prepare_sample(sample, reader, sample_idx, previous)
+                results[output_index] = previous
+        if any(sample is None for sample in results):
+            raise RuntimeError("compiled batch fetch returned an incomplete sample batch")
+        return [sample for sample in results if sample is not None]
+
+    def _prepare_sample(
+        self,
+        sample: dict[str, object],
+        reader: CompiledCacheReader,
+        sample_idx: int,
+        previous: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        sample = self._attach_history_bank(sample, reader)
+        sample["_history_markers"] = reader.history_markers(sample_idx, sample=sample)
+        if tuple(sample["action_keys"]) != self._action_keys:
+            raise ValueError("compiled sample action output order mismatch")
+
+        history_length = int(sample["history_length"])
+        bank_id = sample["history_bank_id"]
+        time_index = self.state_layout.request_time_index
+        # 同批相邻样本通常共享整场窗口；逐行场景确实相同时才复用终点。
+        if (previous is not None and sample["scene_abs_values"].equal(previous["scene_abs_values"])
+                and sample["scene_types"].equal(previous["scene_types"])):
+            ends = previous["_history_budget"]["scene_end_times"]
+        else:
+            ends = scene_window_end_times(sample["scene_abs_values"], sample["scene_types"], self.schema)
+        request_times = self._context_request_times.get(bank_id)
+        if request_times is None:
+            # 分片顺序读取只需缓存当前源，已发出的样本仍持有各自的时间序列。
+            request_times = tuple(sample["history_bank_state_abs_values"][1:, time_index].tolist())
+            self._context_request_times = {bank_id: request_times}
+        # 正式窗口只在这里规划；随机裁短只需具名预算与缓存时间，不接触 bank 布局。
+        budget = {
+            "context_capacity": self._context_capacity,
+            "total_history": int(sample["history_end"]) - 1,
+            "request_times": request_times,
+            "scene_end_times": ends,
+            "current_request_time": float(sample["current_state_abs_values"][time_index]),
+            "history_markers": sample["_history_markers"],
+        }
+        # _attach_history_bank 已复制样本字典，裁剪只更新本次读取的窗口。
+        sample["_history_budget"] = budget
+        sample["history_length"] = min(history_length, history_window_length(
+            reset_keep=self._history_reset_keep, max_history=self._max_history, **budget,
+        ))
+        return sample
+
+    def _attach_history_bank(
+        self,
+        sample: dict[str, object],
+        reader: CompiledCacheReader,
+    ) -> dict[str, object]:
+        """把 source 级 bank 以只读引用挂到样本，避免复制每个历史窗口。"""
+        if "history_end" not in sample:
+            raise ValueError("compiled sample is missing compact history_end")
+        attached = dict(sample)
+        # cache 磁盘字段与 raw batch 的阶段命名在读取入口明确映射。
+        for field in RAW_SCENE_FIELDS:
+            if field.cache_name is not None:
+                attached[field.name] = attached.pop(field.cache_name)
+        bank = reader.history_bank
+        for field in HISTORY_BANK_FIELDS:
+            key = field.name
+            attached[f"history_bank_{key}"] = bank[key]
+        for key in HISTORY_BANK_METADATA_NAMES:
+            attached[f"history_bank_{key}"] = bank[key]
+        attached["history_bank_id"] = reader.history_bank_id
+        return attached
+
+    def _resolve_sample_ref(self, index: int) -> tuple[int, int]:
+        if not 0 <= index < len(self):
+            raise IndexError(f"training sample index out of range: {index}")
+        reader_index = bisect_right(self._sample_offsets, index) - 1
+        return reader_index, index - self._sample_offsets[reader_index]

@@ -5,16 +5,16 @@ from __future__ import annotations
 import gc
 from pathlib import Path
 
-import torch
-from ccg_config.policy import (
+from ccg_config.json import write_json
+from ccg_contracts.policy import (
+    PolicyRunConfig,
+    load_policy_config,
+    parse_policy_run_settings,
     resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
-    resolve_policy_model_config_path,
-    resolve_policy_model_identity,
+    resolve_policy_model,
 )
-from ccg_runtime.data.json_io import atomic_write_json
-
-from training.config import load_run_config
+from ccg_kernels.pytorch.backend import torch
 
 from .context import load_model_analysis_context
 from .features import extract_layer_features
@@ -47,10 +47,10 @@ def generate_analysis(
 ) -> list[Path]:
     """生成分析图和元数据，按输出顺序返回文件路径。"""
     configure_matplotlib()
-    model_config_path = resolve_policy_model_config_path(model_config)
-    run_config = load_run_config(model_config_path)
+    model_config_path, job_tag, model_variant = resolve_policy_model(model_config)
+    _, settings = parse_policy_run_settings(load_policy_config(model_config_path), config_path=model_config_path)
+    run_config = PolicyRunConfig(**settings)
     checkpoint_path = checkpoint or resolve_policy_checkpoint_path(run_config.output_dir)
-    job_tag, model_variant = resolve_policy_model_identity(model_config_path)
     runtime = load_model_analysis_context(
         checkpoint_path=checkpoint_path,
         model_variant=model_variant,
@@ -113,5 +113,5 @@ def generate_analysis(
     }
     metadata["outputs"] = [str(path) for path in outputs]
     metadata_path = output / "analysis_metadata.json"
-    atomic_write_json(metadata_path, metadata)
+    write_json(metadata_path, metadata)
     return [*outputs, metadata_path]

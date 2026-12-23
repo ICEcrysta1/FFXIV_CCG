@@ -20,9 +20,8 @@ from ccg_contracts.scene import (
     SLIDECAST_WINDOW_SECONDS,
     TARGET_COUNT_WINDOW_CONTEXT_KEY,
     TARGETABLE_WINDOW_CONTEXT_KEY,
+    feature_index_map,
 )
-
-from ..context.window import feature_index_map
 
 BOSS_TARGETABLE_CHANGED = "boss_targetable_changed"
 MOVEMENT_CHANGED = "movement_changed"

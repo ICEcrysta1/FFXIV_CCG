@@ -8,16 +8,13 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from ccg_config.fflogs_convert import (
+from ccg_config.project import SCHEMA_CONFIG_PATH
+from ccg_config.yaml import read_yaml
+from ccg_contracts.game import SkillDefinition, load_project_config
+from ccg_contracts.policy_actions import load_policy_actions
+from ccg_fflogs_convert.config import (
     load_action_quality_skill_policy,
     load_convert_fflogs_job_config,
-)
-from ccg_config.game import SkillDefinition
-from ccg_config.policy_actions import load_policy_actions
-from ccg_config.project import (
-    SCHEMA_CONFIG_PATH,
-    load_project_config,
-    load_yaml_mapping,
 )
 
 
@@ -69,7 +66,7 @@ def _skill_dependencies(skills: tuple[SkillDefinition, ...]) -> dict[str, object
 
 def _schema_dependencies() -> dict[str, object]:
     """只记录正式 schema 分区；状态分组的声明顺序属于向量布局契约。"""
-    schema = load_yaml_mapping(SCHEMA_CONFIG_PATH)
+    schema = read_yaml(SCHEMA_CONFIG_PATH)
     output = dict(schema["canonical_output"])
     output["state_vector_groups"] = list(output["state_vector_groups"].items())
     return {

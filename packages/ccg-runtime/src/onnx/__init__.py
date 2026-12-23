@@ -1,1 +1,1 @@
-"""ONNX Runtime 会话与张量执行。"""
+"""ONNX Runtime 会话与执行提供程序。"""

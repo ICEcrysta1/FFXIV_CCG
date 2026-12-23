@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from ccg_cli import convert as convert_cli
 from ccg_cli import menu
+from ccg_config.json_br import write_json_br
 
 
 @pytest.mark.parametrize("workers", [2, 4, 17, 100])
@@ -19,9 +20,8 @@ def test_cli_training_selection_uses_model_quota(tmp_path, monkeypatch, workers)
     )
     calls = {}
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", str(workers))
-    monkeypatch.setattr(convert_cli, "resolve_policy_model_config_path", lambda: tmp_path / "config.yaml")
+    monkeypatch.setattr(convert_cli, "resolve_policy_model", lambda: (tmp_path / "config.yaml", "black_mage", "artzip"))
     monkeypatch.setattr(convert_cli, "load_run_config", lambda _path: run_config)
-    monkeypatch.setattr(convert_cli, "resolve_policy_model_identity", lambda _path: ("black_mage", "artzip"))
     monkeypatch.setattr(convert_cli, "resolve_policy_cache_dir", lambda _tag: tmp_path / ".cache")
 
     def prepare_both(path, **kwargs):
@@ -52,15 +52,14 @@ def test_cli_rejects_workers_above_engine_capacity_before_compilation(
     if worker_source == "cli":
         argv.extend(["--workers", "101"])
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", "101" if worker_source == "env" else "4")
-    monkeypatch.setattr(convert_cli, "resolve_policy_model_config_path", lambda: tmp_path / "config.yaml")
+    monkeypatch.setattr(convert_cli, "resolve_policy_model", lambda: (tmp_path / "config.yaml", "black_mage", "artzip"))
     monkeypatch.setattr(convert_cli, "load_run_config", lambda _path: run_config)
-    monkeypatch.setattr(convert_cli, "resolve_policy_model_identity", lambda _path: ("black_mage", "artzip"))
     monkeypatch.setattr(convert_cli, "resolve_policy_cache_dir", lambda _tag: tmp_path / ".cache")
 
     def reject_work(*_args, **_kwargs):
         pytest.fail("越界并发数不得进入文件选择或缓存编译")
 
-    for name in ("_resolve_input_files", "load_precision_config", "precompile_raw_training_caches",
+    for name in ("_resolve_input_files", "load_tensor_dtypes", "precompile_raw_training_caches",
                  "prepare_training_and_validation_caches"):
         monkeypatch.setattr(convert_cli, name, reject_work)
     with pytest.raises(SystemExit) as error:
@@ -74,7 +73,7 @@ def test_cli_rejects_workers_above_engine_capacity_before_compilation(
 def test_cli_fails_when_annotated_inputs_produce_no_compiled_cache(tmp_path, monkeypatch):
     source = tmp_path / "annotated" / "FRU" / "00-10" / "old_schema.json.br"
     source.parent.mkdir(parents=True)
-    source.write_text("{}", encoding="utf-8")
+    write_json_br(source, {})
     run_config = SimpleNamespace(
         raw_data_dir=source.parent.parent.parent,
         compiled_cache_shard_size=16,
@@ -82,9 +81,8 @@ def test_cli_fails_when_annotated_inputs_produce_no_compiled_cache(tmp_path, mon
     )
     argv = [str(run_config.raw_data_dir), "--cache-root", str(tmp_path / ".cache")]
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", "3")
-    monkeypatch.setattr(convert_cli, "resolve_policy_model_config_path", lambda: tmp_path / "config.yaml")
+    monkeypatch.setattr(convert_cli, "resolve_policy_model", lambda: (tmp_path / "config.yaml", "black_mage", "artzip"))
     monkeypatch.setattr(convert_cli, "load_run_config", lambda _path: run_config)
-    monkeypatch.setattr(convert_cli, "resolve_policy_model_identity", lambda _path: ("black_mage", "artzip"))
     calls = {}
     monkeypatch.setattr(
         convert_cli, "precompile_raw_training_caches",

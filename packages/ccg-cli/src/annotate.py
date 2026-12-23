@@ -8,16 +8,16 @@ from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecut
 from pathlib import Path
 from threading import Event
 
-from ccg_config.action_quality import load_bridge_config
+from ccg_config.json_br import is_brotli_json
 from ccg_fflogs_action_quality.annotation import (
     annotate_file,
     annotation_is_current,
     default_raw_root,
     output_path_for_source,
 )
+from ccg_fflogs_action_quality.config import load_bridge_config
 from ccg_fflogs_action_quality.inventory import AnnotationInventory
 from ccg_fflogs_action_quality.node_pool import NodePool, annotation_worker_count
-from ccg_runtime.data.json_io import is_json_file
 from ccg_runtime.data.layout import find_dataset_json_files
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     for path in inputs:
         if path.is_dir():
             files.update(find_dataset_json_files(path))
-        elif path.is_file() and is_json_file(path):
+        elif path.is_file() and is_brotli_json(path):
             files.add(path.resolve())
         else:
             parser.error(f"JSON input not found: {path}")

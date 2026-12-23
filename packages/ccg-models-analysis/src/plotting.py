@@ -11,15 +11,14 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
-
-from common.policy.model.layers.input_encoder import (
+from ccg_models.input_encoder import (
     ROLE_DEAD,
     ROLE_SCENE,
     ROLE_SKILL,
     ROLE_STATE,
 )
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 
 from .token_metadata import ROLE_CURRENT_STATE
 

@@ -1,4 +1,4 @@
-"""引擎桥接版本、规范输出字段与状态向量分组，字段顺序由 `config/schema.yaml` 定义。"""
+"""规范输出字段与状态向量分组，字段顺序由 `config/schema.yaml` 定义。"""
 
 from __future__ import annotations
 
@@ -8,10 +8,6 @@ from ccg_config.project import load_schema_config
 
 _schema = load_schema_config()
 _output = _schema["canonical_output"]
-
-SIDECAR_CONTRACT_VERSION = int(_schema["contracts"]["sidecar_contract_version"])
-
-CANONICAL_CONTEXT_SCHEMA_VERSION = int(_output["schema_version"])
 
 CANONICAL_CONTEXT_TOP_LEVEL_KEYS = tuple(_output["top_level_keys"])
 

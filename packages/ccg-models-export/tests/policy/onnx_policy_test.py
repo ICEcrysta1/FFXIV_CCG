@@ -5,21 +5,21 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-import torch
-from ccg_config.policy import ModelConfig
-from ccg_config.repetition import RepetitionConfig
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
+from ccg_contracts.schema import StateFeatureLayout
+from ccg_fixtures.model import make_state_groups
+from ccg_kernels.attention.attention_variants import run_head_attention
+from ccg_kernels.pytorch.backend import torch
+from ccg_models.model import CausalPolicyModel
+from ccg_models.precision import set_parameter_dtype
 from ccg_models_export.contracts.capacity import CapacityContract
 from ccg_models_export.policy.onnx_policy import OnnxPolicy
 from ccg_models_export.runtime.validation import (
     _assert_padding_keys_blocked,
     validate_pytorch_matrix,
 )
-
-from common.policy.data import DataSpec
-from common.policy.data.schema import StateFeatureLayout
-from common.policy.model import CausalPolicyModel
-from common.policy.model.attention.attention_variants import run_head_attention
-from tests.training._causal_fixtures import make_state_groups
 
 TENSOR_INPUT_KEYS = (
     "scene_vectors",
@@ -201,7 +201,7 @@ def test_forward_and_trace_delegate_action_readout_to_public_model_method(
     bf16_float_compute: bool,
 ):
     model = _make_model()
-    model.set_compute_dtype(dtype)
+    set_parameter_dtype(model, dtype)
     assert all(parameter.dtype == torch.float32 for parameter in model.encoder.residual_mix.parameters())
     # 非低精度格点的 FP32 分数同时验证最终输出的目标精度舍入。
     sentinel = torch.tensor([[7.0003, -3.0003, 2.0003]], dtype=torch.float32)
@@ -240,7 +240,7 @@ def test_float16_policy_and_trace_cast_after_fp32_softcap(
         full_attention_residuals=full_attention_residuals,
         logit_softcap=2.5,
     )
-    model.set_compute_dtype(torch.float16)
+    set_parameter_dtype(model, torch.float16)
     policy = OnnxPolicy(model)
     batch = _make_batch()
     with torch.no_grad():
@@ -278,7 +278,7 @@ def test_float16_softcap_boundaries_keep_saturated_outputs_finite(
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
     model = _make_model(logit_softcap=logit_softcap).to(device=device)
-    model.set_compute_dtype(torch.float16)
+    set_parameter_dtype(model, torch.float16)
     raw_logits = torch.tensor([[-float("inf"), 0.0, float("inf")]],
                               device=device, dtype=torch.float16)
 

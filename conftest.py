@@ -35,9 +35,8 @@ def project_job_tag(monkeypatch):
 @pytest.fixture
 def cs_backend():
     """黑魔状态机后端（每个测试独立会话，结束后释放）。"""
+    from ccg_fixtures.scene import require_inprocess_backend
     from ccg_runtime.engine.backend import InProcessEngine
-
-    from tests.helpers import require_inprocess_backend
 
     require_inprocess_backend()
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as backend:
@@ -47,7 +46,6 @@ def cs_backend():
 @pytest.fixture
 def cs_skill_book():
     """黑魔技能索引（静态配置数据）。"""
-    from ccg_config.game import SkillBook
-    from ccg_config.project import load_project_config
+    from ccg_contracts.game import SkillBook, load_project_config
 
     return SkillBook.from_project_config(load_project_config(job_tag="black_mage"))

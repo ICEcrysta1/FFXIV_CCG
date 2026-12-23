@@ -59,6 +59,13 @@ function startPool() {
     process.stdout.write('', () => process.exit(0));
   }
 
+  function startJob(slot) {
+    slot.state = 'busy';
+    slot.worker.postMessage(slot.job.request);
+    // 宿主只转发原始 JSON，工作线程拿到副本后即可释放大日志。
+    slot.job.request.source_json = null;
+  }
+
   function createWorker(job) {
     const worker = new Worker(path.join(__dirname, 'pool_worker.cjs'), {
       workerData: configuration, stdout: true, stderr: true,
@@ -72,8 +79,7 @@ function startPool() {
     worker.on('message', message => {
       if (slot.state === 'retiring' || stopped) return;
       if (message.type === 'ready' && slot.state === 'starting') {
-        slot.state = 'busy';
-        worker.postMessage(slot.job.request);
+        startJob(slot);
       } else if ((message.type === 'result' || message.type === 'error') && slot.state === 'busy'
           && message.id === slot.job?.request.id) {
         finishJob(slot.job, message);
@@ -118,9 +124,8 @@ function startPool() {
       if (idle) {
         const job = queue.shift();
         idle.job = job;
-        idle.state = 'busy';
         job.slot = idle;
-        idle.worker.postMessage(job.request);
+        startJob(idle);
       } else if (workers.size < capacity) {
         const job = queue.shift();
         try {
@@ -150,6 +155,7 @@ function startPool() {
     // chdir 只在主线程初始化时执行一次，此后所有线程共享相同目录。
     process.chdir(analyzerRoot);
     configuration = {analyzer_root: analyzerRoot, node_modules: nodeModules,
+      schema_version: request.schema_version, bridge_version: request.bridge_version,
       timeout_seconds: request.timeout_seconds, memory_budget_mb: memoryBudget, workers: request.workers};
     capacity = request.workers;
     send({id: 0, type: 'ready'});
@@ -179,10 +185,10 @@ function startPool() {
       if (request.type !== 'analyze' || request.id === 0 || shuttingDown) throw new Error('分析宿主不接受该请求');
       if (jobs.has(request.id)) throw new Error('分析请求 id 重复');
       if (jobs.size >= configuration.workers) throw new Error('分析请求超过有界队列容量');
-      if (typeof request.source !== 'string' || !Number.isSafeInteger(request.source_id) || request.source_id <= 0) {
-        throw new Error('分析输入路径或玩家 id 无效');
+      if (typeof request.source_json !== 'string' || !Number.isSafeInteger(request.source_id) || request.source_id <= 0) {
+        throw new Error('分析输入 JSON 或玩家 id 无效');
       }
-      const job = {request: {id: request.id, type: 'analyze', source: request.source, source_id: request.source_id},
+      const job = {request: {id: request.id, type: 'analyze', source_json: request.source_json, source_id: request.source_id},
         slot: null, timer: null};
       jobs.set(request.id, job);
       job.timer = setTimeout(() => abortJob(job, 'TimeoutError', '分析请求超过截止时间'),

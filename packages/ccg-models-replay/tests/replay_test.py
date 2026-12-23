@@ -7,10 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import torch
-from ccg_config.repetition import RepetitionConfig
-from ccg_config.replay import AutoregressiveReplayConfig
+from ccg_contracts.repetition import RepetitionConfig
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models_replay import replay as replay_module
+from ccg_models_replay.config import AutoregressiveReplayConfig
 from ccg_models_replay.replay import (
     AutoregressiveReplay,
     AutoregressiveReplaySession,
@@ -22,8 +24,6 @@ from ccg_models_replay.replay import (
 from ccg_runtime.engine.backend import InProcessEngine
 from ccg_runtime.scene.state import SceneFactScheduler
 
-from common.policy.data import SkillVocab
-
 _FAKE_GCD_SKILL = SimpleNamespace(key="fire", kind=SimpleNamespace(value="gcd"))
 _FAKE_OGCD_SKILL = SimpleNamespace(key="ogcd_wait", kind=SimpleNamespace(value="ogcd"))
 
@@ -33,12 +33,12 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
     """真实会话、场景同步和预读首个技能贯通，不需要训练或模型推理。"""
     from dataclasses import asdict
 
-    from ccg_config.policy import ModelConfig
+    from ccg_contracts.data_spec import DataSpec
+    from ccg_contracts.policy import ModelConfig
+    from ccg_fixtures.training_cache import make_dataset, make_demo_pt
+    from ccg_models.input_contract import ModelInputContract
+    from ccg_models.model import CausalPolicyModel
     from ccg_models_replay.backends import PyTorchPolicyBackend
-
-    from common.policy.data import DataSpec, ModelInputContract
-    from common.policy.model import CausalPolicyModel
-    from tests.training._common_fixtures import make_dataset, make_demo_pt
 
     source = make_demo_pt(tmp_path, ["fire_iii"], fight_id="precast")
     dataset = make_dataset([source], max_history=4, int_dtype=torch.int32, float_dtype=torch.float32)
@@ -53,10 +53,10 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
     )
     model = CausalPolicyModel(spec, model_config, vocab_size=vocab.size()).eval()
     checkpoint = tmp_path / "model.pt"
-    torch.save({
+    write_pt(checkpoint, {
         "data_spec": asdict(spec), "model_config": asdict(model_config),
         "input_contract": contract.to_dict(), "model_state_dict": model.state_dict(),
-    }, checkpoint)
+    })
     backend = PyTorchPolicyBackend(checkpoint, device="cpu", use_kv_cache=False)
     config = AutoregressiveReplayConfig(
         checkpoint_path=checkpoint, output_path=tmp_path / "replay.md", scene_json_path=source,
@@ -421,16 +421,6 @@ def test_replay_waits_until_early_gcd_decision(scripted_replay):
 
     assert [row.action_key for row in rows] == ["ogcd_wait", "fire"]
     assert seen_restrictions == [False, True]
-
-
-def test_top_p_keeps_minimum_probability_nucleus():
-    probabilities = torch.tensor([0.5, 0.3, 0.2, 0.0])
-    descending_order = torch.argsort(probabilities, descending=True)
-
-    filtered = replay_module._apply_top_p(probabilities, descending_order, 0.75)
-
-    assert torch.allclose(filtered, torch.tensor([0.625, 0.375, 0.0, 0.0]))
-    assert replay_module._apply_top_p(probabilities, descending_order, 1.0) is probabilities
 
 
 def test_replay_history_ablation_guards(monkeypatch, tmp_path):

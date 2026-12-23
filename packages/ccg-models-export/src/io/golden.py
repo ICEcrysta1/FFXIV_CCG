@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import numpy as np
-import torch
+from ccg_kernels.pytorch.backend import torch
 
-GOLDEN_FORMAT = "deterministic-npz-v2"
 GOLDEN_NATIVE_ENCODING = "native-numpy"
 GOLDEN_BF16_ENCODING = "uint16-little-endian-bfloat16-bits"
 

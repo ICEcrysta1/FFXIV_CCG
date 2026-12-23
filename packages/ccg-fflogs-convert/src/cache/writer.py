@@ -4,19 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from contextlib import ExitStack
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ccg_runtime.data.file_inventory import FileInventory
-from ccg_runtime.pytorch.dependencies import import_torch
-
-from common.policy.data.cache.compiled_cache import (
-    CACHE_FORMAT,
-    CACHE_PICKLE_PROTOCOL,
+from ccg_config.versions import CACHE_FORMAT
+from ccg_data.cache.compiled_cache import (
     CompiledCacheReader,
     CompiledShardCache,
     pack_compiled_shard,
 )
+from ccg_kernels.pytorch.serialization import write_pt
+from ccg_runtime.data.file_inventory import FileInventory
 
 
 def write_compiled_cache_stream(
@@ -40,7 +39,6 @@ def write_compiled_cache_stream(
     if num_samples < 0:
         raise ValueError("compiled cache num_samples must be >= 0")
 
-    torch = import_torch()
     cache_path = Path(cache_path)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     shard_files: list[str] = []
@@ -52,10 +50,7 @@ def write_compiled_cache_stream(
             if len(shard_samples) > shard_size:
                 raise ValueError("compiled cache sample batch exceeds shard_size")
             name = f"{cache_path.stem}.shard-{shard_index:05d}.pt"
-            torch.save(
-                pack_compiled_shard(shard_samples, shard_index=shard_index),
-                staging / name, pickle_protocol=CACHE_PICKLE_PROTOCOL,
-            )
+            write_pt(staging / name, pack_compiled_shard(shard_samples, shard_index=shard_index))
             shard_files.append(name)
             written_samples += len(shard_samples)
 
@@ -69,7 +64,7 @@ def write_compiled_cache_stream(
             "source_path": str(Path(source_path).resolve()),
             "cache_signature": signature,
             "config_dependencies": config_dependencies,
-            "schema": reader.schema,
+            "schema": asdict(reader.schema),
             "job_tag": reader.job_tag,
             "fight_id": reader.fight_id,
             "num_samples": written_samples,
@@ -93,7 +88,7 @@ def write_compiled_cache_stream(
             shard_cache=shard_cache if shard_cache is not None else CompiledShardCache(),
         )
         manifest = staging / "manifest.tmp"
-        torch.save(payload, manifest, pickle_protocol=CACHE_PICKLE_PROTOCOL)
+        write_pt(manifest, payload)
 
         def verify_source():
             if source_stamp != FileInventory.snapshot([source_path]):

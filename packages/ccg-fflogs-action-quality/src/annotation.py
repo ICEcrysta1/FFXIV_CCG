@@ -9,10 +9,11 @@ from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
 
-from ccg_config.action_quality import BridgeConfig
-from ccg_config.policy import load_policy_config
+from ccg_config.json_br import read_json_br, write_json_br
 from ccg_config.project import resolve_project_path
-from ccg_runtime.data.json_io import atomic_write_json, read_json_bytes
+from ccg_config.versions import require_action_quality_version
+from ccg_contracts.policy import load_policy_config
+from ccg_fflogs_action_quality.config import BridgeConfig
 from ccg_runtime.data.layout import find_source_stage, map_dataset_output_path
 
 from .node_pool import NodePool
@@ -43,8 +44,8 @@ def annotation_is_current(source: Path, output: Path, *, commit: str | None) -> 
     if commit is None or not output.is_file():
         return False
     try:
-        raw_bytes = read_json_bytes(source)
-        annotated_bytes = read_json_bytes(output).rstrip()
+        raw_bytes = read_json_br(source, raw=True)
+        annotated_bytes = read_json_br(output, raw=True).rstrip()
         raw = json.loads(raw_bytes)
         selected, job_tag = _validate_source(raw)
         # 正式 writer 仅在 raw 对象末尾追加 analysis；字节前缀相同即可证明
@@ -80,10 +81,9 @@ def _validate_analysis(analysis: dict, raw: dict, selected: int) -> None:
             raise TypeError("analysis fight label must be a JSON object")
         if "severity" not in suggestion:
             raise ValueError("analysis fight label lacks severity")
+    require_action_quality_version(analysis)
     if (
-        analysis.get("schema_version") != 2
-        or analysis.get("bridge_version") != 4
-        or analysis["source"].get("fight_id") != raw.get("fight_id")
+        analysis["source"].get("fight_id") != raw.get("fight_id")
         or analysis["source"].get("report_code") != _report_code(raw)
     ):
         raise ValueError("analysis source or schema mismatch")
@@ -142,16 +142,16 @@ def annotate_file(
     _check_cancelled(stop)
     source = source.resolve()
     output = output_path_for_source(source, output_root, source_root)
-    content = read_json_bytes(source)
+    content = read_json_br(source, raw=True)
     raw = json.loads(content)
     selected, job_tag = _validate_source(raw)
     with NodePool(config, workers=1) if pool is None else nullcontext(pool) as client:
-        analysis = client.annotate({"source": str(source), "source_id": selected}, stop=stop)
+        analysis = client.annotate({"source_json": content.decode("utf-8"), "source_id": selected}, stop=stop)
     _validate_analysis(analysis, raw, selected)
-    if read_json_bytes(source) != content:
+    if read_json_br(source, raw=True) != content:
         raise ValueError("raw input changed during analysis")
     analysis["engine"]["commit"] = client.config.analyzer_commit
     analysis["job_tag"] = job_tag
     _check_cancelled(stop)
-    atomic_write_json(output, {**raw, "analysis": analysis})
+    write_json_br(output, {**raw, "analysis": analysis})
     return output

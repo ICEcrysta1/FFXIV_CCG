@@ -4,30 +4,31 @@ from __future__ import annotations
 
 import math
 
-from ccg_contracts.output import (
+from ccg_config.versions import (
     CANONICAL_CONTEXT_SCHEMA_VERSION,
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+    require_version,
+)
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.output import (
     STATE_SNAPSHOTS,
     STATE_VECTOR_GROUP_SCHEMAS,
     build_output_context_schema_metadata,
 )
 from ccg_contracts.scene import SCENE_CONTEXT_ABSOLUTE_MODE
-from ccg_runtime.pytorch.dependencies import import_torch
-
-from common.policy.data.cache.compiled_cache import _read_history_marker_bank
-from common.policy.data.contracts.action_space import ActionSpace
-from common.policy.data.encoding.state_features import (
+from ccg_contracts.schema import (
+    SCENE_WINDOW_ORDER,
+    SceneWindowSchema,
+    StateFeatureGroup,
+    TrainingSchema,
+    read_history_markers,
+)
+from ccg_data.encoding.state_features import (
     StateTokenTensors,
     read_state_tokens,
     validate_state_feature_keys,
 )
-from common.policy.data.schema import (
-    SCENE_WINDOW_ORDER,
-    TRAINING_SAMPLE_SCHEMA_VERSION,
-    TRAINING_SOURCE_FORMAT,
-    SceneWindowSchema,
-    StateFeatureGroup,
-    TrainingSchema,
-)
+from ccg_kernels.pytorch.backend import torch
 
 from .skill_features import (
     SKILL_HISTORY_FIELDS,
@@ -41,9 +42,7 @@ class TrainingSourceReader:
     """读取转换脚本生成的内存 training payload，不落盘中间格式。"""
 
     def __init__(self, payload: dict[str, object]):
-        self._torch = import_torch()
-        if payload.get("sample_schema_version") != TRAINING_SAMPLE_SCHEMA_VERSION:
-            raise ValueError("unsupported training sample schema version; recompile raw source")
+        require_version(payload.get("sample_schema_version"), TRAINING_SAMPLE_SCHEMA_VERSION, "training sample schema")
         self._payload = payload
         samples = payload.get("samples")
         if not isinstance(samples, list) or not samples:
@@ -61,8 +60,7 @@ class TrainingSourceReader:
         current_tokens = []
         for sample_index in range(self._num_samples):
             context = self._sample_context(sample_index)
-            if context.get("schema_version") != CANONICAL_CONTEXT_SCHEMA_VERSION:
-                raise ValueError("unsupported canonical context schema version; recompile raw source")
+            require_version(context.get("schema_version"), CANONICAL_CONTEXT_SCHEMA_VERSION, "canonical context schema")
             for row in self._history_rows(sample_index):
                 if not isinstance(row, dict):
                     raise TypeError("skill history rows must contain mappings")
@@ -90,9 +88,9 @@ class TrainingSourceReader:
             # 完整历史行只在 bank 构建时解析一次，这里只校验每步的字段元数据。
             validate_state_feature_keys(context["state_history_context"], self._state_layout)
         # 当前状态逐行验证元数据、一次转换数值，供编译分片批量读取；公开单样本入口仍独立读取。
-        self._current_states = self.state_matrix_from_tokens(current_tokens, dtype=self._torch.float32)
+        self._current_states = self.state_matrix_from_tokens(current_tokens, dtype=torch.float32)
         self._skill_feature_names = derive_skill_feature_names(self)
-        self._history_markers = _read_history_marker_bank(
+        self._history_markers = read_history_markers(
             payload.get("history_markers", ()), num_samples=self._num_samples,
         )
         for marker in self._history_markers:
@@ -252,40 +250,40 @@ class TrainingSourceReader:
 
     def state_matrix_from_tokens(self, tokens, *, dtype):
         """把已经选好的状态 token 批量转为向量；供增量历史 bank 一次性构建。"""
-        if dtype != self._torch.float32:
+        if dtype != torch.float32:
             raise ValueError("raw state matrices require FP32 before delta encoding")
         context = {group.feature_keys_field: group.feature_keys for group in self._state_layout.groups}
         return read_state_tokens({**context, "tokens": tokens}, self._state_layout)
 
     def action_legal_mask(self, sample_idx: int):
-        return self._torch.tensor(
+        return torch.tensor(
             self._sample_context(sample_idx)["action_legal_mask"],
-            dtype=self._torch.bool,
+            dtype=torch.bool,
         )
 
     def action_values(self, sample_idx: int, *, dtype):
-        return self._torch.tensor(self._sample_context(sample_idx)["action_values"], dtype=dtype)
+        return torch.tensor(self._sample_context(sample_idx)["action_values"], dtype=dtype)
 
     def action_legal_mask_batch(self, start: int, end: int):
         indices = self._sample_range(start, end)
-        return self._torch.tensor(
+        return torch.tensor(
             [self._sample_context(index)["action_legal_mask"] for index in indices],
-            dtype=self._torch.bool,
+            dtype=torch.bool,
         ).reshape(end - start, self.num_actions)
 
     def action_values_batch(self, start: int, end: int, *, dtype):
         indices = self._sample_range(start, end)
-        return self._torch.tensor(
+        return torch.tensor(
             [self._sample_context(index)["action_values"] for index in indices], dtype=dtype,
         ).reshape(end - start, self.num_actions)
 
     def current_state_matrix(self, sample_idx: int, *, dtype):
-        if dtype != self._torch.float32:
+        if dtype != torch.float32:
             raise ValueError("raw state matrices require FP32 before delta encoding")
         return read_state_tokens(self._sample_context(sample_idx)["current_state_context"], self._state_layout)
 
     def current_state_batch(self, start: int, end: int, *, dtype):
-        if dtype != self._torch.float32:
+        if dtype != torch.float32:
             raise ValueError("raw state matrices require FP32 before delta encoding")
         self._sample_range(start, end)
         # 只复制当前分片；直接返回整场矩阵的 view 会让 torch.save 把整场底层 storage 重复写入每片。
@@ -299,8 +297,8 @@ class TrainingSourceReader:
         feature_dim = self.schema.scene_feature_dim()
         if feature_dim == 0:
             return (
-                self._torch.zeros((0, 0), dtype=float_dtype),
-                self._torch.zeros((0,), dtype=int_dtype),
+                torch.zeros((0, 0), dtype=float_dtype),
+                torch.zeros((0,), dtype=int_dtype),
             )
 
         self._sample(sample_idx)
@@ -317,7 +315,7 @@ class TrainingSourceReader:
             raw_tokens = context_payload.get("tokens", [])
             if not isinstance(raw_tokens, list) or not raw_tokens:
                 continue
-            token_values = self._torch.tensor(raw_tokens, dtype=float_dtype)
+            token_values = torch.tensor(raw_tokens, dtype=float_dtype)
             if token_values.shape[-1] == feature_dim:
                 scene_vectors = token_values
             else:
@@ -331,10 +329,10 @@ class TrainingSourceReader:
 
         if not vectors:
             return (
-                self._torch.zeros((0, feature_dim), dtype=float_dtype),
-                self._torch.zeros((0,), dtype=int_dtype),
+                torch.zeros((0, feature_dim), dtype=float_dtype),
+                torch.zeros((0,), dtype=int_dtype),
             )
-        return self._torch.cat(vectors, dim=0), self._torch.tensor(scene_types, dtype=int_dtype)
+        return torch.cat(vectors, dim=0), torch.tensor(scene_types, dtype=int_dtype)
 
     def _pad_scene_tokens(
         self,
@@ -346,7 +344,7 @@ class TrainingSourceReader:
         scene_tokens = tokens.to(dtype=dtype)
         if scene_tokens.shape[-1] == feature_dim:
             return scene_tokens
-        padded = self._torch.zeros((scene_tokens.shape[0], feature_dim), dtype=dtype)
+        padded = torch.zeros((scene_tokens.shape[0], feature_dim), dtype=dtype)
         padded[:, : scene_tokens.shape[-1]] = scene_tokens
         return padded
 
@@ -385,8 +383,7 @@ def _build_training_source_schema(payload: dict[str, object]) -> TrainingSchema:
     first_context = first_sample.get("context")
     if not isinstance(first_context, dict):
         raise TypeError("first training sample context must be a mapping")
-    if first_context.get("schema_version") != CANONICAL_CONTEXT_SCHEMA_VERSION:
-        raise ValueError("unsupported canonical context schema version; recompile raw source")
+    require_version(first_context.get("schema_version"), CANONICAL_CONTEXT_SCHEMA_VERSION, "canonical context schema")
 
     context_schema = build_output_context_schema_metadata(first_context)
     history_state_keys = context_schema["state_history_feature_keys"]
@@ -412,9 +409,6 @@ def _build_training_source_schema(payload: dict[str, object]) -> TrainingSchema:
         )
 
     return TrainingSchema(
-        serialization_format=TRAINING_SOURCE_FORMAT,
-        sample_schema_version=int(payload.get("sample_schema_version", 0)),
-        context_schema_version=int(context_schema["schema_version"]),
         scene_context_mode=SCENE_CONTEXT_ABSOLUTE_MODE,
         scene_windows=tuple(scene_windows),
         state_groups=tuple(StateFeatureGroup(group.group_key, group.feature_keys_field,

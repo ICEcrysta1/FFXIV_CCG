@@ -57,7 +57,7 @@ def extract_execution_metric(
 
 def derive_skill_feature_names(reader: TrainingSourceReader) -> tuple[str, ...]:
     """由稳定技能字段和职业资源定义推导，空历史也有同一宽度。"""
-    from ccg_config.project import load_project_config
+    from ccg_contracts.game import load_project_config
 
     config = load_project_config(job_tag=reader.job_tag)
     resource_names = tuple(
@@ -66,7 +66,9 @@ def derive_skill_feature_names(reader: TrainingSourceReader) -> tuple[str, ...]:
     return tuple(sorted((*SKILL_NUMERIC_FEATURES, *resource_names)))
 
 
-def build_skill_feature_matrix(rows: list[dict[str, object]], *, feature_names: tuple[str, ...], torch, dtype):
+def build_skill_feature_matrix(rows: list[dict[str, object]], *, feature_names: tuple[str, ...], dtype):
+    from ccg_kernels.pytorch.backend import torch
+
     if not feature_names:
         return torch.zeros((len(rows), 0), dtype=dtype)
     if not rows:

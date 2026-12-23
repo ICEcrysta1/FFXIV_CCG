@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-import torch
+from ccg_fixtures.onnx_export import CHECKPOINT_PATH, _load_current_checkpoint
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.contracts.capacity import CapacityContract
 from ccg_models_export.contracts.deployment_profile import DeploymentProfile
 from ccg_models_export.export.checkpoint import load_policy
@@ -12,18 +13,16 @@ from ccg_models_export.runtime.validation import (
     validate_pytorch_matrix,
 )
 
-from common.policy.data.contracts.input_contract import ModelInputContract
-from tests._onnx_export_fixtures import CHECKPOINT_PATH, _load_current_checkpoint
-
 
 @pytest.mark.skipif(not CHECKPOINT_PATH.is_file(), reason="real checkpoint artifact is absent")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
 def test_real_bf16_checkpoint_padding_matrix_cuda():
     _load_current_checkpoint()
-    policy, data_spec, vocab_size, dtype, checkpoint = load_policy(
+    policy, saved, dtype, checkpoint = load_policy(
         CHECKPOINT_PATH,
         precision="bf16",
     )
+    data_spec, vocab_size = saved.data_spec, saved.vocab_size
     profile = DeploymentProfile.load(DeploymentProfile.default_path(data_spec.job_tag))
     contract = CapacityContract(context_capacity=int(checkpoint["model_config"]["context_capacity"]))
     assert vocab_size == len(profile.vocab_entries) + 1
@@ -35,7 +34,7 @@ def test_real_bf16_checkpoint_padding_matrix_cuda():
         policy,
         data_spec,
         contract,
-        state_layout=ModelInputContract.from_checkpoint(checkpoint).schema.state_layout(data_spec.action_keys),
+        state_layout=saved.input_contract.schema.state_layout(data_spec.action_keys),
         vocab_size=vocab_size,
         dtype=dtype,
         device=torch.device("cuda"),

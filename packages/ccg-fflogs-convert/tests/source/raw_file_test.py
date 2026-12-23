@@ -5,13 +5,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from ccg_config.json_br import write_json_br
 from ccg_fflogs_convert.source import raw_file
-from ccg_runtime.data.json_io import atomic_write_json
 
 
 def test_convert_raw_file_reads_brotli_json(tmp_path, monkeypatch):
     source = tmp_path / "raw" / "FRU" / "00-10" / "fight.json.br"
-    atomic_write_json(source, {
+    write_json_br(source, {
         "source_id": 2, "fight_id": 5, "report_code": "REPORT",
         "fights": [{"id": 5, "name": "FRU"}], "player_name": "Tester",
     })
@@ -32,7 +32,7 @@ def test_convert_raw_file_reads_brotli_json(tmp_path, monkeypatch):
 @pytest.mark.parametrize("fails", [False, True])
 def test_raw_source_releases_only_its_queue_and_keeps_full_history(tmp_path, monkeypatch, fails):
     source = tmp_path / "fight.json.br"
-    atomic_write_json(source, {"source_id": 2})
+    write_json_br(source, {"source_id": 2})
     engine = SimpleNamespace(job_tag="black_mage")
     closed = []
     backend = SimpleNamespace(close=lambda: closed.append(True))

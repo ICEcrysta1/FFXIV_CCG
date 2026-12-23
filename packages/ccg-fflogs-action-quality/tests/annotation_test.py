@@ -9,17 +9,15 @@ from pathlib import Path
 from threading import Event
 
 import pytest
-from ccg_config import action_quality as config
-from ccg_config.game import SkillBook
-from ccg_config.project import PROJECT_ROOT, load_project_config
-from ccg_fflogs_action_quality import annotation, node_pool
+from ccg_config.json_br import read_json_br, write_json_br
+from ccg_config.project import PROJECT_ROOT
+from ccg_contracts.game import SkillBook, load_project_config
+from ccg_fflogs_action_quality import annotation, config, node_pool
 from ccg_fflogs_action_quality.node_pool import NodePool
 from ccg_fflogs_convert.extraction.actions import _get_ability_id
 from ccg_fflogs_convert.pipeline import convert_report_payload
-from ccg_runtime.data.json_io import atomic_write_json, read_json
-
-from tests import _action_quality_fixtures as fixtures
-from training.config import load_run_config
+from ccg_fixtures import action_quality as fixtures
+from ccg_training.bc.config import load_run_config
 
 raw_file = fixtures.raw_file
 bridge_config = fixtures.bridge_config
@@ -31,13 +29,13 @@ def test_merge_preserves_raw_and_uses_shared_stage_layout(raw_file, bridge_confi
     fixtures.fake_process(monkeypatch)
     output = annotation.annotate_file(raw_file, config=bridge_config)
     assert output == raw_file.parents[3] / "annotated/FRU/00-10/fight.json.br"
-    payload = read_json(output)
+    payload = read_json_br(output)
     analysis = payload.pop("analysis")
     assert "sha256" not in analysis["source"]
     assert analysis["fight_labels"][0]["severity"] == "medium"
     assert "severity_weight" not in analysis["fight_labels"][0]
     assert "severity_weights" not in analysis
-    assert payload == read_json(raw_file)
+    assert payload == read_json_br(raw_file)
     assert raw_file.read_bytes() == original
     assert output.read_bytes() != original
 
@@ -47,21 +45,19 @@ def test_dirty_analyzer_cannot_stamp_a_clean_commit(raw_file, bridge_config, mon
 
     fixtures.fake_process(monkeypatch, mutate=lambda analysis: analysis["engine"].update(commit="test-commit"))
     output = annotation.annotate_file(raw_file, config=replace(bridge_config, analyzer_commit=None))
-    assert read_json(output)["analysis"]["engine"]["commit"] is None
+    assert read_json_br(output)["analysis"]["engine"]["commit"] is None
     assert not annotation.annotation_is_current(raw_file, output, commit="test-commit")
 
 
 @pytest.mark.parametrize("layout", ["canonical", "pretty", "reordered"])
 def test_annotation_reuse_preserves_semantics_for_json_layouts(raw_file, bridge_config, monkeypatch, layout):
-    import brotli
-
     fixtures.fake_process(monkeypatch)
     output = annotation.annotate_file(raw_file, config=bridge_config)
-    payload = read_json(output)
+    payload = read_json_br(output)
     if layout == "pretty":
-        output.write_bytes(brotli.compress(json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")))
+        write_json_br(output, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
     elif layout == "reordered":
-        atomic_write_json(output, dict(reversed(list(payload.items()))))
+        write_json_br(output, dict(reversed(list(payload.items()))))
     else:
         original_loads = annotation.json.loads
         decoded_event_lists = []
@@ -77,7 +73,7 @@ def test_annotation_reuse_preserves_semantics_for_json_layouts(raw_file, bridge_
     if layout == "canonical":
         assert len(decoded_event_lists) == 1, "规范产物不得再创建第二份事件对象"
     payload["events"][0]["timestamp"] += 1
-    atomic_write_json(output, payload)
+    write_json_br(output, payload)
     assert not annotation.annotation_is_current(raw_file, output, commit="test-commit")
 
 
@@ -85,7 +81,7 @@ def test_annotation_reuse_preserves_semantics_for_json_layouts(raw_file, bridge_
 @pytest.mark.parametrize("use_pool", [False, True])
 def test_invalid_analysis_preserves_existing_output(raw_file, bridge_config, monkeypatch, error, wrong_source, use_pool):
     output = annotation.output_path_for_source(raw_file, None, None)
-    atomic_write_json(output, {"existing": True})
+    write_json_br(output, {"existing": True})
     before = output.read_bytes()
     fixtures.fake_process(monkeypatch, error=error, wrong_source=wrong_source)
     with NodePool(bridge_config) as pool, pytest.raises(ValueError):
@@ -99,6 +95,15 @@ def test_process_failure_does_not_publish(raw_file, bridge_config, monkeypatch):
 
     monkeypatch.setattr(NodePool, "annotate", fail)
     with pytest.raises(RuntimeError, match="broken module"):
+        annotation.annotate_file(raw_file, config=bridge_config)
+    assert not annotation.output_path_for_source(raw_file, None, None).exists()
+
+
+def test_source_changed_during_analysis_does_not_publish(raw_file, bridge_config, monkeypatch):
+    changed = read_json_br(raw_file)
+    changed["events"][0]["timestamp"] += 1
+    fixtures.fake_process(monkeypatch, mutate=lambda _: write_json_br(raw_file, changed))
+    with pytest.raises(ValueError, match="raw input changed"):
         annotation.annotate_file(raw_file, config=bridge_config)
     assert not annotation.output_path_for_source(raw_file, None, None).exists()
 
@@ -127,9 +132,9 @@ def test_old_schema_or_wrong_time_origin_is_rejected(raw_file, bridge_config, mo
 
 @pytest.mark.parametrize("field,value", [("events_complete", False), ("source_id", True), ("source_id", 99)])
 def test_invalid_raw_fails_before_starting_node(raw_file, bridge_config, monkeypatch, field, value):
-    raw = read_json(raw_file)
+    raw = read_json_br(raw_file)
     raw[field] = value
-    atomic_write_json(raw_file, raw)
+    write_json_br(raw_file, raw)
     def unexpected(*args, **kwargs):
         pytest.fail("invalid raw must not start Node")
     monkeypatch.setattr(NodePool, "annotate", unexpected)
@@ -158,7 +163,7 @@ def test_real_node_output_can_attach_exact_cast_labels(tmp_path):
         pytest.skip("set ACTION_QUALITY_E2E_SOURCE to a complete raw report for this integration test")
     source = Path(source_name)
     output = annotation.annotate_file(source, config=config.load_bridge_config(), output_root=tmp_path / "annotated")
-    report = read_json(output)
+    report = read_json_br(output)
     analysis = report["analysis"]
     project = load_project_config(job_tag=analysis["job_tag"])
     fight, _ = convert_report_payload(
@@ -236,7 +241,7 @@ def test_cancelled_annotation_does_not_start_node(raw_file, bridge_config, monke
 
 def test_cancellation_before_publish_preserves_output(raw_file, bridge_config, monkeypatch):
     output = annotation.output_path_for_source(raw_file, None, None)
-    atomic_write_json(output, {"existing": True})
+    write_json_br(output, {"existing": True})
     before = output.read_bytes()
     stop = Event()
     fixtures.fake_process(monkeypatch, mutate=lambda _analysis: stop.set())

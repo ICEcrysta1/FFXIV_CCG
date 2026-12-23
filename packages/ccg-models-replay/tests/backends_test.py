@@ -7,10 +7,23 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-import torch
-from ccg_config.policy import ModelConfig
-from ccg_config.precision import model_dtype
-from ccg_config.repetition import RepetitionConfig
+from ccg_config.onnx import read_onnx, write_onnx
+from ccg_config.versions import (
+    CANONICAL_CONTEXT_SCHEMA_VERSION,
+)
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.collator import TrainingCollator
+from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_fixtures.model import make_data_spec
+from ccg_fixtures.training_cache import make_dataset, make_demo_pt
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.precision import model_dtype
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
+from ccg_models import repetition as repetition_module
+from ccg_models.model import CausalPolicyModel
 from ccg_models_replay import backends
 from ccg_models_replay import replay as replay_module
 from ccg_models_replay.backends import (
@@ -19,17 +32,9 @@ from ccg_models_replay.backends import (
 )
 from ccg_models_replay.replay import AutoregressiveReplaySession
 
-from common.policy.data import DataSpec, SkillVocab
-from common.policy.data.encoding.context_encoding import ContextEncoder
-from common.policy.model import CausalPolicyModel
-from common.policy.model import repetition as repetition_module
-from tests.training._causal_fixtures import make_data_spec
-from tests.training._common_fixtures import make_dataset, make_demo_pt
-from training import TrainingCollator
-
 
 def test_replay_device_rejects_unavailable_cuda(monkeypatch):
-    monkeypatch.setattr("torch.cuda.is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(RuntimeError, match="CUDA is unavailable"):
         backends._resolve_torch_device("cuda")
 
@@ -43,20 +48,19 @@ def test_backend_restores_parameter_precision_without_changing_bf16_compute(
     tmp_path, monkeypatch, metadata, precision, expected_dtype,
 ):
     """真实 CPU 前向覆盖训练精度恢复；仅将后端的 CUDA 设备要求替换为 CPU 执行。"""
+    from ccg_fixtures.onnx_export import _write_small_checkpoint
     from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
         make_inputs,
     )
 
-    from tests._onnx_export_fixtures import _write_small_checkpoint
-
     checkpoint = tmp_path / "model.pt"
     spec, _ = _write_small_checkpoint(checkpoint)
-    saved = torch.load(checkpoint, weights_only=True)
+    saved = safe_torch_load(checkpoint)
     saved.update(training_precision="bf16", **metadata)
-    torch.save(saved, checkpoint)
-    original_to = backends.CausalPolicyModel.to
+    write_pt(checkpoint, saved)
+    original_to = CausalPolicyModel.to
     monkeypatch.setattr(backends, "_resolve_torch_device", lambda _name: torch.device("cuda"))
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
     monkeypatch.setattr(backends.PyTorchPolicyBackend, "_synchronize", lambda _self: None)
@@ -65,7 +69,7 @@ def test_backend_restores_parameter_precision_without_changing_bf16_compute(
         assert device.type == "cuda"
         return original_to(model, device="cpu")
 
-    monkeypatch.setattr(backends.CausalPolicyModel, "to", to_cpu)
+    monkeypatch.setattr(CausalPolicyModel, "to", to_cpu)
     contexts = []
 
     def cpu_autocast(device, compute_precision):
@@ -105,13 +109,13 @@ def test_backend_rejects_invalid_saved_parameter_precision_even_with_explicit_ov
     tmp_path, parameter_precision, precision,
 ):
     """显式部署精度也不能掩盖 checkpoint 中损坏的参数精度元数据。"""
-    from tests._onnx_export_fixtures import _write_small_checkpoint
+    from ccg_fixtures.onnx_export import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     _write_small_checkpoint(checkpoint)
-    saved = torch.load(checkpoint, weights_only=True)
+    saved = safe_torch_load(checkpoint)
     saved["training_parameter_precision"] = parameter_precision
-    torch.save(saved, checkpoint)
+    write_pt(checkpoint, saved)
     with pytest.raises(ValueError, match="training_parameter_precision"):
         PyTorchPolicyBackend(checkpoint, device="cpu", use_kv_cache=False, precision=precision)
 
@@ -122,18 +126,17 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
     """真实模型、回放会话和 batcher 使用训练时词表，当前 YAML 改变不影响行身份。"""
     from dataclasses import asdict
 
-    from ccg_config.project import load_project_config
-    from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-    from ccg_models_replay.context import LiveBatchBuilder
-
-    from common.policy.data import ActionSpace, ModelInputContract, Normalizer
-    from common.policy.data.contracts import skill_vocab as vocab_module
-    from common.policy.data.schema import (
-        TRAINING_SAMPLE_SCHEMA_VERSION,
+    from ccg_contracts import skill_vocab as vocab_module
+    from ccg_contracts.action_space import ActionSpace
+    from ccg_contracts.game import load_project_config
+    from ccg_contracts.schema import (
         SceneWindowSchema,
         StateFeatureGroup,
         TrainingSchema,
     )
+    from ccg_data.encoding.normalizer import Normalizer
+    from ccg_models.input_contract import ModelInputContract
+    from ccg_models_replay.context import LiveBatchBuilder
 
     project = load_project_config(job_tag="black_mage")
     disabled = replace(project.job.skills[0], key="zzzz_disabled", game_id=900001, enabled=False)
@@ -148,8 +151,7 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
                             for key in actions.action_keys
                             for field in ("available", "current_charges", "next_cooldown_seconds"))
     schema = TrainingSchema(
-        serialization_format="test", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
-        context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute",
+        scene_context_mode="absolute",
         scene_windows=(SceneWindowSchema.from_feature_keys(
             context_key="targetable_window_context", scene_type_id=0,
             feature_keys=("start_offset_seconds", "end_offset_seconds", "duration_seconds"),
@@ -174,8 +176,10 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
         torch.manual_seed(20261004)
         model = CausalPolicyModel(spec, config, vocab_size=vocab.size()).eval()
     path = tmp_path / "model.pt"
-    torch.save({"data_spec": asdict(spec), "model_config": asdict(config),
-                "input_contract": contract.to_dict(), "model_state_dict": model.state_dict()}, path)
+    write_pt(path, {
+        "data_spec": asdict(spec), "model_config": asdict(config),
+        "input_contract": contract.to_dict(), "model_state_dict": model.state_dict(),
+    })
     canonical = {
         "schema_version": CANONICAL_CONTEXT_SCHEMA_VERSION,
         "history_cursor": 3,
@@ -328,13 +332,12 @@ def test_fp16_output_quantization_rejects_other_reference_precisions(precision):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
 def test_bf16_float_compute_reference_keeps_quantized_checkpoint_weights(tmp_path):
+    from ccg_fixtures.onnx_export import _write_small_checkpoint
     from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
         make_inputs,
     )
-
-    from tests._onnx_export_fixtures import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     data_spec, input_contract = _write_small_checkpoint(checkpoint)
@@ -391,17 +394,16 @@ def test_parity_fixed_capacity_batch_stays_on_reference_device(tmp_path, device,
     """两端应复用同一份固定输入，补位结果保留在 PT 参考模型的设备上。"""
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
+    from ccg_fixtures.onnx_export import (
+        _write_small_checkpoint,
+        _write_small_profile,
+    )
     from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         make_inputs,
         slice_dynamic_inputs,
     )
     from ccg_models_export.export.checkpoint import load_policy_contracts
-
-    from tests._onnx_export_fixtures import (
-        _write_small_checkpoint,
-        _write_small_profile,
-    )
 
     checkpoint, profile = tmp_path / "model.pt", tmp_path / "profile.json"
     spec, input_contract = _write_small_checkpoint(checkpoint)
@@ -475,8 +477,9 @@ def test_linux_peak_memory_is_reported_in_bytes(monkeypatch):
 @pytest.mark.parametrize("precision", ["float32", "float16", "bf16"])
 def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(tmp_path, precision):
     """同一真实状态机上下文经三条消费链路，只允许部署目标 dtype 引入舍入。"""
-    from dataclasses import asdict
 
+    from ccg_fixtures.training_cache import _TEST_TRAINING_PAYLOADS
+    from ccg_models.input_contract import ModelInputContract
     from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
@@ -485,10 +488,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
     from ccg_models_export.policy.onnx_policy import _build_batch
     from ccg_models_replay.backends import build_fixed_ort_inputs
     from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
-
-    from common.policy.data import ModelInputContract
-    from grpo.storage import GrpoDecision, GrpoRolloutStore
-    from tests.training._common_fixtures import _TEST_TRAINING_PAYLOADS
+    from ccg_training.grpo.storage import GrpoDecision, GrpoRolloutStore
 
     source = make_demo_pt(
         tmp_path,
@@ -522,7 +522,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
         input_contract=ModelInputContract.from_training(
             skill_vocab=vocab, data_spec=spec, schema=dataset.schema, normalizer=dataset.normalizer,
         ),
-        model_config=asdict(config), repetition_config={}, vocab_entries=tuple(vocab),
+        model_config=config, repetition_config={}, vocab_entries=tuple(vocab),
         capacity_report={
             "semantic_sha256": "0" * 64, "context_capacity": 9,
             "evidence": {"fixture": "same_real_canonical"},
@@ -553,7 +553,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
                 action_index=0, old_logprob=0.0,
             ),), ppg=0.0, greedy_ppg=0.0, reward=0.0,
         )
-        restored = store._load_decisions(entry.path)[0]
+        restored = store._load_decisions(entry)[0]
         for name in TENSOR_INPUT_NAMES:
             torch.testing.assert_close(restored.batch[name], training[name], rtol=0, atol=0, msg=name)
 
@@ -575,23 +575,22 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
     """读侧删除过期场景后进入八槽部署图；宿主只接收紧凑或右补齐输入。"""
     ort = pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxscript")
-    from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
-    from ccg_models_export.export.checkpoint import load_policy_contracts
-    from ccg_models_replay.backends import build_fixed_ort_inputs
-    from ccg_runtime.onnx.tensors import run_ort_tensors
-
-    from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
-    from tests._onnx_export_fixtures import (
+    from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
+    from ccg_fixtures.onnx_export import (
         _write_small_checkpoint,
         _write_small_profile,
     )
+    from ccg_kernels.onnx.tensors import run_ort_tensors
+    from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
+    from ccg_models_export.export.checkpoint import load_policy_contracts
+    from ccg_models_replay.backends import build_fixed_ort_inputs
 
     checkpoint, profile = tmp_path / "model.pt", tmp_path / "profile.json"
     spec, input_contract = _write_small_checkpoint(checkpoint)
-    saved = torch.load(checkpoint, weights_only=True)
+    saved = safe_torch_load(checkpoint)
     # profile 最多 3 个场景，加上 2 条完整历史和当前状态正好占满 8 个 token。
     saved["model_config"].update(context_capacity=8, history_reset_keep=2)
-    torch.save(saved, checkpoint)
+    write_pt(checkpoint, saved)
     _write_small_profile(profile)
     contracts = load_policy_contracts(
         checkpoint_path=checkpoint, deployment_profile_path=profile, precision="float32",
@@ -649,11 +648,11 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
             host_logits = policy(*fixed)
         torch.testing.assert_close(host_logits, expected_logits, rtol=1e-5, atol=1e-6)
         if session is None:
-            torch.onnx.export(
-                policy, fixed, model_path, input_names=TENSOR_INPUT_NAMES, output_names=("raw_logits",),
+            write_onnx(
+                model_path, policy, torch.onnx.export, fixed, input_names=TENSOR_INPUT_NAMES, output_names=("raw_logits",),
                 opset_version=18, dynamo=True, external_data=False,
             )
-            session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+            session = read_onnx(model_path, ort.InferenceSession, providers=["CPUExecutionProvider"])
         actual_logits, = run_ort_tensors(session, fixed_named)
         torch.testing.assert_close(actual_logits, expected_logits, rtol=1e-5, atol=1e-6)
 

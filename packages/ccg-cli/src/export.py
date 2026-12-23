@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from ccg_config.onnx import (
+from ccg_models_export.config import (
     OnnxExportConfig,
     load_export_config,
     load_parity_config,
@@ -43,7 +43,7 @@ def run(action: str, **options) -> int:
 
 def check_environment(config: OnnxExportConfig) -> None:
     """按实际导出的精度、设备与执行提供程序验证环境。"""
-    import torch
+    from ccg_kernels.pytorch.backend import torch
 
     onnx, ort, onnxscript = validate_export_environment(
         precision=config.precision,

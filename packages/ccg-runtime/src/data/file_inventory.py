@@ -8,7 +8,8 @@ import os
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from .json_io import atomic_write_json
+from ccg_config.json import read_json, write_json
+from ccg_config.versions import FILE_INVENTORY_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +31,12 @@ class FileInventory:
         self._entries: dict[str, dict] = {}
         self._dirty = False
         try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-            if isinstance(payload, dict) and payload.get("version") == 1 and isinstance(payload.get("entries"), dict):
+            payload = read_json(self.path)
+            if (
+                isinstance(payload, dict)
+                and payload.get("version") == FILE_INVENTORY_VERSION
+                and isinstance(payload.get("entries"), dict)
+            ):
                 self._entries = payload["entries"]
         except FileNotFoundError:
             pass
@@ -93,7 +98,7 @@ class FileInventory:
         if not self._dirty:
             return
         try:
-            atomic_write_json(self.path, {"version": 1, "entries": self._entries})
+            write_json(self.path, {"version": FILE_INVENTORY_VERSION, "entries": self._entries})
         except OSError as error:
             logger.warning("无法保存文件校验索引 %s: %s", self.path, error)
         else:

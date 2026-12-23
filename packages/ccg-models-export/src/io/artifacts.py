@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
-import tempfile
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -17,40 +15,6 @@ def file_sha256(path: Path) -> str:
     """流式计算部署产物的 SHA-256。"""
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def json_payload_sha256(payload: Mapping[str, object]) -> str:
-    """按项目确定性 JSON 格式计算载荷哈希。"""
-    return hashlib.sha256(_serialize_json(payload).encode("utf-8")).hexdigest()
-
-
-def write_json_atomic(path: Path, payload: Mapping[str, object]) -> None:
-    """以 UTF-8/LF 原子写入 JSON，避免发布状态留下半文件。"""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    serialized = _serialize_json(payload)
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        newline="\n",
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        delete=False,
-    ) as stream:
-        temporary = Path(stream.name)
-        stream.write(serialized)
-        stream.flush()
-    temporary.replace(path)
-
-
-def _serialize_json(payload: Mapping[str, object]) -> str:
-    return json.dumps(
-        payload,
-        ensure_ascii=False,
-        indent=2,
-        sort_keys=True,
-    ) + "\n"
 
 
 def write_deterministic_npz(

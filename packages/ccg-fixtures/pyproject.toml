@@ -1,0 +1,36 @@
+[project]
+name = "ccg-fixtures"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "ccg-config",
+    "ccg-contracts",
+    "ccg-data",
+    "ccg-fflogs-action-quality",
+    "ccg-fflogs-convert",
+    "ccg-kernels",
+    "ccg-models",
+    "ccg-models-replay",
+    "ccg-runtime",
+    "ccg-training",
+    "pytest>=8.0",
+]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
+ccg-contracts = { workspace = true }
+ccg-data = { workspace = true }
+ccg-fflogs-action-quality = { workspace = true }
+ccg-fflogs-convert = { workspace = true }
+ccg-kernels = { workspace = true }
+ccg-models = { workspace = true }
+ccg-models-replay = { workspace = true }
+ccg-runtime = { workspace = true }
+ccg-training = { workspace = true }
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_fixtures = "src" }

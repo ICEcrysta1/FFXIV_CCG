@@ -1,32 +1,28 @@
 """回放缓存的补编译、复用及跨模型契约校验。"""
 
-import json
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-import torch
-from ccg_models_replay import cache as cache_module
-from ccg_models_replay.cache import ReplayCacheStore
-from ccg_runtime.pytorch.serialization import safe_torch_load
-
-from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
-from common.policy.data.cache.compiled_cache import (
-    CACHE_FORMAT,
-    cache_path_for_source,
-)
-from common.policy.data.contracts.action_space import ActionSpace
-from common.policy.data.schema import (
-    StateFeatureGroup,
-    TrainingSchema,
-)
-from tests import _scene_cache_fixtures as fixtures
-from tests._scene_cache_fixtures import (
+from ccg_config.json import write_json
+from ccg_config.versions import CACHE_FORMAT
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.cache.compiled_cache import cache_path_for_source
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_fixtures import scene_cache as fixtures
+from ccg_fixtures.scene_cache import (
     _cache_with_inactive_vocab,
     _scene_data_spec,
     _scene_sample,
     _scene_schema,
 )
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
+from ccg_models.input_contract import ModelInputContract
+from ccg_models_replay import cache as cache_module
+from ccg_models_replay.cache import ReplayCacheStore
 
 scene_cache = fixtures.scene_cache
 
@@ -57,7 +53,7 @@ def test_replay_compiles_missing_cache_and_retries(monkeypatch, tmp_path):
         load_calls.append((args, kwargs))
         return None if len(load_calls) == 1 else reader
 
-    monkeypatch.setattr(cache_module, "load_raw_compiled_cache", fake_load)
+    monkeypatch.setattr(cache_module, "load_compiled_cache_for_source", fake_load)
     monkeypatch.setattr(
         cache_module,
         "precompile_raw_training_caches",
@@ -95,7 +91,7 @@ def test_replay_compiles_missing_cache_and_retries(monkeypatch, tmp_path):
 
 def test_replay_cache_store_reuses_reader_for_unchanged_scene(monkeypatch, tmp_path):
     source_path = tmp_path / "scene.json"
-    source_path.write_text("{}", encoding="utf-8", newline="\n")
+    write_json(source_path, {})
     config = SimpleNamespace(
         scene_json_path=source_path,
         cache_dir=tmp_path / "cache",
@@ -109,7 +105,7 @@ def test_replay_cache_store_reuses_reader_for_unchanged_scene(monkeypatch, tmp_p
 
     monkeypatch.setattr(
         cache_module,
-        "load_raw_compiled_cache",
+        "load_compiled_cache_for_source",
         lambda *args, **kwargs: load_calls.append((args, kwargs)) or reader,
     )
 
@@ -144,7 +140,7 @@ def test_default_replay_uses_saved_contract_without_recompiling(
 ):
     from dataclasses import asdict
 
-    from ccg_config.policy import ModelConfig
+    from ccg_contracts.policy import ModelConfig
     from ccg_models_replay import config as config_module
 
     root, cache_dir, create = scene_cache
@@ -169,15 +165,17 @@ def test_default_replay_uses_saved_contract_without_recompiling(
         "ZZZ/80-90/saved.json.br", cache_normalizer=contract.create_normalizer(),
     )
     checkpoint = tmp_path / "model.pt"
-    torch.save({"data_spec": saved_spec, "model_variant": "artzip", "model_config": asdict(ModelConfig()),
-                "input_contract": contract.to_dict()}, checkpoint)
+    write_pt(checkpoint, {
+        "data_spec": saved_spec, "model_variant": "artzip", "model_config": asdict(ModelConfig()),
+        "input_contract": contract.to_dict(),
+    })
     package = tmp_path / "deployment"
     package.mkdir()
-    (package / "manifest.json").write_text(json.dumps({
+    write_json(package / "manifest.json", {
         "model": {"model_variant": "artzip"},
         "contract": {"job_tag": "black_mage", "capacity": {"context_capacity": 1024},
                      "model_input_contract": contract.to_dict()},
-    }), encoding="utf-8", newline="\n")
+    })
 
     monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "")
@@ -217,13 +215,12 @@ def test_default_replay_uses_saved_contract_without_recompiling(
 
 @pytest.mark.parametrize("drift", ["enabled", "kind"])
 def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(scene_cache, monkeypatch, drift):
-    from ccg_fflogs_convert.cache import compiler
-
-    from common.policy.data.cache.prepared_sources import (
+    from ccg_data.cache.prepared_sources import (
         select_prepared_training_sources,
     )
-    from training import TrainingDataset
-    from training.loop.dataloaders import _build_dataset
+    from ccg_data.dataset import TrainingDataset
+    from ccg_fflogs_convert.cache import compiler
+    from ccg_training.bc.dataloaders import _build_dataset
 
     root, cache_dir, create = scene_cache
     source = create("FRU/90-100/saved.json.br")
@@ -301,7 +298,7 @@ def test_replay_reloads_replaced_shards_after_reader_eviction(scene_cache):
     sample = _scene_sample()
     sample["current_state_abs_values"].fill_(7)
     new_shard = reader.shard_paths[0].with_suffix(".tmp")
-    torch.save({"cache_format": CACHE_FORMAT, "samples": [sample]}, new_shard)
+    write_pt(new_shard, {"cache_format": CACHE_FORMAT, "samples": [sample]})
     new_shard.replace(reader.shard_paths[0])
     assert load(source).sample(0)["current_state_abs_values"].item() == 7
 
@@ -318,10 +315,10 @@ def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cach
     if existing_cache:
         # 请求旧模型契约，但已有 cache 是当前 YAML 的另一套动作契约。
         manifest = cache_path_for_source(cache_dir, source)
-        payload = safe_torch_load(manifest, safe_globals=(TrainingSchema, StateFeatureGroup))
+        payload = safe_torch_load(manifest)
         payload.update(action_keys=changed.action_keys, action_to_vocab_id=changed.action_to_vocab_id,
                        action_is_gcd=changed.action_is_gcd, num_actions=len(changed.action_keys))
-        torch.save(payload, manifest)
+        write_pt(manifest, payload)
     before = {path: path.read_bytes() for path in cache_dir.rglob("*.pt")}
     monkeypatch.setattr(ActionSpace, "from_job_tag", lambda _job: changed)
     monkeypatch.setattr(compiler, "InProcessEngine", lambda *_a, **_kw: pytest.fail("应在启动引擎前拒绝"))
@@ -339,20 +336,6 @@ def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cach
     assert before == {path: path.read_bytes() for path in cache_dir.rglob("*.pt")}
     if not existing_cache:
         assert not cache_dir.exists()
-
-
-@pytest.mark.parametrize("payload,error_type", [(None, TypeError), ({"version": 1}, ValueError)])
-def test_default_replay_rejects_missing_or_old_contract(scene_cache, monkeypatch, payload, error_type):
-    from ccg_models_replay.config import _resolve_scene_json
-
-    root, cache_dir, create = scene_cache
-    create("FRU/90-100/current.json.br")
-    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "")
-    with pytest.raises(error_type, match="input contract"):
-        _resolve_scene_json(
-            None, raw_root=root, cache_dir=cache_dir, job_tag="black_mage",
-            cache_shard_size=768, input_contract_payload=payload,
-        )
 
 
 def test_model_cache_reuses_complete_vocab_without_current_yaml(scene_cache, monkeypatch):

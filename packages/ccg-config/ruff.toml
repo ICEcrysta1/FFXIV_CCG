@@ -1,0 +1,8 @@
+extend = "../../ruff.toml"
+
+# 允许使用格式库，模型解析由调用方提供。
+[lint.flake8-tidy-imports.extend-banned-api]
+"ccg_kernels".msg = "文件层不能反向依赖算子包。"
+"onnx".msg = "ONNX 解析由调用方提供。"
+"onnxruntime".msg = "推理会话由运行时创建。"
+"onnxscript".msg = "ONNX 导出由调用方负责。"

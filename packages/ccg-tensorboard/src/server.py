@@ -17,16 +17,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ccg_config import project
-from ccg_config.policy import (
-    resolve_policy_model_config_path,
-    resolve_policy_model_identity,
+from ccg_config.json import read_json, write_json
+from ccg_config.project import resolve_project_path, resolve_tensorboard_port
+from ccg_contracts.policy import (
+    load_policy_config,
+    resolve_policy_model,
+    resolve_policy_output_dir,
 )
-from ccg_config.project import (
-    resolve_project_path,
-    resolve_tensorboard_port,
-)
-from ccg_config.tensorboard import resolve_tensorboard_root
-from ccg_runtime.data.json_io import atomic_write_json
+from ccg_contracts.tensorboard import TensorBoardConfig, resolve_tensorboard_root
 
 
 def _is_ready(port: int) -> bool:
@@ -35,7 +33,7 @@ def _is_ready(port: int) -> bool:
         with urllib.request.urlopen(
             f"http://127.0.0.1:{port}/data/plugins_listing", timeout=0.5
         ) as response:
-            return isinstance(json.load(response), dict)
+            return isinstance(json.loads(response.read()), dict)
     except (OSError, ValueError, urllib.error.URLError):
         return False
 
@@ -73,12 +71,12 @@ def _check_existing_service(port: int, log_dir: Path) -> bool:
 
 
 def _write_record(port: int, log_dir: Path, pid: int) -> None:
-    atomic_write_json(_record_path(port), {"pid": pid, "log_dir": str(log_dir.resolve())})
+    write_json(_record_path(port), {"pid": pid, "log_dir": str(log_dir.resolve())})
 
 
 def _read_record(port: int) -> dict[str, object] | None:
     try:
-        metadata = json.loads(_record_path(port).read_text(encoding="utf-8"))
+        metadata = read_json(_record_path(port))
     except (OSError, ValueError):
         return None
     return metadata if isinstance(metadata, dict) else None
@@ -173,17 +171,13 @@ def _settings(
     scope: str = "bc",
 ) -> tuple[int, Path] | None:
     port = resolve_tensorboard_port()
-    config_path = resolve_policy_model_config_path(config)
-    if scope == "bc":
-        from training.config import load_run_config
-
-        run_config = load_run_config(config_path)
-        settings = run_config.tensorboard
-    else:
-        from grpo.config import load_grpo_run_config
-
-        run_config, grpo = load_grpo_run_config(config_path)
-        settings = grpo.tensorboard
+    config_path, _, model_variant = resolve_policy_model(config)
+    raw = load_policy_config(config_path)
+    section = "training" if scope == "bc" else "grpo"
+    stage = raw.get(section)
+    if stage is not None and not isinstance(stage, dict):
+        raise TypeError(f"{section} must be a mapping")
+    settings = TensorBoardConfig.from_mapping(stage.get("tensorboard") if stage else None)
     if if_enabled and not settings.enabled:
         print(f"当前模型未启用 {scope.upper()} TensorBoard，跳过 Web 监控。", flush=True)
         return None
@@ -191,7 +185,7 @@ def _settings(
     log_dir = (
         resolve_project_path(logdir)
         if logdir is not None
-        else resolve_tensorboard_root(run_config.output_dir, resolve_policy_model_identity(config_path)[1])
+        else resolve_tensorboard_root(resolve_policy_output_dir(raw), model_variant)
     )
     log_dir.mkdir(parents=True, exist_ok=True)
     print(f"TensorBoard 网页 http://127.0.0.1:{port}", flush=True)
@@ -221,12 +215,12 @@ def start(
 
 
 @contextmanager
-def training_monitor(scope: str):
+def training_monitor(scope: str, *, config: Path | None = None):
     """监控不可用时允许训练继续，退出时只回收本次启动的服务。"""
     worker = None
     try:
         try:
-            settings = _settings(scope=scope, if_enabled=True)
+            settings = _settings(scope=scope, config=config, if_enabled=True)
             if settings is not None:
                 port, log_dir = settings
                 worker = _start_background(port=port, log_dir=log_dir, owned=True)

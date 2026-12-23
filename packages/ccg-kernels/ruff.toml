@@ -1,0 +1,5 @@
+extend = "../../ruff.toml"
+
+# 允许调用原生算子，仍执行文件读写限制。
+[lint.flake8-tidy-imports]
+banned-api = {}

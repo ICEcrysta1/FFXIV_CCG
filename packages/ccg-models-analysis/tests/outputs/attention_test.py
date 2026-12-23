@@ -8,10 +8,9 @@ from types import SimpleNamespace
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
-import torch
+from ccg_kernels.pytorch.backend import torch
+from ccg_models.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
 from ccg_models_analysis.outputs import attention as attention_output
-
-from common.policy.model.layers.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
 
 
 def test_sample_token_count_requires_mapping_and_sums_distinct_token_groups():

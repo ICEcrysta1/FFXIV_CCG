@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ccg_config.onnx import (
+from ccg_models_export.config import (
     RELEASE_EMPTY_ACTION_BUDGET_RESERVE,
     RELEASE_EMPTY_ACTIONS_PER_GCD_BUDGET,
     RELEASE_EMPTY_MIN_GCDS,

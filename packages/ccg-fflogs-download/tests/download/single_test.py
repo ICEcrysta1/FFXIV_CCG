@@ -1,10 +1,9 @@
 """验证单场下载、事件完整性和输出路径。"""
 
-
 import pytest
+from ccg_config.json_br import read_json_br
 from ccg_fflogs_download.api.client import FFLogsV2Client
 from ccg_fflogs_download.download import single
-from ccg_runtime.data.json_io import read_json
 
 
 @pytest.mark.parametrize("events_only", [True, False])
@@ -23,7 +22,7 @@ def test_single_download_resolves_last_fight_and_fetches_full_events(monkeypatch
         report=None, fight_id=0, source_id=None, output=str(output), output_dir="data",
         mode="events-only" if events_only else "default",
     )
-    payload = read_json(output)
+    payload = read_json_br(output)
     assert payload["fight_id"] == 33
     assert payload["source_id"] == 1
     assert payload["events_complete"] is True

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ccg_config.onnx import ORT_PROVIDER_CUDA
-from ccg_config.precision import PRECISION_BF16
+from ccg_contracts.precision import PRECISION_BF16
 
 
 def runtime_targets(

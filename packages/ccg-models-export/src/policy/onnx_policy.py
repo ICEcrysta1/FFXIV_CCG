@@ -5,12 +5,11 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 
-import torch
-from torch import nn
-
-from common.policy.data.contracts.context_fields import MODEL_INPUT_NAMES
-from common.policy.model.execution.causal_encoder import run_causal_encoder
-from common.policy.model.execution.trace import trace_encoder
+from ccg_contracts.context_fields import MODEL_INPUT_NAMES
+from ccg_kernels.causal.encoder import run_causal_encoder
+from ccg_kernels.causal.trace import trace_encoder
+from ccg_kernels.pytorch.backend import nn, torch
+from ccg_models.precision import set_parameter_dtype
 
 
 class OnnxPolicy(nn.Module):
@@ -33,7 +32,7 @@ class OnnxPolicy(nn.Module):
         # 先只移动设备，输入与 HC 权重始终保持 FP32，不先降精度再转回。
         result = super().to(device=device, non_blocking=non_blocking)
         if dtype is not None:
-            self.model.set_compute_dtype(dtype)
+            set_parameter_dtype(self.model, dtype)
         return result
 
     def train(self, mode: bool = True):

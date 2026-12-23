@@ -7,19 +7,20 @@ from collections import OrderedDict
 from pathlib import Path
 from threading import RLock
 
-from ccg_config.precision import load_precision_config
-from ccg_config.replay import AutoregressiveReplayConfig
-from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
-from ccg_fflogs_convert.cache.reader import load_raw_compiled_cache
-from ccg_runtime.data.file_inventory import FileInventory
-from ccg_runtime.engine.backend import InProcessEngine
-
-from common.policy.data import ActionSpace, Normalizer, SkillVocab
-from common.policy.data.cache.compiled_cache import (
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.cache.compiled_cache import (
     CompiledCacheReader,
     CompiledShardCache,
     cache_path_for_source,
+    load_compiled_cache_for_source,
 )
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_models_replay.config import AutoregressiveReplayConfig
+from ccg_runtime.data.file_inventory import FileInventory
+from ccg_runtime.engine.backend import InProcessEngine
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +35,9 @@ class ReplayCacheStore:
         self._max_readers = max_readers
         self._shard_cache = CompiledShardCache(max_shards)
         self._readers: OrderedDict[Path, tuple[tuple, dict, CompiledCacheReader]] = OrderedDict()
-        precision = load_precision_config()
-        self._int_dtype = precision.resolve_int_dtype()
-        self._float_dtype = precision.resolve_float_dtype()
+        precision = load_tensor_dtypes()
+        self._int_dtype = precision.int_dtype
+        self._float_dtype = precision.float_dtype
 
     def load(
         self,
@@ -71,14 +72,14 @@ class ReplayCacheStore:
                 "expected_skill_vocab": expected_skill_vocab,
                 "int_dtype": self._int_dtype, "float_dtype": self._float_dtype,
             }
-            reader = load_raw_compiled_cache(source, shard_cache=self._shard_cache, **options)
+            reader = load_compiled_cache_for_source(source, shard_cache=self._shard_cache, **options)
             if reader is None:
                 logger.info("回放缓存缺失或过期，补编译 %s", source)
                 precompile_raw_training_caches(
                     [source], job_tag=job_tag, engine=engine, max_shards=config.cache_max_shards, **options,
                 )
                 stamp = FileInventory.snapshot((source, manifest))
-                reader = load_raw_compiled_cache(source, shard_cache=self._shard_cache, **options)
+                reader = load_compiled_cache_for_source(source, shard_cache=self._shard_cache, **options)
                 if reader is None:
                     raise FileNotFoundError(f"compiled cache not found or stale after compilation: {source}")
             self._readers[manifest] = (contract, stamp, reader)

@@ -2,26 +2,24 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
-import torch
+from ccg_config.json import read_json, write_json
+from ccg_config.versions import INPUT_CONTRACT_VERSION
+from ccg_fixtures.onnx_export import _write_small_checkpoint, _write_small_profile
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models_export.contracts.deployment_contract import DeploymentContract
 from ccg_models_export.export.checkpoint import load_policy, load_policy_contracts
-from ccg_runtime.pytorch.serialization import safe_torch_load
-
-from common.policy.data.contracts.input_contract import INPUT_CONTRACT_VERSION
-from tests._onnx_export_fixtures import _write_small_checkpoint, _write_small_profile
 
 
 def test_export_uses_checkpoint_vocab_instead_of_stale_profile(tmp_path):
     checkpoint, profile = tmp_path / "checkpoint.pt", tmp_path / "profile.json"
     _, saved = _write_small_checkpoint(checkpoint)
     _write_small_profile(profile)
-    payload = json.loads(profile.read_text(encoding="utf-8"))
+    payload = read_json(profile)
     entries = payload["vocab_entries"]
     entries[0]["vocab_id"], entries[1]["vocab_id"] = entries[1]["vocab_id"], entries[0]["vocab_id"]
-    profile.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
+    write_json(profile, payload)
     contracts = load_policy_contracts(checkpoint_path=checkpoint, deployment_profile_path=profile, precision="float32")
     assert contracts.deployment_contract.vocab_entries == saved.skill_vocab_entries
     assert contracts.contract_payload["vocab"] == saved.create_skill_vocab().to_dict()
@@ -35,7 +33,7 @@ def test_export_rejects_scene_without_room_for_saved_history_reset(tmp_path, con
     _write_small_profile(profile)
     payload = safe_torch_load(checkpoint)
     payload["model_config"].update(context_capacity=context_capacity, history_reset_keep=history_reset_keep)
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
 
     # 场景和当前状态单独放得下，但不足以执行 checkpoint 要求的历史重置。
     with pytest.raises(ValueError, match="history_reset_keep"):
@@ -44,14 +42,14 @@ def test_export_rejects_scene_without_room_for_saved_history_reset(tmp_path, con
 
 @pytest.mark.parametrize(("context_capacity", "history_reset_keep"), ((12, 4), (8, 2)))
 def test_export_accepts_exact_scene_and_saved_history_reset_budget(tmp_path, context_capacity, history_reset_keep):
-    from common.policy.data.encoding.history_window import history_window_length
+    from ccg_data.encoding.history_window import history_window_length
 
     checkpoint, profile = tmp_path / "checkpoint.pt", tmp_path / "profile.json"
     _write_small_checkpoint(checkpoint)
     _write_small_profile(profile)
     payload = safe_torch_load(checkpoint)
     payload["model_config"].update(context_capacity=context_capacity, history_reset_keep=history_reset_keep)
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
 
     contracts = load_policy_contracts(checkpoint_path=checkpoint, deployment_profile_path=profile, precision="float32")
     saved_config = contracts.policy.model.config
@@ -68,7 +66,7 @@ def test_export_accepts_exact_scene_and_saved_history_reset_budget(tmp_path, con
 
 @pytest.mark.parametrize("full_attention_residuals", [False, True])
 def test_load_policy_preserves_saved_readout_and_qk_scale_without_project_yaml(tmp_path, monkeypatch, full_attention_residuals):
-    import ccg_config.project as config_module
+    import ccg_contracts.game as config_module
 
     checkpoint = tmp_path / "checkpoint.pt"
     _write_small_checkpoint(
@@ -79,7 +77,7 @@ def test_load_policy_preserves_saved_readout_and_qk_scale_without_project_yaml(t
         config_module, "load_project_config",
         lambda **_kwargs: pytest.fail("checkpoint readout and QK scales must not load project YAML"),
     )
-    policy, _, _, _, payload = load_policy(checkpoint, precision="float32")
+    policy, _, _, payload = load_policy(checkpoint, precision="float32")
     assert policy.model.config.qk_norm_scale == 1.7
     assert all(layer.qk_norm_scale == 1.7 for layer in policy.model.encoder.layers)
     assert policy.model.config.logit_softcap == 7.5
@@ -108,7 +106,7 @@ def test_checkpoint_and_deployment_reject_missing_or_invalid_model_scale(tmp_pat
             model_config.pop(field)
         else:
             model_config[field] = value
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     with pytest.raises(ValueError, match=field):
         load_policy(checkpoint, precision="float32")
     with pytest.raises(ValueError, match=field):
@@ -129,7 +127,7 @@ def test_load_policy_rejects_previous_shared_or_uncapped_output(tmp_path, legacy
         encoding.pop("logit_softcap")
     else:
         encoding["logit_softcap"]["compute_dtype"] = "bfloat16"
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     with pytest.raises(ValueError, match="input contract version|token_encoding"):
         load_policy(checkpoint, precision="float32")
 
@@ -145,7 +143,7 @@ def test_load_policy_rejects_unnormalized_qk_checkpoint(tmp_path, legacy):
         payload["input_contract"]["token_encoding"].pop("attention_qk_normalization")
     else:
         payload["input_contract"]["token_encoding"]["attention_qk_normalization"]["eps"] = 1e-5
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     with pytest.raises(ValueError, match="input contract version|token_encoding"):
         load_policy(checkpoint, precision="float32")
 
@@ -156,7 +154,7 @@ def test_load_policy_requires_all_saved_hyper_connection_and_swiglu_fields(tmp_p
     _write_small_checkpoint(checkpoint)
     payload = safe_torch_load(checkpoint)
     payload["model_config"].pop(field)
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     with pytest.raises(ValueError, match=field):
         load_policy(checkpoint, precision="float32")
 
@@ -166,7 +164,7 @@ def test_load_policy_rejects_experiment_guard_even_with_current_contract(tmp_pat
     _write_small_checkpoint(checkpoint)
     payload = safe_torch_load(checkpoint)
     payload["model_state_dict"]["_learned_residual_mix_experiment_guard"] = torch.tensor(1)
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     with pytest.raises(RuntimeError, match="Unexpected key.*_learned_residual_mix_experiment_guard"):
         load_policy(checkpoint, precision="float32")
 
@@ -177,7 +175,7 @@ def test_load_policy_rejects_removed_candidate_shared_semantics(tmp_path):
     payload = safe_torch_load(checkpoint)
     payload["model_config"] = dict(payload["model_config"])
     payload["model_config"]["position_id_semantics"] = "candidate_block_shared"
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
 
     with pytest.raises(ValueError, match="removed model options"):
         load_policy(checkpoint, precision="float32")
@@ -188,17 +186,17 @@ def test_load_policy_rejects_stage1_fusion_config_and_input_contract(tmp_path):
     _write_small_checkpoint(checkpoint)
     payload = safe_torch_load(checkpoint)
     payload["model_config"]["pair_embedding_dim"] = 8
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     with pytest.raises(ValueError, match="pair_embedding_dim is removed"):
         load_policy(checkpoint, precision="float32")
     payload["model_config"].pop("pair_embedding_dim")
     payload["input_contract"]["version"] = 10
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     with pytest.raises(ValueError, match="input contract version"):
         load_policy(checkpoint, precision="float32")
     payload["input_contract"]["version"] = INPUT_CONTRACT_VERSION
     payload["input_contract"].pop("token_encoding")
-    torch.save(payload, checkpoint)
+    write_pt(checkpoint, payload)
     with pytest.raises(ValueError, match="token_encoding"):
         load_policy(checkpoint, precision="float32")
 
@@ -207,7 +205,7 @@ def test_load_policy_rejects_stage1_fusion_config_and_input_contract(tmp_path):
 def test_load_policy_preserves_ffn_weights_and_rejects_mislabeled_activation(tmp_path, activation):
     checkpoint = tmp_path / "checkpoint.pt"
     _write_small_checkpoint(checkpoint, activation=activation)
-    policy, _, _, _, payload = load_policy(checkpoint, precision="float32")
+    policy, _, _, payload = load_policy(checkpoint, precision="float32")
     assert policy.model.config.transformer_activation == activation
     for name, tensor in policy.model.state_dict().items():
         torch.testing.assert_close(tensor, payload["model_state_dict"][name], atol=0, rtol=0)
@@ -218,6 +216,6 @@ def test_load_policy_preserves_ffn_weights_and_rejects_mislabeled_activation(tmp
         "gelu" if activation == "swiglu" else "swiglu"
     )
     mislabeled = tmp_path / "mislabeled.pt"
-    torch.save(payload, mislabeled)
+    write_pt(mislabeled, payload)
     with pytest.raises(RuntimeError, match=r"Error\(s\) in loading state_dict"):
         load_policy(mislabeled, precision="float32")

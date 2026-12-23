@@ -2,27 +2,25 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-`grpo/` 负责强化学习后训练，包含 rollout 采样、轨迹落盘、策略更新与 checkpoint 调度，与 BC 预训练循环分离。
+`packages/ccg-training/src/grpo/` 负责强化学习后训练。它从 BC 或 GRPO checkpoint 加载模型权重，使用新的优化器和学习率调度器开始训练。
 
 ## 目录与职责
 
 ```text
 FFXIV_CCG/
-└── grpo/                                             独立 GRPO 强化学习后训练包，与预训练训练循环和模型配置实现分离
-    ├── __init__.py                                   GRPO 配置导出入口
-    ├── __main__.py                                   `python3 -m grpo` 模块入口
-    ├── checkpoint.py                                 GRPO checkpoint 保存、CPU 参数与优化器快照、贪心保护回滚；保持原断点格式和恢复边界
-    ├── config.py                                     load_grpo_run_config 从一份策略清单构造共享的 PolicyRunConfig 与独立的 GrpoConfig
-    ├── constants.py                                  GRPO 优势归一化与对数概率计算使用的固定数值容差
-    ├── grpo.py                                       GRPO 后训练命令行编排，只读选择已编译场景，读取 checkpoint 与 GRPO 专属配置
-    ├── rollout.py                                    复用 ccg_models_replay 的轨迹采样和随机种子，记录选中动作、旧策略对数概率、CPU 决策张量与 PPG
-    ├── storage.py                                    GRPO rollout 的原子磁盘写入、manifest 与按 minibatch 流式读取；保存死亡输入并校验可见动作边界及顺序
-    ├── trainer.py                                    初始化模型与资源，调用 ccg_models_replay 并行采样，编排组内奖励标注、贪心保护、迭代指标及 checkpoint 调度。轨迹 tensor 由 `storage.py` 持久化
-    └── update.py                                     组内相对优势、决策 batch 装配、裁剪策略损失/KL 与参数更新；统一从磁盘 Store 流式读取并保留采样顺序
+├── packages/ccg-cli/src/grpo.py                      应用后训练选项，选择起始权重与已编译场景
+└── packages/ccg-training/src/grpo/                   GRPO 后训练流程
+    ├── __init__.py                                   轻量包入口
+    ├── checkpoint.py                                 保存训练状态，使用首轮 CPU 快照或上一轮 checkpoint 回滚模型、优化器和调度器
+    ├── config.py                                     从策略清单构造 PolicyRunConfig 和 GrpoConfig，校验后训练参数
+    ├── rollout.py                                    复用 ccg_models_replay 自回归采样，记录动作、旧策略对数概率与 CPU 决策张量，读取战斗 PPG
+    ├── storage.py                                    原子写入轨迹和清单，校验输入契约、死亡事件边界和动作顺序，按 minibatch 随机读取决策
+    ├── trainer.py                                    调度并行采样、相对贪心基准的奖励与优势计算、策略更新、贪心保护、监控与保存
+    └── update.py                                     合批决策，调用 ccg-kernels 计算裁剪策略损失和 KL，执行反向传播与参数更新
 ```
 
 ## 相关入口
 
-- 共享策略模型、输入契约、优化器、监控及模型变体配置见[公共](./common.md)。
-- 多队列引擎与死亡、复活规则见[状态机](./fight-engine.md)，共享回放调度、PPG 和 TensorBoard 服务见[命令行与工具](./tools.md)。
-- BC 预训练见[训练](./training.md)，GRPO 回归覆盖见[tests](./tests.md)。
+- 启动命令 `./ffxiv_ccg.sh --action grpo`、共享回放调度、PPG 和 TensorBoard 服务见[命令行与工具](./tools.md)。
+- 策略配置、模型、输入契约和损失算子见[公共](./common.md)，多队列引擎及死亡、复活规则见[状态机](./fight-engine.md)。
+- BC 预训练、共用优化器和指标见[训练](./training.md)，GRPO 回归覆盖见[tests](./tests.md)。

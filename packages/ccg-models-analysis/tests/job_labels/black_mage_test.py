@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import torch
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_analysis.job_labels.black_mage import decision_state_labels
 
 

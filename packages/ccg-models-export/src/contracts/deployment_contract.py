@@ -7,17 +7,23 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-import torch
-from ccg_config.policy import ModelConfig
-from ccg_config.precision import SUPPORTED_PRECISIONS
-from ccg_config.repetition import parse_repetition_config
-
-from common.policy.data import DataSpec, ModelInputContract, SkillVocab
-from common.policy.data.contracts.context_fields import (
+from ccg_config.json import read_json
+from ccg_config.versions import (
+    DEPLOYMENT_CONTRACT_VERSION,
+    DEPLOYMENT_MANIFEST_VERSION,
+    require_version,
+)
+from ccg_contracts.context_fields import (
     MODEL_INPUT_FIELDS,
     tensor_dimensions,
 )
-from common.policy.data.contracts.input_contract import residual_composition_contract
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
+from ccg_contracts.precision import require_model_precision
+from ccg_contracts.repetition import parse_repetition_config
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.backend import torch
+from ccg_models.input_contract import ModelInputContract, residual_composition_contract
 
 from ..io.artifacts import file_sha256
 from ..io.golden import golden_encoding
@@ -29,32 +35,6 @@ from ..runtime.precision import (
 from .capacity import OUTPUT_NAMES, TENSOR_INPUT_NAMES, CapacityContract
 from .deployment_profile import stable_sha256
 
-# 输入与状态机执行语义变化后，旧导出包不得继续被部署侧接受。
-# 10：技能和状态输入收缩为新的秒制窗口契约，禁止复用旧部署包。
-# 11：移除模型调度窗口和 GCD 单位时间字段，状态维度与归一化契约变化。
-# 12：状态输入移除资源 consumed、weave 字段及黑魔残留辅助 Buff，拒绝旧维度。
-# 13：移除 CLS token 和对应评分器输入，部署图的内部 token 布局变化。
-# 14：移除候选输入，单因果序列与共享技能词表输出；固定动作类型随契约保存。
-# 15：技能与状态独立为 d_model token，删除融合/输出适配，容量按每动作两个 token 计算。
-# 16：状态改为请求时冻结的跨步快照，同宽旧状态语义与旧部署包不兼容。
-# 17：技能数值输入删除绝对时间列，旧技能宽度与对应部署包不兼容。
-# 18：历史 token 改为状态、技能顺序，拒绝同宽但因果语义不同的旧部署包。
-# 19：删除独立内容 LayerNorm，内容与角色相加后统一无参数 RMS 归一化。
-# 20：主干两处子层归一化及最终归一化统一为无参数 RMSNorm，拒绝旧 LayerNorm 图。
-# 21：普通残差路径改为每层可学习 r/a 与初始输入混合，旧普通残差图不兼容。
-# 22：RoPE 后逐 head 归一化 Q/K，尺度由 checkpoint 保存的 model_config 提供。
-# 23：独立无 bias 动作输出头与 FP32 softcap，尺度由 checkpoint 保存的配置提供。
-# 24：宿主 FP32 重锚 ABS/DELTA 与场景裁剪差分，增加逐字段 reset mask。
-# 25：固定动作的两段冻结技能表进入状态输入，null/reset mask 只覆盖基础状态。
-# 26：模型状态删除累计威力，并使用统一的资源/充能/时间/单次威力缩放契约。
-#     黑魔绝望最低 MP 修正为 800，拒绝旧输入与旧状态机规则的部署产物。
-#     同版本统一数值入口与输入投影为 FP32，主干及输出沿用部署精度。
-# 27：将场景、历史和当前状态收敛为统一 token 预算，拒绝旧容量结构。
-# 28：增加独立死亡事件输入与 embedding，所有事件纳入共用 token 预算。
-# 29：统一归一化入口，独立注册的技能绝对三元组替代可用性尾表；
-#     仅战斗与场景时间坐标使用相对编码，其余状态及绝对时长使用 ABS。
-DEPLOYMENT_CONTRACT_VERSION = 29
-DEPLOYMENT_MANIFEST_VERSION = 17
 MANIFEST_SCHEMA_FILENAME = "manifest.schema.json"
 
 
@@ -84,7 +64,7 @@ class DeploymentContract:
     capacity: CapacityContract
     data_spec: DataSpec
     input_contract: ModelInputContract
-    model_config: dict[str, object]
+    model_config: ModelConfig
     repetition_config: dict[str, object]
     vocab_entries: tuple[tuple[int, int], ...]
     capacity_report_sha256: str
@@ -98,7 +78,7 @@ class DeploymentContract:
         capacity: CapacityContract,
         data_spec: DataSpec,
         input_contract: ModelInputContract,
-        model_config: Mapping[str, object],
+        model_config: ModelConfig,
         repetition_config: Mapping[str, object],
         vocab_entries: Sequence[tuple[int, int]],
         capacity_report: Mapping[str, object],
@@ -115,7 +95,7 @@ class DeploymentContract:
             capacity=capacity,
             data_spec=data_spec,
             input_contract=input_contract,
-            model_config=dict(model_config),
+            model_config=model_config,
             repetition_config=_json_value(
                 asdict(parse_repetition_config(repetition_config))
             ),
@@ -150,19 +130,14 @@ class DeploymentContract:
             },
             path="contract",
         )
-        version = int(payload["contract_version"])
-        if version != DEPLOYMENT_CONTRACT_VERSION:
-            raise ValueError(
-                f"unsupported deployment contract version: "
-                f"{version} != {DEPLOYMENT_CONTRACT_VERSION}"
-            )
+        require_version(payload["contract_version"], DEPLOYMENT_CONTRACT_VERSION, "deployment contract")
         data_spec_payload = _mapping(payload["data_spec"], "contract.data_spec")
         input_payload = _mapping(
             payload["model_input_contract"],
             "contract.model_input_contract",
         )
         capacity_payload = _mapping(payload["capacity"], "contract.capacity")
-        model_config = dict(_mapping(payload["model_config"], "contract.model_config"))
+        model_config = ModelConfig.from_saved(_mapping(payload["model_config"], "contract.model_config"))
         host_postprocessing = _mapping(
             payload["host_postprocessing"],
             "contract.host_postprocessing",
@@ -211,20 +186,8 @@ class DeploymentContract:
         return contract
 
     def validate(self, *, embedding_vocab_size: int) -> None:
-        residual_composition_contract(self.model_config)
-        if "qk_norm_scale" not in self.model_config:
-            raise ValueError("deployment model_config missing qk_norm_scale; re-export the package")
-        if "logit_softcap" not in self.model_config:
-            raise ValueError("deployment model_config missing logit_softcap; re-export the package")
-        if "swiglu_limit" not in self.model_config:
-            raise ValueError("deployment model_config missing swiglu_limit; re-export the package")
-        # 复用模型配置的数值校验，但禁止给旧部署元数据补默认尺度。
-        parsed_model_config = ModelConfig.from_mapping(self.model_config)
-        if self.precision not in SUPPORTED_PRECISIONS:
-            raise ValueError(
-                "deployment precision must be bf16, float32 or float16"
-            )
-        validate_deployment_logit_softcap(parsed_model_config.logit_softcap, precision=self.precision)
+        require_model_precision(self.precision, field_name="deployment precision")
+        validate_deployment_logit_softcap(self.model_config.logit_softcap, precision=self.precision)
         normalized_repetition = _json_value(
             asdict(parse_repetition_config(self.repetition_config))
         )
@@ -237,20 +200,7 @@ class DeploymentContract:
         )
         if self.input_contract.job_tag != self.data_spec.job_tag:
             raise ValueError("deployment job_tag differs from model input contract")
-        if "max_sequence_length" in self.model_config:
-            raise ValueError(
-                "deployment model_config contains removed max_sequence_length"
-            )
-        removed = {"pair_embedding_dim", "pair_fusion", "output_adapter"}.intersection(self.model_config)
-        if removed:
-            raise ValueError("deployment model_config contains removed fusion options: " + ", ".join(sorted(removed)))
-        try:
-            model_context_capacity = int(self.model_config["context_capacity"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(
-                "deployment model_config must contain context_capacity"
-            ) from exc
-        if model_context_capacity != self.capacity.context_capacity:
+        if self.model_config.context_capacity != self.capacity.context_capacity:
             raise ValueError("deployment context capacity differs from model_config")
         self.capacity.validate()
         if len(self.data_spec.action_keys) != self.data_spec.num_actions:
@@ -415,7 +365,7 @@ class DeploymentContract:
             "capacity": self.capacity.to_dict(),
             "data_spec": asdict(self.data_spec),
             "model_input_contract": self.input_contract.to_dict(),
-            "model_config": dict(self.model_config),
+            "model_config": asdict(self.model_config),
             "residual_composition": residual_composition_contract(self.model_config),
             "vocab": vocab,
             "state_layout": state_layout,
@@ -456,20 +406,15 @@ class DeploymentManifest:
     @classmethod
     def load(cls, path: Path, *, verify_files: bool = True) -> DeploymentManifest:
         path = Path(path)
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = read_json(path)
         if not isinstance(payload, Mapping):
             raise TypeError("deployment manifest must be an object")
-        try:
-            version = int(payload.get("manifest_version", -1))
-        except (TypeError, ValueError) as exc:
-            raise ValueError("deployment manifest_version must be an integer") from exc
-        if version != DEPLOYMENT_MANIFEST_VERSION:
-            raise ValueError(
-                "unsupported deployment manifest version; re-export the package: "
-                f"{version} != {DEPLOYMENT_MANIFEST_VERSION}"
-            )
+        require_version(
+            payload.get("manifest_version"), DEPLOYMENT_MANIFEST_VERSION, "deployment manifest",
+            hint="re-export the package",
+        )
         schema_path = Path(__file__).resolve().parents[1] / MANIFEST_SCHEMA_FILENAME
-        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        schema = read_json(schema_path)
         try:
             import jsonschema
         except ModuleNotFoundError as exc:
@@ -531,9 +476,7 @@ class DeploymentManifest:
         schema_path = package_dir / MANIFEST_SCHEMA_FILENAME
         if file_sha256(schema_path) != exporter["manifest_schema_sha256"]:
             raise ValueError("packaged manifest schema hash mismatch")
-        report_payload = json.loads(
-            (package_dir / "capacity_report.json").read_text(encoding="utf-8")
-        )
+        report_payload = read_json(package_dir / "capacity_report.json")
         semantic = dict(report_payload)
         claimed = semantic.pop("semantic_sha256", None)
         if claimed != stable_sha256(semantic):

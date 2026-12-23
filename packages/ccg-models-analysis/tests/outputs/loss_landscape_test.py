@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import json
 from contextlib import nullcontext
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
-from ccg_config.precision import model_dtype
+from ccg_config.json import read_json
+from ccg_kernels.pytorch.backend import nn, torch
+from ccg_kernels.pytorch.precision import model_dtype
+from ccg_models.precision import set_parameter_dtype
 from ccg_models_analysis.outputs import loss_landscape as loss_output
-from torch import nn
 
 
 def test_loss_landscape_directions_are_filter_normalized_and_orthogonal():
@@ -80,8 +80,7 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
             return {"logits": logits}
 
     model = TinyModel()
-    model.encoder.to(dtype=model_dtype(parameter_precision))
-    model.output_head.to(dtype=model_dtype(parameter_precision))
+    set_parameter_dtype(model, model_dtype(parameter_precision))
     model.train()
     initial_state = {
         name: value.detach().clone()
@@ -136,7 +135,7 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
             rtol=0.0,
             atol=0.0,
         )
-    metadata = json.loads((tmp_path / "11_loss_landscape_metadata.json").read_text(encoding="utf-8"))
+    metadata = read_json(tmp_path / "11_loss_landscape_metadata.json")
     assert metadata["precision"] == precision
     assert metadata["model_forward_dtype"] == str(model_dtype(precision)).removeprefix("torch.")
     assert metadata["model_parameter_dtypes"] == {
@@ -173,12 +172,11 @@ def test_loss_landscape_rejects_invalid_options(kwargs, message):
 
 @pytest.mark.parametrize("full_attention_residuals", [False, True])
 def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residuals):
-    from ccg_config.repetition import RepetitionConfig
-
-    from tests.training.test_kv_cache import _make_batch, _make_model
+    from ccg_contracts.repetition import RepetitionConfig
+    from ccg_fixtures.model import make_kv_batch, make_kv_model
 
     torch.manual_seed(19)
-    model = _make_model(full_attention_residuals=full_attention_residuals)
+    model = make_kv_model(full_attention_residuals=full_attention_residuals)
     if not full_attention_residuals:
         # 使用差异明显的四路系数，确保缓存路径没有丢失跨子层的 pre_mix。
         with torch.no_grad():
@@ -186,8 +184,8 @@ def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residual
                 module.scale.copy_(torch.tensor([0.3, -0.2, 0.4]))
                 module.base.add_(torch.linspace(-0.4, 0.5, 24) * (index + 1))
     model.repetition = RepetitionConfig(mode="blacklist", skills=("fire_iv",), penalty=2.0)
-    first = {key: torch.cat((value, value), dim=0) for key, value in _make_batch(3).items()}
-    batches = (first, _make_batch(1))
+    first = {key: torch.cat((value, value), dim=0) for key, value in make_kv_batch(3).items()}
+    batches = (first, make_kv_batch(1))
     for index, batch in enumerate(batches):
         count = batch["current_state_vectors"].shape[0]
         batch["label_index"] = torch.full((count,), index)
@@ -218,10 +216,10 @@ def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residual
 
 
 def test_loss_landscape_restores_parameters_on_forward_failure(monkeypatch):
-    from tests.training.test_kv_cache import _make_batch, _make_model
+    from ccg_fixtures.model import make_kv_batch, make_kv_model
 
-    model = _make_model()
-    batch = _make_batch(2)
+    model = make_kv_model()
+    batch = make_kv_batch(2)
     batch["label_index"] = torch.tensor([0])
     context = SimpleNamespace(model=model, device=torch.device("cpu"), autocast=nullcontext,
                               encode_batch=lambda batch: batch)

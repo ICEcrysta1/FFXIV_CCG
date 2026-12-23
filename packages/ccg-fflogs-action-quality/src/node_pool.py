@@ -16,7 +16,11 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from threading import BoundedSemaphore, Event, Lock, Thread, current_thread
 
-from ccg_config.action_quality import BridgeConfig
+from ccg_config.versions import (
+    ACTION_QUALITY_BRIDGE_VERSION,
+    ACTION_QUALITY_SCHEMA_VERSION,
+)
+from ccg_fflogs_action_quality.config import BridgeConfig
 
 RUNTIME = Path(__file__).parent / "runtime" / "pool.cjs"
 
@@ -97,7 +101,7 @@ class NodePool:
                 self._pending[request_id] = future
                 process = self._process
             self._send(process, {
-                "id": request_id, "type": "analyze", "source": request["source"],
+                "id": request_id, "type": "analyze", "source_json": request["source_json"],
                 "source_id": request["source_id"],
             }, deadline, stop)
             return self._wait(future, deadline, stop)
@@ -163,6 +167,7 @@ class NodePool:
             self._send(process, {
                 "id": 0, "type": "init", "analyzer_root": str(self.config.analyzer_root),
                 "node_modules": str(self.config.node_modules), "workers": self.workers,
+                "schema_version": ACTION_QUALITY_SCHEMA_VERSION, "bridge_version": ACTION_QUALITY_BRIDGE_VERSION,
                 "timeout_seconds": self._timeout,
                 "memory_budget_mb": self.config.memory_budget_mb,
             }, deadline, stop)

@@ -9,7 +9,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-DEPLOYMENT_PROFILE_VERSION = 1
+from ccg_config.json import read_json
+from ccg_config.versions import (
+    CAPACITY_REPORT_VERSION,
+    DEPLOYMENT_PROFILE_VERSION,
+    require_version,
+)
 
 
 @dataclass(frozen=True)
@@ -27,7 +32,7 @@ class DeploymentProfile:
 
     @classmethod
     def load(cls, path: Path) -> DeploymentProfile:
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        payload = read_json(path)
         if not isinstance(payload, Mapping):
             raise TypeError("deployment profile must be an object")
         expected = {
@@ -38,8 +43,7 @@ class DeploymentProfile:
         }
         if set(payload) != expected:
             raise ValueError("deployment profile fields are incomplete or unsupported")
-        if int(payload["profile_version"]) != DEPLOYMENT_PROFILE_VERSION:
-            raise ValueError("unsupported deployment profile version")
+        require_version(payload["profile_version"], DEPLOYMENT_PROFILE_VERSION, "deployment profile")
         entries = payload["vocab_entries"]
         if not isinstance(entries, list) or not entries:
             raise ValueError("deployment profile vocab_entries must be a non-empty list")
@@ -76,7 +80,7 @@ class DeploymentProfile:
         vocab_entries: Sequence[tuple[int, int]],
     ) -> dict[str, object]:
         core = {
-            "report_version": 1,
+            "report_version": CAPACITY_REPORT_VERSION,
             "job_tag": self.job_tag,
             "context_capacity": int(context_capacity),
             "vocab_entries": [

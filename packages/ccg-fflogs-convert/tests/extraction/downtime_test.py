@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import pytest
-from ccg_config.game import SkillBook
-from ccg_config.project import load_project_config
+from ccg_contracts.game import SkillBook, load_project_config
 from ccg_fflogs_convert.pipeline import (
     convert_report_payload,
     convert_report_to_training_payload,
 )
-
-from tests.helpers import targetable_window_token
+from ccg_fixtures.scene import targetable_window_token
 
 
 def _party_report(events):

@@ -4,26 +4,36 @@ version = "0.2.0"
 requires-python = ">=3.12"
 dependencies = [
     "ccg-config",
+    "ccg-contracts",
+    "ccg-data",
     "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
+    "ccg-kernels",
+    "ccg-models",
     "ccg-models-analysis",
     "ccg-models-export",
     "ccg-models-replay",
     "ccg-runtime",
     "ccg-tensorboard",
+    "ccg-training",
 ]
 
 [tool.uv.sources]
 ccg-config = { workspace = true }
+ccg-contracts = { workspace = true }
+ccg-data = { workspace = true }
 ccg-fflogs-action-quality = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-fflogs-download = { workspace = true }
+ccg-kernels = { workspace = true }
+ccg-models = { workspace = true }
 ccg-models-analysis = { workspace = true }
 ccg-models-export = { workspace = true }
 ccg-models-replay = { workspace = true }
 ccg-runtime = { workspace = true }
 ccg-tensorboard = { workspace = true }
+ccg-training = { workspace = true }
 
 [build-system]
 requires = ["setuptools>=64"]

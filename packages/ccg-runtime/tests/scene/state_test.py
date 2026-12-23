@@ -8,6 +8,7 @@ from ccg_fflogs_convert.scene.builders import (
     build_target_count_window_token,
     build_targetable_window_token,
 )
+from ccg_fixtures.scene import build_test_scene_context
 from ccg_runtime.scene.state import (
     BOSS_TARGETABLE_CHANGED,
     RAID_BUFF_WINDOW_CHANGED,
@@ -15,8 +16,6 @@ from ccg_runtime.scene.state import (
     SceneFactScheduler,
     SceneStateLookup,
 )
-
-from tests.helpers import build_test_scene_context
 
 
 def test_scene_lookup_cache_preserves_boundaries_is_bounded_and_releases_owner():
@@ -236,9 +235,8 @@ def test_scene_execution_fp32_projection_and_facts_share_exact_boundaries():
     import struct
     from copy import deepcopy
 
+    from ccg_fixtures.scene import forced_movement_window_token
     from ccg_runtime.scene.state import MOVEMENT_CHANGED, SceneStateLookup
-
-    from tests.helpers import forced_movement_window_token
 
     scene = build_test_scene_context(forced_movement_tokens=[
         forced_movement_window_token(600.004, 604.007),
@@ -269,9 +267,8 @@ def test_scene_execution_fp32_projection_and_facts_share_exact_boundaries():
 def test_scene_sync_batches_every_same_time_fact_and_resets_nonzero_origin():
     from types import SimpleNamespace
 
+    from ccg_fixtures.scene import forced_movement_window_token
     from ccg_runtime.scene.state import MOVEMENT_CHANGED
-
-    from tests.helpers import forced_movement_window_token
 
     scene = build_test_scene_context(
         targetable_tokens=[build_targetable_window_token(10, 20, targetable=False, segment_kind="downtime")],

@@ -7,13 +7,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
+from ccg_kernels.pytorch.backend import torch
+from ccg_models.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
 from ccg_models_analysis import context as analysis_context
 from ccg_models_analysis import features, token_metadata
 from ccg_models_analysis.features import pca_projection, skill_name_by_vocab_id
 from ccg_models_analysis.outputs import pca_layers as pca_output
-
-from common.policy.model.layers.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
 
 
 def test_pca_projection_returns_coordinates_and_explained_variance():
@@ -81,11 +80,11 @@ def test_real_causal_trace_loads_metadata_and_keeps_current_query_under_token_ca
     monkeypatch, tmp_path, make_analysis_schema,
 ):
     """完整分析入口必须兼容真实 trace 和附加历史身份元数据。"""
-    from tests.training.test_kv_cache import _make_batch, _make_model
+    from ccg_fixtures.model import make_kv_batch, make_kv_model
 
-    model = _make_model()
+    model = make_kv_model()
     sample = {"metadata": {"fight_id": "real-trace", "step": 0}}
-    batch = _make_batch(1)
+    batch = make_kv_batch(1)
     batch["current_state_abs_values"] = batch["current_state_vectors"][:, :model.data_spec.base_state_dim]
     schema = make_analysis_schema(model.data_spec.action_keys, include_mp=False)
     layout = schema.state_layout(model.data_spec.action_keys)

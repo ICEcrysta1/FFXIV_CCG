@@ -1,12 +1,11 @@
 """验证标注清单预检的并发上限、保存和恢复。"""
 
-import json
 from threading import Barrier, Event
 
 import pytest
+from ccg_config.json import read_json
 from ccg_fflogs_action_quality import annotation
-
-from tests import _action_quality_fixtures as fixtures
+from ccg_fixtures import action_quality as fixtures
 
 raw_file = fixtures.raw_file
 bridge_config = fixtures.bridge_config
@@ -35,7 +34,7 @@ def test_scan_bounds_workers_saves_progress_and_resumes(raw_file, bridge_config,
         if first_pass and position < 2:
             first_workers.wait()
         if first_pass and position == 29:
-            assert len(json.loads(index_path.read_text(encoding="utf-8"))["entries"]) >= 25
+            assert len(read_json(index_path)["entries"]) >= 25
             if cancel:
                 stop.set()
         return annotation.annotation_is_current(source, destination, **kwargs)
@@ -52,7 +51,7 @@ def test_scan_bounds_workers_saves_progress_and_resumes(raw_file, bridge_config,
     inventory = inventory_module.AnnotationInventory(commit="test-commit", validator=validator)
     pending, skipped = inventory.partition(pairs, max_workers=2, stop=stop)
     assert max(in_flight) == 2
-    saved = json.loads(index_path.read_text(encoding="utf-8"))["entries"]
+    saved = read_json(index_path)["entries"]
     assert len(saved) == skipped
     if cancel:
         assert stop.is_set() and 25 <= skipped < len(pairs)

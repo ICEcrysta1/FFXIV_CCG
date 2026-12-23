@@ -1,7 +1,5 @@
 // 使用上游职业/副本注册表动态路由；只导出结构化结果，不抓取网页。
-const fs = require('fs');
 const path = require('path');
-const zlib = require('zlib');
 const {toJson} = require('./serialize.cjs');
 const {createReferences} = require('./references.cjs');
 const {extractSharedRules} = require('./extract/shared_rules.cjs');
@@ -18,9 +16,7 @@ async function analyze(request) {
   const {AVAILABLE_MODULES} = load('parser/AVAILABLE_MODULES');
   const {patchSupported, contentSupported, getPatch} = load('data/PATCHES');
   const {SEVERITY} = load('parser/core/modules/Suggestions');
-  if (!request.source.toLowerCase().endsWith('.json.br')) throw new Error('分析输入必须是 .json.br 文件');
-  const content = zlib.brotliDecompressSync(fs.readFileSync(request.source));
-  const raw = JSON.parse(content.toString('utf8'));
+  const raw = JSON.parse(request.source_json);
   const report = adaptReport(raw);
   const pull = report.pulls.find(candidate => candidate.id === String(raw.fight_id));
   if (!pull) throw new Error('选定 fight_id 不存在');
@@ -68,7 +64,8 @@ async function analyze(request) {
   };
   const specific = extractors[actor.job]?.() ?? {actionLabels: [], windowLabels: [], cycleLabels: [], cycles: [], observations: {}};
   return {
-    schema_version: 2, bridge_version: 4, status: 'annotated', training_ready: false,
+    schema_version: request.schema_version, bridge_version: request.bridge_version,
+    status: 'annotated', training_ready: false,
     time_basis: {unit: 'ms', origin: 'pull_start', report_offset_ms: pull.timestamp - raw.start},
     source: {report_code: raw.report_code ?? raw.code, fight_id: raw.fight_id},
     engine: {runtime: process.version, encounter_module: encounterMeta ? pull.encounter.key : null,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import torch
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.io.artifacts import write_deterministic_npz
 from ccg_models_export.io.golden import (
     tensor_to_golden_array,

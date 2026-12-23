@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from ccg_config.fflogs_convert import load_action_quality_skill_policy
+from ccg_config.versions import require_action_quality_version
+from ccg_fflogs_convert.config import load_action_quality_skill_policy
 
 from .actions import _get_ability_id
 
@@ -20,12 +21,7 @@ def attach_action_quality_labels(
     analysis = report.get("analysis")
     if analysis is None:
         return
-    if (
-        not isinstance(analysis, dict)
-        or analysis.get("schema_version") != 2
-        or analysis.get("bridge_version") != 4
-    ):
-        raise ValueError("annotated input requires action quality schema version 2, bridge version 4")
+    require_action_quality_version(analysis)
     labels = analysis.get("fight_labels")
     if "severity_weights" in analysis or not isinstance(labels, list) or any(
         not isinstance(label, dict) or "severity_weight" in label for label in labels

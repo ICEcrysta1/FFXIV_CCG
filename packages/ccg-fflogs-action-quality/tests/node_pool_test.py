@@ -11,11 +11,10 @@ from dataclasses import replace
 from threading import Event
 
 import pytest
-from ccg_config.action_quality import BridgeConfig
 from ccg_config.project import PROJECT_ROOT
 from ccg_fflogs_action_quality import node_pool
-
-from tests import _action_quality_fixtures as fixtures
+from ccg_fflogs_action_quality.config import BridgeConfig
+from ccg_fixtures import action_quality as fixtures
 
 bridge_config = fixtures.bridge_config
 
@@ -50,7 +49,7 @@ def send(value):
 
 def analyze(message):
     global active, peak
-    source = json.loads(message['source'])
+    source = json.loads(message['source_json'])
     cancelled = Event()
     with lock:
         jobs[message['id']] = cancelled
@@ -125,7 +124,7 @@ def fake_config(tmp_path):
 
 
 def request(name="sample", **values):
-    return {"source": json.dumps({"name": name, **values}), "source_id": name}
+    return {"source_json": json.dumps({"name": name, **values}, ensure_ascii=False), "source_id": name}
 
 
 def real_request(name="sample", **values):
@@ -363,7 +362,7 @@ const {threadId} = require('worker_threads');
 const fs = require('fs');
 let count = 0;
 exports.analyze = async request => {
-  const source = JSON.parse(request.source);
+  const source = JSON.parse(request.source_json);
   count += 1;
   if (source.mode === 'hang') {
     if (source.marker) fs.writeFileSync(source.marker, 'ready');
@@ -386,12 +385,14 @@ exports.analyze = async request => {
 
 def test_real_runtime_parallel_ids_and_worker_module_reuse(real_runtime):
     config, runtime = real_runtime
+    text = "中文玩家\n" * 8192
     with node_pool.NodePool(config, workers=2, runtime=runtime) as pool:
         with ThreadPoolExecutor(max_workers=2) as executor:
-            slow = executor.submit(pool.annotate, real_request("slow", delay=150))
+            slow = executor.submit(pool.annotate, real_request("slow", delay=150, text=text))
             fast = executor.submit(pool.annotate, real_request("fast", delay=20))
             first, second = slow.result(timeout=5), fast.result(timeout=5)
         assert first["source"]["name"] == "slow" and second["source"]["name"] == "fast"
+        assert first["source"]["text"] == text
         assert first["threadId"] != second["threadId"]
         assert first["has_gc"] and second["has_gc"]
         pid = pool._process.pid

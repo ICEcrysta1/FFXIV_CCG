@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import pytest
-from ccg_config.fflogs_convert import GcdDetectionConfig
-from ccg_config.game import SkillBook
-from ccg_config.project import load_project_config
+from ccg_contracts.game import SkillBook, load_project_config
 from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
+from ccg_fflogs_convert.config import GcdDetectionConfig
 from ccg_fflogs_convert.extraction.actions import (
     annotate_action_movement,
     detect_gcd_from_logs,
     extract_gcd_cast_windows,
     extract_supported_actions,
 )
-
-from tests.helpers import DEFAULT_BASE_GCD
+from ccg_fixtures.scene import DEFAULT_BASE_GCD
 
 
 def test_extract_supported_actions_resolves_action_keys_and_potion(cs_backend, cs_skill_book):

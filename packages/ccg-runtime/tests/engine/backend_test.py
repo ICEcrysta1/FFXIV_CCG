@@ -12,19 +12,19 @@ from threading import Barrier
 from types import ModuleType
 
 import pytest
-from ccg_contracts.output import (
+from ccg_config.versions import (
     CANONICAL_CONTEXT_SCHEMA_VERSION,
-    build_output_context_schema_metadata,
+    SIDECAR_CONTRACT_VERSION,
 )
+from ccg_contracts.output import build_output_context_schema_metadata
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
-from ccg_runtime.engine import backend as backend_module
-from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
-
-from tests.helpers import (
+from ccg_fixtures.scene import (
     build_test_scene_context,
     require_inprocess_backend,
     targetable_window_token,
 )
+from ccg_runtime.engine import backend as backend_module
+from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
 
 @pytest.fixture
@@ -423,7 +423,7 @@ def test_invalid_capacity_is_rejected_before_loading_runtime(capacity, monkeypat
 @pytest.mark.parametrize("old_contract", [True, False], ids=["reject_v18", "accept_current"])
 def test_loader_checks_native_contract_before_creating_engine(old_contract, monkeypatch):
     """通过真实加载入口校验版本门禁，不依赖本机已有旧扩展。"""
-    expected_version = backend_module.SIDECAR_CONTRACT_VERSION
+    expected_version = SIDECAR_CONTRACT_VERSION
     assert expected_version > 18
     native = ModuleType("fight_engine_native")
     native.CONTRACT_VERSION = 18 if old_contract else expected_version

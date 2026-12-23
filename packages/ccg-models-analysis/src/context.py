@@ -7,32 +7,27 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-import torch
-from ccg_config.policy import validate_policy_model_variant
-from ccg_config.precision import (
-    checkpoint_parameter_dtype,
-    load_precision_config,
-    model_dtype,
-)
 from ccg_config.project import (
     resolve_env_path,
     resolve_project_job_tag,
 )
-from ccg_config.repetition import repetition_config_from_checkpoint
-from ccg_fflogs_convert.cache.scene_source import find_prepared_scene_source
-from ccg_runtime.pytorch.execution import autocast_context, move_batch
-from ccg_runtime.pytorch.serialization import safe_torch_load
-
-from common.policy.data import (
-    ActionSpace,
-    DataSpec,
-    ModelInputContract,
-    Normalizer,
-    SkillVocab,
-)
-from common.policy.data.encoding.context_encoding import ContextEncoder
-from common.policy.model import CausalPolicyModel
-from training import TrainingCollator, TrainingDataset
+from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import validate_policy_model_variant
+from ccg_contracts.repetition import repetition_config_from_checkpoint
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_data.cache.scene_source import find_prepared_scene_source
+from ccg_data.collator import TrainingCollator
+from ccg_data.dataset import TrainingDataset
+from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import autocast_context, move_batch
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_models.checkpoint import ModelCheckpoint
+from ccg_models.model import CausalPolicyModel
+from ccg_models.precision import checkpoint_parameter_dtype
 
 logger = logging.getLogger(__name__)
 MODEL_ANALYSIS_SCENE_JSON_ENV = "MODEL_ANALYSIS_SCENE_JSON"
@@ -102,16 +97,11 @@ def load_model_analysis_context(
     if not isinstance(checkpoint, dict):
         raise TypeError(f"checkpoint must be a mapping: {checkpoint_path}")
     validate_policy_model_variant(checkpoint, model_variant, artifact_name="checkpoint")
-    # 先拒绝旧输入契约，避免在旧 DataSpec 字段上变成不明确的 KeyError。
-    model_config = CausalPolicyModel.checkpoint_model_config(checkpoint)
-    data_spec = DataSpec.from_dict(checkpoint["data_spec"])
-    input_contract = ModelInputContract.from_checkpoint(checkpoint)
-    input_contract.assert_matches_data_spec(data_spec)
-    parameter_dtype = model_dtype(precision)
-    saved_parameter_dtype = checkpoint_parameter_dtype(checkpoint)
-    # 分析沿用训练计算精度时才恢复保存的参数精度。
-    if saved_parameter_dtype is not None and checkpoint.get("training_precision", precision) == precision:
-        parameter_dtype = saved_parameter_dtype
+    saved = ModelCheckpoint.from_mapping(checkpoint)
+    data_spec, input_contract, model_config = saved.data_spec, saved.input_contract, saved.config
+    parameter_dtype = checkpoint_parameter_dtype(
+        checkpoint, precision=precision, use_saved=checkpoint.get("training_precision", precision) == precision,
+    )
     job_tag = resolve_project_job_tag()
     if job_tag != data_spec.job_tag:
         raise ValueError(
@@ -119,10 +109,6 @@ def load_model_analysis_context(
         )
     vocab = input_contract.create_skill_vocab()
     normalizer = input_contract.create_normalizer()
-    embedding = checkpoint["model_state_dict"].get("input_encoder.skill_embed.weight")
-    if not isinstance(embedding, torch.Tensor) or embedding.ndim != 2:
-        raise ValueError("checkpoint missing skill embedding weight")
-    input_contract.assert_matches_embedding(int(embedding.shape[0]))
     action_space = ActionSpace.from_data_spec(data_spec)
     source_path = _resolve_analysis_source(
         source_path, raw_root=raw_root, cache_dir=cache_dir,
@@ -130,19 +116,10 @@ def load_model_analysis_context(
         expected_action_space=action_space,
         normalizer=normalizer, skill_vocab=vocab,
     )
-    repetition_config = repetition_config_from_checkpoint(checkpoint)
-    model = CausalPolicyModel(
-        data_spec,
-        model_config,
-        vocab_size=vocab.size(),
-        repetition=repetition_config,
+    model = saved.load_model(
+        parameter_dtype=parameter_dtype, device=device, repetition=repetition_config_from_checkpoint(checkpoint),
     )
-    model.to(device=device)
-    # 输入投影与 HC 保留 FP32，主干与输出头继续使用既有参数精度。
-    model.set_compute_dtype(parameter_dtype)
-    model.load_state_dict(checkpoint["model_state_dict"])
-    model.eval()
-    del checkpoint
+    del checkpoint, saved
     dataset = _load_analysis_dataset(
         source_path=source_path,
         cache_dir=cache_dir,
@@ -213,13 +190,13 @@ def _load_analysis_dataset(
     expected_action_space: ActionSpace,
 ) -> TrainingDataset:
     """读取分析缓存，缺失或过期时补编译后重试。"""
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
     cache_options = {
         "job_tag": job_tag,
         "normalizer": normalizer,
         "expected_action_space": expected_action_space,
-        "int_dtype": precision.resolve_int_dtype(),
-        "float_dtype": precision.resolve_float_dtype(),
+        "int_dtype": precision.int_dtype,
+        "float_dtype": precision.float_dtype,
         "cache_dir": cache_dir,
     }
 
