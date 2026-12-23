@@ -304,11 +304,10 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
     assert "source_percentile_bucket_lower" not in batch
     assert isinstance(batch["current_state_abs_values"], torch.Tensor)
     quality_config = load_run_config("config/models/black_mage/artzip/config.yaml").action_quality_loss
-    if percentile is None:
-        if with_labels:
-            with pytest.raises(ValueError, match="percentile"):
-                TrainingCollator(require_quality_percentile=True)([dataset[0]])
-        quality_config = type(quality_config)(enabled=False)
+    if percentile is None and with_labels:
+        with pytest.raises(ValueError, match="percentile"):
+            TrainingCollator(require_quality_percentile=True)([dataset[0]])
+    quality_config = replace(quality_config, enabled=percentile is not None)
     weight = action_quality_sample_weights(batch, quality_config).item()
     expected_weight = (
         1.0 - math.exp(-((percentile / 100.0 / 0.6) ** 4))

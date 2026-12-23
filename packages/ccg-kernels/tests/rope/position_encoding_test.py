@@ -115,7 +115,7 @@ def test_encoder_shares_rope_trigonometry_across_heads_layers_and_recomputation(
 
         monkeypatch.setattr(torch.Tensor, name, counted)
 
-    actual, layer_hidden, _ = run_causal_encoder(
+    actual, layer_hidden, _, _ = run_causal_encoder(
         encoder, {"tokens": tokens, "valid": valid, "position_ids": positions},
         collect_attention=collect_attention,
     )

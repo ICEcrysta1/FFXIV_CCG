@@ -197,7 +197,7 @@ def test_attention_block_checkpoint_matches_sdpa_checkpoint():
         torch.manual_seed(29)
         tokens = base_tokens.detach().clone().requires_grad_(True)
         encoded = {**encoded_template, "tokens": tokens}
-        hidden, layer_hidden, attentions = run_causal_encoder(encoder, encoded)
+        hidden, layer_hidden, attentions, _ = run_causal_encoder(encoder, encoded)
         assert layer_hidden == attentions == ()
         loss = hidden.square().mean()
         loss.backward()

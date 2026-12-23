@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import nullcontext
 
 from ccg_contracts.repetition import RepetitionConfig
@@ -49,6 +50,7 @@ def train_epoch(
     *,
     action_quality: ActionQualityLossConfig | None = None,
     value_preference: ValuePreferenceConfig | None = None,
+    mtp_schedule: Callable[[int], float] | None = None,
     runtime_debug: RuntimeDebugRecorder | None = None,
     epoch: int = 0,
     max_epochs: int | None = None,
@@ -60,8 +62,9 @@ def train_epoch(
 ) -> dict[str, float]:
     model.train()
     auxiliary_losses = configured_auxiliary_losses(value_preference=value_preference)
+    mtp_metrics = ("mtp_loss", "mtp_weight") if mtp_schedule is not None else ()
     totals = MetricAccumulator(
-        (*_EPOCH_METRICS, *(term.metric_name for term in auxiliary_losses)),
+        (*_EPOCH_METRICS, *(term.metric_name for term in auxiliary_losses), *mtp_metrics),
         device=device,
     )
     if tensorboard_writer is not None and tensorboard_log_every_steps < 1:
@@ -92,11 +95,13 @@ def train_epoch(
                 with _debug_stage(runtime_debug, "forward"), autocast_context(device, precision):
                     output = model(batch)
                 with _debug_stage(runtime_debug, "training_loss"):
+                    mtp_weight = mtp_schedule(scheduler.last_epoch) if mtp_schedule is not None else None
                     losses = compose_training_loss(
                         output,
                         batch,
                         auxiliary_losses,
                         action_quality=action_quality,
+                        mtp_weight=mtp_weight,
                     )
                 with _debug_stage(runtime_debug, "backward"):
                     losses.total.backward()
@@ -116,6 +121,8 @@ def train_epoch(
                     runtime_debug.end_step()
             count = batch["label_index"].shape[0]
             step_metrics = _batch_metrics(output, losses)
+            if mtp_weight is not None:
+                step_metrics["mtp_weight"] = torch.full((), mtp_weight, dtype=torch.float64, device=device)
             totals.update(step_metrics, weight=count)
             if interval_totals is not None:
                 interval_totals.update(

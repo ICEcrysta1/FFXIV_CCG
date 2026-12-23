@@ -32,6 +32,10 @@ class ShardBatchSampler(Sampler[list[int]]):
         self._shuffle = bool(shuffle)
         self._iteration = 0
 
+    def set_epoch(self, epoch: int) -> None:
+        """在续训时按已完成的轮数恢复下一轮的洗牌顺序。"""
+        self._iteration = epoch
+
     def __iter__(self) -> Iterator[list[int]]:
         rng = random.Random(self._seed + self._iteration)
         self._iteration += 1

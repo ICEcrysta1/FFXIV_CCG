@@ -26,7 +26,10 @@ def capture_packed_graph(module, *, width: int):
         cu = torch.arange(batch_size + 1, device=device, dtype=torch.int32) * length
         # 共享权重存储，捕获流只保留自己的梯度节点，训练流每步向原参数回传。
         views = tuple(p.detach().requires_grad_(p.requires_grad) for p in parameters)
-        torch.autograd.grad(run(tokens, positions, cu, *views).sum(), (tokens, *views))
+        outputs = run(tokens, positions, cu, *views)
+        loss = sum(x.sum() for x in outputs) if module.return_prefix else outputs.sum()
+        torch.autograd.grad(loss, (tokens, *views))
+        del outputs, loss
         graphs[size] = torch.cuda.make_graphed_callables(
             run, (tokens, positions, cu, *views), num_warmup_iters=0, pool=pool,
         )
@@ -43,10 +46,15 @@ def capture_packed_graph(module, *, width: int):
                     ends = torch.arange(tokens.shape[1] + 1, tokens.shape[1] + batch_size - actual + 1,
                                         device=cu.device, dtype=cu.dtype)
                     cu = torch.cat((cu, ends))
-                return graph(
+                output = graph(
                     torch.nn.functional.pad(tokens, (0, 0, 0, padding)),
                     torch.nn.functional.pad(positions, (0, padding)), cu, *parameters,
-                )[:actual]
+                )
+                if module.return_prefix:
+                    hidden, key, value = output
+                    count = tokens.shape[1]
+                    return hidden[:actual], key[:, :, :count], value[:, :, :count]
+                return output[:actual]
         return None
 
     return replay

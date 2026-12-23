@@ -12,6 +12,7 @@ from ccg_kernels.causal.encoder import run_causal_encoder
 from ccg_kernels.causal.trace import ModelTrace, trace_encoder
 from ccg_kernels.kv_cache.prefix import TransformerKVCache, encode_with_kv_cache
 from ccg_kernels.mhc.residual_mix import HyperConnections
+from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
@@ -43,21 +44,9 @@ class CausalPolicyModel(nn.Module):
             torch.tensor(data_spec.action_to_vocab_id, dtype=torch.long),
             persistent=False,
         )
-        encoder_layer = TraceableTransformerEncoderLayer(
-            d_model=config.d_model,
-            nhead=config.n_heads,
-            num_kv_heads=config.num_kv_heads,
-            qk_norm_scale=config.qk_norm_scale,
-            dim_feedforward=config.ff_dim,
-            dropout=config.dropout,
-            activation=config.transformer_activation,
-            swiglu_limit=config.swiglu_limit,
-            batch_first=True,
-            norm_first=config.transformer_norm_first,
-        )
         # PreNorm 支路与最终输出统一使用无参数 RMSNorm，不对残差流施加幅度上限。
         self.encoder = nn.TransformerEncoder(
-            encoder_layer,
+            TraceableTransformerEncoderLayer.from_config(config),
             config.n_layers,
             norm=nn.RMSNorm(config.d_model, eps=1e-5, elementwise_affine=False),
         )
@@ -94,6 +83,7 @@ class CausalPolicyModel(nn.Module):
         self._kv_cache: TransformerKVCache | None = None
         self._runtime_debug = None
         self._training_graph = None
+        self.mtp: MultiTokenPrediction | None = None
 
     def _init_weights(self) -> None:
         for name, parameter in self.named_parameters():
@@ -163,9 +153,11 @@ class CausalPolicyModel(nn.Module):
             encoded = self.input_encoder(batch, packed=True) if packed else self.input_encoder(batch)
         with self._debug_stage("encoder"):
             if self.training or not self._kv_cache_enabled:
-                current_hidden, _, _ = run_causal_encoder(
+                result = run_causal_encoder(
                     self.encoder, encoded, current_only=True, training_graph=self._training_graph,
+                    return_prefix=self.training and self.mtp is not None,
                 )
+                current_hidden = result.hidden
             else:
                 with torch.no_grad():
                     hidden, self._kv_cache = encode_with_kv_cache(
@@ -182,6 +174,15 @@ class CausalPolicyModel(nn.Module):
             return output
 
         label_index = batch["label_index"]
+        if self.training and self.mtp is not None:
+            # 预测 t+1 时只给 t，后续各级依次右移。缺失的前一动作映射到 padding。
+            teachers = torch.cat((label_index[:, None], batch["mtp_targets"][:, :-1]), dim=1)
+            ids = self.action_to_vocab_id[teachers.clamp_min(0)].masked_fill(teachers < 0, 0)
+            future = self.mtp(
+                current_hidden, self.input_encoder.skill_embed(ids), result.prefix,
+                self.encoder.rotary_position_encoding,
+            )
+            output["mtp_logits"] = self.compute_action_logits(future)
         predictions = logits.argmax(dim=-1)
         top_k = min(3, self.data_spec.num_actions)
         top_indices = logits.topk(top_k, dim=-1).indices

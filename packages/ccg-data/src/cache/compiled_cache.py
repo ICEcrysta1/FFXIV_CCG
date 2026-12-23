@@ -389,6 +389,17 @@ class CompiledCacheReader:
         shard_index, offset = divmod(sample_idx, self._shard_size)
         return self._get_shard(shard_index)[offset]
 
+    def future_labels(self, sample_idx: int, depth: int) -> list[int]:
+        """按本场决策顺序取后续动作，死亡标记首次可见的决策属于下一段。"""
+        start = sample_idx + 1
+        stop = min(start + depth, self._num_samples)
+        for marker in self._history_markers:
+            if marker["step"] > start:
+                stop = min(stop, marker["step"] - 1)
+                break
+        labels = [self.sample(i)["label_index"] for i in range(start, stop)]
+        return labels + [-100] * (depth - len(labels))
+
     def samples(self, sample_indices: Sequence[int]) -> list[dict[str, object]]:
         if not sample_indices:
             return []

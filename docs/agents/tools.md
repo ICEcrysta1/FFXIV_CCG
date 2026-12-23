@@ -210,7 +210,7 @@ FFXIV_CCG/
 │   ├── pyproject.toml                                uv 工作区成员 ccg-tensorboard 的包配置，setuptools 将 ccg_tensorboard 映射到 src/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_tensorboard 包入口
-│   │   ├── labels.py                                 映射中文指标标签与模型参数路径
+│   │   ├── labels.py                                 映射中文指标标签与模型参数路径，区分 MTP 原始损失和总权重
 │   │   ├── monitor.py                                记录计算图、梯度分布、Embedding、验证混淆矩阵和 PR 曲线
 │   │   ├── writer.py                                 管理事件写入器、运行目录和标量日志
 │   │   └── server.py                                 按 BC 或 GRPO 配置启动 TensorBoard，检查事件目录和就绪状态。托管进程通过管道感知训练入口退出并回收服务

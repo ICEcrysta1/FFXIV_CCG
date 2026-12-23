@@ -105,14 +105,14 @@ FFXIV_CCG/
 │   │   │   ├── schema.py                             训练样本、场景窗口、状态字段、快照顺序与死亡标记校验，恢复缓存和 checkpoint 中的训练结构
 │   │   │   ├── skill_vocab.py                        正式技能与 policy 动作组成的模型技能词表
 │   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
-│   │   │   └── training.py                           定义 BC 运行参数、动作质量和价值偏好损失、PPG 与诊断配置，按梯度精度确定权重精度
+│   │   │   └── training.py                           定义 BC 运行参数、MTP 深度和权重、动作质量和价值偏好损失、PPG 与诊断配置，按梯度精度确定权重精度
 │   │   └── tests/                                    职业、策略、优化器、监控与输入输出契约测试
 │   ├── ccg-data/                                     uv 工作区成员，负责训练数据选择、缓存读写格式、样本合批和模型输入编码
 │   │   ├── pyproject.toml                            声明配置、契约、运行工具和 ccg-kernels 依赖
 │   │   ├── src/
 │   │   │   ├── cache/                                转换、训练和回放共享的数据来源与缓存格式
 │   │   │   │   ├── __init__.py                       轻量包入口
-│   │   │   │   ├── compiled_cache.py                 校验缓存签名、清单和 FP32 历史数据，恢复字典或旧版序列化结构，编解码列式分片并按读取器隔离缓存
+│   │   │   │   ├── compiled_cache.py                 校验缓存签名、清单和 FP32 历史数据，恢复字典或旧版序列化结构，编解码列式分片并按读取器隔离缓存，跨分片读取后续动作时在死亡或战斗结束处截断
 │   │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
 │   │   │   │   ├── scene_source.py                   为模型分析与回放选择可读的高百分位参考场景，逐片验证样本
 │   │   │   │   └── source_selection.py               转换与训练共用的副本比例配额、区间均分和同区间失败补位候选顺序
@@ -124,10 +124,10 @@ FFXIV_CCG/
 │   │   │   │   ├── normalizer.py                     字段缩放规则、时间尺度、职业单位和技能充能上限，调用共享 FP32 归一化算子
 │   │   │   │   └── state_features.py                 canonical 状态的唯一 reader 与编码后唯一拼接器；拒绝错序、非有限值和非二值可用性
 │   │   │   ├── __init__.py                           轻量包入口
-│   │   │   ├── collator.py                           按 `history_bank_id` 合并历史引用，补齐历史和场景，预计算可见场景宽度、历史动作数、死亡标记数和有效 token 总数，堆叠当前状态和固定动作监督
-│   │   │   ├── dataset.py                            训练数据集，负责 cache schema 校验、skill vocab 映射、分片批量读取、相同场景窗口终点复用、历史窗口裁剪和 structured tensor 输出
+│   │   │   ├── collator.py                           按 `history_bank_id` 合并历史引用，补齐历史和场景，预计算可见场景宽度、历史动作数、死亡标记数和有效 token 总数，堆叠当前状态、动作监督和可选的 MTP 标签
+│   │   │   ├── dataset.py                            训练数据集，负责 cache schema 校验、skill vocab 映射、分片批量读取、相同场景窗口终点复用和历史窗口裁剪，按源内决策顺序提取 MTP 标签
 │   │   │   ├── oversampling.py                       按职业过采样规则匹配动作序列并计算样本权重
-│   │   │   └── sampler.py                            按缓存分片组织批次，根据样本权重选择普通或加权采样器
+│   │   │   └── sampler.py                            按缓存分片组织普通或加权批次，按已完成轮数恢复洗牌顺序
 │   │   └── tests/                                    选择、缓存、编码、数据集、合批与采样测试
 │   ├── ccg-fflogs-action-quality/                    uv 工作区成员，负责 FFLogs 离线动作质量标注、增量预检和 Node 分析线程池管理
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
@@ -156,11 +156,11 @@ FFXIV_CCG/
 │   │   │   │   └── attention_residual.py             Full AttnRes 的深度聚合与梯度重算
 │   │   │   ├── causal/
 │   │   │   │   ├── __init__.py                       子包入口
-│   │   │   │   ├── encoder.py                        因果层和整序列编码、残差流、压紧训练与 CUDA 图入口
+│   │   │   │   ├── encoder.py                        因果层和整序列编码、残差流、压紧训练与 CUDA 图入口，按需返回主干末层 K/V 和有效位置掩码
 │   │   │   │   └── trace.py                          逐层隐藏状态和可选的逐头注意力矩阵
 │   │   │   ├── cuda_graph/
 │   │   │   │   ├── __init__.py                       子包入口
-│   │   │   │   ├── training.py                       按有效 token 数分档捕获与重放 CUDA 前反向图，复用显存池
+│   │   │   │   ├── training.py                       按有效 token 数分档捕获与重放 CUDA 前反向图，复用显存池，支持 MTP 读取末层 K/V 并回传梯度
 │   │   │   │   └── warmup.py                         串行预热当前编码器的前后向并捕获 CUDA 图，保持随机状态和原有参数梯度
 │   │   │   ├── kv_cache/
 │   │   │   │   ├── __init__.py                       子包入口
@@ -178,6 +178,9 @@ FFXIV_CCG/
 │   │   │   │   ├── __init__.py                       子包入口
 │   │   │   │   ├── hyper_connections_cuda.py         Triton 系数与 Sinkhorn 前反向、首层广播、投影、读流与混合梯度归约
 │   │   │   │   └── residual_mix.py                   多路残差的动态混合、训练融合路径选择与局部重算
+│   │   │   ├── mtp/                                  BC 串行多步动作预测
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── prediction.py                     各级独立 Transformer 融合上一级表示和前一真实动作，读取主干末层 K/V，跳过未来状态，按逐级减半的归一化权重合并交叉熵
 │   │   │   ├── muon/
 │   │   │   │   ├── __init__.py                       子包入口
 │   │   │   │   ├── muon_cuda.py                      Triton 动量打包、权重衰减和矩阵更新写回
@@ -227,7 +230,7 @@ FFXIV_CCG/
 │   │   │   ├── checkpoint.py                         解析轮次和数据份数，核对输入契约、模型配置、数据规格和词表行数，严格加载推理权重
 │   │   │   ├── input_contract.py                     输入契约、残差结构、schema 与归一化规则的序列化和恢复
 │   │   │   ├── input_encoder.py                      场景、状态、技能和死亡标记的 FP32 投影与交错布局，支持投影前压紧有效行
-│   │   │   ├── model.py                              组装因果策略模型与独立动作头，调度训练、KV 缓存推理和逐层分析
+│   │   │   ├── model.py                              组装因果策略模型与独立动作头，调度训练、KV 缓存推理和逐层分析，训练时为 MTP 右移动作标签并共享技能嵌入和动作头
 │   │   │   ├── precision.py                          选择 checkpoint 参数精度，转换主干和输出头，保留输入投影与 mHC 系数的 FP32 精度
 │   │   │   └── repetition.py                         连续重复动作的惩罚掩码、缓存和分数调整
 │   │   └── tests/                                    模型输入、权重、推理与动作输出测试

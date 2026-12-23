@@ -22,6 +22,8 @@ _METRIC_LABELS = {
     "loss": "总损失",
     "cross_entropy_loss": "交叉熵损失",
     "value_preference_loss": "动作价值偏好损失",
+    "mtp_loss": "MTP原始损失",
+    "mtp_weight": "MTP总权重",
     "top1_accuracy": "Top-1准确率",
     "top3_accuracy": "Top-3准确率",
     "learning_rate": "本次更新学习率",

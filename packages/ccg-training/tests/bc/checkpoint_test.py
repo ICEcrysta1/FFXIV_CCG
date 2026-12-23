@@ -14,14 +14,16 @@ from ccg_contracts.optimizer import OptimizerConfig
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.schema import TrainingSchema
 from ccg_contracts.skill_vocab import SkillVocab
-from ccg_contracts.training import RunConfig
+from ccg_contracts.training import MTPConfig, RunConfig
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures.model import (
     make_state_groups,
+    make_training_dataset,
 )
 from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
+from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.input_contract import ModelInputContract
 from ccg_training.bc import trainer
 from ccg_training.bc.checkpoint import _save_checkpoint, _validate_resume_checkpoint
@@ -361,6 +363,66 @@ def test_resume_rejects_non_mapping_run_configuration(resume_context, value):
         _validate(resume_context, force=True)
 
 
+def test_legacy_checkpoint_only_resumes_without_mtp(resume_context):
+    resume_context.checkpoint["run_config"].pop("mtp")
+    assert _validate(resume_context) == 1
+    resume_context.config = replace(resume_context.config, mtp=MTPConfig(enabled=True))
+    with pytest.raises(ValueError, match="mtp.enabled"):
+        _validate(resume_context, force=True)
+
+
+def test_resume_requires_matching_mtp_structure_and_weights(resume_context):
+    mtp = MTPConfig(enabled=True)
+    resume_context.checkpoint["run_config"]["mtp"] = asdict(mtp)
+    with pytest.raises(ValueError, match="mtp.enabled"):
+        _validate(resume_context, force=True)
+    resume_context.config = replace(resume_context.config, mtp=replace(mtp, depth=1))
+    with pytest.raises(ValueError, match="mtp.depth"):
+        _validate(resume_context, force=True)
+    resume_context.config = replace(resume_context.config, mtp=mtp)
+    with pytest.raises(TypeError, match="mtp_state_dict"):
+        _validate(resume_context, force=True)
+
+
+@pytest.mark.parametrize("fp32_gradients", [False, True])
+def test_mtp_checkpoint_keeps_policy_loadable_and_resumes_training(
+    resume_context, tmp_path, monkeypatch, fp32_gradients,
+):
+    config = replace(
+        resume_context.config, mtp=MTPConfig(enabled=True),
+        ppg=replace(resume_context.config.ppg, enabled=False),
+        precision="bf16", fp32_gradients=fp32_gradients,
+    )
+    dataset = make_training_dataset()
+    dataset.skill_vocab = resume_context.dataset.skill_vocab
+    metrics = resume_context.checkpoint["metrics"]
+    monkeypatch.setattr(trainer, "build_dataloaders", lambda *_a, **_kw: ([0], [0], dataset, dataset))
+    monkeypatch.setattr(trainer, "validate", lambda *_a, **_kw: metrics)
+
+    def train_epoch(model, _loader, optimizer, scheduler, *_args, epoch, **_kwargs):
+        if epoch == 1:
+            for parameter in model.mtp.parameters():
+                parameter.grad = torch.ones_like(parameter)
+            optimizer.step()
+            scheduler.step()
+        else:
+            torch.testing.assert_close(model.mtp.state_dict(), saved["mtp_state_dict"], rtol=0, atol=0)
+            assert len(optimizer.state) == len(list(model.mtp.parameters()))
+        return metrics
+
+    monkeypatch.setattr(trainer, "train_epoch", train_epoch)
+    paths = {"raw_paths": [tmp_path / "raw"], "validation_paths": [tmp_path / "val"]}
+    trainer.run_training(config, **paths, device_name="cpu", max_epochs=1)
+    path = config.output_dir / "final.pt"
+    saved = safe_torch_load(path)
+    policy = ModelCheckpoint.from_mapping(saved).load_model(parameter_dtype=torch.float32)
+    assert policy.state_dict().keys() == saved["model_state_dict"].keys()
+    assert saved["mtp_state_dict"]
+    trainer.run_training(
+        replace(config, seed=config.seed + 1), **paths, device_name="cpu", max_epochs=2, resume_path=path,
+    )
+
+
 @pytest.mark.parametrize("precision", ["float32", "bf16", "float16"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_checkpoint_records_forward_and_parameter_precision(
@@ -394,6 +456,7 @@ def test_checkpoint_records_forward_and_parameter_precision(
     assert saved["run_config"]["raw_data_dir"] == str(config.raw_data_dir)
     assert saved["run_config"]["output_dir"] == str(config.output_dir)
     assert saved["model_state_dict"]["weight"].dtype == dtype
+    assert "mtp_state_dict" not in saved
 
 
 def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):

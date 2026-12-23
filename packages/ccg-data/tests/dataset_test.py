@@ -7,6 +7,7 @@ from ccg_config.json import write_json
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.game import SkillBook, load_project_config
 from ccg_data.cache.compiled_cache import CompiledCacheReader
+from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures.training_cache import (
@@ -50,6 +51,7 @@ def test_training_dataset_returns_grouped_sample_and_uses_config_vocab(tmp_path)
     assert sample["scene_abs_values"].shape[0] == sample["scene_types"].shape[0]
     assert "scene_vectors" not in sample
     assert sample["label_action_key"] == "fire_iv"
+    assert "mtp_targets" not in sample
 
 
 def test_training_dataset_compiles_and_reuses_disk_cache(tmp_path):
@@ -180,6 +182,28 @@ def test_training_dataset_treats_raw_skill_id_zero_as_real_ogcd_wait(tmp_path):
     assert ogcd_wait_vocab_id > 0
     assert "ogcd_wait" in sample["action_keys"]
     assert dataset.action_to_vocab_id[sample["action_keys"].index("ogcd_wait")] == ogcd_wait_vocab_id
+
+
+def test_mtp_targets_follow_decisions_across_shards_until_death_or_fight_end(tmp_path):
+    first = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "fire_iv", "fire_iv"], fight_id="first")
+    second = make_demo_pt(tmp_path, ["fire_iii"], fight_id="second")
+    dataset = make_dataset(
+        [first, second], cache_dir=tmp_path / "shards", compiled_cache_shard_size=2, mtp_depth=2,
+    )
+    reader = dataset._readers[0]
+    reader._history_markers = ({
+        "token": "<dead/>", "timestamp": 5.0, "step": 4, "after_history_length": reader.sample(3)["history_end"] - 1,
+    },)
+    fire_iv = dataset.action_keys.index("fire_iv")
+    wait = dataset.action_keys.index("ogcd_wait")
+    assert dataset[1]["mtp_targets"] == [wait, -100]
+
+    batch = TrainingCollator()(dataset.__getitems__([2, 0, 1, 3, 5, 6, 0]))
+    assert batch["mtp_targets"].dtype == torch.long
+    assert batch["mtp_targets"].tolist() == [
+        [-100, -100], [fire_iv, wait], [wait, -100], [wait, fire_iv],
+        [-100, -100], [-100, -100], [fire_iv, wait],
+    ]
 
 
 def test_training_dataset_keeps_current_request_state_for_illegal_output_action(tmp_path):

@@ -109,6 +109,15 @@ training:
     loss_weight: 0.05
     margin_scale: 0.25
 
+  # BC 串行多步预测。depth 表示在当前动作之后额外预测的动作数。
+  mtp:
+    enabled: false
+    depth: 2
+    # 总权重在 optimizers.bc.warmup_steps 内从 0 线性升至峰值，随后按余弦曲线降至终值。
+    # 不预热时从峰值开始。两级预测按 2:1 分配总权重。
+    peak_weight: 0.3
+    final_weight: 0.1
+
   # 训练期间的验证集 PPG 与空场景自回归 PPG 评估。
   ppg:
     enabled: true

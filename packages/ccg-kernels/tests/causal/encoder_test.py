@@ -254,7 +254,7 @@ def test_full_attention_residual_aggregates_each_depth_once_and_preserves_trace(
         actual = causal.run_causal_encoder(encoder, encoded)[0]
         assert calls == [(index, index + 1) for index in range(13)]
         calls.clear()
-        traced, layer_hidden, attentions = causal.run_causal_encoder(
+        traced, layer_hidden, attentions, _ = causal.run_causal_encoder(
             encoder, encoded, collect_attention=True,
         )
     hook.remove()

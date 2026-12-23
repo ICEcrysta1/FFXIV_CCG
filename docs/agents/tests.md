@@ -48,9 +48,9 @@ FFXIV_CCG/
 │   │   │   ├── normalizer_test.py                    时间、威力、资源、技能与状态的归一化上限
 │   │   │   └── state_features_test.py                状态特征读取、顺序校验与冻结技能表组装
 │   │   ├── collator_test.py                          历史裁剪、填充、合批与监督字段
-│   │   ├── dataset_test.py                           分片批量读取、缓存复用和动作顺序校验
+│   │   ├── dataset_test.py                           分片批量读取、缓存复用和动作顺序，验证 MTP 标签跨片保留等待动作并在死亡或战斗结束时截断
 │   │   ├── oversampling_test.py                      职业动作模式、序列边界与样本权重
-│   │   └── sampler_test.py                           分片采样、加权重复和加载器集成
+│   │   └── sampler_test.py                           分片采样、续训洗牌顺序、加权重复和加载器集成
 │   ├── ccg-fflogs-action-quality/tests/              离线标注的 Python 和 Node 测试，与包内 src/ 的目录和模块对应
 │   │   ├── runtime/
 │   │   │   ├── extract/
@@ -188,6 +188,8 @@ FFXIV_CCG/
 │   │   │   └── optimizer_test.py                     BF16 小更新累积、梯度生命周期与主权重恢复
 │   │   ├── mhc/
 │   │   │   └── residual_mix_test.py                  多路残差、Sinkhorn、CUDA 首层和非对齐投影梯度、重算与 KV 一致性
+│   │   ├── mtp/
+│   │   │   └── prediction_test.py                    串行预测的历史 K/V 读取、未来标签隔离、分级权重与梯度
 │   │   ├── muon/
 │   │   │   └── optimizer_test.py                     Muon 和 AdamW 分组、批量 CUDA 更新与原生实现对照、优化器状态及 BC 集成
 │   │   ├── normalization/
@@ -284,12 +286,12 @@ FFXIV_CCG/
 │   │   └── server_test.py                            进程生命周期、监控配置和浏览器启动
 │   └── ccg-training/tests/
 │       ├── bc/
-│       │   ├── checkpoint_test.py                    续训契约、优化器、数据配额、指标和随机状态恢复
-│       │   ├── config_test.py                        BC 参数、动作质量权重、优化器与 GRPO 隔离、训练精度、验证配额和 PPG 配置
+│       │   ├── checkpoint_test.py                    续训契约、策略与 MTP 权重分离、优化器、数据配额、指标和随机状态恢复
+│       │   ├── config_test.py                        BC 参数、MTP 默认值和校验、动作质量权重、优化器与 GRPO 隔离、训练精度、验证配额和 PPG 配置
 │       │   ├── dataloaders_test.py                   缓存装配、采样和职业动作价值校验
-│       │   ├── epochs_test.py                        样本加权、梯度监控和训练与验证指标
+│       │   ├── epochs_test.py                        样本加权、梯度监控、训练与验证指标及续训时的 MTP 权重和原始损失
 │       │   ├── loss_test.py                          动作质量和价值偏好损失组合
-│       │   └── trainer_test.py                       训练与续训编排、调度、监控清理和 PPG 评估
+│       │   └── trainer_test.py                       训练与续训编排、MTP 权重调度端点、监控清理和 PPG 评估
 │       ├── grpo/
 │       │   ├── checkpoint_test.py                    输入词表与模型变体、CPU 快照与磁盘回滚、FP32 主权重、优化器和调度器恢复
 │       │   ├── config_test.py                        GRPO 参数、共享训练文件上限、采样温度与时长校验

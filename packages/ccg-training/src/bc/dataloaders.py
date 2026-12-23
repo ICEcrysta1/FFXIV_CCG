@@ -62,7 +62,10 @@ def build_dataloaders(
     if set(train_paths) & set(val_paths):
         raise ValueError("training and VAL sources must not overlap")
 
-    train_dataset = _build_dataset(train_paths, config, normalizer, int_dtype, float_dtype, cache_dir)
+    train_dataset = _build_dataset(
+        train_paths, config, normalizer, int_dtype, float_dtype, cache_dir,
+        mtp_depth=config.mtp.depth if config.mtp.enabled else 0,
+    )
     val_dataset = _build_dataset(val_paths, config, normalizer, int_dtype, float_dtype, cache_dir)
     DataSpec.from_dataset(train_dataset).assert_compatible_with(DataSpec.from_dataset(val_dataset))
 
@@ -136,7 +139,7 @@ def build_dataloaders(
     return train_loader, val_loader, train_dataset, val_dataset
 
 
-def _build_dataset(paths, config, normalizer, int_dtype, float_dtype, cache_dir):
+def _build_dataset(paths, config, normalizer, int_dtype, float_dtype, cache_dir, *, mtp_depth=0):
     return TrainingDataset(
         paths,
         normalizer=normalizer,
@@ -149,6 +152,7 @@ def _build_dataset(paths, config, normalizer, int_dtype, float_dtype, cache_dir)
         cache_dir=cache_dir,
         compiled_cache_shard_size=config.compiled_cache_shard_size,
         compiled_cache_max_shards=config.compiled_cache_max_shards,
+        mtp_depth=mtp_depth,
     )
 
 

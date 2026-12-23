@@ -35,10 +35,10 @@ def warmup_compiled_training(encoder: nn.Module, config: RunConfig):
                     device=device, dtype=torch.float32, requires_grad=True,
                 )
                 with autocast_context(device, config.precision):
-                    hidden, _, _ = run_causal_encoder(encoder, {
+                    hidden = run_causal_encoder(encoder, {
                         "tokens": tokens,
                         "valid": torch.ones(batch_size, length, device=device, dtype=torch.bool),
-                    }, current_only=True)
+                    }, current_only=True).hidden
                 # 只请求输入梯度，触发所有局部 AOT 反向但不写入 parameter.grad。
                 torch.autograd.grad(hidden.sum(), tokens)
                 del hidden, tokens
@@ -56,6 +56,7 @@ def warmup_compiled_training(encoder: nn.Module, config: RunConfig):
             logger.info("CUDA 预热：捕获变长训练主干前向和反向图")
             graph = capture_training_graph(
                 encoder, config.batch_size, config.model.context_capacity, model_dtype(config.precision),
+                return_prefix=config.mtp.enabled,
             )
     logger.info("CUDA 编译预热完成，耗时 %.1f 秒", time.perf_counter() - started)
     return graph

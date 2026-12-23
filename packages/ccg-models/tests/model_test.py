@@ -154,9 +154,9 @@ def test_qk_normalization_preserves_recomputed_forward_and_gradients(
         tokens = template.detach().clone().requires_grad_(True)
         # 相同 dropout 起点，同时覆盖会消费 RNG 的层内和外层重算。
         torch.manual_seed(822)
-        hidden, _, _ = run_causal_encoder(model.encoder, {
+        hidden = run_causal_encoder(model.encoder, {
             "tokens": tokens, "valid": valid, "position_ids": positions,
-        })
+        }).hidden
         (hidden * target).sum().backward()
         gradients = {name: parameter.grad.detach().clone()
                      for name, parameter in model.encoder.named_parameters()

@@ -99,6 +99,34 @@ def test_step_learning_rate_is_the_rate_used_for_updates():
     assert optimizer.param_groups[0]["lr"] == pytest.approx(0.05)
 
 
+def test_mtp_logs_raw_loss_and_applies_resumed_step_weight(capsys):
+    class MTPPolicy(_Policy):
+        def forward(self, batch):
+            output = super().forward(batch)
+            output["mtp_logits"] = output["logits"][:, None, :]
+            return output
+
+    model = MTPPolicy()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
+    scheduler.last_epoch = 3
+    writer = _ScalarRecorder()
+    batches = _batches(3, 1)
+    for batch in batches:
+        batch["mtp_targets"] = batch["label_index"][:, None]
+    metrics = train_epoch(
+        model, batches, optimizer, scheduler, torch.device("cpu"),
+        mtp_schedule={3: 0.0, 4: 0.3}.__getitem__,
+        tensorboard_writer=writer, tensorboard_log_every_steps=1,
+    )
+    assert "mtp_w" in capsys.readouterr().err
+    assert metrics["mtp_loss"] == pytest.approx(2.5)
+    assert metrics["mtp_weight"] == pytest.approx(0.3 / 4)
+    assert metrics["loss"] == pytest.approx((3 * 3 + 1.3) / 4)
+    assert [v for tag, v, _ in writer.values if tag == "训练/记录区间/MTP原始损失"] == pytest.approx([3, 1])
+    assert [v for tag, v, _ in writer.values if tag == "训练/记录区间/MTP总权重"] == pytest.approx([0, 0.3])
+
+
 def test_monitor_receives_encoded_batch_gradients_before_update_and_actual_outputs():
     model = _Policy()
     optimizer = torch.optim.SGD(model.parameters(), lr=0.2)

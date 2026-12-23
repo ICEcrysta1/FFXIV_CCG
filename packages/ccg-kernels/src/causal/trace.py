@@ -23,7 +23,7 @@ class ModelTrace:
 @torch.no_grad()
 def trace_encoder(encoder, encoded: dict[str, torch.Tensor], *, collect_attention: bool = True) -> ModelTrace:
     """收集逐层隐藏状态，仅在需要权重时构造完整注意力矩阵。"""
-    hidden, layer_hidden, attentions = run_causal_encoder(
+    output = run_causal_encoder(
         encoder,
         encoded,
         collect_layer_hidden=True,
@@ -32,12 +32,12 @@ def trace_encoder(encoder, encoded: dict[str, torch.Tensor], *, collect_attentio
     traced_encoded = dict(encoded)
     if collect_attention:
         traced_encoded["attention_mask"] = build_causal_attention_mask(
-            token_count=hidden.shape[1],
-            device=hidden.device,
+            token_count=output.hidden.shape[1],
+            device=output.hidden.device,
         )
     return ModelTrace(
         encoded=traced_encoded,
-        layer_hidden=layer_hidden,
-        hidden=hidden,
-        attentions=attentions,
+        layer_hidden=output.layer_hidden,
+        hidden=output.hidden,
+        attentions=output.attentions,
     )

@@ -12,7 +12,7 @@ from ccg_config.project import PROJECT_ROOT
 from ccg_config.yaml import read_yaml, write_yaml
 from ccg_contracts.optimizer import OptimizerConfig
 from ccg_contracts.policy import ModelConfig
-from ccg_contracts.training import ActionQualityLossConfig, RunConfig
+from ccg_contracts.training import ActionQualityLossConfig, MTPConfig, RunConfig
 from ccg_training.bc.config import load_run_config, parse_action_quality_loss_config
 from ccg_training.grpo.config import load_grpo_run_config
 
@@ -678,6 +678,33 @@ def test_job_model_config_loads_value_preference_switch(tmp_path):
     assert config.value_preference.margin_scale == 0.5
 
 
+def test_bc_mtp_defaults_and_overrides(tmp_path):
+    defaults = load_run_config(_write_config(tmp_path, {"training": {}}))
+    assert defaults.mtp == MTPConfig(enabled=False, depth=2, peak_weight=0.3, final_weight=0.1)
+
+    mtp = {"enabled": True, "depth": 3, "peak_weight": 0.2, "final_weight": 0.2}
+    loaded = load_run_config(_write_config(tmp_path, {"training": {"mtp": mtp}}))
+    assert loaded.mtp == MTPConfig(**mtp)
+
+
+@pytest.mark.parametrize(("mtp", "error"), [
+    (False, TypeError),
+    ({"enabled": "true"}, TypeError),
+    ({"depth": True}, TypeError),
+    ({"depth": 1.5}, TypeError),
+    ({"depth": 0}, ValueError),
+    ({"peak_weight": True}, TypeError),
+    ({"peak_weight": float("inf")}, ValueError),
+    ({"final_weight": 0}, ValueError),
+    ({"final_weight": float("nan")}, ValueError),
+    ({"peak_weight": 0.1, "final_weight": 0.2}, ValueError),
+])
+def test_bc_mtp_rejects_invalid_settings(tmp_path, mtp, error):
+    path = _write_config(tmp_path, {"training": {"mtp": mtp}})
+    with pytest.raises(error, match="training.mtp"):
+        load_run_config(path)
+
+
 def test_job_model_config_loads_repetition_policy(tmp_path):
     config_path = _write_config(tmp_path, {
         "raw_data_dir": "data/human/job/black_mage/raw/FRU",
@@ -704,9 +731,11 @@ def test_job_model_config_loads_bounded_compiled_cache(tmp_path):
 
 
 def test_quality_config_uses_current_manifest_for_curve_and_severity():
-    config = load_run_config("config/models/black_mage/artzip/config.yaml")
+    path = Path("config/models/black_mage/artzip/config.yaml")
+    config = load_run_config(path)
+    training = read_yaml(path.with_name("training.yaml"))["training"]
     assert config.action_quality_loss == ActionQualityLossConfig(
-        enabled=True,
+        enabled=training["action_quality_loss"]["enabled"],
         scale=0.6,
         exponent=4.0,
         severity_weights=(0.25, 0.5, 1.0),

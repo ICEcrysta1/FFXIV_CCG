@@ -87,6 +87,10 @@ class TrainingCollator:
             ),
             "action_values": torch.stack([sample["action_values"] for sample in samples]),
         }
+        if "mtp_targets" in samples[0]:
+            batch["mtp_targets"] = torch.tensor(
+                [sample["mtp_targets"] for sample in samples], dtype=self._index_dtype,
+            )
         for field in CURRENT_STATE_RAW_FIELDS:
             key = field.name
             batch[key] = torch.stack([sample[key] for sample in samples])

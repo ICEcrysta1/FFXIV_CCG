@@ -80,6 +80,8 @@ def test_shard_batch_sampler_keeps_batches_local_and_shuffles_each_epoch():
     assert first_epoch != second_epoch
     assert first_epoch == [[7, 5], [6, 4], [3, 2], [0, 1]]
     assert second_epoch == [[5, 4], [7, 6], [2, 0], [1, 3]]
+    sampler.set_epoch(1)
+    assert list(sampler) == second_epoch
 
 
 def test_weighted_shard_batch_sampler_repeats_rare_samples_without_crossing_shards():

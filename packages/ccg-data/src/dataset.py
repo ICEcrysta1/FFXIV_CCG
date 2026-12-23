@@ -48,6 +48,7 @@ class TrainingDataset(Dataset):
         cache_dir: Path,
         compiled_cache_shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
         compiled_cache_max_shards: int = DEFAULT_CACHE_MAX_SHARDS,
+        mtp_depth: int = 0,
     ):
         if not source_paths:
             raise ValueError("TrainingDataset requires at least one raw source path")
@@ -71,6 +72,9 @@ class TrainingDataset(Dataset):
             raise ValueError("compiled_cache_shard_size must be >= 1")
         if compiled_cache_max_shards < 1:
             raise ValueError("compiled_cache_max_shards must be >= 1")
+        if type(mtp_depth) is not int or mtp_depth < 0:
+            raise ValueError("mtp_depth must be a nonnegative integer")
+        self._mtp_depth = mtp_depth
         self._compiled_cache_shard_size = int(compiled_cache_shard_size)
         self._compiled_cache_max_shards = int(compiled_cache_max_shards)
         self._cache_dir = Path(cache_dir).resolve()
@@ -263,6 +267,8 @@ class TrainingDataset(Dataset):
     ) -> dict[str, object]:
         sample = self._attach_history_bank(sample, reader)
         sample["_history_markers"] = reader.history_markers(sample_idx, sample=sample)
+        if self._mtp_depth:
+            sample["mtp_targets"] = reader.future_labels(sample_idx, self._mtp_depth)
         if tuple(sample["action_keys"]) != self._action_keys:
             raise ValueError("compiled sample action output order mismatch")
 

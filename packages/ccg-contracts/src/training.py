@@ -42,6 +42,16 @@ class ValuePreferenceConfig:
 
 
 @dataclass(frozen=True)
+class MTPConfig:
+    """控制 BC 串行多步预测的额外动作数与辅助损失权重。"""
+
+    enabled: bool = False
+    depth: int = 2
+    peak_weight: float = 0.3
+    final_weight: float = 0.1
+
+
+@dataclass(frozen=True)
 class PpgConfig:
     """控制训练期间的验证集 PPG 与空场景自回归 PPG 评估。"""
 
@@ -79,6 +89,7 @@ class RunConfig(PolicyRunConfig):
     repetition: RepetitionConfig = field(default_factory=RepetitionConfig)
     action_quality_loss: ActionQualityLossConfig = field(default_factory=ActionQualityLossConfig)
     value_preference: ValuePreferenceConfig = ValuePreferenceConfig()
+    mtp: MTPConfig = MTPConfig()
     ppg: PpgConfig = PpgConfig()
     tensorboard: TensorBoardConfig = field(default_factory=TensorBoardConfig)
     optimizer: OptimizerConfig = field(default_factory=OptimizerConfig)

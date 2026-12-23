@@ -10,7 +10,7 @@ from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_contracts.tensorboard import TensorBoardConfig
-from ccg_contracts.training import RunConfig
+from ccg_contracts.training import MTPConfig, RunConfig
 from ccg_fixtures.model import (
     TinyModel,
     make_training_dataset,
@@ -43,6 +43,22 @@ def test_seed_everything_seeds_python_cpu_and_available_cuda(seed):
 def test_learning_rate_warmup_and_decay():
     assert trainer._lr_lambda(0, 2, 10) == pytest.approx(0.5)
     assert 0.0 <= trainer._lr_lambda(5, 2, 10) <= 1.0
+
+
+@pytest.mark.parametrize(("warmup", "expected"), [
+    (3, [0.0, 0.15, 0.3, 0.25, 0.15, 0.1]),
+    (0, [0.3, 0.2, 0.1]),
+    (1, [0.0, 0.3, 0.1]),
+    (500, [0.0, 0.3, 0.1]),
+    (500, [0.0, 0.1]),
+    (500, [0.0]),
+    (0, [0.3]),
+])
+def test_mtp_schedule_uses_actual_update_endpoints(warmup, expected):
+    steps = len(expected)
+    mtp = MTPConfig(enabled=True)
+    weights = [trainer._mtp_weight(step, warmup, steps, mtp) for step in range(steps)]
+    assert weights == pytest.approx(expected)
 
 
 def test_run_training_rejects_device_and_data_contract_errors(tmp_path, monkeypatch):

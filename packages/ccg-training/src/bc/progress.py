@@ -16,6 +16,8 @@ from ..metrics import MetricAccumulator
 _LABELS = {
     "cross_entropy_loss": "ce",
     "value_preference_loss": "value_aux",
+    "mtp_loss": "mtp",
+    "mtp_weight": "mtp_w",
     "top1_accuracy": "top1",
     "top3_accuracy": "top3",
     "val_ppg_normalized": "val_norm",

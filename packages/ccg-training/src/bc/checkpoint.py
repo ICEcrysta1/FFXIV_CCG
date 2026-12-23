@@ -134,6 +134,22 @@ def _validate_resume_checkpoint(
     if not isinstance(checkpoint_run_config, Mapping):
         raise TypeError("resume checkpoint run_config must be a mapping")
     _validate_resume_optimizer(checkpoint_run_config, config)
+    saved_mtp = checkpoint_run_config.get("mtp", {"enabled": False})
+    if not isinstance(saved_mtp, Mapping):
+        raise TypeError("resume checkpoint run_config.mtp must be a mapping")
+    if not isinstance(saved_mtp.get("enabled"), bool):
+        raise TypeError("resume checkpoint run_config.mtp.enabled must be a boolean")
+    if saved_mtp["enabled"] != config.mtp.enabled:
+        raise ValueError("resume checkpoint mtp.enabled mismatch，切换 MTP 需要开始新训练。")
+    if config.mtp.enabled:
+        saved_depth = saved_mtp.get("depth")
+        if isinstance(saved_depth, bool) or not isinstance(saved_depth, int):
+            raise TypeError("resume checkpoint run_config.mtp.depth must be an integer")
+        if saved_depth != config.mtp.depth:
+            raise ValueError("resume checkpoint mtp.depth mismatch，修改 MTP 深度需要开始新训练。")
+        if not isinstance(checkpoint.get("mtp_state_dict"), Mapping):
+            raise TypeError("resume checkpoint missing mtp_state_dict")
+
     saved_fp32_gradients = checkpoint_run_config.get("fp32_gradients", False)
     if not isinstance(saved_fp32_gradients, bool):
         raise TypeError("resume checkpoint run_config.fp32_gradients must be a boolean")
@@ -282,9 +298,10 @@ def _save_checkpoint(
     if not isinstance(model_variant, str) or not model_variant.strip():
         raise ValueError("checkpoint model_variant must be configured before saving")
     model_variant = model_variant.strip()
+    model_state = model.state_dict()
     payload = {
         "epoch": epoch,
-        "model_state_dict": model.state_dict(),
+        "model_state_dict": model_state,
         "optimizer_state_dict": optimizer.state_dict(),
         "model_config": asdict(config.model),
         "data_spec": asdict(data_spec),
@@ -297,6 +314,15 @@ def _save_checkpoint(
         "metrics": metrics,
         "rng_state": _capture_rng_state(),
     }
+    if config.mtp.enabled:
+        # 回放、导出和 GRPO 仍然严格加载不含训练辅助模块的策略权重。
+        payload["model_state_dict"] = {
+            key: value for key, value in model_state.items() if not key.startswith("mtp.")
+        }
+        payload["mtp_state_dict"] = {
+            key.removeprefix("mtp."): value
+            for key, value in model_state.items() if key.startswith("mtp.")
+        }
     if scheduler is not None:
         payload["scheduler_state_dict"] = scheduler.state_dict()
     if best_key is not None:

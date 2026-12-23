@@ -8,8 +8,8 @@ from ccg_kernels.causal import encoder as causal
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 计算图")
-@pytest.mark.parametrize("width", (64, 56))
-def test_packed_training_graph_replays_with_new_lengths_and_weights(width):
+@pytest.mark.parametrize(("width", "return_prefix"), ((64, False), (56, False), (64, True)))
+def test_packed_training_graph_replays_with_new_lengths_and_weights(width, return_prefix):
     from ccg_models.model import CausalPolicyModel
 
     if not torch.cuda.is_bf16_supported() or not torch.backends.cuda.is_flash_attention_available():
@@ -21,7 +21,7 @@ def test_packed_training_graph_replays_with_new_lengths_and_weights(width):
         transformer_activation="swiglu", full_attention_residuals=False,
     )
     encoder = CausalPolicyModel(make_data_spec(), config, vocab_size=3).encoder.cuda().train()
-    graph = causal.capture_training_graph(encoder, 3, 16, torch.bfloat16)
+    graph = causal.capture_training_graph(encoder, 3, 16, torch.bfloat16, return_prefix=return_prefix)
     seen = []
 
     def replay(*inputs):
@@ -41,9 +41,16 @@ def test_packed_training_graph_replays_with_new_lengths_and_weights(width):
             if runner is not None:
                 encoded["_packed_count"] = sum(lengths)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                hidden = causal.run_causal_encoder(encoder, encoded, current_only=True, training_graph=runner)[0]
-            grads = torch.autograd.grad((hidden * probe).sum(), (tokens, *encoder.parameters()))
-            results.append((hidden, grads[0], torch.cat([g.flatten() for g in grads[1:]])))
+                output = causal.run_causal_encoder(
+                    encoder, encoded, current_only=True, training_graph=runner, return_prefix=return_prefix,
+                )
+            loss = (output.hidden * probe).sum()
+            if return_prefix:
+                prefix = output.prefix
+                assert prefix.valid.sum(1).tolist() == lengths
+                loss = loss + ((prefix.key + prefix.value).float() * prefix.valid[:, None, :, None]).sum()
+            grads = torch.autograd.grad(loss, (tokens, *encoder.parameters()))
+            results.append((output.hidden, grads[0], torch.cat([g.flatten() for g in grads[1:]])))
         assert results[0][1][~valid].count_nonzero() == 0
         for actual, expected in zip(*results, strict=True):
             assert (actual - expected).norm() < 0.03 * expected.norm()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import torch
 from torch.utils.checkpoint import checkpoint
 
@@ -22,6 +24,21 @@ from ..normalization.qk import (
 )
 from ..packing.sequence import pack_tokens
 from ..preln.transformer import finish_layer
+
+
+class AttentionPrefix(NamedTuple):
+    """主干末层已经旋转的 K 和对应 V，保留反向传播路径。"""
+
+    key: torch.Tensor
+    value: torch.Tensor
+    valid: torch.Tensor
+
+
+class EncoderOutput(NamedTuple):
+    hidden: torch.Tensor
+    layer_hidden: tuple[torch.Tensor, ...] = ()
+    attentions: tuple[torch.Tensor, ...] = ()
+    prefix: AttentionPrefix | None = None
 
 
 def run_causal_layer(
@@ -62,7 +79,11 @@ def run_causal_layer(
         if initial is not None:
             attention_hidden, attn_pre, attn_post, attn_comb, hidden = initial
         else:
-            attention_hidden, hidden = attn_mix.collapse_with_residual(hidden, pre_mix, layer.norm1, packed=packed)
+            # 首层四路相同且固定读取第一路。小批次直接归一化原始输入，省去展开流的专用编译。
+            if initial_tokens is not None:
+                attention_hidden = layer.norm1(initial_tokens)
+            else:
+                attention_hidden, hidden = attn_mix.collapse_with_residual(hidden, pre_mix, layer.norm1, packed=packed)
             # 末层注意力仍读取完整历史，之后的残差混合与 FFN 只影响各自位置。
             if readout_indices is not None:
                 hidden = hidden.index_select(1, readout_indices)
@@ -172,7 +193,8 @@ def run_causal_encoder(
     force_explicit_mask: bool = False,
     current_only: bool = False,
     training_graph=None,
-):
+    return_prefix: bool = False,
+) -> EncoderOutput:
     """按样本做因果编码，current_only 只返回各样本末尾的当前状态。"""
     tokens = encoded["tokens"]
     valid = encoded["valid"]
@@ -204,7 +226,10 @@ def run_causal_encoder(
         if training_graph is not None and torch.is_grad_enabled():
             result = training_graph(tokens, position_ids, cu)
             if result is not None:
-                return result, (), ()
+                if return_prefix:
+                    hidden, key, value = result
+                    return EncoderOutput(hidden, prefix=_unpack_prefix(key, value, cu, valid.shape[1]))
+                return EncoderOutput(result)
         mask = SegmentAttentionMask(None, None, None, True, cu_seqlens=cu, max_seqlen=valid.shape[1])
         readout = cu[1:] - 1
     else:
@@ -217,16 +242,32 @@ def run_causal_encoder(
             causal=True,
             force_explicit_mask=force_explicit_mask,
         )
-    return _run_encoder_layers(
+    output = _run_encoder_layers(
         encoder, tokens, position_ids, mask, readout, valid=valid, current_only=current_only,
         collect_layer_hidden=collect_layer_hidden,
         collect_attention=collect_attention, force_explicit_mask=force_explicit_mask,
+        return_prefix=return_prefix,
     )
+    if return_prefix and cu is not None:
+        return output._replace(prefix=_unpack_prefix(output.prefix.key, output.prefix.value, cu, valid.shape[1]))
+    return output
+
+
+def _unpack_prefix(key, value, cu, width):
+    # 原始 valid 中的空位与压紧的 K/V 不对应，按实际边界恢复各样本。
+    offsets = torch.arange(width, device=cu.device)
+    valid = offsets < (cu[1:] - cu[:-1])[:, None]
+    indices = (cu[:-1, None] + offsets.masked_fill(~valid, 0)).flatten()
+
+    def unpack(x):
+        return x[0].index_select(1, indices).unflatten(1, (-1, width)).transpose(0, 1)
+
+    return AttentionPrefix(unpack(key), unpack(value), valid)
 
 
 def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=None, current_only=True,
                         collect_layer_hidden=False, collect_attention=False, force_explicit_mask=False,
-                        recompute_gate=False):
+                        recompute_gate=False, return_prefix=False):
     rotary = encoder.rotary_position_encoding
     residual = getattr(encoder, "attention_residual", None)
     residual_mix = getattr(encoder, "residual_mix", None)
@@ -237,7 +278,7 @@ def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=N
     hidden, pre_mix, sources = initialize_encoder_state(encoder, tokens)
     layer_hidden, attentions = [], []
     for index, layer in enumerate(encoder.layers):
-        hidden, _, _, attention, pre_mix = run_causal_layer(
+        hidden, key, value, attention, pre_mix = run_causal_layer(
             layer,
             hidden,
             key_valid=valid,
@@ -265,18 +306,20 @@ def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=N
         hidden = hidden[0] if residual_mix is not None else hidden[0].index_select(0, readout)
     elif current_only:
         hidden = hidden[:, -1]
-    return hidden, tuple(layer_hidden), tuple(attentions)
+    prefix = AttentionPrefix(key, value, valid) if return_prefix else None
+    return EncoderOutput(hidden, tuple(layer_hidden), tuple(attentions), prefix)
 
 
 class _PackedEncoder(torch.nn.Module):
     """仅捕获固定形状的训练主干，输入编码、损失和优化器仍逐批执行。"""
 
-    def __init__(self, encoder, batch_size, capacity, dtype):
+    def __init__(self, encoder, batch_size, capacity, dtype, return_prefix):
         super().__init__()
         self.encoder = encoder
         self.capacity = capacity
         self.dtype = dtype
         self.batch_size = batch_size
+        self.return_prefix = return_prefix
 
     def forward(self, tokens, positions, cu):
         # 将补齐区划为独立序列，绝不延长最后一条样本，也不参与读出。
@@ -285,17 +328,21 @@ class _PackedEncoder(torch.nn.Module):
         ends = (cu[-1] + tail * self.capacity).clamp_max(tokens.shape[1])
         mask = SegmentAttentionMask(None, None, None, True, torch.cat((cu, ends)), self.capacity)
         with torch.autocast("cuda", dtype=self.dtype, cache_enabled=False):
-            return _run_encoder_layers(
+            output = _run_encoder_layers(
                 self.encoder, tokens, positions, mask, readout,
                 recompute_gate=tokens.shape[1] == self.batch_size * self.capacity,
-            )[0]
+                return_prefix=self.return_prefix,
+            )
+            if self.return_prefix:
+                return output.hidden, output.prefix.key, output.prefix.value
+            return output.hidden
 
 
-def capture_training_graph(encoder, batch_size, capacity, dtype):
+def capture_training_graph(encoder, batch_size, capacity, dtype, *, return_prefix=False):
     """仅压紧注意力支持固定形状的训练图。"""
     if not can_pack(encoder, next(encoder.parameters()).device, dtype):
         return None
     return capture_packed_graph(
-        _PackedEncoder(encoder, batch_size, capacity, dtype),
+        _PackedEncoder(encoder, batch_size, capacity, dtype, return_prefix),
         width=encoder.layers[0].self_attn.embed_dim,
     )

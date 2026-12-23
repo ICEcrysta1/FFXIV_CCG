@@ -11,9 +11,11 @@ from pathlib import Path
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.game import resolve_registered_job_tags
 from ccg_contracts.policy import resolve_policy_cache_dir
-from ccg_contracts.training import RunConfig
+from ccg_contracts.training import MTPConfig, RunConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_data.sampler import ShardBatchSampler
 from ccg_kernels.cuda_graph.warmup import warmup_compiled_training
+from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import load_tensor_dtypes, model_dtype
 from ccg_models.input_contract import ModelInputContract
@@ -137,7 +139,16 @@ def run_training(
         repetition=config.repetition,
     ).to(device=device)
     # 输入投影与 HC 保留 FP32；主干与输出头沿用既有参数和梯度精度。
-    set_parameter_dtype(model, model_dtype(config.parameter_precision))
+    parameter_dtype = model_dtype(config.parameter_precision)
+    set_parameter_dtype(model, parameter_dtype)
+    if resume_checkpoint is not None:
+        model.load_state_dict(resume_checkpoint["model_state_dict"])
+    if config.mtp.enabled:
+        model.mtp = MultiTokenPrediction(config.model, config.mtp.depth).to(
+            device=device, dtype=parameter_dtype,
+        )
+        if resume_checkpoint is not None:
+            model.mtp.load_state_dict(resume_checkpoint["mtp_state_dict"])
     if config.activation_checkpoint_ffn:
         model.enable_activation_checkpoint_ffn()
     if config.activation_checkpoint_attention:
@@ -213,7 +224,6 @@ def run_training(
         best_val_metrics: dict[str, float] = {}
         start_epoch = 1
         if resume_checkpoint is not None:
-            model.load_state_dict(resume_checkpoint["model_state_dict"])
             optimizer.load_state_dict(resume_checkpoint["optimizer_state_dict"])
             for group in optimizer.param_groups:
                 group["weight_decay"] = config.weight_decay
@@ -223,6 +233,9 @@ def run_training(
                 completed_steps=resume_epoch * len(train_loader),
             )
             start_epoch = resume_epoch + 1
+            sampler = getattr(train_loader, "batch_sampler", None)
+            if isinstance(sampler, ShardBatchSampler):
+                sampler.set_epoch(resume_epoch)
             if resume_data_mismatch:
                 logger.info(
                     "当前以强制数据上限不匹配模式续训，清空旧 checkpoint 的 best 基线，"
@@ -273,6 +286,10 @@ def run_training(
                 "max_epochs": config.max_epochs,
                 "context_encoder": context_encoder,
             }
+            if config.mtp.enabled:
+                train_epoch_kwargs["mtp_schedule"] = lambda step: _mtp_weight(
+                    step, config.warmup_steps, total_steps, config.mtp,
+                )
             if tensorboard_writer is not None:
                 train_epoch_kwargs.update(
                     tensorboard_writer=tensorboard_writer,
@@ -414,3 +431,17 @@ def _lr_lambda(current_step: int, warmup_steps: int, total_steps: int) -> float:
         return float(current_step + 1) / float(max(1, warmup_steps))
     progress = float(current_step - warmup_steps) / float(max(1, total_steps - warmup_steps))
     return max(0.0, 0.5 * (1.0 + math.cos(math.pi * progress)))
+
+
+def _mtp_weight(current_step: int, warmup_steps: int, total_steps: int, mtp: MTPConfig) -> float:
+    """按本次更新前已完成的步数，复用 BC 的线性预热与余弦衰减。"""
+    if current_step == 0:
+        return 0.0 if warmup_steps else mtp.peak_weight
+    if current_step >= total_steps - 1:
+        return mtp.final_weight
+    # 预热过长时为末次更新保留终值，预热仅一步时将峰值放到第二步。
+    peak_step = min(max(1, warmup_steps - 1), total_steps - 2) if warmup_steps else 0
+    if current_step < peak_step:
+        return mtp.peak_weight * current_step / peak_step
+    decay = _lr_lambda(current_step, peak_step, total_steps - 1)
+    return mtp.final_weight + (mtp.peak_weight - mtp.final_weight) * decay
