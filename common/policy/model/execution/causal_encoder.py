@@ -25,9 +25,11 @@ def _rotate_normalize_qk(rotary, query_heads, key_heads, position_ids, cosine_si
     return normalize_qk(query_heads, key_heads, scale=scale)
 
 
-_compiled_rotate_normalize_qk = torch.compile(
-    _rotate_normalize_qk, fullgraph=True, dynamic=True, options={"emulate_precision_casts": True},
-)
+@torch.compile(fullgraph=True, dynamic=True, options={"emulate_precision_casts": True})
+def _compiled_rotate_normalize_qk(rotary, query_heads, key_heads, position_ids, cosine_sine, scale):
+    # 变长注意力需要与 V 同精度，直接在归一化核中写回，省去两次 FP32 中间写入。
+    q, k = _rotate_normalize_qk(rotary, query_heads, key_heads, position_ids, cosine_sine, scale)
+    return q.to(query_heads.dtype), k.to(key_heads.dtype)
 
 
 def run_causal_layer(
@@ -50,23 +52,29 @@ def run_causal_layer(
     force_explicit_mask: bool = False,
     segment_mask=None,
     readout_indices: torch.Tensor | None = None,
+    initial_tokens: torch.Tensor | None = None,
     recompute_gate: bool = False,
 ):
     """编码完整序列或新增因果后缀，返回残差流、新 K/V、注意力和下个 pre。
 
     Full AttnRes 的 hidden 已由调用方或上一层聚合，本层追加两个子层源。
     """
+    packed = segment_mask is not None and segment_mask.cu_seqlens is not None
     if residual_mix is not None:
         if attention_residual is not None:
             raise ValueError("Hyper-Connections and Full AttnRes are mutually exclusive")
         if not layer.norm_first or hidden.ndim != 4 or pre_mix is None:
             raise ValueError("Hyper-Connections requires Pre-Norm residual streams and pre_mix")
         attn_mix, ffn_mix = residual_mix[2 * layer_index:2 * layer_index + 2]
-        attention_hidden, hidden = attn_mix.collapse_with_residual(hidden, pre_mix, layer.norm1)
-        # 末层注意力仍读取完整历史，之后的残差混合与 FFN 只影响各自位置。
-        if readout_indices is not None:
-            hidden = hidden.index_select(1, readout_indices)
-        attn_pre, attn_post, attn_comb, hidden = attn_mix.mixes_with_residual(hidden)
+        initial = attn_mix.initial_projection(initial_tokens, pre_mix, layer.norm1) if initial_tokens is not None else None
+        if initial is not None:
+            attention_hidden, attn_pre, attn_post, attn_comb, hidden = initial
+        else:
+            attention_hidden, hidden = attn_mix.collapse_with_residual(hidden, pre_mix, layer.norm1, packed=packed)
+            # 末层注意力仍读取完整历史，之后的残差混合与 FFN 只影响各自位置。
+            if readout_indices is not None:
+                hidden = hidden.index_select(1, readout_indices)
+            attn_pre, attn_post, attn_comb, hidden = attn_mix.mixes_with_residual(hidden)
     else:
         attention_hidden = hidden
     if attention_residual is not None and (not layer.norm_first or sources is None):
@@ -75,7 +83,6 @@ def run_causal_layer(
     def attend(attention_hidden):
         attention_input = layer.norm1(attention_hidden) if layer.norm_first and residual_mix is None else attention_hidden
         query, key, value = project_qkv(layer.self_attn, attention_input)
-        packed = segment_mask is not None and segment_mask.cu_seqlens is not None
         rotate_normalize = _compiled_rotate_normalize_qk if packed else _rotate_normalize_qk
         query_heads, key_heads = rotate_normalize(
             rotary_position_encoding,
@@ -132,7 +139,7 @@ def run_causal_layer(
             attended = attended.index_select(1, readout_indices)
         hidden = attn_mix.combine(layer.dropout1(attended), hidden, attn_post, attn_comb)
         pre_mix, ffn_post, ffn_comb, hidden = ffn_mix.mixes_with_residual(hidden)
-        ffn_input, hidden = ffn_mix.collapse_with_residual(hidden, attn_pre, layer.norm2)
+        ffn_input, hidden = ffn_mix.collapse_with_residual(hidden, attn_pre, layer.norm2, packed=packed)
         output = layer._ff_block(ffn_input, recompute_gate=recompute_gate)
         hidden = ffn_mix.combine(output, hidden, ffn_post, ffn_comb)
     elif attention_residual is not None:
@@ -190,7 +197,8 @@ def run_causal_encoder(
         position_ids = torch.arange(tokens.shape[1], device=tokens.device).unsqueeze(0).expand(
             tokens.shape[0], -1,
         )
-    if position_ids.shape != tokens.shape[:2] or valid.shape != tokens.shape[:2]:
+    cu = encoded.get("cu_seqlens")
+    if position_ids.shape != tokens.shape[:2] or (cu is None and valid.shape != tokens.shape[:2]):
         raise ValueError("positions and validity must match the encoded token layout")
     rotary = getattr(encoder, "rotary_position_encoding", None)
     if rotary is None:
@@ -202,26 +210,31 @@ def run_causal_encoder(
         and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
         and _can_pack(encoder, tokens.device)
     ):
-        # 当前状态位于补齐区之后，必须按 valid 收集，保留每条序列原有的位置编号。
-        lengths = valid.sum(dim=1, dtype=torch.int32)
-        cu = torch.nn.functional.pad(lengths.cumsum(0, dtype=torch.int32), (1, 0))
-        count = encoded.get("_packed_count")
-        if count is None:
-            indices = valid.flatten().nonzero().flatten()
+        if cu is None:
+            # 普通输入的当前状态位于补齐区之后，按 valid 收集并保留原有位置编号。
+            lengths = valid.sum(dim=1, dtype=torch.int32)
+            cu = torch.nn.functional.pad(lengths.cumsum(0, dtype=torch.int32), (1, 0))
+            count = encoded.get("_packed_count")
+            if count is None:
+                indices = valid.flatten().nonzero().flatten()
+            else:
+                torch._assert_async(cu[-1] == count, "packed token count does not match the valid mask")
+                indices = torch.nonzero_static(valid.flatten(), size=count).flatten()
+            tokens = tokens.flatten(0, 1).index_select(0, indices).unsqueeze(0)
+            position_ids = position_ids.flatten().index_select(0, indices).unsqueeze(0)
         else:
-            # 组批时已知有效数，避免 nonzero 为确定输出尺寸而等待前一批反向结束。
-            torch._assert_async(cu[-1] == count, "packed token count does not match the valid mask")
-            indices = torch.nonzero_static(valid.flatten(), size=count).flatten()
-        max_length = tokens.shape[1]
-        tokens = tokens.flatten(0, 1).index_select(0, indices).unsqueeze(0)
-        position_ids = position_ids.flatten().index_select(0, indices).unsqueeze(0)
+            # BC 输入投影前已压紧，只需复用样本边界。
+            if tokens.shape[0] != 1 or cu.shape != (valid.shape[0] + 1,):
+                raise ValueError("packed input must provide one boundary per sample")
         if training_graph is not None and torch.is_grad_enabled():
             result = training_graph(tokens, position_ids, cu)
             if result is not None:
                 return result, (), ()
-        mask = SegmentAttentionMask(None, None, None, True, cu_seqlens=cu, max_seqlen=max_length)
+        mask = SegmentAttentionMask(None, None, None, True, cu_seqlens=cu, max_seqlen=valid.shape[1])
         readout = cu[1:] - 1
     else:
+        if cu is not None:
+            raise ValueError("packed input requires variable-length attention")
         mask = build_segment_mask(
             valid,
             query_count=tokens.shape[1],
@@ -263,6 +276,7 @@ def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=N
             force_explicit_mask=force_explicit_mask,
             segment_mask=mask,
             readout_indices=readout if index == len(encoder.layers) - 1 else None,
+            initial_tokens=tokens if index == 0 and readout is not None and len(encoder.layers) > 1 else None,
             recompute_gate=recompute_gate and index < len(encoder.layers) - 1,
         )
         if collect_attention:
@@ -314,8 +328,9 @@ def capture_training_graph(encoder, batch_size, capacity, dtype):
     graphs = {}
     # 每批只选一张图，完成反向再进入下一批，最大档先捕获，后续复用临时显存。
     pool = torch.cuda.graph_pool_handle()
-    # 半满附近按容量的 1/32 分档，尾批单独用小档，满长档重算门控以限制峰值。
-    for length in sorted({capacity * n // 32 for n in (6, 12, *range(14, 21), 22, 24, 32)}, reverse=True):
+    # 半满附近按容量的 1/64 分档，尾批单独用小档，满长档重算门控以限制峰值。
+    bins = (6, 12, 20, 24, 26, *range(28, 41), 42, 44, 48, 64)
+    for length in sorted({capacity * n // 64 for n in bins}, reverse=True):
         if not length or torch.cuda.mem_get_info(device)[0] < torch.cuda.max_memory_allocated(device):
             break
         size = length * batch_size

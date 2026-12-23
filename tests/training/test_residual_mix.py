@@ -41,6 +41,30 @@ def _reference_mixes(module, streams):
     return pre, post, comb
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 残差投影")
+def test_initial_stream_gradients_match_explicit_broadcast():
+    """首层共享同一输入，四条残差分支仍需独立接收上游梯度。"""
+    torch._dynamo.reset()
+    torch.manual_seed(72)
+    layer = HyperConnections(384).cuda().train()
+    norm = torch.nn.RMSNorm(384, eps=1e-5, elementwise_affine=False).cuda()
+    tokens = torch.randn(1, 257, 384, device="cuda")
+    tokens[:, 0].zero_()
+    tokens[:, 1].mul_(1e-5)
+    tokens.requires_grad_()
+    streams, pre = layer.expand(tokens)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        actual = layer.initial_projection(tokens, pre, norm)
+    expected = norm(tokens), *layer._mixes(streams), streams
+    torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-5)
+    dy = tuple(torch.randn_like(output) for output in actual)
+    params = (tokens, *layer.parameters())
+    grads = torch.autograd.grad(actual, params, dy)
+    targets = torch.autograd.grad(expected, params, dy)
+    for grad, target in zip(grads, targets, strict=True):
+        assert (grad - target).norm() <= 3e-5 * target.norm() + 1e-6
+
+
 @pytest.mark.parametrize("length", (257, 513))
 def test_cuda_four_stream_backward_includes_both_residual_gradients(monkeypatch, length):
     """覆盖投影归约空组和跨块累加，保留尾块、零输入和两处残差梯度。"""

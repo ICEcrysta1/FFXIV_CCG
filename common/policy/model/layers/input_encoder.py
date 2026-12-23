@@ -44,7 +44,11 @@ class CausalInputEncoder(nn.Module):
         )
         nn.init.zeros_(self.state_reset_proj.weight)
 
-    def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    def forward(self, batch: dict[str, torch.Tensor], *, packed: bool = False) -> dict[str, torch.Tensor]:
+        if packed and "_packed_count" in batch and "_history_count" in batch and "_death_count" in batch:
+            self._validate_batch(batch)
+            with torch.autocast(device_type=batch["history_mask"].device.type, enabled=False):
+                return self._packed_input(batch)
         history = self.embed_history(batch)
         scene_vectors = batch["scene_vectors"].float()
         batch_size, scene_length, _ = scene_vectors.shape
@@ -57,20 +61,8 @@ class CausalInputEncoder(nn.Module):
         device = scene_vectors.device
         d_model = self.config.d_model
 
-        # 所有 scene 类型都先投影，再由张量索引选择对应类型，避免根据输入值
-        # 进入 Python 分支。这样 scene_types 仍然是图输入，而不是导出时的常量。
-        # 保留普通 Linear，只在数值投影边界关闭混合精度。
         with torch.autocast(device_type=device.type, enabled=False):
-            scene_type_embeds = torch.stack(
-                [projection(scene_vectors) for projection in self.scene_proj],
-                dim=2,
-            )
-        scene_type_indices = batch["scene_types"].unsqueeze(-1).unsqueeze(-1)
-        scene_embeds = torch.gather(
-            scene_type_embeds,
-            dim=2,
-            index=scene_type_indices.expand(-1, -1, 1, d_model),
-        ).squeeze(2)
+            scene_embeds = self._embed_scene(scene_vectors, batch["scene_types"])
         # 请求时冻结的状态位于该次技能之前；技能只能读取此前已知的状态。
         history_tokens = torch.stack((history["state"], history["skill"]), dim=2).reshape(
             batch_size, history_token_length, d_model,
@@ -82,7 +74,7 @@ class CausalInputEncoder(nn.Module):
             batch["current_state_reset_mask"],
         ).unsqueeze(1)
 
-        source_valid, source_positions, source_roles = _source_layout(
+        source_valid, source_positions = _source_layout(
             batch["scene_mask"], batch["history_mask"],
             batch["history_dead_positions"], batch["history_dead_mask"],
         )
@@ -99,7 +91,9 @@ class CausalInputEncoder(nn.Module):
         prefix_valid = torch.arange(prefix_width, device=device)[None, :] < prefix_counts[:, None]
         content_tokens = torch.cat((packed_prefix, current_state), dim=1)
         position_ids = build_position_ids(prefix_valid=prefix_valid)
-        role_ids = _pack_role_ids(source_positions, source_roles, source_valid, prefix_width)
+        role_ids = _pack_role_ids(
+            source_positions, source_valid, prefix_width, batch["scene_mask"], batch["history_mask"], batch["history_dead_mask"],
+        )
         with torch.autocast(device_type=device.type, enabled=False):
             tokens = content_tokens + self.role_embed(role_ids).float()
             # 全部角色在 FP32 中合成和统一尺度，不去均值，也不引入仿射参数。
@@ -137,13 +131,83 @@ class CausalInputEncoder(nn.Module):
             encoded["_packed_count"] = batch["_packed_count"]
         return encoded
 
+    def _packed_input(self, batch):
+        """先筛出有效行再做 FP32 投影，直接构造变长主干的扁平输入。"""
+        history, scene, dead = batch["history_mask"], batch["scene_mask"], batch["history_dead_mask"]
+        count = batch["_packed_count"]
+        history_count, dead_count = batch["_history_count"], batch["_death_count"]
+        batch_size, scene_width = scene.shape
+        scene_count = count - batch_size - 2 * history_count - dead_count
+        valid, positions = _source_layout(scene, history, batch["history_dead_positions"], dead)
+        lengths = valid.sum(1, dtype=torch.int32) + 1
+        cu = torch.nn.functional.pad(lengths.cumsum(0, dtype=torch.int32), (1, 0))
+        torch._assert_async(
+            (cu[-1] == count) & (history.sum() == history_count) & (dead.sum() == dead_count)
+            & (lengths <= self.config.context_capacity).all(),
+            "packed token counts do not match input masks or exceed context capacity",
+        )
+        history_rows = torch.nonzero_static(history.flatten(), size=history_count).flatten()
+        scene_rows = torch.nonzero_static(scene.flatten(), size=scene_count).flatten()
+        dead_rows = torch.nonzero_static(dead.flatten(), size=dead_count).flatten()
+
+        def select(name, rows):
+            return batch[name].flatten(0, 1).index_select(0, rows)
+
+        def state_rows(field):
+            return torch.cat((select("history_" + field, history_rows), batch["current_" + field]))
+
+        states = self._embed_state(
+            state_rows("state_vectors"), state_rows("state_null_mask"), state_rows("state_reset_mask"),
+        )
+        # 同类 token 共享角色向量。状态块末尾依次放各样本的当前状态。
+        role = self.role_embed.weight
+        content = states + role[ROLE_STATE]
+        if valid.shape[1]:
+            # 整批无前缀时让对应参数的梯度保持为 None，与普通路径的优化器更新一致。
+            skills = self._embed_skill(
+                select("history_skill_ids", history_rows), select("history_skill_features", history_rows),
+            )
+            scenes = self._embed_scene(select("scene_vectors", scene_rows), select("scene_types", scene_rows))
+            content = torch.cat((
+                content, skills + role[ROLE_SKILL], scenes + role[ROLE_SCENE],
+                (self.dead_embed.weight[0] + role[ROLE_DEAD]).expand(dead_count, -1),
+            ))
+        # 只重排一维索引，避免按补齐宽度构造并回传整批特征。
+        offsets = positions + cu[:-1, None]
+        end = scene_width + 2 * history.shape[1]
+        state_pos = offsets[:, scene_width:end:2].flatten().index_select(0, history_rows)
+        order = torch.cat((
+            state_pos, cu[1:] - 1, state_pos + 1,
+            offsets[:, :scene_width].flatten().index_select(0, scene_rows),
+            offsets[:, end:].flatten().index_select(0, dead_rows),
+        ))
+        indices = torch.arange(count, device=history.device)
+        inverse = torch.empty_like(order).scatter_(0, order, indices)
+        tokens = torch.nn.functional.rms_norm(content.index_select(0, inverse), (self.config.d_model,), eps=1e-5)
+        starts = cu[:-1].long()
+        row_start = torch.zeros_like(indices).scatter_(0, starts, starts).cummax(0).values
+        return {
+            "tokens": tokens.unsqueeze(0),
+            "position_ids": (indices - row_start).unsqueeze(0),
+            "cu_seqlens": cu,
+            "valid": torch.nn.functional.pad(valid, (0, 1), value=True),
+        }
+
+    def _embed_scene(self, vectors, types):
+        # 所有场景都先投影，再用张量索引选择，保留导出图中动态的场景类型。
+        projected = torch.stack([projection(vectors) for projection in self.scene_proj], dim=-2)
+        index = types[..., None, None].expand(*types.shape, 1, self.config.d_model)
+        return projected.gather(-2, index).squeeze(-2)
+
+    def _embed_skill(self, ids, features):
+        return self.skill_embed(ids).float() + self.skill_feat_proj(features.float())
+
     def embed_history(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """返回历史技能、状态的原始 content；role 和 RMSNorm 由 forward 统一施加。"""
         self._validate_batch(batch)
         with torch.autocast(device_type=batch["history_skill_features"].device.type, enabled=False):
             return {
-                "skill": self.skill_embed(batch["history_skill_ids"]).float()
-                + self.skill_feat_proj(batch["history_skill_features"].float()),
+                "skill": self._embed_skill(batch["history_skill_ids"], batch["history_skill_features"]),
                 "state": self._embed_state(
                     batch["history_state_vectors"],
                     batch["history_state_null_mask"],
@@ -209,8 +273,8 @@ def build_role_ids(
         history_dead_positions = torch.empty((scene_mask.shape[0], 0), dtype=torch.long, device=scene_mask.device)
     if history_dead_mask is None:
         history_dead_mask = torch.zeros_like(history_dead_positions, dtype=torch.bool)
-    valid, positions, roles = _source_layout(scene_mask, history_mask, history_dead_positions, history_dead_mask)
-    return _pack_role_ids(positions, roles, valid, prefix_width)
+    valid, positions = _source_layout(scene_mask, history_mask, history_dead_positions, history_dead_mask)
+    return _pack_role_ids(positions, valid, prefix_width, scene_mask, history_mask, history_dead_mask)
 
 
 def _source_layout(scene_mask, history_mask, dead_positions, dead_mask):
@@ -224,16 +288,15 @@ def _source_layout(scene_mask, history_mask, dead_positions, dead_mask):
     marker_positions = scene_counts[:, None] + 2 * dead_positions + dead_mask.to(torch.long).cumsum(dim=1) - 1
     valid = torch.cat((scene_mask, history_mask.repeat_interleave(2, dim=1), dead_mask), dim=1)
     positions = torch.cat((scene_mask.to(torch.long).cumsum(dim=1) - 1, action_positions, marker_positions), dim=1)
-    positions = positions.masked_fill(~valid, 0).to(torch.long)
-    action_roles = torch.stack((torch.full_like(action_indices, ROLE_STATE),
-                                torch.full_like(action_indices, ROLE_SKILL)), dim=2).flatten(1)
+    return valid, positions.masked_fill(~valid, 0).to(torch.long)
+
+
+def _pack_role_ids(positions, valid, prefix_width, scene_mask, history_mask, dead_mask):
+    action_roles = torch.stack((torch.full_like(history_mask, ROLE_STATE, dtype=torch.long),
+                                torch.full_like(history_mask, ROLE_SKILL, dtype=torch.long)), dim=2).flatten(1)
     roles = torch.cat((torch.full_like(scene_mask, ROLE_SCENE, dtype=torch.long),
                        action_roles,
                        torch.full_like(dead_mask, ROLE_DEAD, dtype=torch.long)), dim=1)
-    return valid, positions, roles
-
-
-def _pack_role_ids(positions, roles, valid, prefix_width):
     prefix_roles = roles.new_zeros((roles.shape[0], prefix_width))
     if prefix_width:
         prefix_roles = prefix_roles.scatter_add(1, positions, roles.masked_fill(~valid, 0))

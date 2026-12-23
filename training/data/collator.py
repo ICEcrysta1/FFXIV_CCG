@@ -103,7 +103,8 @@ class TrainingCollator:
             [torch.tensor(positions, dtype=self._index_dtype) for positions in dead_positions],
             batch_first=True,
         )
-        batch["history_dead_mask"] = _build_length_mask([len(positions) for positions in dead_positions], torch=torch)
+        dead_lengths = [len(positions) for positions in dead_positions]
+        batch["history_dead_mask"] = _build_length_mask(dead_lengths, torch=torch)
         batch["scene_mask"] = _build_length_mask(scene_lengths, torch=torch)
         if self._plan_packing:
             # 在随机裁短后按实际锚点重算可见数，供 CUDA 直接分配紧凑输出。
@@ -115,7 +116,9 @@ class TrainingCollator:
                 ends = budget["scene_end_times"]
                 visible.append(len(ends) - bisect_right(ends, anchor))
             batch["_scene_width"] = max(visible)
-            batch["_packed_count"] = sum(visible) + 2 * sum(history_lengths) + sum(map(len, dead_positions)) + len(samples)
+            batch["_history_count"] = sum(history_lengths)
+            batch["_death_count"] = sum(dead_lengths)
+            batch["_packed_count"] = sum(visible) + 2 * batch["_history_count"] + batch["_death_count"] + len(samples)
 
         pad_sequence = torch.nn.utils.rnn.pad_sequence
         for field in RAW_SCENE_FIELDS:

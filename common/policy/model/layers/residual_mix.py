@@ -79,7 +79,23 @@ class HyperConnections(nn.Module):
                     return *coeffs, residual
         return *self._recompute(self._mixes, self._compiled_mixes, streams), streams
 
-    def collapse_with_residual(self, streams: torch.Tensor, pre_mix: torch.Tensor, norm):
+    def initial_projection(self, tokens, pre_mix, norm):
+        """首层只读第一路，投影和残差的反向可直接归约到广播前的输入。"""
+        if not (
+            self.training and torch.is_grad_enabled() and tokens.is_cuda and torch.is_autocast_enabled("cuda")
+            and self.hc_mult == 4 and tokens.dtype == torch.float32 and tokens.is_contiguous()
+            and tokens.shape[-1] == 384 and tokens.numel() >= 256 * 384
+            and self.fn.dtype == torch.float32 and isinstance(norm, nn.RMSNorm) and norm.weight is None
+        ):
+            return None
+        from .hyper_connections_cuda import InitialStreams, hc_coefficients
+
+        with torch.autocast("cuda", enabled=False, cache_enabled=False):
+            read, mixes, streams = InitialStreams.apply(self, tokens, pre_mix, norm, self.fn)
+            coeffs = hc_coefficients(mixes, self.scale, self.base, 4, self.hc_sinkhorn_iters, self.hc_eps)
+        return read, *coeffs, streams
+
+    def collapse_with_residual(self, streams: torch.Tensor, pre_mix: torch.Tensor, norm, *, packed=False):
         """读流后保留独立的残差分支，合并无参数 RMSNorm 和读流反向。"""
         if (
             self._can_fuse_streams(streams) and streams.shape[-1] == 384 and torch.is_autocast_enabled("cuda")
@@ -88,7 +104,9 @@ class HyperConnections(nn.Module):
         ):
             from .hyper_connections_cuda import ReadStreams
 
-            return ReadStreams.apply(self, streams, pre_mix, norm)
+            # 压紧训练中下一步直接做 AMP 投影，归一化统计保留 FP32，仅融合输出转换。
+            dtype = torch.get_autocast_dtype("cuda") if packed else torch.float32
+            return ReadStreams.apply(self, streams, pre_mix, norm, dtype)
         return self.collapse(streams, pre_mix, norm), streams
 
     def _recompute(self, operation, compiled_operation, *inputs):

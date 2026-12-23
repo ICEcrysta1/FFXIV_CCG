@@ -16,7 +16,7 @@ FFXIV_CCG/
     │   └── action_quality.py                         动作质量损失曲线与职业严重度权重的配置解析
     ├── data/                                         预训练数据管线目录，只消费最终 compiled cache，不负责 raw 转换或 cache 构建
     │   ├── __init__.py                               预训练数据管线导出入口，仅暴露 dataset / collator / sampler / oversampling
-    │   ├── collator.py                               按 `history_bank_id` 合并历史引用，补齐历史和场景，预计算可见场景宽度和有效 token 数，堆叠当前状态和固定动作监督
+    │   ├── collator.py                               按 `history_bank_id` 合并历史引用，补齐历史和场景，预计算可见场景宽度、历史动作数、死亡标记数和有效 token 总数，堆叠当前状态和固定动作监督
     │   ├── dataset.py                                训练数据集，负责 cache schema 校验、skill vocab 映射、分片批量读取、相同场景窗口终点复用、历史窗口裁剪和 structured tensor 输出
     │   ├── oversampling.py                           可选职业 YAML 变长动作序列过采样规则加载器与样本权重构建器
     │   └── sampler.py                                shard-aware batch sampler，按已编译缓存 shard 组织训练/验证 batch
@@ -31,7 +31,7 @@ FFXIV_CCG/
     │   ├── dataloaders.py                            独立训练/验证缓存读取、职业动作价值定义校验、normalizer/collator、过采样、shard sampler 和 DataLoader 构造
     │   ├── epochs.py                                 单轮训练与验证，负责批次编码、损失、梯度/参数更新及样本加权指标，保留训练诊断与 TensorBoard 批次监控
     │   ├── loss.py                                   统一装配主损失和可选辅助损失，提供权重、开关与分项指标
-    │   ├── progress.py                               BC 训练/验证进度显示：累计指标表头与数值列、显存和批次，按最近 5 秒估算速度与剩余时间，验证附加指标沿用同宽表格
+    │   ├── progress.py                               BC 训练/验证进度显示：累计指标表头与数值列、显存和批次，异步读取 CUDA 累计指标，按最近 5 秒估算速度与剩余时间，验证附加指标沿用同宽表格
     │   └── training_loop.py                          BC 训练编排：模型/optimizer/scheduler 初始化、续训恢复、复用当前模型串行预热 CUDA 前后向并捕获训练图、逐轮调用、PPG 回调、监控与 checkpoint 生命周期；续训步号沿用 scheduler
     ├── __init__.py                                   训练包导出入口，仅暴露预训练 dataset / collator / sampler / oversampling
     ├── runtime.py                                    batch、输入编码、Attention/FFN、反向和优化器阶段的显存/耗时诊断

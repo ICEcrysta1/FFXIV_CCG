@@ -102,6 +102,42 @@ def test_causal_layer_matches_explicit_attention_outputs_and_gradients(norm_firs
         torch.testing.assert_close(actual_param.grad, expected_param.grad, atol=1e-10, rtol=1e-8)
 
 
+@pytest.mark.parametrize("empty", (True, False))
+def test_packed_input_preserves_sequence_boundaries_and_projection_gradients(empty):
+    from common.policy.model.layers.input_encoder import CausalInputEncoder
+
+    torch.manual_seed(45)
+    spec = make_data_spec(num_scene_types=2)
+    layer = CausalInputEncoder(spec, ModelConfig(d_model=64, n_heads=4), vocab_size=3)
+    batch = make_batch(spec, batch_size=3, history_length=0 if empty else 3, scene_length=0 if empty else 2)
+    if not empty:
+        batch["history_mask"][0] = False
+        batch["history_mask"][1, -1] = False
+        batch["scene_mask"][0] = False
+        batch["scene_mask"][2, 1] = False
+        batch["scene_types"][1, 1] = 1
+        batch["history_dead_positions"] = torch.tensor([[0, 0], [1, 1], [0, 3]])
+        batch["history_dead_mask"] = torch.tensor([[False, False], [True, True], [True, True]])
+        for name in ("history_state_vectors", "current_state_vectors", "history_skill_features", "scene_vectors"):
+            batch[name].normal_()
+    dense = layer(batch)
+    valid = dense["valid"]
+    batch.update(_packed_count=int(valid.sum()), _history_count=int(batch["history_mask"].sum()),
+                 _death_count=int(batch["history_dead_mask"].sum()))
+    packed = layer(batch, packed=True)
+    torch.testing.assert_close(packed["cu_seqlens"][1:], valid.sum(1).cumsum(0, dtype=torch.int32))
+    torch.testing.assert_close(packed["position_ids"][0], dense["position_ids"][valid])
+    actual, expected = packed["tokens"][0], dense["tokens"][valid]
+    torch.testing.assert_close(actual, expected)
+    grad = torch.randn_like(actual)
+    params = tuple(layer.parameters())
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, params, grad, allow_unused=True),
+        torch.autograd.grad(expected, params, grad, allow_unused=True),
+        atol=1e-5, rtol=1e-5,
+    )
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 变长注意力")
 def test_packed_current_state_matches_masked_attention_and_gradients():
     from common.policy.model import CausalPolicyModel

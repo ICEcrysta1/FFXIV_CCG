@@ -175,7 +175,12 @@ class CausalPolicyModel(nn.Module):
     def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """执行前向传播；没有 label 时只返回 logits。"""
         with self._debug_stage("input_encoder"):
-            encoded = self.input_encoder(batch)
+            packed = (
+                self._training_graph is not None and self.training and torch.is_grad_enabled()
+                and batch["history_mask"].is_cuda and torch.is_autocast_enabled("cuda")
+                and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
+            )
+            encoded = self.input_encoder(batch, packed=True) if packed else self.input_encoder(batch)
         with self._debug_stage("encoder"):
             if self.training or not self._kv_cache_enabled:
                 current_hidden, _, _ = run_causal_encoder(

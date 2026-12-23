@@ -29,6 +29,25 @@ def _packed_activation(pointwise, projected, limit):
     return activation_hidden(pointwise, up, gate=gate, limit=limit)
 
 
+class _SwiGLUDropout(torch.autograd.Function):
+    """前向沿用原生 dropout 掩码，反向一次写回合并投影的两路梯度。"""
+
+    @staticmethod
+    def forward(ctx, projected, limit, p):
+        hidden = _packed_activation(F.silu, projected, limit)
+        output, mask = torch.ops.aten.native_dropout.default(hidden, p, True)
+        ctx.save_for_backward(projected, mask)
+        ctx.limit, ctx.scale = limit, 1.0 / (1.0 - p)
+        return output
+
+    @staticmethod
+    def backward(ctx, grad):
+        from .swiglu_cuda import swiglu_dropout_backward
+
+        projected, mask = ctx.saved_tensors
+        return swiglu_dropout_backward(projected, grad, mask, ctx.limit, ctx.scale), None, None
+
+
 class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
     """使用无参数 RMSNorm 的 Transformer 层，同时提供逐 head attention。"""
 
@@ -165,16 +184,22 @@ class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
             return self.dropout2(self.linear2(self.dropout(hidden)))
         return self._ff_block_without_checkpoint(x)
 
-    def _project_gate(self, x):
+    def _project_gate(self, x, *, dropout=None):
         # 大批量时共享输入转换和矩阵乘，保留独立参数及各自的优化器状态。
         if torch.is_autocast_enabled("cuda") and x.numel() >= 256 * x.shape[-1]:
             up, gate = self.linear1, self.gate_proj
             weight = torch.cat((up.weight, gate.weight))
             bias = torch.cat((up.bias, gate.bias)) if up.bias is not None else None
-            return _packed_activation(self.activation, F.linear(x, weight, bias), self.swiglu_limit)
-        return _compiled_activation_hidden(
-            self.activation, self.linear1(x), gate=self.gate_proj(x), limit=self.swiglu_limit,
-        )
+            projected = F.linear(x, weight, bias)
+            if (dropout is not None and dropout.training and 0 < dropout.p < 1
+                    and projected.dtype == torch.bfloat16):
+                return _SwiGLUDropout.apply(projected, self.swiglu_limit, dropout.p)
+            hidden = _packed_activation(self.activation, projected, self.swiglu_limit)
+        else:
+            hidden = _compiled_activation_hidden(
+                self.activation, self.linear1(x), gate=self.gate_proj(x), limit=self.swiglu_limit,
+            )
+        return dropout(hidden) if dropout is not None else hidden
 
     def _ff_block_without_checkpoint(self, x: torch.Tensor) -> torch.Tensor:
         """共用 FFN 入口；SwiGLU 为 down(SiLU(gate(x)) * up(x))。"""
@@ -192,13 +217,13 @@ class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
                     and not torch.onnx.is_in_onnx_export()
                 )
                 if training and x.is_cuda:
-                    hidden = self._project_gate(x)
+                    hidden = self._project_gate(x, dropout=self.dropout)
                 else:
                     up, gate = self.linear1(x), self.gate_proj(x)
                     if training and not self.activation_checkpoint_ffn:
                         hidden = checkpoint(activate, up, gate, use_reentrant=False, preserve_rng_state=False)
                     else:
                         hidden = activate(up, gate)
-                # 中间 dropout 放在乘积之后；残差分支 dropout 仍只执行一次。
-                return self.dropout2(self.linear2(self.dropout(hidden)))
+                    hidden = self.dropout(hidden)
+                return self.dropout2(self.linear2(hidden))
             return super()._ff_block(x)

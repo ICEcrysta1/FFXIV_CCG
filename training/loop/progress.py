@@ -67,6 +67,11 @@ class EpochProgress:
         return (columns or 120) - 1
 
     def __enter__(self):
+        self.snapshot = self.pending = None
+        if self.interactive and self.device.type == "cuda":
+            self.snapshot = MetricAccumulator(self.totals.names, device="cpu")
+            self.snapshot.totals = self.snapshot.totals.pin_memory()
+            self.ready = torch.cuda.Event()
         self.started = self.last_display = time.monotonic()
         self.rate_samples = deque([(self.started, 0)])
         header = _columns(self.labels, self.widths)
@@ -81,16 +86,27 @@ class EpochProgress:
         self.n += 1
         now = time.monotonic()
         self.rate_samples.append((now, self.n))
-        # 保留跨越窗口起点的锚点，非交互输出也持续更新近期速度。
-        while len(self.rate_samples) > 1 and self.rate_samples[1][0] <= now - 5.0:
-            self.rate_samples.popleft()
+        rate = self._rate(now)
         if not self.interactive:
             return
-        if now - self.last_display >= 0.2:
+        if self.pending is not None:
+            if self.ready.query():
+                self._display(snapshot=self.pending)
+                self.pending = None
+            return
+        if now - self.last_display < 0.2:
+            return
+        if self.snapshot is None:
             self._display()
+            return
+        # 同一流上先拷贝累计值再记录事件；直到拷贝完成才读或复用锁页内存。
+        self.snapshot.totals.copy_(self.totals.totals, non_blocking=True)
+        self.snapshot.weight = self.totals.weight
+        self.ready.record(torch.cuda.current_stream(self.device))
+        self.pending = self.n, now, rate
 
-    def _progress_suffix(self, elapsed: float, column_width: int) -> str:
-        now = self.started + elapsed
+    def _rate(self, now: float) -> float:
+        # 保留跨越窗口起点的锚点，非交互输出也持续更新近期速度。
         window_start = max(self.started, now - 5.0)
         while len(self.rate_samples) > 1 and self.rate_samples[1][0] <= window_start:
             self.rate_samples.popleft()
@@ -100,12 +116,14 @@ class EpochProgress:
             # 按跨界批次的时间占比折算计数，避免长停顿继续污染整个恢复窗口。
             first_count += (next_count - first_count) * (window_start - first_time) / (next_time - first_time)
         window_elapsed = now - window_start
-        rate = (self.n - first_count) / window_elapsed if window_elapsed else 0.0
+        return (self.n - first_count) / window_elapsed if window_elapsed else 0.0
+
+    def _progress_suffix(self, elapsed: float, column_width: int, n: int = 0, rate: float = 0.0) -> str:
         speed = f"{1 / rate:.1f}s/it" if 0 < rate < 1 else f"{rate:.1f}it/s"
-        fraction = min(1.0, self.n / self.total) if self.total else 0.0
-        remaining = (self.total - self.n) / rate if rate and self.n < self.total else 0.0
+        fraction = min(1.0, n / self.total) if self.total else 0.0
+        remaining = (self.total - n) / rate if rate and n < self.total else 0.0
         prefix = f": {int(fraction * 100):3d}% "
-        tail = f" {self.n}/{self.total} {speed} {elapsed:.1f}s<{remaining:.1f}s"
+        tail = f" {n}/{self.total} {speed} {elapsed:.1f}s<{remaining:.1f}s"
         bar_width = (
             min(12, max(1, self.display_width - column_width - len(prefix) - len(tail)))
             if self.interactive else 12
@@ -114,9 +132,13 @@ class EpochProgress:
         bar = "━" * filled + "─" * (bar_width - filled)
         return prefix + bar + tail
 
-    def _display(self, *, final: bool = False, interrupted: bool = False) -> None:
-        # 异常退出不再次同步设备，以免覆盖原始异常。
-        metrics = {} if interrupted else self.totals.mean()
+    def _display(
+        self, *, final: bool = False, interrupted: bool = False,
+        snapshot: tuple[int, float, float] | None = None,
+    ) -> None:
+        # 结束时直接读取最终累计值；异常退出不等待设备，以免覆盖原始异常。
+        totals = self.snapshot if snapshot is not None else self.totals
+        metrics = {} if interrupted else totals.mean()
         memory = (
             f"{torch.cuda.memory_reserved(self.device) / 2**30:.3g}G"
             if self.device.type == "cuda" and not interrupted else "-"
@@ -125,8 +147,12 @@ class EpochProgress:
             self.epoch, memory,
             *(f"{metrics[name]:.4g}" if name in metrics else "-" for name in self.totals.names),
         ), self.widths)
-        now = time.monotonic()
-        suffix = self._progress_suffix(max(0.0, now - self.started), len(columns))
+        if snapshot is None:
+            now = time.monotonic()
+            n, rate = self.n, self._rate(now)
+        else:
+            n, now, rate = snapshot
+        suffix = self._progress_suffix(max(0.0, now - self.started), len(columns), n, rate)
         if self.interactive:
             columns = columns[:max(0, self.display_width - len(suffix))]
         line = columns + suffix

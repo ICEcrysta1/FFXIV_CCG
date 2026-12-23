@@ -169,6 +169,27 @@ def test_cuda_packed_swiglu_matches_separate_projections(recompute):
             assert (param.grad - ref.grad).norm() < 0.015 * ref.grad.norm()
 
 
+def test_cuda_swiglu_dropout_preserves_masks_and_packed_gradients():
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        pytest.skip("需要 CUDA BF16 验证门控与 dropout 融合反向")
+    from common.policy.model.layers.transformer import (
+        _packed_activation,
+        _SwiGLUDropout,
+    )
+
+    torch.manual_seed(43)
+    projected = (torch.randn(1, 257, 1536, device="cuda", dtype=torch.bfloat16) * 8).requires_grad_()
+    grad = torch.randn_like(projected[..., :768])
+    state = torch.cuda.get_rng_state()
+    actual = _SwiGLUDropout.apply(projected, 10., 0.1)
+    actual_grad, = torch.autograd.grad(actual, projected, grad)
+    torch.cuda.set_rng_state(state)
+    expected = F.dropout(_packed_activation(F.silu, projected, 10.), p=0.1)
+    expected_grad, = torch.autograd.grad(expected, projected, grad)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual_grad, expected_grad, rtol=0, atol=0)
+
+
 def _activation_spec() -> DataSpec:
     return DataSpec(
         job_tag="black_mage",

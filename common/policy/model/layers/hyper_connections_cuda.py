@@ -261,6 +261,58 @@ class ProjectStreams(torch.autograd.Function):
 
 
 @triton.jit
+def _norm_grad(x, grad, eps, D: tl.constexpr):
+    inv = libdevice.rsqrt(tl.sum(x * x, axis=0) / D + eps)
+    dot = tl.sum(grad * x, axis=0)
+    coeff = (dot * -0.5) * ((inv * inv) * inv) * (1. / D)
+    return grad * inv + coeff * (2. * x)
+
+
+@triton.jit
+def _initial_backward(x, dy, dx, residual, rms_grad, eps, D: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    col = tl.arange(0, BLOCK)
+    valid = col < D
+    index = row * D + col
+    values = tl.load(x + index, valid, 0.)
+    grad = tl.load(dy + index, valid, 0.).to(tl.float32)
+    # dx 为投影梯度的新分配结果，直接累加两处 RMS 和四路残差。
+    result = tl.load(dx + index, valid, 0.) + 4. * tl.load(rms_grad + row) * values
+    result += _norm_grad(values, grad, eps, D)
+    for i in tl.static_range(4):
+        result += tl.load(residual + (row * 4 + i) * D + col, valid, 0.)
+    tl.store(dx + index, result, valid)
+
+
+class InitialStreams(torch.autograd.Function):
+    """输入相同的四路共享输入梯度矩阵乘，四份权重梯度也只计算一次。"""
+
+    @staticmethod
+    def forward(ctx, layer, tokens, pre, norm, weight):
+        streams = tokens.unsqueeze(-2).expand(-1, -1, 4, -1)
+        ctx.eps = norm.eps if norm.eps is not None else torch.finfo(torch.float32).eps
+        read = layer._compiled_collapse(streams, pre, norm, torch.float32)
+        mixes, linear, inv = _project_streams(streams, weight, layer.norm_eps)
+        ctx.save_for_backward(tokens, weight, linear, inv)
+        return read, mixes, streams
+
+    @staticmethod
+    def backward(ctx, dy, grad, residual):
+        tokens, weight, linear, inv = ctx.saved_tensors
+        width = tokens.shape[-1]
+        with torch.autocast("cuda", enabled=False, cache_enabled=False):
+            grad_linear, rms_grad = _projection_grads(grad, linear, inv, 4 * width)
+            grad_linear = grad_linear.flatten(0, 1)
+            dx = grad_linear @ weight.unflatten(1, (4, width)).sum(1)
+            dw = (grad_linear.T @ tokens.flatten(0, 1)).repeat(1, 4)
+            _initial_backward[(grad_linear.shape[0],)](
+                tokens, dy.contiguous(), dx, residual.contiguous(), rms_grad, ctx.eps,
+                width, triton.next_power_of_2(width), num_warps=4, enable_fp_fusion=False,
+            )
+        return None, dx.view_as(tokens), None, None, dw
+
+
+@triton.jit
 def _read_backward(x, pre, dy, residual, dx, dpre, eps, D: tl.constexpr, BLOCK: tl.constexpr):
     row = tl.program_id(0)
     col = tl.arange(0, BLOCK)
@@ -280,10 +332,7 @@ def _read_backward(x, pre, dy, residual, dx, dpre, eps, D: tl.constexpr, BLOCK: 
     # 先按原顺序重算四路读流与 RMSNorm，保留原前反向到残差精度的两次舍入。
     z = ((p0 * x0 + p1 * x1) + p2 * x2) + p3 * x3
     z = z.to(tl.bfloat16).to(tl.float32)
-    inv = libdevice.rsqrt(tl.sum(z * z, axis=0) / D + eps)
-    dot = tl.sum(g * z, axis=0)
-    coeff = (dot * -0.5) * ((inv * inv) * inv) * (1. / D)
-    dz = (g * inv + coeff * (2. * z)).to(tl.bfloat16).to(tl.float32)
+    dz = _norm_grad(z, g, eps, D).to(tl.bfloat16).to(tl.float32)
 
     streams = (x0, x1, x2, x3)
     weights = (p0, p1, p2, p3)
@@ -301,19 +350,19 @@ class ReadStreams(torch.autograd.Function):
     """读流和残差返回同一输入的两条分支，反向直接合并梯度。"""
 
     @staticmethod
-    def forward(ctx, layer, x, pre, norm):
+    def forward(ctx, layer, x, pre, norm, dtype):
         ctx.set_materialize_grads(False)
         ctx.save_for_backward(x, pre)
         ctx.eps = norm.eps if norm.eps is not None else torch.finfo(torch.float32).eps
         with torch.autocast("cuda", enabled=False, cache_enabled=False):
-            y = layer._compiled_collapse(x, pre, norm, torch.float32)
+            y = layer._compiled_collapse(x, pre, norm, dtype)
         # 供后续只读路径使用，同一份存储，不在梯度或输入上做原地写。
         return y, x
 
     @staticmethod
     def backward(ctx, dy, residual):
         if dy is None:
-            return None, residual, None, None
+            return None, residual, None, None, None
         x, pre = ctx.saved_tensors
         dx = torch.empty_like(x)
         dpre = torch.empty_like(pre)
@@ -322,7 +371,7 @@ class ReadStreams(torch.autograd.Function):
             x, pre, dy.contiguous(), None if residual is None else residual.contiguous(), dx, dpre,
             ctx.eps, width, triton.next_power_of_2(width), num_warps=4, enable_fp_fusion=False,
         )
-        return None, dx, dpre, None
+        return None, dx, dpre, None, None
 
 
 @triton.jit
