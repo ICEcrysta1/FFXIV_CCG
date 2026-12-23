@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from ccg_runtime.data.layout import PERCENTILE_BUCKETS
 
 from ..api.client import FFLogsV2Client
-from ..config.validation import validate_integer
+from ..api.validation import validate_integer
 from ..contracts.rankings import (
     HistoricalReport,
     _historical_report_from_rank,

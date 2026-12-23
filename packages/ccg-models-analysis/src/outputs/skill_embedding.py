@@ -4,16 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import matplotlib.pyplot as plt
+from matplotlib import colormaps
 
-from ..common import (
-    ATTENTION_CMAP_NAME,
-    AnalysisContext,
-    create_figure,
-    pca_projection,
-    save_figure,
-    skill_name_by_vocab_id,
-)
+from ..context import AnalysisContext
+from ..features import pca_projection, skill_name_by_vocab_id
+from ..plotting import ATTENTION_CMAP_NAME, create_figure, save_figure
 
 
 def plot_skill_embedding(context: AnalysisContext) -> Path:
@@ -28,7 +23,7 @@ def plot_skill_embedding(context: AnalysisContext) -> Path:
         coordinates[:, 0],
         coordinates[:, 1],
         s=35,
-        color=plt.get_cmap(ATTENTION_CMAP_NAME)(0.72),
+        color=colormaps[ATTENTION_CMAP_NAME](0.72),
         alpha=0.8,
     )
     for index, (x_coord, y_coord) in enumerate(coordinates):

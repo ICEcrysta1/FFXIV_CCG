@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-from ccg_models_analysis.common import ROLE_CURRENT_STATE
+from ccg_models_analysis.token_metadata import ROLE_CURRENT_STATE
 from torch import nn
 
 from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION, TrainingSchema

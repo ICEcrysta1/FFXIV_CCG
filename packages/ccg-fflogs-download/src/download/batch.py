@@ -4,6 +4,7 @@ import logging
 import math
 from pathlib import Path
 
+from ccg_config.fflogs_download import load_validation_ratio, resolve_download_encounter
 from ccg_config.policy import load_policy_config
 from ccg_config.project import (
     resolve_project_job_tag,
@@ -14,15 +15,16 @@ from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, read
 from ccg_runtime.data.layout import find_source_stage, percentile_directory
 
 from ..api.client import FFLogsV2Client
-from ..config.batch import load_validation_ratio
-from ..config.constants import DOWNLOAD_SCHEMA_VERSION
-from ..config.encounters import resolve_download_encounter
 from ..contracts.rankings import (
     HistoricalReport,
     _is_anonymous_name,
     _is_anonymous_report,
 )
-from ..contracts.report import _build_download_payload, _find_fight
+from ..contracts.report import (
+    DOWNLOAD_SCHEMA_VERSION,
+    _build_download_payload,
+    _find_fight,
+)
 from ..io.filenames import _build_batch_output_filename
 from .sampling import _allocate_percentile_quotas, _iter_historical_reports
 from .single import _fetch_contents

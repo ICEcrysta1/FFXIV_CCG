@@ -16,17 +16,15 @@ from ccg_runtime.data.json_io import atomic_write_json
 
 from training.config import load_run_config
 
-from .common import (
-    configure_matplotlib,
-    extract_layer_features,
-    load_model_analysis_context,
-)
+from .context import load_model_analysis_context
+from .features import extract_layer_features
 from .outputs.attention import plot_standard_attention_outputs
 from .outputs.hidden_statistics import plot_hidden_statistics
 from .outputs.history_embedding import plot_history_embeddings
 from .outputs.loss_landscape import plot_loss_landscape
 from .outputs.pca_layers import plot_layer_pca
 from .outputs.skill_embedding import plot_skill_embedding
+from .plotting import configure_matplotlib
 
 
 def generate_analysis(

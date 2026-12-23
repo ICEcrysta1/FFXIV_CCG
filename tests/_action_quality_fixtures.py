@@ -4,7 +4,7 @@ import shutil
 import subprocess
 
 import pytest
-from ccg_fflogs_action_quality import config
+from ccg_config import action_quality as config
 from ccg_fflogs_action_quality.node_pool import NodePool
 from ccg_runtime.data.json_io import atomic_write_json
 

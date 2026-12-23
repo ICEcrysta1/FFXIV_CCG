@@ -7,21 +7,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import torch
+from ccg_runtime.onnx.session import is_cpu_fallback_disabled
 
-from ..contracts.contract import OUTPUT_NAMES, TENSOR_INPUT_NAMES
+from ..contracts.capacity import OUTPUT_NAMES, TENSOR_INPUT_NAMES
 from ..contracts.deployment_contract import (
     DEPLOYMENT_MANIFEST_VERSION,
     MANIFEST_SCHEMA_FILENAME,
     DeploymentManifest,
 )
-from ..io.artifact_io import file_sha256, write_deterministic_npz, write_json_atomic
-from ..runtime.ort_runtime import is_cpu_fallback_disabled
-from ..runtime.runtime_targets import runtime_targets
-from ..runtime.tensor_runtime import (
+from ..io.artifacts import file_sha256, write_deterministic_npz, write_json_atomic
+from ..io.golden import (
     GOLDEN_FORMAT,
     golden_encoding,
     tensor_to_golden_array,
 )
+from ..runtime.targets import runtime_targets
 from .context import ExportArtifacts, ExportContracts, RuntimeValidation
 
 

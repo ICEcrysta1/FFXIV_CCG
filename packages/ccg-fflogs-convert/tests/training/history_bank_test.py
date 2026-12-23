@@ -6,9 +6,9 @@ from copy import deepcopy
 from itertools import pairwise
 
 import pytest
-from ccg_fflogs_convert.training import training
+from ccg_fflogs_convert.training import replay_samples
 from ccg_fflogs_convert.training.history_bank import HistoryPrefixInterner
-from ccg_fflogs_convert.training.training import build_training_samples
+from ccg_fflogs_convert.training.replay_samples import build_training_samples
 from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
 
 from tests.helpers import (
@@ -291,7 +291,7 @@ def test_real_incremental_replay_matches_full_context_and_transfers_each_history
     """每帧历史对齐引擎完整观测的前缀，每条历史只传输一次。"""
     fight = _fight_payload(with_boundaries)
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    replay_sequence = training.replay_policy_sequence
+    replay_sequence = replay_samples.replay_policy_sequence
     transported = []
     replay_calls = []
 
@@ -309,7 +309,7 @@ def test_real_incremental_replay_matches_full_context_and_transfers_each_history
             transported.append((start, end, lengths[0]))
         return frames
 
-    monkeypatch.setattr(training, "replay_policy_sequence", tracked_sequence)
+    monkeypatch.setattr(replay_samples, "replay_policy_sequence", tracked_sequence)
     incremental = build_training_samples(cs_backend, cs_skill_book, fight)
 
     assert replay_calls == [len(fight["actions"])]

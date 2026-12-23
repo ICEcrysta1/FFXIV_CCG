@@ -16,7 +16,7 @@ from ccg_contracts.output import (
     CANONICAL_CONTEXT_SCHEMA_VERSION,
     build_output_context_schema_metadata,
 )
-from ccg_fflogs_convert.training.training import build_training_samples
+from ccg_fflogs_convert.training.replay_samples import build_training_samples
 from ccg_runtime.engine import backend as backend_module
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 

@@ -114,7 +114,7 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
             ),
         }
 
-    monkeypatch.setattr("ccg_models_analysis.common.TrainingCollator", lambda: collate)
+    monkeypatch.setattr("ccg_models_analysis.context.TrainingCollator", lambda: collate)
     paths = loss_output.plot_loss_landscape(
         context,
         resolution=3,

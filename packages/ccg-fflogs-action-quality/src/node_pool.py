@@ -16,10 +16,25 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from threading import BoundedSemaphore, Event, Lock, Thread, current_thread
 
-from .config import RUNTIME, BridgeConfig, annotation_worker_count, node_environment
+from ccg_config.action_quality import BridgeConfig
+
+RUNTIME = Path(__file__).parent / "runtime" / "pool.cjs"
 
 _STDERR_LIMIT = 64 * 1024
 _POLL_SECONDS = 0.05
+
+
+def _node_environment() -> dict[str, str]:
+    """离线分析进程无需继承 FFLogs 下载凭据。"""
+    return {key: value for key, value in os.environ.items()
+            if key not in {"FFLOGS_V2_CLIENT_ID", "FFLOGS_V2_CLIENT_SECRET"}}
+
+
+def annotation_worker_count(config: BridgeConfig, task_count: int) -> int:
+    """按机器容量限制并发；每工作线程预留约 768 MiB 的启动空间。"""
+    cpu_count = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    return min(config.max_workers, max(1, task_count), max(1, cpu_count),
+               max(1, config.memory_budget_mb // 768))
 
 
 class NodePool:
@@ -133,7 +148,7 @@ class NodePool:
                     return
                 process = subprocess.Popen(
                     self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    cwd=self.config.analyzer_root, env=node_environment(), start_new_session=True,
+                    cwd=self.config.analyzer_root, env=_node_environment(), start_new_session=True,
                 )
                 self._process = process
                 os.set_blocking(process.stdin.fileno(), False)

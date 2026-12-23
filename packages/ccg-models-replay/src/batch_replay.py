@@ -7,11 +7,11 @@ import torch
 
 from common.policy.data import ActionSpace
 
+from .cache import ReplayCacheStore
 from .parallel import ParallelRollouts
 from .replay import (
     AutoregressiveReplay,
     AutoregressiveReplaySession,
-    ReplayCacheStore,
     _create_backend,
 )
 

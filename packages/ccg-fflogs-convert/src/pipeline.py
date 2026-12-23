@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .config.config import load_convert_fflogs_job_config
-from .config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
+from ccg_config.fflogs_convert import (
+    DEFAULT_DOWNTIME_GAP_SECONDS,
+    load_convert_fflogs_job_config,
+)
+
 from .extraction.action_quality import attach_action_quality_labels
-from .extraction.extraction import detect_gcd_from_logs, extract_supported_actions
+from .extraction.actions import detect_gcd_from_logs, extract_supported_actions
 from .extraction.fight_payload import build_fight_payload, build_output_fight_id
-from .training.training import build_training_samples
+from .training.replay_samples import build_training_samples
 
 
 def convert_report_payload(

@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 import torch
-from ccg_models_export.config.config import OnnxExportConfig
-from ccg_models_export.contracts.contract import (
+from ccg_config.onnx import OnnxExportConfig, minimum_empty_action_budget
+from ccg_models_export.contracts.capacity import (
     TENSOR_INPUT_NAMES,
     make_inputs,
     slice_dynamic_inputs,
@@ -24,28 +24,25 @@ from ccg_models_export.contracts.deployment_contract import (
 from ccg_models_export.contracts.deployment_profile import DeploymentProfile
 from ccg_models_export.export.api import export_package
 from ccg_models_export.export.checkpoint import load_policy
-from ccg_models_export.release import release as release_module
-from ccg_models_export.release.policy import minimum_empty_action_budget
-from ccg_models_export.release.release import (
+from ccg_models_export.io.golden import GOLDEN_BF16_ENCODING
+from ccg_models_export.release import evidence as release_module
+from ccg_models_export.release.evidence import (
     parity_artifact_bindings,
     record_parity_result,
     record_successful_parity,
     verify_release,
 )
-from ccg_models_export.runtime.ort_runtime import create_ort_session
 from ccg_models_export.runtime.precision import (
     parity_max_abs_tolerance,
     precision_tolerances,
-)
-from ccg_models_export.runtime.tensor_runtime import (
-    GOLDEN_BF16_ENCODING,
-    run_ort_tensors,
 )
 from ccg_models_replay.backends import (
     OrtPolicyBackend,
     ParityPolicyBackend,
     PyTorchPolicyBackend,
 )
+from ccg_runtime.onnx.session import create_ort_session
+from ccg_runtime.onnx.tensors import run_ort_tensors
 
 from common.policy.data.contracts.input_contract import TOKEN_ENCODING_CONTRACT
 from tests._onnx_export_fixtures import (

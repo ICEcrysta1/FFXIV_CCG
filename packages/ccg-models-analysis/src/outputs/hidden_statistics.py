@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib import colormaps
 
-from ..common import (
+from ..context import AnalysisContext
+from ..plotting import (
     ATTENTION_CMAP_NAME,
     ROLE_COLORS,
     ROLE_NAMES,
     SUPTITLE_FONTSIZE,
-    AnalysisContext,
     create_figure,
     create_grid_figure,
     hide_empty_tiles,
@@ -30,7 +30,7 @@ def plot_hidden_statistics(context: AnalysisContext) -> tuple[Path, Path]:
     for index, vectors in enumerate(context.layer_vectors):
         ax = axes.flat[index]
         values = vectors.reshape(-1)
-        attention_colors = plt.get_cmap(ATTENTION_CMAP_NAME)
+        attention_colors = colormaps[ATTENTION_CMAP_NAME]
         ax.hist(values, bins=80, color=attention_colors(0.62), alpha=0.85, density=True)
         ax.axvline(
             float(values.mean()),

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
-from ccg_models_export.contracts.contract import (
+from ccg_models_export.contracts.capacity import (
     TENSOR_INPUT_NAMES,
     CapacityContract,
     make_inputs,

@@ -8,22 +8,21 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from ccg_config.game import SkillBook
-from ccg_config.project import load_project_config
-from ccg_fflogs_convert.cache import cache_compile
-from ccg_fflogs_convert.cache.cache_compile import precompile_raw_training_caches
-from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
-from ccg_fflogs_convert.config.config import (
+from ccg_config.fflogs_convert import (
     load_action_quality_skill_policy,
     load_convert_fflogs_config,
 )
+from ccg_config.game import SkillBook
+from ccg_config.project import load_project_config
+from ccg_fflogs_convert.cache import compiler
+from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
+from ccg_fflogs_convert.cache.reader import load_raw_compiled_cache
 from ccg_fflogs_convert.extraction.action_quality import (
     attach_action_quality_labels,
 )
 from ccg_fflogs_convert.extraction.fight_payload import build_fight_payload
 from ccg_fflogs_convert.pipeline import convert_report_payload
-from ccg_fflogs_convert.training.quality_supervision import source_ranking
-from ccg_fflogs_convert.training.training import build_training_samples
+from ccg_fflogs_convert.training.replay_samples import build_training_samples
 
 from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.encoding.normalizer import Normalizer
@@ -254,7 +253,7 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
     source = tmp_path / "annotated" / "FRU" / bucket / "quality.json"
     source.parent.mkdir(parents=True)
     source.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(cache_compile, "convert_raw_file", lambda *_args, **_kwargs: (training_payload, {}))
+    monkeypatch.setattr(compiler, "convert_raw_file", lambda *_args, **_kwargs: (training_payload, {}))
     cache_root = tmp_path / ".cache"
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
@@ -322,7 +321,7 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
         monkeypatch.setenv("FFXIV_MODEL_VARIANT", "different_quality_weights")
         changed_quality_config = replace(quality_config, severity_weights=(0.1, 0.2, 0.3))
         monkeypatch.setattr(
-            cache_compile, "convert_raw_file",
+            compiler, "convert_raw_file",
             lambda *_args, **_kwargs: pytest.fail("changing model weights must reuse compiled PT"),
         )
         assert precompile_raw_training_caches(
@@ -337,12 +336,3 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
             1.0 - 0.3 * math.exp(-((percentile / 100.0 / 0.6) ** 4))
         )
         assert changed_weight > weight
-
-
-def test_source_ranking_checks_directory_and_preserves_unknown_percentile(tmp_path):
-    source = tmp_path / "annotated" / "FRU" / "00-10" / "fight.json"
-    assert source_ranking(source, None) == {
-        "percentile": None, "percentile_bucket": "00-10",
-    }
-    with pytest.raises(ValueError, match="directory disagree"):
-        source_ranking(source, {"percentile": 95.0, "percentile_bucket": "90-100"})

@@ -3,7 +3,7 @@
 import re
 from urllib.parse import parse_qs, urlparse
 
-from ..config.validation import _validate_report_code
+from ..api.validation import _validate_report_code
 
 
 def parse_fflogs_url(url: str) -> dict:

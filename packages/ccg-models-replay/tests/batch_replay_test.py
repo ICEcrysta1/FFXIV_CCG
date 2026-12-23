@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
-from ccg_fflogs_convert.cache import cache_compile
+from ccg_fflogs_convert.cache import compiler
 from ccg_models_replay.batch_replay import run_replays
 from ccg_models_replay.parallel import ParallelRollouts
 from ccg_runtime.data.json_io import atomic_write_json
@@ -20,7 +20,8 @@ from common.policy.data import DataSpec, SkillVocab
 def test_grpo_sampling_is_independent_of_worker_count(dataset, tmp_path):
     from ccg_config.repetition import RepetitionConfig
     from ccg_config.replay import AutoregressiveReplayConfig
-    from ccg_models_replay.replay import AutoregressiveReplaySession, ReplayCacheStore
+    from ccg_models_replay.cache import ReplayCacheStore
+    from ccg_models_replay.replay import AutoregressiveReplaySession
 
     from common.policy.data import ModelInputContract
     from grpo.rollout import _run_scene_rollout
@@ -133,7 +134,7 @@ def test_cold_cache_compiles_parallel_before_replays_and_ablation_reuses_engine(
     results = list(run_replays(configs, backend=policy, workers=3))
     assert len(engines) == 1 and engines[0]._engine is None
     assert all(result.output_gcds > 0 for result in results)
-    monkeypatch.setattr(cache_compile.ProcessCompilePool, "submit",
+    monkeypatch.setattr(compiler.ProcessCompilePool, "submit",
                         lambda *_args, **_kwargs: pytest.fail("有效缓存不应重新编译"))
     ablations = list(run_replays(configs, backend=policy, workers=3, history_limits=(0, 2)))
     assert len(engines) == 2 and engines[1]._engine is None

@@ -4,16 +4,18 @@ import logging
 
 from curl_cffi import requests as cf_requests
 
-from ..config.constants import BROWSER_FINGERPRINT, DEFAULT_REQUEST_TIMEOUT, MAX_EVENTS
-from ..config.validation import (
+from ..contracts.report import FightInfo, ReportMeta, _adapt_report_metadata
+from .validation import (
     _validate_alphanumeric,
     _validate_integer_list,
     _validate_ranking_metric,
     _validate_report_code,
     validate_integer,
 )
-from ..contracts.models import FightInfo, ReportMeta
-from ..contracts.report import _adapt_report_metadata
+
+DEFAULT_REQUEST_TIMEOUT = 30
+BROWSER_FINGERPRINT = "chrome124"
+MAX_EVENTS = 100_000
 
 logger = logging.getLogger(__name__)
 

@@ -1,10 +1,36 @@
 """报告格式适配、战斗选择与下载包装字段。"""
 
+from dataclasses import dataclass, field
 from datetime import datetime
 
-from ..config.constants import DOWNLOAD_SCHEMA_VERSION
-from ..config.validation import validate_integer
-from .models import FightInfo, ReportMeta
+from ..api.validation import validate_integer
+
+DOWNLOAD_SCHEMA_VERSION = 2
+
+
+@dataclass
+class FightInfo:
+    """一场战斗的元信息。"""
+    id: int
+    name: str
+    start_time: int
+    end_time: int
+    difficulty: int | None = None
+    kill: bool = False
+    size: int | None = None
+    zone_name: str = ""
+
+
+@dataclass
+class ReportMeta:
+    """一份报告的元信息。"""
+    code: str
+    fights: list[FightInfo] = field(default_factory=list)
+    # FFLogs V1 报告元数据，训练选定玩家另存于下载包装字段。
+    report: dict = field(default_factory=dict)
+    # 批量下载可随报告元数据一次获取所选战斗玩家，不写入离线 JSON。
+    players: list[dict] = field(default_factory=list)
+    region: str | None = None
 
 
 def _adapt_report_metadata(report_code: str, report: dict) -> ReportMeta:

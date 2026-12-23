@@ -17,8 +17,12 @@ FFXIV_CCG/
 │   │   ├── export_test.py                            ONNX 导图参数、checkpoint 转发、批量回放、双场景验收与发布状态及退出码
 │   │   └── replay_test.py                            回放命令的历史消融、多场景报告隔离及 PT/ORT 一致性参数
 │   ├── ccg-config/tests/                             共享配置测试
+│   │   ├── action_quality_test.py                    分析器工作树与版本、桥接配置及环境变量
+│   │   ├── fflogs_convert_test.py                    职业配置、GCD 探针与移动阈值
+│   │   ├── fflogs_download_test.py                   下载目标、单战斗 Zone、M12s 上下场和验证集比例
 │   │   ├── game_test.py                              黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
 │   │   ├── normalization_test.py                     归一化共享尺度的 YAML 默认值与 FP32 正规数范围
+│   │   ├── onnx_test.py                              导出与回放验收环境变量、部署路径、动作预算和精度容差
 │   │   ├── optimizer_test.py                         Muon 动量与 Newton-Schulz 迭代次数边界
 │   │   ├── policy_test.py                            策略清单合并、模型参数校验、职业与变体选择、设备、checkpoint、缓存和 GRPO 路径解析
 │   │   ├── precision_test.py                         缓存数值与算子索引的独立 dtype 配置及非法索引类型拒绝
@@ -35,43 +39,38 @@ FFXIV_CCG/
 │   │   │   ├── routing_test.cjs                      按职业和副本选择分析模块
 │   │   │   ├── serialize_test.cjs                    消息参数、Map 和严重程度序列化
 │   │   │   └── time_test.cjs                         战斗时间原点、预读负值和持续时间
-│   │   ├── config_test.py                            标注配置、路径、分析器工作树与版本、环境变量和并发限制
-│   │   ├── node_pool_test.py                         Node 客户端与线程池的并发复用、超时、取消和管道关闭后的资源回收
-│   │   ├── runner_test.py                            标注合并、原始数据保留、失败保护与复用校验，递归运行 runtime/ 下的 Node 测试
-│   │   └── scan_test.py                              标注索引预检、进度保存和扫描恢复
+│   │   ├── annotation_test.py                        默认数据目录、标注结果、原始数据保留、失败保护、复用校验及 Node 分析测试
+│   │   ├── inventory_test.py                         标注索引预检、进度保存和扫描恢复
+│   │   └── node_pool_test.py                         并发预算、Node 客户端复用、超时、取消与资源回收
 │   ├── ccg-fflogs-convert/tests/                     FFLogs 转换测试，按包内 src/ 的目录和模块名组织 *_test.py
 │   │   ├── cache/
-│   │   │   ├── cache_compile_test.py                 训练与验证配额联合编译、失败补位、缓存签名与复用、共享引擎和串并行编译一致性
-│   │   │   ├── cache_config_test.py                  转换配置依赖的增删、字段顺序及无关配置排除
-│   │   │   ├── cache_load_test.py                    比对非状态字段，可独立执行以采集基线，拒绝覆盖已有文件
-│   │   │   ├── process_compile_test.py               编译子进程与父进程共享引擎的请求通道、异常传递和资源回收
-│   │   │   └── state_refactor_non_state_baseline.json.br  重构前 canonical/raw/model 非状态字段及来源提交、源码哈希
-│   │   ├── config/
-│   │   │   └── config_test.py                        职业配置、GCD 探针、移动阈值与并发环境变量
+│   │   │   ├── compiler_test.py                      训练与验证配额联合编译、失败补位、缓存签名与复用、共享引擎和串并行编译一致性
+│   │   │   ├── config_dependencies_test.py           转换配置依赖的增删、字段顺序及无关配置排除
+│   │   │   ├── process_pool_test.py                  编译子进程与父进程共享引擎的请求通道、异常传递和资源回收
+│   │   │   ├── reader_test.py                        验证配置比对与缓存清单复用
+│   │   │   └── scene_source_test.py                  只读选择参考场景，检查百分位顺序、无效缓存和损坏分片的回退
 │   │   ├── extraction/
 │   │   │   ├── action_quality_test.py                评估标签准入、原始事件精确匹配和 PT 监督字段
 │   │   │   ├── downtime_test.py                      按全队施法推导停手窗口，区分玩家死亡与副本停手
-│   │   │   ├── extraction_test.py                    技能和药品提取、读条请求时刻还原、加速排除及 GCD 校准
+│   │   │   ├── actions_test.py                       技能和药品提取、读条请求时刻还原、加速排除及 GCD 校准
 │   │   │   ├── fight_payload_test.py                 全场时间归零、场景装配、死亡、普通复活与 LB3 复活识别
 │   │   │   ├── movement_curve_test.py                贝塞尔速度曲线的非负性和峰值边界
 │   │   │   └── movement_test.py                      二维速度、阈值交点、按 GCD 合并窗口、读条扣除和最短时长
 │   │   ├── scene/
-│   │   │   └── scene_builders_test.py                团辅窗口合并和多目标命中窗口标记
+│   │   │   └── builders_test.py                      团辅窗口合并和多目标命中窗口标记
 │   │   ├── source/
-│   │   │   ├── raw_source_test.py                    Brotli 日志读取、完整历史保留和共享引擎队列释放
-│   │   │   └── source_reader_test.py                 历史增量复制与借用、仅读取历史长度的行为
+│   │   │   ├── ranking_test.py                       排名百分位与目录的一致性及缺失排名处理
+│   │   │   ├── raw_file_test.py                      Brotli 日志读取、完整历史保留和共享引擎队列释放
+│   │   │   └── reader_test.py                        历史增量复制与借用、仅读取历史长度的行为
 │   │   ├── training/
 │   │   │   ├── history_bank_test.py                  增量前缀与完整观测逐行对照、历史行共享与后续引擎观测隔离
 │   │   │   ├── sample_builder_test.py                死亡标记、变长场景、跨分片批量编码与列损坏校验
-│   │   │   └── training_test.py                      动作排队、策略等待、死亡重置、场景同步、停手边界和标签泄漏检测
+│   │   │   └── replay_samples_test.py                动作排队、策略等待、死亡重置、场景同步、停手边界和标签泄漏检测
 │   │   └── pipeline_test.py                          转换时保留完整战斗与长停手区间，依据真实施法时长标注移动
 │   ├── ccg-fflogs-download/tests/                    FFLogs 下载测试，目录和 *_test.py 文件名对应包内 src/
 │   │   ├── conftest.py                              analysis_meta 夹具，共用报告、玩家、宠物和敌人实例元数据
 │   │   ├── api/
 │   │   │   └── client_test.py                       GraphQL 参数校验、分区与地区路由、事件完整分页、历史排名查询和 HTTP 会话回收
-│   │   ├── config/
-│   │   │   ├── batch_test.py                        批量下载的验证集比例配置与参数校验
-│   │   │   └── encounters_test.py                   下载目标 YAML、单战斗 Zone 及 M12s 上下场映射
 │   │   ├── contracts/
 │   │   │   ├── events_test.py                       技能字段结构、外部增益与目标可选中状态
 │   │   │   ├── rankings_test.py                     百分位分档和历史排名记录
@@ -142,14 +141,14 @@ FFXIV_CCG/
 │   │   │   ├── pca_layers_test.py                    各层 PCA 主轴
 │   │   │   └── skill_embedding_test.py               技能标签拒绝空数据集
 │   │   ├── analysis_test.py                          统一命令行、注意力文件及分析元数据
-│   │   ├── common_test.py                            场景选择、缺失缓存补编译、精度、逐层特征提取、跨批次 token 预算和绘图工具
+│   │   ├── context_test.py                           分析场景选择、缺失缓存补编译、checkpoint 恢复与设备精度
+│   │   ├── features_test.py                          技能名、PCA 投影、逐层特征及跨批次 token 预算
+│   │   ├── plotting_test.py                          图表网格和空白区域处理
 │   │   ├── conftest.py                               分析 schema、绘图上下文和历史编码夹具
 │   │   └── token_metadata_test.py                    决策标签、原始绝对状态与历史图所用技能身份
 │   ├── ccg-models-export/tests/                      ONNX 导出测试
-│   │   ├── config/
-│   │   │   └── config_test.py                        导出和 parity 环境变量、部署路径、空场景动作预算及容差校验
 │   │   ├── contracts/
-│   │   │   ├── contract_test.py                      固定容量、字段顺序变化下的动态切片及各 dtype 的零填充
+│   │   │   ├── capacity_test.py                      固定容量、字段顺序变化下的动态切片及各 dtype 的零填充
 │   │   │   ├── deployment_contract_test.py           manifest schema、输入与模型结构、词表签名、死亡事件和浮点输出范围
 │   │   │   └── deployment_profile_test.py            职业标识与部署 profile 路径
 │   │   ├── export/
@@ -159,26 +158,27 @@ FFXIV_CCG/
 │   │   │   ├── graph_test.py                         低精度导出保留 FP32 输入值和权重
 │   │   │   └── publish_test.py                       Windows 暂时拒绝访问时重试目录发布
 │   │   ├── io/
-│   │   │   └── artifact_io_test.py                   golden NPZ 字节确定性和 PyTorch 报告合并
+│   │   │   ├── artifacts_test.py                     golden NPZ 字节确定性和 PyTorch 报告合并
+│   │   │   └── golden_test.py                        BF16 位模式与部署验收样本的 NPZ 字节可复现性
 │   │   ├── policy/
-│   │   │   └── policy_test.py                        纯 Tensor 策略、逐层 padding 矩阵、raw logits、trace 和 torch.export 图捕获
+│   │   │   └── onnx_policy_test.py                   纯 Tensor 策略、逐层 padding 矩阵、raw logits、trace 和 torch.export 图捕获
 │   │   └── runtime/
-│   │       ├── ort_runtime_test.py                   ORT Provider 选择、回退限制、TF32 配置和会话初始化失败提示
-│   │       ├── tensor_runtime_test.py                ORT Tensor I/O、bool NumPy 回退、非 bool DLPack 和 BF16 golden 编码
 │   │       └── validation_test.py                    真实 BF16 checkpoint 的职业 profile、词表、容量和 CUDA padding 矩阵
 │   ├── ccg-models-replay/tests/                      自回归回放测试
 │   │   ├── outputs/
 │   │   │   └── markdown_test.py                      回放报告中的技能名、执行后端和历史消融对照
 │   │   ├── backends_test.py                          后端精度、性能统计、PT/ORT logits 对比及两端在 CPU、CUDA 上复用固定输入
 │   │   ├── batch_replay_test.py                      冷缓存并行补编译、历史消融和 GRPO 并发采样一致性
+│   │   ├── cache_test.py                             场景缓存补编译、动作与词表变更、读取器淘汰后同名分片的替换
 │   │   ├── config_test.py                            .env 加载与覆盖、checkpoint 和 ONNX manifest 路由、模式及上限校验
 │   │   ├── conftest.py                               环境隔离、最小 checkpoint 与场景、数据集、策略及共享引擎跟踪夹具
-│   │   ├── context_test.py                           场景模板归一化、目标数、可选中状态、移动与团辅同步和 live batch 构造
+│   │   ├── context_test.py                           场景模板、窗口同步、live batch 及非状态字段的冻结基线比对
 │   │   ├── parallel_test.py                          多队列顺序和容量、变长 mask、故障唤醒、共享引擎与真实模型串并行合批等价性
 │   │   ├── parity_test.py                            PT/ORT 逐决策验收、失败轨迹审计、容差校验和多场景报告登记
 │   │   ├── ppg_test.py                               GCD 计数、直接与 DoT 威力累计、当前状态 GCD 恢复和固定动作顺序校验
-│   │   ├── replay_test.py                            解码、KV cache、历史消融、事件时间线、无合法动作推进和共享会话与缓存生命周期
-│   │   └── scheduler_test.py                         绝对时间推进、场景边界同步、读条及 GCD 与 oGCD 调度
+│   │   ├── replay_test.py                            解码、KV cache、历史消融、事件推进和共享会话生命周期
+│   │   ├── scheduler_test.py                         绝对时间推进、场景边界同步、读条及 GCD 与 oGCD 调度
+│   │   └── state_refactor_non_state_baseline.json.br 重构前的引擎输出、历史数据和模型非状态输入及对应源码哈希
 │   ├── ccg-runtime/tests/                            共享运行工具测试
 │   │   ├── data/                                     数据文件与目录测试
 │   │   │   ├── file_inventory_test.py                持久校验复用、依赖变化、索引损坏回退和增量校验
@@ -186,11 +186,13 @@ FFXIV_CCG/
 │   │   │   └── layout_test.py                        数据阶段路径映射、验证集目录、百分位区间校验和按副本与区间分组
 │   │   ├── engine/                                   进程内引擎接口测试
 │   │   │   └── backend_test.py                       动作校验、读条覆盖、原生观测、批量回放包隔离、多线程共享引擎和队列生命周期
+│   │   ├── onnx/                                     ONNX Runtime 推理接口测试
+│   │   │   ├── session_test.py                       执行提供程序选择、回退限制、TF32 配置及会话启动错误
+│   │   │   └── tensors_test.py                       ORT 张量绑定、布尔张量的 NumPy 转换及其他类型的 DLPack 传输
 │   │   ├── pytorch/                                  PyTorch 执行与序列化测试
 │   │   │   ├── execution_test.py                     批次张量设备迁移和不同计算精度下的 autocast 行为
 │   │   │   └── serialization_test.py                 恶意 pickle 拒绝、旧 checkpoint 的跨平台路径兼容和保存前路径转换
-│   │   └── scene/                                    参考场景选择与状态调度测试
-│   │       ├── source_test.py                        场景优先级、无效缓存回退、只读复用和读取器淘汰后同名分片的替换
+│   │   └── scene/                                    场景事实与状态调度测试
 │   │       └── state_test.py                         场景事实流端点、分段时间、特征键重排、原始时间精度和非法时间拒绝
 │   └── ccg-tensorboard/tests/
 │       └── server_test.py                            BC 与 GRPO 阶段选择、事件目录匹配、后台就绪检查、管道关闭和托管进程回收
@@ -237,9 +239,11 @@ FFXIV_CCG/
 │   ├── __init__.py                                   测试包入口，显式声明 `tests` 为可导入包
 │   ├── _action_quality_fixtures.py                   标注命令和标注包共用的原始报告、桥接配置及 Node 进程模拟与清理夹具
 │   ├── _onnx_export_fixtures.py                      导出、回放和模型分析测试共用的真实 checkpoint 路径和契约检查、小模型 checkpoint 与部署 profile 构造
+│   ├── _replay_baseline.py                           采集引擎输出、转换与回放的非状态输入基线，拒绝覆盖已有文件
+│   ├── _scene_cache_fixtures.py                      转换与回放测试共用的场景缓存、最小样本和分片
 │   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
 │   ├── setup_test.py                                 验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
-│   ├── test_common_boundaries.py                     检查公共组件的依赖方向，验证单独导入共享配置、上下文契约与窗口索引等模块时不会加载训练入口或 PyTorch
+│   ├── test_common_boundaries.py                     共享配置、上下文、PyTorch 和 ONNX 运行工具的导入边界与依赖方向
 │   └── test_main.py                                  根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现

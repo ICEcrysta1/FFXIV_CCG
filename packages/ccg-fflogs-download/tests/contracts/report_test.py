@@ -31,7 +31,7 @@ def test_analysis_payload_preserves_report_and_training_contract(analysis_meta):
     assert saved["targetIsFriendly"] is False
     assert payload["events_complete"] is True
     assert "abilityGameID" not in event
-    from ccg_fflogs_convert.extraction.extraction import _get_ability_id
+    from ccg_fflogs_convert.extraction.actions import _get_ability_id
     assert _get_ability_id(saved) == 3577
 
 

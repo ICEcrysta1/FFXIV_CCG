@@ -1,22 +1,14 @@
-"""ONNX 正式发布门禁的场景与动作预算策略。"""
+"""ONNX 正式发布的场景与动作预算校验。"""
 
 from __future__ import annotations
 
-RELEASE_EMPTY_MIN_GCDS = 128
-RELEASE_SCENE_MIN_ACTIONS = 100
-RELEASE_EMPTY_ACTIONS_PER_GCD_BUDGET = 4
-RELEASE_EMPTY_ACTION_BUDGET_RESERVE = 32
-
-
-def minimum_empty_action_budget(max_gcds: int) -> int:
-    """为每个 GCD 的动作与强制首步、额外 weave 留出正式门禁预算。"""
-    resolved_gcds = int(max_gcds)
-    if resolved_gcds < 1:
-        raise ValueError(f"max_gcds must be >= 1, got {max_gcds}")
-    return (
-        resolved_gcds * RELEASE_EMPTY_ACTIONS_PER_GCD_BUDGET
-        + RELEASE_EMPTY_ACTION_BUDGET_RESERVE
-    )
+from ccg_config.onnx import (
+    RELEASE_EMPTY_ACTION_BUDGET_RESERVE,
+    RELEASE_EMPTY_ACTIONS_PER_GCD_BUDGET,
+    RELEASE_EMPTY_MIN_GCDS,
+    RELEASE_SCENE_MIN_ACTIONS,
+    minimum_empty_action_budget,
+)
 
 
 def validate_release_scenario_request(

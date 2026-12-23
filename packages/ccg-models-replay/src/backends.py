@@ -11,6 +11,7 @@ from time import perf_counter
 from typing import Protocol
 
 import torch
+from ccg_config.onnx import ORT_PROVIDER_CUDA
 from ccg_config.policy import ModelConfig
 from ccg_config.precision import (
     PRECISION_BF16,
@@ -23,18 +24,15 @@ from ccg_config.repetition import (
     parse_repetition_config,
     repetition_config_from_checkpoint,
 )
-from ccg_models_export.contracts.contract import TENSOR_INPUT_NAMES
+from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
 from ccg_models_export.contracts.deployment_contract import DeploymentManifest
-from ccg_models_export.release.release import (
+from ccg_models_export.release.evidence import (
     RELEASE_REPORT_FILENAME,
     verify_release_report,
 )
-from ccg_models_export.runtime.ort_runtime import (
-    ORT_PROVIDER_CUDA,
-    create_ort_session,
-)
 from ccg_models_export.runtime.precision import onnx_torch_dtype
-from ccg_models_export.runtime.tensor_runtime import run_ort_tensors
+from ccg_runtime.onnx.session import create_ort_session
+from ccg_runtime.onnx.tensors import run_ort_tensors
 from ccg_runtime.pytorch.execution import autocast_context
 from ccg_runtime.pytorch.serialization import safe_torch_load
 

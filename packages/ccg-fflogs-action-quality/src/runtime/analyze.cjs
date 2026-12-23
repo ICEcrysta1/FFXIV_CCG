@@ -4,7 +4,7 @@ const path = require('path');
 const zlib = require('zlib');
 const {toJson} = require('./serialize.cjs');
 const {createReferences} = require('./references.cjs');
-const {extractCommon} = require('./extract/common.cjs');
+const {extractSharedRules} = require('./extract/shared_rules.cjs');
 const {selectMeta} = require('./routing.cjs');
 const {createTimeline} = require('./time.cjs');
 const {captureAttribution, attachActions} = require('./attribution.cjs');
@@ -61,7 +61,7 @@ async function analyze(request) {
   }));
   const reference = createReferences(raw, pull, resolveActorId);
   attachActions(fightLabels, captured, attribution, reference);
-  const common = extractCommon(parser, reference);
+  const common = extractSharedRules(parser, reference);
   const extractors = {
     BLACK_MAGE: () => require('./extract/black_mage.cjs').extractBlackMage(parser, reference, request.analyzer_root),
     MACHINIST: () => require('./extract/machinist.cjs').extractMachinist(parser),

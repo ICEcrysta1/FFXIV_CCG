@@ -19,14 +19,14 @@ from common.policy.data.contracts.context_fields import (
 )
 from common.policy.data.contracts.input_contract import residual_composition_contract
 
-from ..io.artifact_io import file_sha256
+from ..io.artifacts import file_sha256
+from ..io.golden import golden_encoding
 from ..runtime.precision import (
     onnx_torch_dtype,
     precision_onnx_dtype,
     validate_deployment_logit_softcap,
 )
-from ..runtime.tensor_runtime import golden_encoding
-from .contract import OUTPUT_NAMES, TENSOR_INPUT_NAMES, CapacityContract
+from .capacity import OUTPUT_NAMES, TENSOR_INPUT_NAMES, CapacityContract
 from .deployment_profile import stable_sha256
 
 # 输入与状态机执行语义变化后，旧导出包不得继续被部署侧接受。

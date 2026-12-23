@@ -6,11 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 
-import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from ccg_config.precision import model_dtype
 from ccg_runtime.data.json_io import atomic_write_json
+from matplotlib import colormaps
+from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 from torch import nn
 from torch.nn import functional as F
@@ -23,10 +24,9 @@ from common.policy.model.execution.causal_encoder import (
 )
 from common.policy.model.repetition import build_repetition_penalty_mask
 
-from ..common import (
+from ..context import ModelAnalysisContext, analysis_batches
+from ..plotting import (
     SUPTITLE_FONTSIZE,
-    ModelAnalysisContext,
-    analysis_batches,
     create_grid_figure,
     hide_empty_tiles,
     save_figure,
@@ -469,7 +469,7 @@ def _plot_surface_grid(
 ) -> None:
     layer_count = losses.shape[0]
     x_grid, y_grid = np.meshgrid(coordinates, coordinates)
-    color_map = plt.get_cmap(LOSS_LANDSCAPE_CMAP)
+    color_map = colormaps[LOSS_LANDSCAPE_CMAP]
     fig, axes = create_grid_figure(
         layer_count,
         cell_size=LOSS_LANDSCAPE_CELL_SIZE_3D,
@@ -513,7 +513,7 @@ def _plot_surface_grid(
         ax.set_zlabel("cross entropy")
         ax.view_init(elev=28, azim=-58)
     hide_empty_tiles(axes, layer_count)
-    scalar_map = plt.cm.ScalarMappable(norm=Normalize(0.0, 1.0), cmap=color_map)
+    scalar_map = ScalarMappable(norm=Normalize(0.0, 1.0), cmap=color_map)
     scalar_map.set_array([])
     fig.colorbar(
         scalar_map,
@@ -540,7 +540,7 @@ def _plot_contour_grid(
 ) -> None:
     layer_count = losses.shape[0]
     x_grid, y_grid = np.meshgrid(coordinates, coordinates)
-    color_map = plt.get_cmap(LOSS_LANDSCAPE_CMAP)
+    color_map = colormaps[LOSS_LANDSCAPE_CMAP]
     fig, axes = create_grid_figure(layer_count, cell_size=LOSS_LANDSCAPE_CELL_SIZE_2D)
     for layer_index, layer_loss in enumerate(losses):
         ax = axes.flat[layer_index]
@@ -580,7 +580,7 @@ def _plot_contour_grid(
         ax.set_ylabel("direction y")
         ax.set_aspect("equal", adjustable="box")
     hide_empty_tiles(axes, layer_count)
-    scalar_map = plt.cm.ScalarMappable(norm=Normalize(0.0, 1.0), cmap=color_map)
+    scalar_map = ScalarMappable(norm=Normalize(0.0, 1.0), cmap=color_map)
     scalar_map.set_array([])
     fig.colorbar(
         scalar_map,

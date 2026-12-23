@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-from ccg_models_analysis import common as analysis_common
+from ccg_models_analysis import context as analysis_context
+from ccg_models_analysis import features, token_metadata
 from ccg_models_analysis.outputs import history_embedding
 from ccg_models_analysis.token_metadata import build_decision_metadata
 
@@ -30,7 +31,7 @@ def test_model_analysis_metadata_and_black_mage_fallbacks(
         "action_potencies": (290.0, 0.0), "action_is_gcd": (True, False),
     }
     metadata = build_decision_metadata(batch, job_tag="black_mage", **options)
-    assert set(metadata) == set(analysis_common.ANALYSIS_FEATURES)
+    assert set(metadata) == set(token_metadata.ANALYSIS_FEATURES)
     assert metadata["step_index"].tolist() == [7]
     assert metadata["potency"].tolist() == [potency]
     assert metadata["gcd_type"].tolist() == [gcd_type]
@@ -75,13 +76,13 @@ def test_compact_causal_analysis_preserves_gathered_skill_ids_and_absolute_state
     ).eval()
     layout = dataset.schema.state_layout(data_spec.action_keys)
     encoder = ContextEncoder(dataset.normalizer, dataset.schema, layout=layout)
-    runtime = analysis_common.ModelAnalysisContext(
+    runtime = analysis_context.ModelAnalysisContext(
         model=model, dataset=dataset, data_spec=data_spec, device=torch.device("cpu"),
         checkpoint_path=tmp_path / "checkpoint.pt", source_path=source,
         output_dir=tmp_path, vocab=SkillVocab.build_from_job_tag(data_spec.job_tag), precision="float32",
         context_encoder=encoder,
     )
-    context = analysis_common.extract_layer_features(runtime, max_samples=len(dataset), max_tokens=512, batch_size=len(dataset))
+    context = features.extract_layer_features(runtime, max_samples=len(dataset), max_tokens=512, batch_size=len(dataset))
     mp_index = layout.base_feature_keys.index("request_state.mp")
     mp = context.decision_metadata["mp_bucket"]
     np.testing.assert_array_equal(mp, raw_batch["current_state_abs_values"][:, mp_index].numpy())

@@ -18,11 +18,9 @@ from ccg_config.policy import (
 )
 from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_models_replay.backends import PyTorchPolicyBackend
+from ccg_models_replay.cache import ReplayCacheStore
 from ccg_models_replay.parallel import ParallelRollouts
-from ccg_models_replay.replay import (
-    AutoregressiveReplaySession,
-    ReplayCacheStore,
-)
+from ccg_models_replay.replay import AutoregressiveReplaySession
 
 from common.policy.data import ActionSpace
 from common.training.optimizer import build_optimizer

@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 
-from ccg_models_export.config.config import (
+from ccg_config.onnx import (
     OnnxExportConfig,
     load_export_config,
     load_parity_config,
 )
 from ccg_models_export.export.api import export_package
 from ccg_models_export.export.environment import validate_export_environment
+from ccg_models_export.release.evidence import verify_release
 from ccg_models_export.release.policy import validate_release_scenario_request
-from ccg_models_export.release.release import verify_release
 from ccg_models_replay.batch_replay import run_replays
 from ccg_models_replay.config import load_replay_config
 from ccg_models_replay.outputs.markdown import write_markdown

@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 import torch
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
-from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
+from ccg_fflogs_convert.source.reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
 from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 

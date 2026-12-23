@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from itertools import pairwise
 
-from ..config.constants import DOWNTIME_BOUNDARY_MARGIN
-from .extraction import _collect_begincasts, _get_ability_id, _take_begincast
+from .actions import _collect_begincasts, _get_ability_id, _take_begincast
+
+# 停手端点的动作仍可命中，边界内缩量默认采用动作队列窗口。
+DOWNTIME_BOUNDARY_MARGIN = 0.05
 
 
 def _collect_party_cast_actions(

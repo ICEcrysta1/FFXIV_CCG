@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from .onnx import ORT_PROVIDER_CUDA
+
 
 @dataclass(frozen=True)
 class AutoregressiveReplayConfig:
@@ -39,7 +41,7 @@ class AutoregressiveReplayConfig:
     use_kv_cache: bool = True
     backend: str = "pytorch"
     onnx_package_path: Path | None = None
-    ort_provider: str = "CUDAExecutionProvider"
+    ort_provider: str = ORT_PROVIDER_CUDA
     policy_precision: str | None = None
 
     def __post_init__(self) -> None:

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import torch
+from ccg_config.onnx import ORT_PROVIDER_CUDA
+from ccg_runtime.onnx.session import create_ort_session
+from ccg_runtime.onnx.tensors import run_ort_tensors
 
-from ..contracts.contract import OUTPUT_NAMES, TENSOR_INPUT_NAMES
-from ..runtime.ort_runtime import ORT_PROVIDER_CUDA, create_ort_session
+from ..contracts.capacity import OUTPUT_NAMES, TENSOR_INPUT_NAMES
 from ..runtime.precision import precision_tolerances
-from ..runtime.tensor_runtime import run_ort_tensors
 from ..runtime.validation import validate_ort_matrix, validate_pytorch_matrix
 from .context import ExportArtifacts, ExportContracts, RuntimeValidation
 

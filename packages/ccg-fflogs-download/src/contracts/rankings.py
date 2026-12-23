@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from ccg_runtime.data.layout import percentile_bucket
 
-from ..config.validation import _validate_report_code, validate_integer
+from ..api.validation import _validate_report_code, validate_integer
 
 
 def _is_anonymous_report(code: object) -> bool:

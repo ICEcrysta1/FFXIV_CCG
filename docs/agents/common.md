@@ -142,8 +142,12 @@ FFXIV_CCG/
 │   │   ├── pyproject.toml                            将 ccg_config 映射到 src/，声明 python-dotenv、PyYAML 和可选的 PyTorch 依赖
 │   │   ├── src/
 │   │   │   ├── __init__.py                           轻量包入口
+│   │   │   ├── action_quality.py                     解析动作标注的分析器路径、版本、超时和资源限制
+│   │   │   ├── fflogs_convert.py                     加载职业日志转换、GCD 检测、移动窗口和动作标签准入配置
+│   │   │   ├── fflogs_download.py                    加载 FFLogs 下载目标与验证集比例，按代号或 Zone ID 解析副本
 │   │   │   ├── game.py                               系统、职业、状态和技能数据类，职业契约校验与 SkillBook 技能索引
 │   │   │   ├── normalization.py                      字段归一化配置加载与 FP32 有效尺度校验
+│   │   │   ├── onnx.py                               解析 ONNX 导出、回放与发布验收的共享环境参数、路径和动作预算
 │   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
 │   │   │   ├── oversampling.py                       职业模型的过采样动作模式、忽略动作和序列权重解析
 │   │   │   ├── policy.py                             按职业和模型变体合并策略清单，校验 ModelConfig 与 BC 和 GRPO 共用的 PolicyRunConfig，解析设备、checkpoint 与缓存路径
@@ -153,7 +157,7 @@ FFXIV_CCG/
 │   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
 │   │   │   ├── replay.py                             自回归回放配置数据类
 │   │   │   └── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
-│   │   └── tests/                                    游戏配置、策略清单和 YAML 读取测试
+│   │   └── tests/                                    游戏、策略、FFLogs 与 ONNX 配置及 YAML 读取测试
 │   ├── ccg-contracts/                                uv 工作区成员，依照 config/schema.yaml 定义引擎输出、日志转换与模型输入共用的上下文契约
 │   │   ├── pyproject.toml                            将 ccg_contracts 映射到 src/，依赖 ccg-config 读取共享 schema
 │   │   └── src/
@@ -170,7 +174,7 @@ FFXIV_CCG/
 │   ├── ccg-models-analysis/                          uv 工作区成员，负责模型分析、缓存补编译与分析图输出
 │   ├── ccg-models-export/                            uv 工作区成员，负责 ONNX 导出、部署契约、ORT 运行时验证与发布状态校验
 │   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证
-│   ├── ccg-runtime/                                  uv 工作区成员，提供上下文字段索引、数据文件处理、进程内战斗引擎适配、PyTorch 执行与序列化、场景选择与调度
+│   ├── ccg-runtime/                                  uv 工作区成员，提供上下文字段索引、数据文件处理、战斗引擎适配、PyTorch 与 ONNX Runtime 执行及场景调度
 │   └── ccg-tensorboard/                              uv 工作区成员，负责 BC 和 GRPO 的 TensorBoard 服务、就绪检查和进程回收
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交

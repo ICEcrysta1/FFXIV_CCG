@@ -4,19 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from matplotlib import colormaps
 
-from ..common import (
-    ATTENTION_CMAP_NAME,
-    AnalysisContext,
-    analysis_batches,
-    create_figure,
-    pca_projection,
-    save_figure,
-    skill_name_by_vocab_id,
-)
+from ..context import AnalysisContext, analysis_batches
+from ..features import pca_projection, skill_name_by_vocab_id
+from ..plotting import ATTENTION_CMAP_NAME, create_figure, save_figure
 
 
 def plot_history_embeddings(
@@ -85,7 +79,7 @@ def _plot_history_embedding(values, skill_ids, names, kind: str, path: Path) -> 
         coordinates = np.pad(coordinates, ((0, 0), (0, 2 - components)))
         explained = np.pad(explained, (0, 2 - components))
     unique_ids = sorted(int(value) for value in np.unique(skill_ids) if value > 0)
-    color_map = plt.get_cmap(ATTENTION_CMAP_NAME, max(1, len(unique_ids)))
+    color_map = colormaps[ATTENTION_CMAP_NAME].resampled(max(1, len(unique_ids)))
     fig, ax = create_figure((15.0, 10.0))
     for color_index, skill_id in enumerate(unique_ids):
         mask = skill_ids == skill_id

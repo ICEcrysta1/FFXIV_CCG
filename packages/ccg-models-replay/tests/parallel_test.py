@@ -241,7 +241,7 @@ def test_real_model_variable_history_matches_serial(dataset, use_cache, precisio
     samples = [encoder.encode(move_batch(TrainingCollator()([dataset[index]]), device))
                for index in range(min(3, len(dataset)))]
     # 标签与训练监督字段不属于在线模型输入。
-    from ccg_models_export.contracts.contract import TENSOR_INPUT_NAMES
+    from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
     live_keys = {*TENSOR_INPUT_NAMES, "action_legal_mask"}
     samples = [{key: value for key, value in sample.items() if key in live_keys} for sample in samples]
     samples = [{key: value.to(device) for key, value in sample.items()} for sample in samples]

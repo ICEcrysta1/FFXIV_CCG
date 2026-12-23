@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 import torch
-from ccg_models_export.contracts.contract import CapacityContract
+from ccg_models_export.contracts.capacity import CapacityContract
 from ccg_models_export.contracts.deployment_profile import DeploymentProfile
 from ccg_models_export.export.checkpoint import load_policy
 from ccg_models_export.runtime.validation import (

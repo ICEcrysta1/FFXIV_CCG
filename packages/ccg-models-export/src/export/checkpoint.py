@@ -14,11 +14,11 @@ from ccg_runtime.pytorch.serialization import safe_torch_load
 from common.policy.data import DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel
 
-from ..contracts.contract import CapacityContract
+from ..contracts.capacity import CapacityContract
 from ..contracts.deployment_contract import DeploymentContract
 from ..contracts.deployment_profile import DeploymentProfile
-from ..io.artifact_io import file_sha256
-from ..policy.policy import OnnxPolicy
+from ..io.artifacts import file_sha256
+from ..policy.onnx_policy import OnnxPolicy
 from ..runtime.precision import validate_deployment_logit_softcap
 from .context import ExportContracts
 

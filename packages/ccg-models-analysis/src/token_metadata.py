@@ -8,6 +8,8 @@ from .job_labels.black_mage import decision_state_labels
 
 ANALYSIS_MP_MAX = 10000.0
 
+# 仅用于分析显示，不写回模型的 role_ids。
+ROLE_CURRENT_STATE = 4
 ANALYSIS_FEATURES = {
     "step_index": "step index",
     "label_index": "label action index",

@@ -10,7 +10,7 @@ import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_config.replay import AutoregressiveReplayConfig
-from ccg_fflogs_convert.cache import cache_compile
+from ccg_fflogs_convert.cache import compiler
 from ccg_models_replay import parallel
 from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.engine.backend import InProcessEngine
@@ -120,5 +120,5 @@ def engines(monkeypatch):
             super().close()
 
     monkeypatch.setattr(parallel, "InProcessEngine", TrackedEngine)
-    monkeypatch.setattr(cache_compile, "InProcessEngine", lambda *_a, **_k: pytest.fail("补编译不得另建引擎"))
+    monkeypatch.setattr(compiler, "InProcessEngine", lambda *_a, **_k: pytest.fail("补编译不得另建引擎"))
     return engines

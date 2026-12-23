@@ -15,7 +15,6 @@ from ccg_models_replay.replay import (
     AutoregressiveReplay,
     AutoregressiveReplaySession,
     NoLegalActionError,
-    ReplayCacheStore,
     ReplayResult,
     ReplayRow,
     ReplaySnapshot,
@@ -134,105 +133,6 @@ class _FakeBackend:
         del next_observation_timestamp
         self.state.time = float(timestamp)
         self.history.append({"skill_key": action})
-
-
-def test_replay_compiles_missing_cache_and_retries(monkeypatch, tmp_path):
-    config = SimpleNamespace(
-        scene_json_path=tmp_path / "scene.json",
-        cache_dir=tmp_path / "cache",
-        model_context_capacity=1024,
-        cache_shard_size=768,
-        cache_max_shards=24,
-    )
-    normalizer = SimpleNamespace(
-        ensure_job_resources=lambda _job_tag: None,
-        cache_signature={"version": 1},
-    )
-    reader = object()
-    load_calls = []
-    compile_calls = []
-
-    def fake_load(*args, **kwargs):
-        load_calls.append((args, kwargs))
-        return None if len(load_calls) == 1 else reader
-
-    monkeypatch.setattr(replay_module, "load_raw_compiled_cache", fake_load)
-    monkeypatch.setattr(
-        replay_module,
-        "precompile_raw_training_caches",
-        lambda *args, **kwargs: compile_calls.append((args, kwargs)),
-    )
-
-    engine = object()
-    action_space = replay_module.ActionSpace.from_job_tag("black_mage")
-    vocab = SkillVocab.build_from_job_tag("black_mage")
-    store = ReplayCacheStore(max_shards=24)
-    assert store.load(
-        config, job_tag="black_mage", normalizer=normalizer, engine=engine, expected_action_space=action_space,
-        expected_skill_vocab=vocab,
-    ) is reader
-    assert len(load_calls) == 2
-    assert all(call[1]["expected_action_space"] == action_space for call in load_calls)
-    assert compile_calls == [
-        (
-            ([config.scene_json_path],),
-            {
-                "job_tag": "black_mage",
-                "normalizer": normalizer,
-                "expected_action_space": action_space,
-                "expected_skill_vocab": vocab,
-                "int_dtype": torch.int32,
-                "float_dtype": torch.float32,
-                "cache_dir": config.cache_dir,
-                "shard_size": 768,
-                "max_shards": 24,
-                "engine": engine,
-            },
-        )
-    ]
-
-
-def test_replay_cache_store_reuses_reader_for_unchanged_scene(monkeypatch, tmp_path):
-    source_path = tmp_path / "scene.json"
-    source_path.write_text("{}", encoding="utf-8", newline="\n")
-    config = SimpleNamespace(
-        scene_json_path=source_path,
-        cache_dir=tmp_path / "cache",
-        model_context_capacity=1024,
-        cache_shard_size=768,
-        cache_max_shards=24,
-    )
-    normalizer = SimpleNamespace(cache_signature={"version": 1}, ensure_job_resources=lambda _job: None)
-    reader = object()
-    load_calls = []
-
-    monkeypatch.setattr(
-        replay_module,
-        "load_raw_compiled_cache",
-        lambda *args, **kwargs: load_calls.append((args, kwargs)) or reader,
-    )
-
-    store = ReplayCacheStore(max_shards=2)
-    engine = object()
-    action_space = replay_module.ActionSpace.from_job_tag("black_mage")
-    vocab = SkillVocab.build_from_job_tag("black_mage")
-    kwargs = {"job_tag": "black_mage", "normalizer": normalizer, "engine": engine,
-              "expected_action_space": action_space, "expected_skill_vocab": vocab}
-    assert store.load(config, **kwargs) is reader
-    assert store.load(config, **kwargs) is reader
-    assert len(load_calls) == 1
-    assert load_calls[0][1]["shard_cache"] is store._shard_cache
-    # 同一 source 的 reader 不能跨模型动作契约复用。
-    changed = replace(action_space, action_is_gcd=(not action_space.action_is_gcd[0], *action_space.action_is_gcd[1:]))
-    assert store.load(config, **{**kwargs, "expected_action_space": changed}) is reader
-    assert len(load_calls) == 2
-    assert load_calls[-1][1]["expected_action_space"] == changed
-    # 完整词表发生变化时，即使输出动作未变，也必须重新校验 reader。
-    entries = list(vocab)
-    entries[0], entries[1] = (entries[0][0], entries[1][1]), (entries[1][0], entries[0][1])
-    changed_vocab = SkillVocab.from_entries(entries)
-    assert store.load(config, **{**kwargs, "expected_skill_vocab": changed_vocab}) is reader
-    assert len(load_calls) == 3
 
 
 def test_replay_session_reset_reinitializes_backend_and_state_machine(constructor_config):

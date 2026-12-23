@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from ..config.config import load_action_quality_skill_policy
-from .extraction import _get_ability_id
+from ccg_config.fflogs_convert import load_action_quality_skill_policy
+
+from .actions import _get_ability_id
 
 
 def attach_action_quality_labels(

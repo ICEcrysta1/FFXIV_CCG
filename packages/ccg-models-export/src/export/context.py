@@ -10,9 +10,9 @@ import torch
 
 from common.policy.data import DataSpec
 
-from ..contracts.contract import CapacityContract
+from ..contracts.capacity import CapacityContract
 from ..contracts.deployment_contract import DeploymentContract
-from ..policy.policy import OnnxPolicy
+from ..policy.onnx_policy import OnnxPolicy
 
 
 @dataclass(frozen=True)

@@ -115,7 +115,7 @@ def _batch_source():
 
 def _batch_components(int_dtype_name="int32", float_dtype_name="float32"):
     import torch
-    from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
+    from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
     from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 
@@ -136,7 +136,7 @@ def _batch_components(int_dtype_name="int32", float_dtype_name="float32"):
 
 
 def test_death_marker_prefix_is_independent_of_equal_skill_history_lengths():
-    from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
+    from ccg_fflogs_convert.source.reader import TrainingSourceReader
 
     payload = _batch_source()
     marker = {"token": "<dead/>", "timestamp": 2.0, "after_history_length": 1, "step": 3}
@@ -157,7 +157,7 @@ def test_death_marker_prefix_is_independent_of_equal_skill_history_lengths():
     {"after_history_length": -1}, {"after_history_length": True}, {"after_history_length": 2},
 ])
 def test_source_reader_rejects_invalid_death_marker_boundaries(change):
-    from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
+    from ccg_fflogs_convert.source.reader import TrainingSourceReader
 
     payload = _batch_source()
     payload["history_markers"] = [{
@@ -169,7 +169,7 @@ def test_source_reader_rejects_invalid_death_marker_boundaries(change):
 
 @pytest.mark.parametrize("field,value", [("timestamp", 1.0), ("step", 2), ("after_history_length", 0)])
 def test_source_reader_rejects_reordered_death_markers(field, value):
-    from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
+    from ccg_fflogs_convert.source.reader import TrainingSourceReader
 
     payload = _batch_source()
     payload["history_markers"] = [
@@ -181,8 +181,8 @@ def test_source_reader_rejects_reordered_death_markers(field, value):
 
 
 def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
-    from ccg_fflogs_convert.cache.cache_writer import write_compiled_cache_stream
-    from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
+    from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
+    from ccg_fflogs_convert.source.reader import TrainingSourceReader
 
     from common.policy.data.cache.compiled_cache import (
         CompiledCacheReader,
@@ -244,7 +244,7 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
 
 def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tmp_path):
     """兼容旧分片逐行的场景长度与质量等级，损坏的列不能错配到相邻样本。"""
-    from ccg_fflogs_convert.cache.cache_writer import write_compiled_cache_stream
+    from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
 
     from common.policy.data.cache.compiled_cache import (
         CACHE_FORMAT,
@@ -378,7 +378,7 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
     """低精度缓存也必须保留技能数值差异，并能直接进入正式上下文编码。"""
     import torch
     from ccg_config.normalization import NormalizerConfig
-    from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
+    from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
     from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 

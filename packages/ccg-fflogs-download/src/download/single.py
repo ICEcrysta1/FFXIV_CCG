@@ -6,10 +6,14 @@ import os
 from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, is_json_file
 
 from ..api.client import FFLogsV2Client
-from ..config.validation import _validate_report_code
+from ..api.validation import _validate_report_code
 from ..contracts.events import _attach_analysis_events
-from ..contracts.models import FightInfo, ReportMeta
-from ..contracts.report import _build_download_payload, _find_fight
+from ..contracts.report import (
+    FightInfo,
+    ReportMeta,
+    _build_download_payload,
+    _find_fight,
+)
 from ..io.filenames import _build_output_filename
 from ..io.urls import parse_fflogs_url
 

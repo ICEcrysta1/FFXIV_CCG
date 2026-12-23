@@ -7,7 +7,7 @@ from threading import Barrier
 import pytest
 from ccg_cli import annotate as cli
 from ccg_cli import menu
-from ccg_fflogs_action_quality import config, runner
+from ccg_fflogs_action_quality import annotation, node_pool
 from ccg_runtime.data.json_io import atomic_write_json, read_json
 
 from tests import _action_quality_fixtures as fixtures
@@ -20,20 +20,20 @@ launched_nodes = fixtures.launched_nodes
 
 def test_incremental_skip_requires_matching_source_and_engine(raw_file, bridge_config, monkeypatch):
     fixtures.fake_process(monkeypatch)
-    output = runner.annotate_file(raw_file, config=bridge_config)
-    assert runner.annotation_is_current(raw_file, output, commit="test-commit")
-    assert not runner.annotation_is_current(raw_file, output, commit="other-commit")
+    output = annotation.annotate_file(raw_file, config=bridge_config)
+    assert annotation.annotation_is_current(raw_file, output, commit="test-commit")
+    assert not annotation.annotation_is_current(raw_file, output, commit="other-commit")
     legacy = read_json(output)
     legacy["analysis"]["bridge_version"] = 2
     legacy["analysis"]["severity_weights"] = {"medium": 0.5}
     legacy["analysis"]["fight_labels"][0]["severity_weight"] = 0.5
     atomic_write_json(output, legacy)
-    assert not runner.annotation_is_current(raw_file, output, commit="test-commit")
+    assert not annotation.annotation_is_current(raw_file, output, commit="test-commit")
     atomic_write_json(output, {**read_json(raw_file),
                               "analysis": {**legacy["analysis"], "bridge_version": 4}})
-    assert not runner.annotation_is_current(raw_file, output, commit="test-commit")
-    output = runner.annotate_file(raw_file, config=bridge_config)
-    assert runner.annotation_is_current(raw_file, output, commit="test-commit")
+    assert not annotation.annotation_is_current(raw_file, output, commit="test-commit")
+    output = annotation.annotate_file(raw_file, config=bridge_config)
+    assert annotation.annotation_is_current(raw_file, output, commit="test-commit")
 
     monkeypatch.setattr(cli, "load_bridge_config", lambda: bridge_config)
     monkeypatch.setattr(cli, "annotate_file", lambda *_args, **_kwargs: pytest.fail("valid output must skip Node"))
@@ -42,7 +42,7 @@ def test_incremental_skip_requires_matching_source_and_engine(raw_file, bridge_c
     raw = read_json(raw_file)
     raw["ranking"]["percentile"] = 4.0
     atomic_write_json(raw_file, raw)
-    assert not runner.annotation_is_current(raw_file, output, commit="test-commit")
+    assert not annotation.annotation_is_current(raw_file, output, commit="test-commit")
     reruns = []
     monkeypatch.setattr(cli, "annotate_file", lambda source, **_kwargs: reruns.append(source) or output)
     assert menu.main(["--action", "annotate", str(raw_file)]) == 0
@@ -55,7 +55,7 @@ def test_cli_inventory_only_queues_stale_and_new_files(raw_file, bridge_config, 
     sources = [raw_file, raw_file.with_name("b.json.br"), raw_file.with_name("z.json.br")]
     for source in sources:
         source.write_bytes(raw_file.read_bytes())
-        runner.annotate_file(source, config=bridge_config)
+        annotation.annotate_file(source, config=bridge_config)
     monkeypatch.setattr(cli, "load_bridge_config", lambda: bridge_config)
     assert menu.main(["--action", "annotate", str(raw_file.parent)]) == 0
 
@@ -90,9 +90,9 @@ def test_cli_inventory_only_queues_stale_and_new_files(raw_file, bridge_config, 
 
 
 def test_cli_force_and_bounded_parallel_workers(raw_file, bridge_config, monkeypatch):
-    monkeypatch.setattr(config.os, "sched_getaffinity", lambda _pid: {0, 1})
+    monkeypatch.setattr(node_pool.os, "sched_getaffinity", lambda _pid: {0, 1})
     fixtures.fake_process(monkeypatch)
-    runner.annotate_file(raw_file, config=bridge_config)
+    annotation.annotate_file(raw_file, config=bridge_config)
     second = raw_file.with_name("second.json.br")
     second.write_bytes(raw_file.read_bytes())
     barrier = Barrier(2, timeout=5)
@@ -125,7 +125,7 @@ def test_cli_repeated_interrupt_stops_running_nodes_and_pending_files(
 
     for index in range(5):
         raw_file.with_name(f"pending-{index}.json.br").write_bytes(raw_file.read_bytes())
-    output = runner.output_path_for_source(raw_file, None, None)
+    output = annotation.output_path_for_source(raw_file, None, None)
     atomic_write_json(output, {"existing": True})
     before = output.read_bytes()
     runtime = tmp_path / "blocked.cjs"

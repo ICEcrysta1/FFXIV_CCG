@@ -6,6 +6,10 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
+from ccg_config.onnx import (
+    resolve_onnx_package_path,
+    resolve_ort_provider,
+)
 from ccg_config.policy import (
     load_policy_config,
     parse_compiled_cache_settings,
@@ -28,13 +32,9 @@ from ccg_config.project import (
     resolve_project_path,
 )
 from ccg_config.replay import AutoregressiveReplayConfig
-from ccg_models_export.config.config import (
-    resolve_onnx_package_path,
-    resolve_ort_provider,
-)
+from ccg_fflogs_convert.cache.scene_source import find_prepared_scene_source
 from ccg_runtime.data.json_io import is_json_file
 from ccg_runtime.pytorch.serialization import read_checkpoint_metadata
-from ccg_runtime.scene.source import find_prepared_scene_source
 
 from common.policy.data import ActionSpace, DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel

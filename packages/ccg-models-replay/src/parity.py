@@ -7,8 +7,8 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
-from ccg_models_export.io.artifact_io import write_json_atomic
-from ccg_models_export.release.release import (
+from ccg_models_export.io.artifacts import write_json_atomic
+from ccg_models_export.release.evidence import (
     RELEASE_GATE_VERSION,
     package_runtime_targets,
     parity_artifact_bindings,
@@ -19,8 +19,9 @@ from ccg_models_export.runtime.precision import parity_max_abs_tolerance
 from common.policy.data import ActionSpace
 
 from .backends import OrtPolicyBackend, ParityPolicyBackend, PyTorchPolicyBackend
+from .cache import ReplayCacheStore
 from .parallel import ParallelRollouts
-from .replay import AutoregressiveReplay, AutoregressiveReplaySession, ReplayCacheStore
+from .replay import AutoregressiveReplay, AutoregressiveReplaySession
 
 logger = logging.getLogger(__name__)
 

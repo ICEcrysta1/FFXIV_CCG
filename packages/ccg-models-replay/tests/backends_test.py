@@ -43,7 +43,7 @@ def test_backend_restores_parameter_precision_without_changing_bf16_compute(
     tmp_path, monkeypatch, metadata, precision, expected_dtype,
 ):
     """真实 CPU 前向覆盖训练精度恢复；仅将后端的 CUDA 设备要求替换为 CPU 执行。"""
-    from ccg_models_export.contracts.contract import (
+    from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
         make_inputs,
@@ -328,7 +328,7 @@ def test_fp16_output_quantization_rejects_other_reference_precisions(precision):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
 def test_bf16_float_compute_reference_keeps_quantized_checkpoint_weights(tmp_path):
-    from ccg_models_export.contracts.contract import (
+    from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
         make_inputs,
@@ -391,7 +391,7 @@ def test_parity_fixed_capacity_batch_stays_on_reference_device(tmp_path, device,
     """两端应复用同一份固定输入，补位结果保留在 PT 参考模型的设备上。"""
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
-    from ccg_models_export.contracts.contract import (
+    from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         make_inputs,
         slice_dynamic_inputs,
@@ -477,12 +477,12 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
     """同一真实状态机上下文经三条消费链路，只允许部署目标 dtype 引入舍入。"""
     from dataclasses import asdict
 
-    from ccg_models_export.contracts.contract import (
+    from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
     )
     from ccg_models_export.contracts.deployment_contract import DeploymentContract
-    from ccg_models_export.policy.policy import _build_batch
+    from ccg_models_export.policy.onnx_policy import _build_batch
     from ccg_models_replay.backends import build_fixed_ort_inputs
     from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
 
@@ -575,10 +575,10 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
     """读侧删除过期场景后进入八槽部署图；宿主只接收紧凑或右补齐输入。"""
     ort = pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxscript")
-    from ccg_models_export.contracts.contract import TENSOR_INPUT_NAMES
+    from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
     from ccg_models_export.export.checkpoint import load_policy_contracts
-    from ccg_models_export.runtime.tensor_runtime import run_ort_tensors
     from ccg_models_replay.backends import build_fixed_ort_inputs
+    from ccg_runtime.onnx.tensors import run_ort_tensors
 
     from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
     from tests._onnx_export_fixtures import (

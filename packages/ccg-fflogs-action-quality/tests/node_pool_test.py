@@ -11,9 +11,25 @@ from dataclasses import replace
 from threading import Event
 
 import pytest
+from ccg_config.action_quality import BridgeConfig
 from ccg_config.project import PROJECT_ROOT
 from ccg_fflogs_action_quality import node_pool
-from ccg_fflogs_action_quality.config import BridgeConfig
+
+from tests import _action_quality_fixtures as fixtures
+
+bridge_config = fixtures.bridge_config
+
+
+def test_annotation_concurrency_respects_cpu_memory_and_pending(bridge_config, monkeypatch):
+    monkeypatch.setattr(node_pool.os, "sched_getaffinity", lambda _pid: set(range(8)))
+    settings = replace(bridge_config, max_workers=32, memory_budget_mb=2048)
+    assert node_pool.annotation_worker_count(settings, 50) == 2
+    assert node_pool.annotation_worker_count(replace(settings, memory_budget_mb=3072), 50) == 4
+    assert node_pool.annotation_worker_count(settings, 2) == 2
+    assert node_pool.annotation_worker_count(replace(settings, memory_budget_mb=256), 50) == 1
+    monkeypatch.setattr(node_pool.os, "sched_getaffinity", lambda _pid: {0, 1})
+    assert node_pool.annotation_worker_count(settings, 50) == 2
+
 
 FAKE_NODE = r'''
 import json

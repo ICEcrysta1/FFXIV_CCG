@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from ccg_models_analysis import common as analysis_common
+from ccg_models_analysis import plotting, token_metadata
 from ccg_models_analysis.outputs import hidden_statistics as hidden_output
 from ccg_models_analysis.outputs import history_embedding as history_output
 from ccg_models_analysis.outputs import pca_layers as pca_output
@@ -39,7 +39,7 @@ def test_model_analysis_outputs_generate_pngs(
     original_roles = context.token_roles.copy()
     paths = hidden_output.plot_hidden_statistics(context)
     assert all(path.is_file() for path in paths)
-    assert list(norm_values) == list(analysis_common.ROLE_NAMES.values())
+    assert list(norm_values) == list(plotting.ROLE_NAMES.values())
     np.testing.assert_allclose(norm_values["history state"], np.sqrt([2.0, 3.25]))
     np.testing.assert_allclose(norm_values["current state"], [
         (np.sqrt(2.0) + np.sqrt(3.0)) / 2,
@@ -58,7 +58,7 @@ def test_model_analysis_outputs_generate_pngs(
 
     monkeypatch.setattr(pca_output, "save_figure", record_roles)
     pca_paths = pca_output.plot_layer_pca(context)
-    assert len(pca_paths) == 2 + len(analysis_common.ANALYSIS_FEATURES)
+    assert len(pca_paths) == 2 + len(token_metadata.ANALYSIS_FEATURES)
     assert all(path.is_file() for path in pca_paths)
     pca_names = {path.name for path in pca_paths}
     assert {"02_layers_pca_2d_potency.png", "02_layers_pca_2d_gcd_type.png"} <= pca_names
@@ -90,7 +90,7 @@ def test_model_analysis_outputs_generate_pngs(
             return make_history_input_encoding(values, values + 1.0, batch['history_mask'])
 
     context.model.input_encoder = FakeHistoryEncoder()
-    monkeypatch.setattr("ccg_models_analysis.common.TrainingCollator", lambda: (lambda samples: {
+    monkeypatch.setattr("ccg_models_analysis.context.TrainingCollator", lambda: (lambda samples: {
         "history_skill_ids": torch.tensor([[1, 2] for _ in samples], dtype=torch.int32),
         "history_mask": torch.ones((len(samples), 2), dtype=torch.bool),
     }))

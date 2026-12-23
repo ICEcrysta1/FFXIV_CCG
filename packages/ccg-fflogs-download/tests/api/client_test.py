@@ -5,7 +5,7 @@ import logging
 import pytest
 from ccg_fflogs_download.api import client as api_client
 from ccg_fflogs_download.api.client import FFLogsV2Client
-from ccg_fflogs_download.contracts.models import FightInfo, ReportMeta
+from ccg_fflogs_download.contracts.report import FightInfo, ReportMeta
 
 
 def test_report_metadata_fetches_fight_players_in_one_query(monkeypatch):

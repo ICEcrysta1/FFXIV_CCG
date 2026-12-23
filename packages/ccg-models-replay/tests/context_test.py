@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -957,3 +958,60 @@ def test_live_rejects_missing_old_or_future_canonical_version(version):
         builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
     with pytest.raises(ValueError, match="canonical context schema version"):
         builder.build(SimpleNamespace(timestamp=0.0, context={"gcd_remaining_seconds": 0.0}))
+
+
+def test_non_state_tokens_match_frozen_pre_refactor_baseline():
+    """保留旧基线，迁移技能状态两列后继续逐项验收其余非状态输入。"""
+    from copy import deepcopy
+
+    import torch
+    from ccg_runtime.data.json_io import read_json
+
+    from tests._replay_baseline import capture_cases
+    from tests.helpers import require_inprocess_backend
+
+    require_inprocess_backend()
+    baseline_path = Path(__file__).with_name("state_refactor_non_state_baseline.json.br")
+    baseline = read_json(baseline_path)
+    assert len(baseline["origin_commit"]) == 40
+    assert len(baseline["source_sha256"]) == 5
+    actual = capture_cases()
+    expected = deepcopy(baseline["cases"])
+
+    def check_scaled_values(current, saved, *, scene_types=None):
+        assert current["dtype"] == saved["dtype"]
+        values = torch.tensor(saved["values"], dtype=torch.float32).reshape(saved["shape"])
+        if scene_types is None:
+            # 旧 18 列中的 available_charges/next_cooldown_seconds 已移入状态。
+            values = values[..., [index for index in range(values.shape[-1]) if index not in (1, 16)]]
+            saved["shape"] = list(values.shape)
+            # 固定技能字段按名称排序，末列为 potency；旧基线技能的充能上限均为 1。
+            values[..., -1] = (values[..., -1] * (2500 / 2000)).clamp(max=1)
+        else:
+            # 三个时间列从 /120 改为 /270；target_count 类型的第四列从 /3 改为 /5。
+            values[..., :3] *= 120 / 270
+            types = torch.tensor(scene_types["values"], dtype=torch.long).reshape(scene_types["shape"])
+            values[..., 3] = torch.where(types == 3, values[..., 3] * (3 / 5), values[..., 3])
+        assert current["shape"] == saved["shape"]
+        new_values = torch.tensor(current["values"], dtype=torch.float32).reshape(current["shape"])
+        torch.testing.assert_close(new_values, values, rtol=1e-6, atol=1e-7)
+        # 浮点重新除法允许末位舍入差异，其余结构与原始记录仍逐项精确比较。
+        saved["values"] = current["values"]
+
+    for name, saved_case in expected.items():
+        current_case = actual[name]
+        check_scaled_values(current_case["raw"]["skill_features"], saved_case["raw"]["skill_features"])
+        assert len(current_case["model"]) == len(saved_case["model"])
+        for current_batch, saved_batch in zip(current_case["model"], saved_case["model"], strict=True):
+            current_inputs, saved_inputs = current_batch["inputs"], saved_batch["inputs"]
+            # 旧基线保留了失效场景的空行；只移除这些行，其余有效值继续逐项对照。
+            mask_payload = saved_inputs["scene_mask"]
+            visible_columns = torch.tensor(mask_payload["values"], dtype=torch.bool).reshape(mask_payload["shape"]).any(dim=0)
+            for key in ("scene_vectors", "scene_types", "scene_mask"):
+                field = saved_inputs[key]
+                values = torch.tensor(field["values"]).reshape(field["shape"])[:, visible_columns]
+                field["shape"], field["values"] = list(values.shape), values.tolist()
+            check_scaled_values(current_inputs["history_skill_features"], saved_inputs["history_skill_features"])
+            check_scaled_values(current_inputs["scene_vectors"], saved_inputs["scene_vectors"],
+                                scene_types=saved_inputs["scene_types"])
+    assert actual == expected

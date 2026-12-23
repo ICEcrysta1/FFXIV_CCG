@@ -9,8 +9,8 @@ from pathlib import Path
 import torch
 from ccg_config.precision import PRECISION_BF16, SUPPORTED_PRECISIONS, model_dtype
 
-from ..contracts.contract import OUTPUT_NAMES, TENSOR_INPUT_NAMES, make_inputs
-from ..io.artifact_io import file_sha256, normalize_torch_reports
+from ..contracts.capacity import OUTPUT_NAMES, TENSOR_INPUT_NAMES, make_inputs
+from ..io.artifacts import file_sha256, normalize_torch_reports
 from ..runtime.precision import precision_onnx_data_type
 from .context import ExportArtifacts, ExportContracts
 

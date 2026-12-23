@@ -4,23 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib import colormaps
+from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 
-from ..common import (
+from ..context import AnalysisContext
+from ..features import pca_projection
+from ..plotting import (
     ATTENTION_CMAP_NAME,
     ROLE_COLORS,
-    ROLE_CURRENT_STATE,
     ROLE_NAMES,
     SUPTITLE_FONTSIZE,
-    AnalysisContext,
     create_grid_figure,
     hide_empty_tiles,
-    pca_projection,
     save_figure,
 )
-from ..token_metadata import ANALYSIS_FEATURES, ANALYSIS_MP_MAX
+from ..token_metadata import ANALYSIS_FEATURES, ANALYSIS_MP_MAX, ROLE_CURRENT_STATE
 
 # 3D 子图需要额外高度容纳 z 轴标签与刻度，其余按统一网格基准。
 PCA_3D_CELL_SIZE = (5.6, 5.6)
@@ -142,13 +142,13 @@ def _plot_feature_pca_2d(
             vmin -= 0.5
             vmax += 0.5
         normalizer = Normalize(vmin=vmin, vmax=vmax)
-        color_map = plt.get_cmap(ATTENTION_CMAP_NAME)
+        color_map = colormaps[ATTENTION_CMAP_NAME]
         categories: list[str] = []
     else:
         categories = sorted(set(raw_values))
         category_index = {value: index for index, value in enumerate(categories)}
         normalizer = Normalize(vmin=0, vmax=max(1, len(categories) - 1))
-        color_map = plt.get_cmap(ATTENTION_CMAP_NAME)
+        color_map = colormaps[ATTENTION_CMAP_NAME]
 
     color_values = raw_values if numeric else np.array([category_index[value] for value in raw_values])
     colors = color_map(normalizer(color_values))
@@ -208,7 +208,7 @@ def _plot_feature_pca_2d(
         fontsize=FEATURE_SUPTITLE_FONTSIZE,
     )
     if numeric:
-        scalar_map = plt.cm.ScalarMappable(norm=normalizer, cmap=color_map)
+        scalar_map = ScalarMappable(norm=normalizer, cmap=color_map)
         scalar_map.set_array([])
         fig.colorbar(scalar_map, ax=list(axes.flat), label=label, shrink=0.82)
     save_figure(fig, path)

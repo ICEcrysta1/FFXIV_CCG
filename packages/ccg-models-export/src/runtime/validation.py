@@ -5,18 +5,18 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 
 import torch
+from ccg_runtime.onnx.tensors import run_ort_tensors
 
-from ..contracts.contract import (
+from ..contracts.capacity import (
     TENSOR_INPUT_NAMES,
     CapacityContract,
     fill_padding_values,
     make_inputs,
     slice_dynamic_inputs,
 )
-from ..policy.policy import _build_batch
-from ..policy.policy import _raw_logits as _policy_raw_logits
+from ..policy.onnx_policy import _build_batch
+from ..policy.onnx_policy import _raw_logits as _policy_raw_logits
 from .precision import precision_tolerances
-from .tensor_runtime import run_ort_tensors
 
 
 @dataclass(frozen=True)

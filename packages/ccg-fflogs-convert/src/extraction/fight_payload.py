@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
-from ..config.config import MovementDetectionConfig
-from ..config.constants import DOWNTIME_BOUNDARY_MARGIN, _round_time
-from ..scene.scene_builders import (
+from ccg_config.fflogs_convert import MovementDetectionConfig
+
+from ..scene.builders import (
     build_forced_movement_context,
     build_raid_buff_window_context,
     build_scene_context,
     build_target_count_window_context,
     build_targetable_window_context,
 )
-from ..scene.scene_queries import compute_downtime_total, resolve_anchor
-from .downtime import _collect_party_cast_actions, detect_downtime_windows
-from .extraction import _get_ability_id, extract_gcd_cast_windows
+from ..scene.queries import compute_downtime_total, resolve_anchor
+from ..timing import round_time
+from .actions import _get_ability_id, extract_gcd_cast_windows
+from .downtime import (
+    DOWNTIME_BOUNDARY_MARGIN,
+    _collect_party_cast_actions,
+    detect_downtime_windows,
+)
 from .movement import detect_forced_movement_windows
 
 
@@ -35,7 +40,7 @@ def build_output_fight_id(report_payload: dict[str, object], report_code: str) -
 def _extract_lifecycle_events(fight_actions, raw_events, *, source_id, fight_start, fight_end):
     """死亡配对实际复活保护；缺少保护时用玩家首次重新起读或施法兜底。"""
     deaths = sorted({
-        _round_time(float(event["timestamp"]) / 1000.0 - fight_start)
+        round_time(float(event["timestamp"]) / 1000.0 - fight_start)
         for event in raw_events
         if event.get("type") == "death" and event.get("targetID") == source_id
         and fight_start <= float(event["timestamp"]) / 1000.0 <= fight_end
@@ -57,13 +62,13 @@ def _extract_lifecycle_events(fight_actions, raw_events, *, source_id, fight_sta
         timestamp = float(event["timestamp"]) / 1000.0
         if not fight_start <= timestamp <= fight_end:
             continue
-        offset = _round_time(timestamp - fight_start)
+        offset = round_time(timestamp - fight_start)
         if lb3_cast:
             lb3_casts.append(offset)
         if protection:
             protections.append((offset, event))
         elif activity:
-            request = _round_time(requests.get(index, timestamp) - fight_start)
+            request = round_time(requests.get(index, timestamp) - fight_start)
             activities.append((request, offset, event))
 
     result = []
@@ -187,22 +192,22 @@ def build_fight_payload(
 
         annotated_actions.append(
             {
-                "time_offset": _round_time(time_offset),
-                "request_time_offset": _round_time(request_timestamp - fight_start),
+                "time_offset": round_time(time_offset),
+                "request_time_offset": round_time(request_timestamp - fight_start),
                 "action_key": action["action_key"],
                 "skill_id": int(action["skill_id"]),
                 "raw_event_index": action.get("raw_event_index"),
                 "quality_labels": list(action.get("quality_labels", [])),
                 "skill_name": action["skill_name"],
-                "actual_cast_seconds": _round_time(float(action.get("actual_cast_seconds", 0.0))),
+                "actual_cast_seconds": round_time(float(action.get("actual_cast_seconds", 0.0))),
                 "actual_is_instant": bool(action.get("actual_is_instant", False)),
                 "cast_timing_source": str(action.get("cast_timing_source", "")),
-                "request_order_adjustment_seconds": _round_time(
+                "request_order_adjustment_seconds": round_time(
                     float(action.get("request_order_adjustment_seconds", 0.0))
                 ),
-                "time_gap": _round_time(max(0.0, time_gap)),
+                "time_gap": round_time(max(0.0, time_gap)),
                 "anchor": resolve_anchor(time_offset, scene_context),
-                "fight_remaining": _round_time(max(0.0, fight_end - timestamp)),
+                "fight_remaining": round_time(max(0.0, fight_end - timestamp)),
                 "forced_move": bool(action.get("forced_move", False)),
                 "instant_move": bool(action.get("instant_move", False)),
                 "moved": bool(action.get("moved", False)),
@@ -220,11 +225,11 @@ def build_fight_payload(
         "player": player_name,
         "encounter": encounter_name,
         "date": generated_at,
-        "duration": _round_time(duration),
+        "duration": round_time(duration),
         "downtime_total": downtime_total,
-        "downtime_pct": _round_time((downtime_total / duration) * 100.0) if duration > 0 else 0.0,
+        "downtime_pct": round_time((downtime_total / duration) * 100.0) if duration > 0 else 0.0,
         "num_actions": len(annotated_actions),
-        "gcd_time": _round_time(gcd_time),
+        "gcd_time": round_time(gcd_time),
         "scene_context": scene_context,
         "external_events": _extract_lifecycle_events(
             fight_actions, raw_events or [], source_id=source_id, fight_start=fight_start, fight_end=fight_end,

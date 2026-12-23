@@ -5,17 +5,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from matplotlib import colormaps
 from matplotlib.colors import Normalize
 
 from common.policy.model.layers.input_encoder import ROLE_SCENE
 from training import TrainingCollator
 
-from ..common import (
+from ..context import AnalysisContext
+from ..plotting import (
+    ATTENTION_CMAP_NAME,
     HEATMAP_CELL_SIZE,
-    AnalysisContext,
     create_grid_figure,
     hide_empty_tiles,
     save_figure,
@@ -174,7 +175,7 @@ def _to_block_mask(attention_mask: torch.Tensor) -> np.ndarray:
 
 
 def _attention_cmap():
-    cmap = plt.get_cmap("magma").copy()
+    cmap = colormaps[ATTENTION_CMAP_NAME]
     cmap.set_bad("#d0d0d0")
     return cmap
 

@@ -9,6 +9,10 @@ import pytest
 
 
 @pytest.mark.parametrize("module", [
+    "ccg_config.action_quality",
+    "ccg_config.fflogs_convert",
+    "ccg_config.fflogs_download",
+    "ccg_config.onnx",
     "ccg_config.normalization",
     "ccg_config.policy",
     "ccg_config.policy_actions",
@@ -21,6 +25,8 @@ import pytest
     "ccg_config.project",
     "ccg_config.game",
     "ccg_config.precision",
+    "ccg_runtime.onnx.session",
+    "ccg_runtime.onnx.tensors",
     "ccg_runtime.pytorch.serialization",
     "common.training",
     "ccg_config.optimizer",

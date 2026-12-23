@@ -6,6 +6,7 @@ import argparse
 import logging
 from pathlib import Path
 
+from ccg_config.fflogs_convert import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_config.policy import (
     resolve_policy_cache_dir,
     resolve_policy_model_config_path,
@@ -13,11 +14,10 @@ from ccg_config.policy import (
 )
 from ccg_config.precision import load_precision_config
 from ccg_config.project import resolve_env_int
-from ccg_fflogs_convert.cache.cache_compile import (
+from ccg_fflogs_convert.cache.compiler import (
     precompile_raw_training_caches,
     prepare_training_and_validation_caches,
 )
-from ccg_fflogs_convert.config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_runtime.data.json_io import is_json_file
 from ccg_runtime.data.layout import find_dataset_json_files
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY

@@ -4,7 +4,7 @@ from datetime import datetime
 
 from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX
 
-from ..config.validation import _validate_report_code
+from ..api.validation import _validate_report_code
 
 
 def _build_output_filename(report_code: str, fight_id: int, source_id: int | None) -> str:

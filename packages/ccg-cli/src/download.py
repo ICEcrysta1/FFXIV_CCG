@@ -8,7 +8,7 @@ import sys
 
 from ccg_config.project import load_root_dotenv
 from ccg_fflogs_download.api.client import FFLogsV2Client
-from ccg_fflogs_download.config.validation import validate_integer
+from ccg_fflogs_download.api.validation import validate_integer
 from ccg_fflogs_download.download.batch import download_batch, resolve_batch_target
 from ccg_fflogs_download.download.single import download_single
 

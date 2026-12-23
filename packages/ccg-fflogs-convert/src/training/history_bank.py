@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from common.policy.data.encoding.context_encoding import raw_state_delta
 
-from ..source.source_helpers import (
+from ..source.skill_features import (
     SKILL_ID_FIELD,
     build_skill_feature_matrix,
     extract_execution_metric,
