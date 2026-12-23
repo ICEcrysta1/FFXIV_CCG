@@ -53,6 +53,16 @@ def _load_native_module() -> Any:
         return _NATIVE_MODULE
 
 
+def _decode_observation(format: str, receipt: tuple[float, float | None, bytes]) -> ObservationResult:
+    observed, next_event, packet = receipt
+    return ObservationResult(
+        timestamp=observed,
+        format=format,
+        next_scheduled_event_time=next_event,
+        context=pickle.loads(packet),
+    )
+
+
 class InProcessEngine:
     """一个 Rust 引擎管理多个独立队列，供转换、验证和回放共同使用。
 
@@ -262,15 +272,23 @@ class InProcessBackend:
                     "next_observation_timestamp must not precede observation timestamp"
                 )
 
-        observed, next_event, packet = self._require_session().observe_at(
+        receipt = self._require_session().observe_at(
             float(timestamp), format, next_observation_timestamp,
         )
-        return ObservationResult(
-            timestamp=observed,
-            format=format,
-            next_scheduled_event_time=next_event,
-            context=pickle.loads(packet),
+        return _decode_observation(format, receipt)
+
+    def observe_vector_delta_at(
+        self,
+        timestamp: float,
+        *,
+        next_observation_timestamp: float,
+        after_sequence: int,
+    ) -> ObservationResult:
+        """完整保留历史时，只返回游标后的新增行。首次传 0，之后传上次的 history_cursor。"""
+        receipt = self._require_session().observe_vector_delta_at(
+            float(timestamp), next_observation_timestamp, after_sequence,
         )
+        return _decode_observation("vector", receipt)
 
     def replay_policy_sequence_packet(
         self,

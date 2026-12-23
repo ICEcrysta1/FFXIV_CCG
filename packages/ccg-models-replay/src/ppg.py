@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from time import perf_counter
 
+from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.engine.backend import InProcessBackend
@@ -37,11 +39,21 @@ class PpgResult:
 
 def evaluate_training_metrics(*, model, dataset, data_spec, vocab, config, device) -> dict[str, float]:
     """依次评估真实验证场景和空场景，分别保留两组 PPG。"""
+    if not config.ppg.enabled:
+        return {}
     inputs = {
         "model": model, "dataset": dataset, "data_spec": data_spec,
         "vocab": vocab, "config": config, "device": device,
     }
-    return {**evaluate_validation_ppg(**inputs), **evaluate_none_ppg(**inputs)}
+    start = perf_counter()
+    logger.info("PPG 开始回放验证副本")
+    validation = evaluate_validation_ppg(**inputs)
+    split = perf_counter()
+    logger.info("PPG 完成 %d 场副本，耗时 %.1f 秒，开始回放空场景", validation["val_ppg_fights"], split - start)
+    empty = evaluate_none_ppg(**inputs)
+    end = perf_counter()
+    logger.info("PPG 空场景耗时 %.1f 秒，回放总耗时 %.1f 秒", end - split, end - start)
+    return {**validation, **empty}
 
 
 def evaluate_none_ppg(
@@ -60,7 +72,7 @@ def evaluate_none_ppg(
 
     normalizer = _dataset_normalizer(dataset)
     model.eval()
-    policy_backend = TrainingPolicyBackend(model, device=device, precision=config.precision)
+    policy_backend = _training_policy(model, device, config, normalizer, dataset.schema, data_spec)
     cache_was_enabled = model._kv_cache_enabled
 
     def run_empty(_item, policy, engine):
@@ -73,7 +85,7 @@ def evaluate_none_ppg(
                 schema=dataset.schema,
                 skill_feature_names=dataset.skill_feature_names,
                 scene_provider=SceneTemplateProvider.empty(data_spec.scene_dim),
-                device=device,
+                device=torch.device("cpu"),
                 model_config=config.model,
                 action_keys=data_spec.action_keys,
                 action_is_gcd=data_spec.action_is_gcd,
@@ -119,7 +131,7 @@ def evaluate_validation_ppg(
     normalizer = _dataset_normalizer(dataset)
     model.eval()
     cache_was_enabled = model._kv_cache_enabled
-    policy_backend = TrainingPolicyBackend(model, device=device, precision=config.precision)
+    policy_backend = _training_policy(model, device, config, normalizer, dataset.schema, data_spec)
 
     def run_source(item, policy, engine):
         source_index, reader = item
@@ -145,7 +157,7 @@ def evaluate_validation_ppg(
                 schema=dataset.schema,
                 skill_feature_names=dataset.skill_feature_names,
                 scene_provider=scene_provider,
-                device=device,
+                device=torch.device("cpu"),
                 model_config=config.model,
                 action_keys=data_spec.action_keys,
                 action_is_gcd=data_spec.action_is_gcd,
@@ -227,6 +239,11 @@ def _infer_initial_base_gcd(reader, *, job_tag: str) -> float:
     return base_gcd
 
 
+def _training_policy(model, device, config, normalizer, schema, data_spec):
+    encoder = ContextEncoder(normalizer, schema, layout=schema.state_layout(data_spec.action_keys)).to(device)
+    return TrainingPolicyBackend(model, device=device, precision=config.precision, context_encoder=encoder)
+
+
 def _dataset_normalizer(dataset) -> Normalizer:
     """复用训练/cache权威契约，禁止重新按本机默认值建立归一化器。"""
     saved = dataset.normalizer
@@ -283,7 +300,7 @@ def _run_rollout(
         if action_count > max_actions:
             raise RuntimeError(limit_error)
 
-        batch, action_keys = batcher.build(state)
+        batch, action_keys = batcher.build_raw(state)
         if tuple(action_keys) != expected_action_keys:
             raise ValueError(
                 "PPG action order mismatch: "
@@ -348,14 +365,6 @@ def _select_legal_action(
     logits: torch.Tensor,
     legal_mask: torch.Tensor,
 ) -> tuple[int, bool]:
-    """合并动作索引与合法性读取，避免两次 CUDA 到 CPU 同步。"""
+    """整批分数已回到 CPU，每条轨迹按自己的合法动作选 Top-1。"""
     selected_index = logits.masked_fill(~legal_mask, float("-inf")).argmax()
-    has_legal_action = legal_mask.any()
-    decision = torch.stack(
-        (
-            selected_index.to(dtype=torch.int64),
-            has_legal_action.to(dtype=torch.int64),
-        )
-    )
-    selected_value, has_legal_value = decision.cpu().tolist()
-    return int(selected_value), bool(has_legal_value)
+    return int(selected_index), bool(legal_mask.any())

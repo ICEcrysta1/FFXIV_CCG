@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import cached_property
+from threading import Lock
 
 from ccg_config.versions import CANONICAL_CONTEXT_SCHEMA_VERSION, require_version
 from ccg_data.encoding.context_encoding import ContextEncoder
@@ -18,6 +20,7 @@ from ccg_data.encoding.state_features import (
 )
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import move_batch
 from ccg_runtime.data.numeric import flatten_numeric_mapping
 from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
 
@@ -26,6 +29,7 @@ from .scheduler import gcd_request_delay, is_gcd_decision
 REPLAY_SKILL_IGNORED_FIELDS = frozenset(
     {"skill_key", "skill_name", "invalid_reason", "skill_id"}
 )
+_PPG_INPUT_LOCK = Lock()
 
 
 @dataclass
@@ -104,7 +108,7 @@ def observe_live_context(backend, state):
 class LiveBatchBuilder:
     """使用 compiled cache 的 schema 和 scene 模板构造 live 推理输入。
 
-    上下文原料（历史/动作）统一来自 Rust 后端 observe_at(format="vector"),
+    回放读取完整观测，训练 PPG 用单调游标读取新增历史，
     scene 向量来自 scene provider（模型输入，与状态机解耦）。
     """
 
@@ -140,9 +144,7 @@ class LiveBatchBuilder:
         self._gcd_mask = torch.tensor(kinds, dtype=torch.bool)
         self._ogcd_mask = ~self._gcd_mask
         self._layout = schema.state_layout(self._action_keys)
-        self._context_encoder = ContextEncoder(
-            normalizer, schema, layout=self._layout,
-        ).to(device=device)
+        self._request_times: list[float] = []
         self._state_dim = self._layout.base_state_dim
         player_group = next(group for group in self._layout.base_groups if group.group_key == "player_state")
         self._history_request_time_index = player_group.feature_keys.index("request_state.time_seconds")
@@ -171,6 +173,24 @@ class LiveBatchBuilder:
             history_markers=self._backend.history_markers,
         )
 
+    @cached_property
+    def _context_encoder(self):
+        return ContextEncoder(self._normalizer, self._schema, layout=self._layout).to(self._device)
+
+    def build_raw(self, state):
+        """PPG 单向推进，工作线程只准备 CPU 原料，合批后统一编码。"""
+        canonical = self._backend.observe_vector_delta_at(
+            state.timestamp, next_observation_timestamp=state.timestamp + gcd_request_delay(state),
+            after_sequence=len(self._request_times),
+        ).context
+        # Rust 观测并行；CPU 小张量操作频繁释放和重取 GIL，多线程交错会拖慢整批。
+        with _PPG_INPUT_LOCK:
+            return self._raw_batch(
+                canonical, gcd_phase=is_gcd_decision(state.context["gcd_remaining_seconds"]),
+                max_history=self._max_history, history_markers=self._backend.history_markers,
+                history_start=canonical["history_start"],
+            )
+
     def build_from_canonical(
         self,
         canonical,
@@ -180,6 +200,12 @@ class LiveBatchBuilder:
         history_markers=(),
     ):
         """复用决策上下文和调用方阶段；调度计时不从模型特征反推。"""
+        batch, keys = self._raw_batch(
+            canonical, gcd_phase=gcd_phase, max_history=max_history, history_markers=history_markers,
+        )
+        return self._context_encoder.encode(move_batch(batch, self._device)), keys
+
+    def _raw_batch(self, canonical, *, gcd_phase, max_history, history_markers, history_start=None):
         require_version(canonical.get("schema_version"), self._schema.context_schema_version, "live canonical context schema")
         canonical = rewrite_scene_player_state(canonical, scene_state_at=self._scene_provider.facts.state_at)
         # 元数据始终校验；历史数值仅解析未命中的不可变行，保留增量缓存收益。
@@ -198,16 +224,20 @@ class LiveBatchBuilder:
         if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
             raise ValueError("live canonical context requires a nonnegative history_cursor")
         # 动态场景会改变每块历史的容量；正式回放保留完整记录以重建相同的重置边界。
-        all_states = canonical["state_history_context"]["tokens"]
-        if len(all_states) != cursor:
-            raise ValueError("complete canonical history is required for shared context planning")
+        states = history_context["tokens"]
+        skills = canonical["skill_history_context"]
+        if history_start is None:
+            self._request_times.clear()
+            if len(states) != cursor:
+                raise ValueError("complete canonical history is required for shared context planning")
+        elif history_start != len(self._request_times) or history_start + len(states) != cursor:
+            raise ValueError("live history delta does not match the requested cursor")
         scene_abs_values, scene_types, scene_mask = self._scene_batch_tensors()
-        request_times = torch.tensor(
-            [self._history_row_identity(skill, state)[2] for skill, state in zip(
-                canonical["skill_history_context"], all_states, strict=True,
-            )],
-            dtype=torch.float32,
-        ).tolist()
+        identities = [self._history_row_identity(skill, state) for skill, state in zip(skills, states, strict=True)]
+        request_times = torch.tensor([key[2] for key in identities], dtype=torch.float32).tolist()
+        if history_start is not None:
+            self._request_times.extend(request_times)
+            request_times = self._request_times
         visible_length = history_window_length(
             cursor, self._model_config.context_capacity, self._model_config.history_reset_keep,
             request_times=request_times, scene_end_times=self._scene_end_times,
@@ -220,21 +250,28 @@ class LiveBatchBuilder:
             marker["after_history_length"] - window_start for marker in history_markers
             if window_start <= marker["after_history_length"] <= cursor
         ]
-        skill_history = _tail_history(canonical["skill_history_context"], visible_length)
-        state_history = canonical["state_history_context"]
-        state_history_tokens = _tail_history(state_history["tokens"], visible_length)
+        if history_start is None:
+            skills = _tail_history(skills, visible_length)
+            states = _tail_history(states, visible_length)
+            identities = _tail_history(identities, visible_length)
+            rows, overlap = self._find_history_overlap(skills, states, identities)
+        else:
+            rows, overlap = self._cached_history_rows if history_start else [], 0
+        for index in range(overlap, len(skills)):
+            rows.append(self._build_cached_history_row(
+                skills[index], states[index], identities[index], state_context=history_context,
+            ))
+        # 保留可能重新进入窗口的行；完整的 FP32 请求时间负责重建所有分块边界。
+        self._cached_history_rows = rows[-(self._model_config.context_capacity // 2):]
+        rows = _tail_history(rows, visible_length)
         (
             history_skill_ids,
             history_skill_features,
             history_state_vectors,
             history_state_null_mask,
             history_state_skill_state,
-            history_action_keys,
-        ) = self._build_history_batch(
-            skill_history,
-            state_history_tokens,
-            state_context=history_context,
-        )
+        ) = self._history_tensors_for_rows(rows)
+        history_action_keys = [row.action_key for row in rows]
         current_state_vectors, current_state_null_mask = current_state.base_values, current_state.base_null_mask
         current_state_vectors = current_state_vectors.to(self._device)
         current_state_null_mask = current_state_null_mask.to(self._device)
@@ -282,45 +319,8 @@ class LiveBatchBuilder:
             "history_action_keys": [history_action_keys],
             "action_keys": [list(action_keys)],
         }
-        prepared = self._context_encoder.encode({
-            key: value.to(self._device) if isinstance(value, torch.Tensor) else value
-            for key, value in batch.items()
-        })
         self._history_cursor = cursor
-        return prepared, list(action_keys)
-
-    def _build_history_batch(
-        self,
-        skill_tokens,
-        state_tokens,
-        *,
-        state_context,
-    ):
-        """只转换新增历史行；缓存不匹配时安全地重建当前窗口。"""
-        identities = [
-            self._history_row_identity(skill_token, state_token)
-            for skill_token, state_token in zip(skill_tokens, state_tokens, strict=True)
-        ]
-        cached_rows, overlap = self._find_history_overlap(
-            skill_tokens,
-            state_tokens,
-            identities,
-        )
-        rows = list(cached_rows)
-        for index in range(overlap, len(skill_tokens)):
-            rows.append(
-                self._build_cached_history_row(
-                    skill_tokens[index],
-                    state_tokens[index],
-                    identities[index],
-                    state_context=state_context,
-                )
-            )
-
-        # 只缓存正式窗口与显式消融已经选出的行，不再次按动作数限窗。
-        self._cached_history_rows = rows
-        history_tensors = self._history_tensors_for_rows(rows)
-        return (*history_tensors, [row.action_key for row in rows])
+        return batch, list(action_keys)
 
     def _scene_batch_tensors(
         self,

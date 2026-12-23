@@ -121,7 +121,7 @@ FFXIV_CCG/
 │   │   │   ├── mod.rs                               声明核心模拟器、队列和回放测试模块
 │   │   │   ├── simulator_test.rs                    构造模拟职业、引擎规则和初始状态，验证动作与快照
 │   │   │   ├── engine.json                          模拟器基线
-│   │   │   ├── sessions_test.rs                     队列隔离、重置、关闭与并发执行
+│   │   │   ├── sessions_test.rs                     队列隔离、同戳增量观测、空增量、游标回读、重置、关闭与并发执行
 │   │   │   ├── replay_test.rs                       顺序回放、随机回放和缓存快照隔离
 │   │   │   ├── replays.json                         回放基线
 │   │   │   └── rules_test.rs                        仅由职业包加载，注册职业并执行回放，复用核心 tests/lib_test.rs 比较基线
@@ -262,7 +262,7 @@ FFXIV_CCG/
 │   │   ├── cache_test.py                             场景缓存补编译、动作与词表变更、读取器淘汰后同名分片的替换
 │   │   ├── config_test.py                            .env 加载与覆盖、checkpoint 和 ONNX manifest 路由、模式及上限校验
 │   │   ├── conftest.py                               环境隔离、最小 checkpoint 与场景、数据集、策略及共享引擎跟踪夹具
-│   │   ├── context_test.py                           场景模板、窗口同步、live batch 及非状态字段的冻结基线比对
+│   │   ├── context_test.py                           场景模板、窗口同步、增量与完整观测跨历史重置的输入一致性及非状态字段的冻结基线比对
 │   │   ├── parallel_test.py                          多队列顺序和容量、变长 mask、故障唤醒、共享引擎与真实模型串并行合批等价性
 │   │   ├── parity_test.py                            PT/ORT 逐决策验收、失败轨迹审计、容差校验和多场景报告登记
 │   │   ├── ppg_test.py                               GCD 计数、直接与 DoT 威力累计、当前状态 GCD 恢复和固定动作顺序校验
@@ -274,7 +274,7 @@ FFXIV_CCG/
 │   │   │   ├── file_inventory_test.py                持久校验复用、依赖变化、索引损坏回退和增量校验
 │   │   │   └── layout_test.py                        数据阶段路径映射、文件发现和百分位区间校验
 │   │   ├── engine/                                   进程内引擎接口测试
-│   │   │   └── backend_test.py                       动作校验、读条覆盖、原生观测、批量回放包隔离、多线程共享引擎和队列生命周期
+│   │   │   └── backend_test.py                       动作校验、读条覆盖、全量与增量观测一致性、批量回放包隔离、多线程共享引擎和队列生命周期
 │   │   ├── onnx/                                     ONNX Runtime 推理接口测试
 │   │   │   └── session_test.py                       执行提供程序选择、回退限制、TF32 配置及会话启动错误
 │   │   └── scene/                                    场景事实与状态调度测试

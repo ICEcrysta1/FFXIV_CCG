@@ -7,4 +7,5 @@
 pub mod replay;
 mod session;
 
+pub(crate) use session::{HistoryWindow, ReplayCursor};
 pub use session::{PolicyDecision, PolicySession};

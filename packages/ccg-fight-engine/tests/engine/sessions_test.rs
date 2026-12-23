@@ -24,6 +24,45 @@ fn options(value: &Value) -> SessionOptions {
 }
 
 #[test]
+fn incremental_observation_supports_reread_empty_delta_and_reset() {
+    let baseline = policy_sessions();
+    let engine =
+        SimulationEngine::new(rules(&baseline, None), policy_registry(&baseline, true), 1).unwrap();
+    let session = engine.create_session(SessionOptions::default()).unwrap();
+    let delta = |after| {
+        session
+            .observe_vector_delta_at(0.0, 1.0, after)
+            .unwrap()
+            .value
+    };
+    let initial = delta(0);
+    assert!(
+        session
+            .submit_action(0.0, "instant", None)
+            .unwrap()
+            .value
+            .accepted
+    );
+    let first = delta(0);
+    session.record_policy_action(0.0, "ogcd_wait", 1.0).unwrap();
+    let second = delta(1);
+    assert_eq!(second["history_cursor"], 2);
+    assert_eq!(delta(2)["skill_history_context"], json!([]));
+    let all = delta(0);
+    assert_eq!(
+        all["skill_history_context"][0],
+        first["skill_history_context"][0]
+    );
+    assert_eq!(
+        all["skill_history_context"][1],
+        second["skill_history_context"][0]
+    );
+    assert_eq!(delta(1), second);
+    session.reset(SessionOptions::default()).unwrap();
+    assert_eq!(delta(0), initial);
+}
+
+#[test]
 fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
     let baseline = policy_sessions();
     let expected = &baseline["sessions"];

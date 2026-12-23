@@ -49,17 +49,22 @@ struct ContextCache {
     wait_rows: BTreeMap<usize, (Arc<PolicyDecision>, Arc<ModelHistoryRow>)>,
 }
 
-// 回放独占模拟器和策略，已校验的两段前缀在本批内只会追加。
+// 队列和批量回放独占模拟器与策略，已校验的两段历史只会追加。队列重置时一并重建。
 #[derive(Default)]
-pub(super) struct ReplayCursor {
+pub(crate) struct ReplayCursor {
     actions: usize,
     waits: usize,
 }
 
-pub(super) enum HistoryWindow<'a> {
+impl ReplayCursor {
+    pub(super) fn sequence(&self) -> u64 {
+        (self.actions + self.waits) as u64
+    }
+}
+
+pub(crate) enum HistoryWindow<'a> {
     Full,
-    Delta(u64),
-    Replay(&'a mut ReplayCursor),
+    Delta(u64, Option<&'a mut ReplayCursor>),
 }
 
 pub struct PolicySession {
@@ -161,11 +166,11 @@ impl PolicySession {
         self.build_context(
             simulator,
             next_observation_timestamp,
-            HistoryWindow::Delta(after_sequence),
+            HistoryWindow::Delta(after_sequence, None),
         )
     }
 
-    pub(super) fn build_context(
+    pub(crate) fn build_context(
         &mut self,
         simulator: &Simulator,
         next_observation_timestamp: f64,
@@ -179,12 +184,11 @@ impl PolicySession {
         }
         let (after_sequence, first_action, first_wait) = match &history {
             HistoryWindow::Full => (None, 0, 0),
-            HistoryWindow::Delta(after) => (Some(*after), 0, 0),
-            HistoryWindow::Replay(cursor) => (
-                Some((cursor.actions + cursor.waits) as u64),
-                cursor.actions,
-                cursor.waits,
-            ),
+            HistoryWindow::Delta(after, Some(cursor)) if *after >= cursor.sequence() => {
+                (Some(*after), cursor.actions, cursor.waits)
+            }
+            // 回读旧游标或允许恢复任意快照的独立策略会话需要重新校验完整前缀。
+            HistoryWindow::Delta(after, _) => (Some(*after), 0, 0),
         };
         if let Some(after) = after_sequence {
             if simulator.history_limit().is_some() || self.history_limit.is_some() {
@@ -352,7 +356,7 @@ impl PolicySession {
         if let Some(after) = after_sequence {
             output["history_start"] = json!(after);
         }
-        if let HistoryWindow::Replay(cursor) = history {
+        if let HistoryWindow::Delta(_, Some(cursor)) = history {
             if !output["history_cursor"].is_u64() {
                 return Err("vector observation is missing history_cursor".into());
             }

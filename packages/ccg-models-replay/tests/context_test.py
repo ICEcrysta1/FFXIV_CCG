@@ -798,6 +798,39 @@ def test_live_window_reconstructs_resets_from_complete_history():
         assert canonical["history_cursor"] == index
 
 
+def test_ppg_delta_matches_full_context_across_resets_and_unchanged_cursors():
+    full, canonical = _live_builder_fixture()
+    delta, _ = _live_builder_fixture()
+    for builder in (full, delta):
+        builder._model_config = ModelConfig(context_capacity=10, history_reset_keep=2)
+        builder._scene_provider.tokens = (
+            torch.tensor([[0.0, 3.0, 3.0]]), torch.zeros(1, dtype=torch.int32),
+        )
+
+    def observe(timestamp, *, next_observation_timestamp, after_sequence):
+        history = canonical["state_history_context"]
+        return SimpleNamespace(context={
+            **canonical, "history_start": after_sequence,
+            "skill_history_context": canonical["skill_history_context"][after_sequence:],
+            "state_history_context": {**history, "tokens": history["tokens"][after_sequence:]},
+        })
+
+    delta._backend.observe_vector_delta_at = observe
+    for count in (0, 2, 3, 3, 4, 6, 11, 12):
+        for index in range(canonical["history_cursor"] + 1, count + 1):
+            _append_live_history(canonical, index)
+        if count >= 3:
+            full._backend.history_markers = delta._backend.history_markers = ({"after_history_length": 3},)
+        state = SimpleNamespace(timestamp=float(count), context={"gcd_remaining_seconds": 0.0})
+        expected, keys = full.build(state)
+        raw, actual_keys = delta.build_raw(state)
+        assert actual_keys == keys
+        actual = delta._context_encoder.encode(raw)
+        for key in ("action_keys", "history_action_keys"):
+            assert actual.pop(key) == expected.pop(key)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_live_shared_budget_uses_new_anchor_after_scene_windows_expire():
     from dataclasses import replace
 

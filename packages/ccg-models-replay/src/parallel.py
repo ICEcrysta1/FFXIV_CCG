@@ -7,9 +7,9 @@ from itertools import islice
 from threading import Condition
 
 from ccg_config.project import load_root_dotenv, resolve_env_int
-from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
+from ccg_contracts.context_fields import CONTEXT_FIELDS_BY_NAME
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.execution import autocast_context
+from ccg_kernels.pytorch.execution import autocast_context, move_batch
 from ccg_runtime.engine.backend import InProcessEngine
 
 
@@ -33,7 +33,7 @@ def collate_live_batches(samples):
     for key in samples[0]:
         values = [sample[key] for sample in samples]
         if isinstance(values[0], torch.Tensor):
-            field = MODEL_INPUT_FIELDS_BY_NAME.get(key)
+            field = CONTEXT_FIELDS_BY_NAME.get(key)
             if field is not None and field.sequence_axis is not None:
                 result[key] = torch.nn.utils.rnn.pad_sequence(
                     [value[0] for value in values], batch_first=True,
@@ -51,17 +51,20 @@ class TrainingPolicyBackend:
 
     supports_batch_inference = True
 
-    def __init__(self, model, *, device, precision):
+    def __init__(self, model, *, device, precision, context_encoder=None):
         self.model = model
         self.input_device = device
         self.precision = precision
+        self.context_encoder = context_encoder
 
     def configure_cache(self, enabled):
         self.model.enable_kv_cache(enabled)
 
     def raw_logits(self, batch, action_keys):
+        if self.context_encoder is not None:
+            batch = self.context_encoder.encode(move_batch(batch, self.input_device, non_blocking=True))
         with autocast_context(self.input_device, self.precision):
-            return self.model(batch)["logits"].float()
+            return self.model(batch)["logits"].float().cpu()
 
 
 class _PolicyClient:

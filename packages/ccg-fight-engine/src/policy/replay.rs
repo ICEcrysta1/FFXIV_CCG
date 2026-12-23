@@ -242,7 +242,10 @@ impl Replay<'_> {
         self.policy.build_context(
             self.simulator,
             next_observation,
-            HistoryWindow::Replay(&mut self.history_cursor),
+            HistoryWindow::Delta(
+                self.history_cursor.sequence(),
+                Some(&mut self.history_cursor),
+            ),
         )
     }
 

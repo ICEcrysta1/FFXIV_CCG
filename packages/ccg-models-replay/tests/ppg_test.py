@@ -86,7 +86,7 @@ class _FakeBackend:
 
 class _FakeBatcher:
     @staticmethod
-    def build(_state):
+    def build_raw(_state):
         return (
             {"action_legal_mask": torch.tensor([[True, False]])},
             ["gcd", "illegal"],
@@ -282,7 +282,7 @@ def test_validation_rollout_stops_at_fight_end_and_uses_executed_history():
 def test_validation_rollout_skips_fight_when_all_actions_are_illegal(caplog):
     class NoLegalBatcher:
         @staticmethod
-        def build(_state):
+        def build_raw(_state):
             return (
                 {"action_legal_mask": torch.tensor([[False, False]])},
                 ["gcd", "illegal"],
@@ -373,7 +373,7 @@ def test_real_validation_runs_to_end_with_a_small_history_window():
         for history_limit in (None, 4):
             with engine.create_backend(max_history=history_limit, fight_remaining=180) as backend:
                 class Batcher:
-                    def build(self, state):
+                    def build_raw(self, state):
                         legal = backend.validate_at(state.timestamp, "heated_split_shot").legal
                         wait = gcd_request_delay(state) > 1e-6
                         return ({"action_legal_mask": torch.tensor([[legal, wait]])},
@@ -417,8 +417,8 @@ def test_validation_ppg_uses_context_budget_and_retains_complete_raw_history(
         assert backend.statistics()["timestamp"] == pytest.approx(initial_time)
         assert backend._max_history is None
         assert batcher._max_history is None
-        batch = {"action_legal_mask": torch.ones((1, len(expected_action_keys)), dtype=torch.bool)}
-        policy.raw_logits(batch, expected_action_keys)
+        batch, keys = batcher.build_raw(backend.observe_at(initial_time))
+        policy.raw_logits(batch, keys)
         return PpgResult(1, 100.0, 0.0, 100.0, 0.1)
 
     monkeypatch.setattr(ppg_module, "_run_rollout", fake_rollout)
@@ -508,7 +508,7 @@ def test_sixteen_real_queues_keep_bounded_history_for_180_seconds():
     def worker(index, client, engine):
         with engine.create_backend(max_history=4, fight_remaining=180) as backend:
             class Batcher:
-                def build(self, state):
+                def build_raw(self, state):
                     legal = backend.validate_at(state.timestamp, keys[0]).legal
                     wait = gcd_request_delay(state) > 1e-6
                     return {"action_legal_mask": torch.tensor([[legal, wait]])}, keys
