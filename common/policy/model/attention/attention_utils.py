@@ -44,6 +44,9 @@ def project_qkv(attention, values: torch.Tensor):
         return project(values)
     if attention.in_proj_weight is None:
         raise RuntimeError("split attention requires packed self-attention projections")
+    if attention.training and values.is_cuda and torch.is_autocast_enabled("cuda"):
+        # Q 与 KV 头数相同时，标准 MHA 已按 Q/K/V 顺序连续存储权重。
+        return F.linear(values, attention.in_proj_weight, attention.in_proj_bias).chunk(3, dim=-1)
     weights = attention.in_proj_weight.chunk(3, dim=0)
     if attention.in_proj_bias is None:
         biases = (None, None, None)

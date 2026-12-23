@@ -78,10 +78,18 @@ def run_head_attention(
                     # ATen 入口不经过 SDPA 的自动类型转换，归一化后的 Q/K 需转回 V 的精度。
                     q, k, v = (x[0].transpose(0, 1).to(value_value.dtype)
                                for x in (query_value, key_value, value_value))
+                    # 变长核要求头宽按 8 对齐，补零不能改变点积缩放或输出投影的输入宽度。
+                    width = q.shape[-1]
+                    padding = -width % 8
+                    if padding:
+                        q, k, v = (torch.nn.functional.pad(x, (0, padding)) for x in (q, k, v))
                     limit = segment_mask.max_seqlen
                     result = torch.ops.aten._flash_attention_forward(
                         q, k, v, cu, cu, limit, limit, dropout_p, True, False,
+                        scale=width ** -0.5 if padding else None,
                     )[0]
+                    if padding:
+                        result = result[..., :width]
                     return result.transpose(0, 1).unsqueeze(0)
                 return scaled_dot_product_attention(
                     query_value,

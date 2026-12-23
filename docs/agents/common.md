@@ -56,22 +56,22 @@ FFXIV_CCG/
     │   │   ├── attention/                            注意力计算、可见性 mask 与位置编码
     │   │   │   ├── __init__.py                       轻量包入口
     │   │   │   ├── attention_masks.py                因果可见性、padding、cache 后缀 mask 与分析矩阵构建
-    │   │   │   ├── attention_utils.py                Q/K/V 投影、头维度整形与 Transformer 层收尾辅助
-    │   │   │   ├── attention_variants.py             统一因果 attention 的手工/SDPA 与重算执行路径
+    │   │   │   ├── attention_utils.py                Q/K/V 投影、CUDA 训练的 MHA 合并投影、头维度整形与 Transformer 层收尾辅助
+    │   │   │   ├── attention_variants.py             因果注意力的手工、SDPA、变长头宽对齐及重算执行路径
     │   │   │   ├── grouped_attention.py              MQA/GQA 投影、CUDA 训练合并 Q/K/V 投影与按 KV 组 SDPA 适配
     │   │   │   └── position_encoding.py              唯一 RoPE 实现；一次编码共享 FP32 三角函数表
     │   │   ├── layers/                               输入投影、Transformer 层、激活与残差结构
     │   │   │   ├── __init__.py                       轻量包入口
     │   │   │   ├── activation.py                     Transformer 主干 FFN 激活算法：选项校验、门控判定、隐层宽度折算与门控合成
     │   │   │   ├── attention_residual.py             Full Attention Residual 深度聚合器
-    │   │   │   ├── hyper_connections_cuda.py         CUDA 训练专用 HC 系数与 Sinkhorn 的 Triton 前后向核、首层广播梯度归约、四路投影权重梯度分组归约、投影与读流 RMS 梯度累加及残差混合反向核
+    │   │   │   ├── hyper_connections_cuda.py         CUDA 训练专用 HC 系数与 Sinkhorn 的 Triton 前后向核、首层广播梯度归约、支持尾列的四路投影梯度分组归约、投影与读流 RMS 梯度累加及残差混合反向核
     │   │   │   ├── input_encoder.py                  技能、状态与 scene 独立内容投影；死亡使用独立 FP32 embedding 并按动作边界插入，content 与 role 相加后统一无参数 RMSNorm，历史/当前状态共享参数，生成交错布局和逻辑位置，BC 训练可在投影前压紧有效行
     │   │   │   ├── residual_mix.py                   Hyper-Connections 多路残差、动态 pre/post 混合、Sinkhorn 归一化、CUDA 训练融合前后向与重算及 CPU 局部重算，供 attention/FFN 共用
     │   │   │   ├── swiglu_cuda.py                    CUDA BF16 训练复用 dropout 掩码，融合激活裁剪、门控和两路投影的梯度写回
     │   │   │   └── transformer.py                    无参数 RMSNorm Transformer 层、FFN 激活/门控、CUDA 双投影合并与门控前后向融合、CPU 局部重算、整块重算开关和逐层运行诊断，不依赖分析 trace
     │   │   ├── execution/                            训练、KV-cache 与分析共用的模型执行组件
     │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── causal_encoder.py                 单一因果层/encoder 执行、复用紧凑输入的样本边界，按有效长度分档捕获与重放训练主干 CUDA 图、Hyper-Connections 多路残差与跨子层 pre 传递、激活重算及 Full AttnRes；训练、cache 与 trace 共用
+    │   │   │   ├── causal_encoder.py                 单一因果层/encoder 执行、变长注意力能力检查、复用紧凑输入的样本边界，按有效长度分档捕获与重放训练主干 CUDA 图、Hyper-Connections 多路残差与跨子层 pre 传递、激活重算及 Full AttnRes，供训练、cache 与 trace 共用
     │   │   │   ├── kv_cache.py                       推理专用 scene/history prefix 分层 KV-Cache，分别记录历史动作数与独立 token 数
     │   │   │   └── trace.py                          hidden 与 attention head 分析 trace
     │   │   ├── __init__.py                           策略模型组件导出入口
@@ -91,7 +91,7 @@ FFXIV_CCG/
     │   ├── master_weights.py                         低精度模型的 FP32 主权重与优化器状态，保留小更新、兼容旧状态迁移并完整保存恢复累计值
     │   ├── metrics.py                                设备端指标累积与集中 CPU 读取
     │   ├── muon_cuda.py                              CUDA Muon 动量更新与方向打包、权重衰减与参数写回的 Triton 融合核
-    │   ├── optimizer.py                              BC/GRPO 共用的 AdamW 或主干 Muon + 辅助 AdamW 装配，统一参数分组、调度与状态保存恢复
+    │   ├── optimizer.py                              BC/GRPO 共用的 AdamW 或主干 Muon + 辅助 AdamW 装配、CUDA 同形矩阵分批更新、参数分组、调度与状态保存恢复
     │   ├── optimizer_config.py                       BC/GRPO 独立优化器配置解析，集中读取 optimizer.yaml 的方法与超参数并拒绝重复配置
     │   ├── tensorboard.py                            BC 与 GRPO 共用的监控配置与可选 SummaryWriter，按模型变体共享 `<variant>_tensorboard` 事件根目录并写入有限数值标量；配置读取不加载 PyTorch 或模型诊断
     │   ├── tensorboard_labels.py                     BC/GRPO 共用的中文展示标签；按实际参数路径动态生成层号，保留原始参数路径与动作标识，不修改训练指标键

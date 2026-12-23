@@ -171,13 +171,16 @@ def collapse_encoder_state(encoder, hidden: torch.Tensor, pre_mix: torch.Tensor 
     return norm(hidden) if norm is not None else hidden
 
 
-def _can_pack(encoder, device):
-    head_dim = encoder.rotary_position_encoding.head_dim
-    return (
-        device.type == "cuda" and torch.backends.cuda.flash_sdp_enabled()
-        and torch.backends.cuda.is_flash_attention_available() and torch.cuda.get_device_capability(device)[0] >= 8
-        and head_dim % 8 == 0 and head_dim <= 128 and encoder.layers[0].self_attn.dropout < 1.0
-    )
+def _can_pack(encoder, device, dtype):
+    attention = encoder.layers[0].self_attn
+    if device.type != "cuda" or not torch.backends.cuda.flash_sdp_enabled() or attention.dropout >= 1.0:
+        return False
+    # 按当前设备的训练后端选择可用头宽。只需张量元数据，捕获和动态路径共用。
+    width = encoder.rotary_position_encoding.head_dim
+    q = torch.empty((1, attention.num_heads, 1, width), dtype=dtype, device=device, requires_grad=True)
+    k = q[:, :kv_head_count(attention)]
+    params = torch.backends.cuda.SDPAParams(q, k, k, None, attention.dropout, True, True)
+    return torch.backends.cuda.can_use_flash_attention(params)
 
 
 def run_causal_encoder(
@@ -208,7 +211,7 @@ def run_causal_encoder(
         current_only and encoder.training and not collect_attention and not force_explicit_mask
         and tokens.is_cuda and torch.is_autocast_enabled("cuda")
         and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
-        and _can_pack(encoder, tokens.device)
+        and (cu is not None or _can_pack(encoder, tokens.device, torch.get_autocast_dtype("cuda")))
     ):
         if cu is None:
             # 普通输入的当前状态位于补齐区之后，按 valid 收集并保留原有位置编号。
@@ -316,7 +319,7 @@ class _PackedEncoder(torch.nn.Module):
 def capture_training_graph(encoder, batch_size, capacity, dtype):
     """按有效 token 总数捕获 BC 前反向。每批必须在下一次重放前完成反向。"""
     device = next(encoder.parameters()).device
-    if not _can_pack(encoder, device):
+    if not _can_pack(encoder, device, dtype):
         return None
     width = encoder.layers[0].self_attn.embed_dim
     module = _PackedEncoder(encoder, batch_size, capacity, dtype)

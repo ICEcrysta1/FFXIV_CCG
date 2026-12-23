@@ -42,13 +42,14 @@ def _reference_mixes(module, streams):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 残差投影")
-def test_initial_stream_gradients_match_explicit_broadcast():
+@pytest.mark.parametrize("width", (216, 384, 512, 768))
+def test_initial_stream_gradients_match_explicit_broadcast(width):
     """首层共享同一输入，四条残差分支仍需独立接收上游梯度。"""
     torch._dynamo.reset()
     torch.manual_seed(72)
-    layer = HyperConnections(384).cuda().train()
-    norm = torch.nn.RMSNorm(384, eps=1e-5, elementwise_affine=False).cuda()
-    tokens = torch.randn(1, 257, 384, device="cuda")
+    layer = HyperConnections(width).cuda().train()
+    norm = torch.nn.RMSNorm(width, eps=1e-5, elementwise_affine=False).cuda()
+    tokens = torch.randn(1, 257, width, device="cuda")
     tokens[:, 0].zero_()
     tokens[:, 1].mul_(1e-5)
     tokens.requires_grad_()
@@ -65,18 +66,18 @@ def test_initial_stream_gradients_match_explicit_broadcast():
         assert (grad - target).norm() <= 3e-5 * target.norm() + 1e-6
 
 
-@pytest.mark.parametrize("length", (257, 513))
-def test_cuda_four_stream_backward_includes_both_residual_gradients(monkeypatch, length):
-    """覆盖投影归约空组和跨块累加，保留尾块、零输入和两处残差梯度。"""
+@pytest.mark.parametrize("width,length", ((216, 513), (384, 257), (384, 513), (512, 257), (768, 513)))
+def test_cuda_four_stream_backward_includes_both_residual_gradients(monkeypatch, width, length):
+    """覆盖投影归约空组与跨块累加，216 维还会同时产生行尾和列尾。"""
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         pytest.skip("需要支持 BF16 的 CUDA 设备")
     torch._dynamo.reset()
     torch.manual_seed(73)
-    module = HyperConnections(384).cuda().train()
+    module = HyperConnections(width).cuda().train()
     reference = deepcopy(module)
     monkeypatch.setattr(reference, "_can_fuse_streams", lambda streams: False)
-    norm = torch.nn.RMSNorm(384, eps=1e-5, elementwise_affine=False).cuda()
-    streams = torch.randn(1, length, 4, 384, dtype=torch.bfloat16, device="cuda")
+    norm = torch.nn.RMSNorm(width, eps=1e-5, elementwise_affine=False).cuda()
+    streams = torch.randn(1, length, 4, width, dtype=torch.bfloat16, device="cuda")
     streams[:, 0].zero_()
     streams[:, 1].mul_(1e-5)
     streams.requires_grad_()

@@ -139,20 +139,22 @@ def test_packed_input_preserves_sequence_boundaries_and_projection_gradients(emp
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 变长注意力")
-def test_packed_current_state_matches_masked_attention_and_gradients():
+@pytest.mark.parametrize("width,kv_heads", ((64, 1), (56, 4), (520, 2)))
+def test_packed_current_state_matches_masked_attention_and_gradients(width, kv_heads):
     from common.policy.model import CausalPolicyModel
 
     if not torch.cuda.is_bf16_supported() or not torch.backends.cuda.is_flash_attention_available():
         pytest.skip("需要支持 BF16 和 FlashAttention 的显卡")
+    torch._dynamo.reset()
     torch.manual_seed(42)
     config = ModelConfig(
-        d_model=64, n_heads=4, num_kv_heads=1, n_layers=2, ff_dim=96, dropout=0.0,
+        d_model=width, n_heads=4, num_kv_heads=kv_heads, n_layers=2, ff_dim=96, dropout=0.0,
         transformer_activation="swiglu", full_attention_residuals=False,
     )
     encoder = CausalPolicyModel(make_data_spec(), config, vocab_size=3).encoder.cuda().train()
     # 短历史、只有当前状态和完整历史同时出现，末尾状态与前缀之间包含补齐。
     valid = torch.tensor([[1, 1, 0, 0, 1], [0, 0, 0, 0, 1], [1, 1, 1, 1, 1]], device="cuda", dtype=torch.bool)
-    tokens = torch.randn(3, 5, 64, device="cuda", requires_grad=True)
+    tokens = torch.randn(3, 5, width, device="cuda", requires_grad=True)
     encoded = {"tokens": tokens, "valid": valid, "position_ids": valid.long().cumsum(1) - 1}
     probe = torch.randn_like(tokens[:, -1])
     shapes = []
@@ -166,14 +168,15 @@ def test_packed_current_state_matches_masked_attention_and_gradients():
         grads = torch.autograd.grad((hidden * probe).sum(), (tokens, *encoder.parameters()))
         results.append((hidden, grads[0], torch.cat([g.flatten() for g in grads[1:]])))
     hook.remove()
-    assert shapes == [(1, 3, 64), (3, 5, 64)]
+    assert shapes == [(1, 3, width), (3, 5, width)]
     assert results[0][1][~valid].count_nonzero() == 0
     for actual, expected in zip(*results, strict=True):
         assert (actual - expected).norm() < 0.03 * expected.norm()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 计算图")
-def test_packed_training_graph_replays_with_new_lengths_and_weights():
+@pytest.mark.parametrize("width", (64, 56))
+def test_packed_training_graph_replays_with_new_lengths_and_weights(width):
     from common.policy.model import CausalPolicyModel
 
     if not torch.cuda.is_bf16_supported() or not torch.backends.cuda.is_flash_attention_available():
@@ -181,7 +184,7 @@ def test_packed_training_graph_replays_with_new_lengths_and_weights():
     torch._dynamo.reset()
     torch.manual_seed(42)
     config = ModelConfig(
-        d_model=64, n_heads=4, num_kv_heads=1, n_layers=2, ff_dim=96, dropout=0.0,
+        d_model=width, n_heads=4, num_kv_heads=1, n_layers=2, ff_dim=96, dropout=0.0,
         transformer_activation="swiglu", full_attention_residuals=False,
     )
     encoder = CausalPolicyModel(make_data_spec(), config, vocab_size=3).encoder.cuda().train()
@@ -195,7 +198,7 @@ def test_packed_training_graph_replays_with_new_lengths_and_weights():
 
     # 交替图的执行顺序，随后覆盖满长批次、尾批和超出捕获批量的动态路径。
     for lengths in ([1, 4, 16], [9, 8, 10], [8, 7, 4], [16, 16, 16], [6], [7, 8, 6, 3]):
-        tokens = torch.randn(len(lengths), 16, 64, device="cuda", requires_grad=True)
+        tokens = torch.randn(len(lengths), 16, width, device="cuda", requires_grad=True)
         valid = torch.arange(16, device="cuda") < torch.tensor(lengths, device="cuda")[:, None] - 1
         valid[:, -1] = True
         probe = torch.randn_like(tokens[:, -1])

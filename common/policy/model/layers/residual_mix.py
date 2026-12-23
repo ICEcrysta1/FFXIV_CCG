@@ -71,8 +71,7 @@ class HyperConnections(nn.Module):
             # 在捕获前注册系数算子，CPU 和导出路径不加载 Triton。
             from .hyper_connections_cuda import ProjectStreams, hc_coefficients
 
-            if (self._can_fuse_streams(streams) and self.fn.shape[1] % 64 == 0
-                    and self.fn.dtype == torch.float32 and self.fn.is_contiguous()):
+            if self._can_fuse_streams(streams) and self.fn.dtype == torch.float32 and self.fn.is_contiguous():
                 with torch.autocast("cuda", enabled=False, cache_enabled=False):
                     mixes, residual = ProjectStreams.apply(streams, self.fn, self.norm_eps)
                     coeffs = hc_coefficients(mixes, self.scale, self.base, 4, self.hc_sinkhorn_iters, self.hc_eps)
@@ -84,7 +83,7 @@ class HyperConnections(nn.Module):
         if not (
             self.training and torch.is_grad_enabled() and tokens.is_cuda and torch.is_autocast_enabled("cuda")
             and self.hc_mult == 4 and tokens.dtype == torch.float32 and tokens.is_contiguous()
-            and tokens.shape[-1] == 384 and tokens.numel() >= 256 * 384
+            and tokens.shape[-1] * self.hc_mult == self.fn.shape[1] and tokens.numel() >= 256 * tokens.shape[-1]
             and self.fn.dtype == torch.float32 and isinstance(norm, nn.RMSNorm) and norm.weight is None
         ):
             return None
@@ -98,7 +97,7 @@ class HyperConnections(nn.Module):
     def collapse_with_residual(self, streams: torch.Tensor, pre_mix: torch.Tensor, norm, *, packed=False):
         """读流后保留独立的残差分支，合并无参数 RMSNorm 和读流反向。"""
         if (
-            self._can_fuse_streams(streams) and streams.shape[-1] == 384 and torch.is_autocast_enabled("cuda")
+            self._can_fuse_streams(streams) and torch.is_autocast_enabled("cuda")
             and pre_mix.is_contiguous() and pre_mix.dtype == torch.float32 and pre_mix.shape == streams.shape[:-1]
             and isinstance(norm, nn.RMSNorm) and norm.weight is None
         ):

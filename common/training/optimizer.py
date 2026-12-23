@@ -6,6 +6,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping
 from copy import deepcopy
+from itertools import batched
 
 import torch
 from torch import nn
@@ -92,20 +93,22 @@ def _batched_muon_step(optimizer: torch.optim.Optimizer) -> None:
     a, b, c = group["ns_coefficients"]
     decay = 1.0 - lr * group["weight_decay"]
     for (device, shape), matrices in buckets.items():
-        weights, gradients, moments = zip(*matrices, strict=True)
+        adjusted_lr = _adjust_lr(lr, group["adjust_lr_fn"], shape)
         with torch.cuda.device(device):
-            x = pack_momentum(gradients, moments, group["momentum"], group["nesterov"])
-            if shape[0] > shape[1]:
-                x = x.mT
-            x.div_(x.norm(dim=(-2, -1), keepdim=True).clamp_min(group["eps"]))
-            for _ in range(group["ns_steps"]):
-                gram = torch.bmm(x, x.mT)
-                polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
-                x = torch.baddbmm(x, polynomial, x, beta=a)
-            if shape[0] > shape[1]:
-                x = x.mT
-            adjusted_lr = _adjust_lr(lr, group["adjust_lr_fn"], shape)
-            apply_update(weights, x, decay, -adjusted_lr)
+            # 打包核会静态展开各矩阵的指针，分批限制深模型的核参数量和临时显存。
+            for chunk in batched(matrices, 32):
+                weights, gradients, moments = zip(*chunk, strict=True)
+                x = pack_momentum(gradients, moments, group["momentum"], group["nesterov"])
+                if shape[0] > shape[1]:
+                    x = x.mT
+                x.div_(x.norm(dim=(-2, -1), keepdim=True).clamp_min(group["eps"]))
+                for _ in range(group["ns_steps"]):
+                    gram = torch.bmm(x, x.mT)
+                    polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
+                    x = torch.baddbmm(x, polynomial, x, beta=a)
+                if shape[0] > shape[1]:
+                    x = x.mT
+                apply_update(weights, x, decay, -adjusted_lr)
 
 
 class _MuonAdamW(torch.optim.Optimizer):

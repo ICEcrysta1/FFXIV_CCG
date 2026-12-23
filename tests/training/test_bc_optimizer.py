@@ -27,7 +27,7 @@ def _build_optimizer(model, config=None, *, weight_decay=0.03):
     )
 
 
-def _model(*, num_kv_heads=1, dtype=torch.float32, full_attention_residuals=True) -> CausalPolicyModel:
+def _model(*, num_kv_heads=1, dtype=torch.float32, full_attention_residuals=True, n_layers=1) -> CausalPolicyModel:
     spec = DataSpec(
         job_tag="black_mage", num_actions=2, base_state_dim=3, state_dim=(3) + 2 * (2), scene_dim=2,
         skill_feature_dim=2, num_scene_types=1,
@@ -37,7 +37,7 @@ def _model(*, num_kv_heads=1, dtype=torch.float32, full_attention_residuals=True
         action_is_gcd=(True, True),
     )
     config = ModelConfig(
-        d_model=8, n_layers=1, n_heads=2,
+        d_model=8, n_layers=n_layers, n_heads=2,
         num_kv_heads=num_kv_heads, ff_dim=12, transformer_activation="swiglu",
         dropout=0.0, full_attention_residuals=full_attention_residuals,
     )
@@ -116,7 +116,8 @@ def test_muon_step_and_scheduler_match_independent_native_optimizers(dtype, devi
     if device == "cuda" and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
         pytest.skip("需要 CUDA BF16 验证批量 Muon")
     torch.manual_seed(71)
-    actual = _model(dtype=dtype).to(device)
+    # 7 层包含 35 个同形矩阵，覆盖 CUDA 打包的完整批与尾批。
+    actual = _model(dtype=dtype, n_layers=7 if device == "cuda" else 1).to(device)
     # 低精度前向权重应等于独立 FP32 优化器权重的舍入结果。
     expected = deepcopy(actual).float()
     config = _config()

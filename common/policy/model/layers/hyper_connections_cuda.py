@@ -178,16 +178,17 @@ def _projection_input_grad(
     k = tl.arange(0, 32)
     valid = row < count
     offset = row[:, None] * WIDTH + col[None, :]
-    x = tl.load(streams + offset, valid[:, None], 0.0).to(tl.float32)
+    mask = valid[:, None] & (col[None, :] < WIDTH)
+    x = tl.load(streams + offset, mask, 0.0).to(tl.float32)
     scale = tl.load(rms_grad + row, valid, 0.0)
     dy = tl.load(grad_linear + row[:, None] * 24 + k[None, :], valid[:, None] & (k[None, :] < 24), 0.0)
-    w = tl.load(weight + k[:, None] * WIDTH + col[None, :], k[:, None] < 24, 0.0)
+    w = tl.load(weight + k[:, None] * WIDTH + col[None, :], (k[:, None] < 24) & (col[None, :] < WIDTH), 0.0)
     dx = tl.dot(dy, w, input_precision="ieee") + x * scale[:, None]
     if residual is not None:
         # 保留原图中输入梯度先舍入再与残差支路相加的顺序。
         dx = dx.to(tl.bfloat16).to(tl.float32)
-        dx += tl.load(residual + offset, valid[:, None], 0.0).to(tl.float32)
-    tl.store(grad_streams + offset, dx, valid[:, None])
+        dx += tl.load(residual + offset, mask, 0.0).to(tl.float32)
+    tl.store(grad_streams + offset, dx, mask)
 
 
 @triton.jit
@@ -203,9 +204,9 @@ def _projection_weight_grad(
         row = block * ROWS + tl.arange(0, ROWS)
         valid = row[:, None] < count
         dy = tl.load(grad + row[:, None] * 24 + k[None, :], valid & (k[None, :] < 24), 0.0)
-        x = tl.load(streams + row[:, None] * WIDTH + col[None, :], valid, 0.0).to(tl.float32)
+        x = tl.load(streams + row[:, None] * WIDTH + col[None, :], valid & (col[None, :] < WIDTH), 0.0).to(tl.float32)
         acc = tl.dot(tl.trans(dy), x, acc, input_precision="ieee")
-    tl.store(partial + (group * 24 + k[:, None]) * WIDTH + col[None, :], acc, k[:, None] < 24)
+    tl.store(partial + (group * 24 + k[:, None]) * WIDTH + col[None, :], acc, (k[:, None] < 24) & (col[None, :] < WIDTH))
 
 
 @torch.compile(fullgraph=True, dynamic=True)
@@ -246,14 +247,15 @@ class ProjectStreams(torch.autograd.Function):
             grad_linear = grad_linear.reshape(-1, 24).contiguous()
             count = grad_linear.shape[0]
             grad_streams = torch.empty_like(streams)
-            _projection_input_grad[(triton.cdiv(count, 128), width // 64)](
+            blocks = triton.cdiv(width, 64)
+            _projection_input_grad[(triton.cdiv(count, 128), blocks)](
                 streams, weight, grad_linear, rms_grad, None if residual is None else residual.contiguous(),
                 grad_streams, count, width, 128, 64,
             )
             # 固定分组数和归约顺序，短序列的空组贡献零，无需按尾批长度重新编译。
             groups = 16
             partial = weight.new_empty((groups, 24, width))
-            _projection_weight_grad[(width // 64, groups)](
+            _projection_weight_grad[(blocks, groups)](
                 streams, grad_linear, partial, count, width, groups, 32, 64,
             )
             grad_weight = partial.sum(0)
