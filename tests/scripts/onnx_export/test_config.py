@@ -7,22 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from scripts.onnx_export import __main__ as export_main
+from scripts.onnx_export import workflow
+from scripts.onnx_export.config import config as export_config_module
 from scripts.onnx_export.config.config import (
     derive_onnx_output_dir,
     load_export_config,
     load_parity_config,
 )
-from scripts.onnx_export.config import config as export_config_module
-from scripts.onnx_export import __main__ as export_main
-from scripts.onnx_export import workflow
 from scripts.onnx_export.release.policy import minimum_empty_action_budget
-from scripts.onnx_export.runtime.runtime_targets import (
-    BF16_TARGET_ONNX_VERSION,
-    BF16_TARGET_ONNXSCRIPT_VERSION,
-    BF16_TARGET_ORT_VERSION,
-    BF16_TARGET_TORCH_VERSION,
-    validate_bf16_export_environment_versions,
-)
 
 
 def test_checkpoint_outside_artifacts_requires_explicit_package(tmp_path):
@@ -249,7 +242,7 @@ def test_workflow_cli_forwards_explicit_checkpoint(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(("stage", "error", "message", "blocked_stage"), [
     ("run_export", FileExistsError("deployment exists"), "ONNX 导出失败", "run_parities"),
-    ("check_environment", RuntimeError("onnxscript mismatch"), "ONNX 环境检查失败", "run_export"),
+    ("check_environment", RuntimeError("CUDA unavailable"), "ONNX 环境检查失败", "run_export"),
 ])
 def test_full_workflow_reports_failure_and_stops_following_stages(
     monkeypatch, capsys, stage, error, message, blocked_stage,
@@ -267,23 +260,6 @@ def test_full_workflow_reports_failure_and_stops_following_stages(
 
     assert workflow._run_all() == 1
     assert f"{message}，已停止发布流程：{error}" in capsys.readouterr().out
-
-
-def test_bf16_export_environment_versions_are_strictly_pinned():
-    validate_bf16_export_environment_versions(
-        torch_version=BF16_TARGET_TORCH_VERSION,
-        onnx_version=BF16_TARGET_ONNX_VERSION,
-        onnxscript_version=BF16_TARGET_ONNXSCRIPT_VERSION,
-        ort_version=BF16_TARGET_ORT_VERSION,
-    )
-
-    with pytest.raises(RuntimeError, match="onnxscript=0.8.0"):
-        validate_bf16_export_environment_versions(
-            torch_version=BF16_TARGET_TORCH_VERSION,
-            onnx_version=BF16_TARGET_ONNX_VERSION,
-            onnxscript_version="0.8.0",
-            ort_version=BF16_TARGET_ORT_VERSION,
-        )
 
 
 def test_formal_workflow_uses_fixed_precision_tolerance(monkeypatch, tmp_path):
@@ -354,7 +330,12 @@ def test_formal_workflow_uses_fixed_precision_tolerance(monkeypatch, tmp_path):
 def test_workflow_prepares_all_scenarios_and_submits_one_batch(monkeypatch, tmp_path, invalid_empty):
     prepared, submitted = [], []
     checkpoint = tmp_path / "model.pt"
-    settings = dict(onnx_package_path=tmp_path / "deployment", provider="CPUExecutionProvider", release_gate=True)
+    settings = {
+        "onnx_package_path": tmp_path / "deployment",
+        "provider": "CPUExecutionProvider",
+        "release_gate": True,
+    }
+
     def prepare(scenario, **kwargs):
         assert kwargs["checkpoint"] == checkpoint
         prepared.append(scenario)

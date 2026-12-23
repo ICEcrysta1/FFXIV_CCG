@@ -71,11 +71,6 @@ from scripts.onnx_export.runtime.precision import (
     precision_onnx_data_type,
     precision_tolerances,
 )
-from scripts.onnx_export.runtime.runtime_targets import (
-    BF16_TARGET_ONNX_VERSION,
-    BF16_TARGET_ONNXSCRIPT_VERSION,
-    BF16_TARGET_ORT_VERSION,
-)
 from scripts.onnx_export.runtime.tensor_runtime import (
     GOLDEN_BF16_ENCODING,
     run_ort_tensors,
@@ -454,35 +449,15 @@ def test_low_precision_export_rejects_unsupported_provider(tmp_path, precision, 
         )
 
 
-def test_direct_bf16_export_rejects_unpinned_exporter_versions(
-    tmp_path,
-    monkeypatch,
-):
-    checkpoint = tmp_path / "checkpoint.pt"
-    checkpoint.write_bytes(b"not-read")
-    monkeypatch.setattr(
-        environment_module,
-        "import_onnx_dependencies",
-        lambda: (
-            SimpleNamespace(__version__=BF16_TARGET_ONNX_VERSION),
-            SimpleNamespace(__version__=BF16_TARGET_ORT_VERSION),
-            SimpleNamespace(__version__="0.8.0"),
-        ),
-    )
+def test_bf16_export_checks_device_and_provider_without_version_pins(monkeypatch):
+    dependencies = (object(), SimpleNamespace(get_available_providers=lambda: ["CUDAExecutionProvider"]), object())
+    monkeypatch.setattr(environment_module, "import_onnx_dependencies", lambda: dependencies)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
 
-    with pytest.raises(RuntimeError, match="onnxscript=0.8.0"):
-        export_package(
-            checkpoint_path=checkpoint,
-            output_dir=tmp_path / "deployment",
-            opset=18,
-            precision="bf16",
-            ort_provider="CUDAExecutionProvider",
-            validation_devices=("cuda",),
-            overwrite=False,
-        )
-
-    assert not (tmp_path / "deployment").exists()
-    assert not list(tmp_path.glob(".deployment.export-*"))
+    assert environment_module.validate_export_environment(
+        precision="bf16", ort_provider="CUDAExecutionProvider", validation_devices=("cuda",),
+    ) == dependencies
 
 
 @pytest.mark.parametrize(
@@ -571,7 +546,7 @@ def test_ort_session_failure_reports_dependency_reinstall(tmp_path):
         def InferenceSession(*_args, **_kwargs):
             raise OSError("missing CUDA DLL")
 
-    with pytest.raises(RuntimeError, match="requirements-onnx-gpu.txt"):
+    with pytest.raises(RuntimeError, match="uv sync --locked --reinstall-package onnxruntime-gpu"):
         create_ort_session(
             FakeOrt,
             tmp_path / "model.onnx",
@@ -1211,7 +1186,7 @@ def test_small_float16_model_exports_and_runs_on_strict_cuda(tmp_path, activatio
 def test_small_bf16_model_exports_and_runs_on_strict_cuda(tmp_path, activation):
     onnx = pytest.importorskip("onnx")
     ort = pytest.importorskip("onnxruntime")
-    pytest.importorskip("onnxscript")
+    onnxscript = pytest.importorskip("onnxscript")
     if "CUDAExecutionProvider" not in ort.get_available_providers():
         pytest.skip("ORT CUDAExecutionProvider is unavailable")
     if not torch.cuda.is_bf16_supported():
@@ -1240,7 +1215,7 @@ def test_small_bf16_model_exports_and_runs_on_strict_cuda(tmp_path, activation):
     assert manifest["contract"]["model_config"]["logit_softcap"] == 15.0
     assert manifest["contract"]["residual_composition"]["type"] == "hyper_connections"
     assert manifest["model"]["compute_precision"] == "float32"
-    assert manifest["exporter"]["onnxscript"] == BF16_TARGET_ONNXSCRIPT_VERSION
+    assert manifest["exporter"]["onnxscript"] == onnxscript.__version__
     assert manifest["contract"]["tensor_outputs"][0]["dtype"] == (
         "tensor(bfloat16)"
     )
@@ -1271,11 +1246,11 @@ def test_small_bf16_model_exports_and_runs_on_strict_cuda(tmp_path, activation):
         "execution_provider": "CUDAExecutionProvider",
         "python": {
             "package": "onnxruntime-gpu",
-            "version": BF16_TARGET_ORT_VERSION,
+            "version": ort.__version__,
         },
         "dotnet": {
             "package": "Microsoft.ML.OnnxRuntime.Gpu",
-            "version": BF16_TARGET_ORT_VERSION,
+            "version": ort.__version__,
         },
     }
     assert max(

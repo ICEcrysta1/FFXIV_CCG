@@ -12,8 +12,8 @@ from pathlib import Path
 from ..contracts.deployment_contract import DeploymentManifest
 from ..io.artifact_io import file_sha256, json_payload_sha256, write_json_atomic
 from ..runtime.ort_runtime import ORT_PROVIDER_CUDA
-from ..runtime.precision import parity_max_abs_tolerance
-from ..runtime.runtime_targets import runtime_targets, validate_runtime_targets
+from ..runtime.precision import PRECISION_BF16, parity_max_abs_tolerance
+from ..runtime.runtime_targets import runtime_targets
 from .policy import validate_release_scenario_request
 
 RELEASE_REPORT_FILENAME = "release_report.json"
@@ -357,27 +357,22 @@ def package_runtime_targets(
     package_dir: Path,
     manifest: DeploymentManifest,
 ) -> dict[str, object]:
-    """从固定依赖和导出报告恢复当前部署包的目标 ORT 矩阵。"""
+    """从部署包的导出记录恢复目标运行库，核对 BF16 报告与 manifest 的一致性。"""
     report_path = Path(package_dir) / "export_report.json"
     report = _load_json(report_path, "export report")
     existing = report.get("runtime_targets")
-    if isinstance(existing, Mapping):
-        validate_runtime_targets(
-            existing,
-            precision=manifest.contract.precision,
-        )
+    precision = manifest.contract.precision
+    if isinstance(existing, Mapping) and precision != PRECISION_BF16:
         return dict(existing)
     exporter = _mapping(manifest.payload["exporter"], "manifest.exporter")
-    provider = (
-        ORT_PROVIDER_CUDA
-        if manifest.contract.precision == "bf16"
-        else str(report["ort_provider"])
-    )
-    return runtime_targets(
-        precision=manifest.contract.precision,
+    targets = runtime_targets(
+        precision=precision,
         ort_version=str(exporter["onnxruntime"]),
-        provider=provider,
+        provider=ORT_PROVIDER_CUDA if precision == PRECISION_BF16 else str(report["ort_provider"]),
     )
+    if isinstance(existing, Mapping) and existing != targets:
+        raise ValueError("BF16 deployment runtime targets differ from manifest")
+    return targets
 
 
 def _requested_release_scenario(report: Mapping[str, object]) -> str:

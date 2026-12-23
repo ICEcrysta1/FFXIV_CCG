@@ -1,0 +1,35 @@
+[project]
+name = "ffxiv-ccg"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "brotli>=1.1",
+    "curl-cffi>=0.7",
+    "fight-engine-native",
+    "matplotlib>=3.7",
+    "numpy>=1.24",
+    "python-dotenv>=1.0",
+    "pyyaml>=6.0",
+    "tensorboard>=2.14",
+    "torch==2.12.0+cu132",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff"]
+onnx = ["jsonschema==4.23.0", "onnx==1.22.0", "onnxscript==0.7.1"]
+onnx-cpu = [{ include-group = "onnx" }, "onnxruntime==1.27.0"]
+onnx-gpu = [{ include-group = "onnx" }, "onnxruntime-gpu==1.27.0"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux'"]
+default-groups = ["dev", "onnx-gpu"]
+conflicts = [[{ group = "onnx-cpu" }, { group = "onnx-gpu" }]]
+
+[tool.uv.sources]
+fight-engine-native = { path = "fight-engine/python" }
+torch = { index = "pytorch-cu132" }
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true

@@ -6,7 +6,6 @@ import torch
 
 from ..runtime.ort_runtime import ORT_PROVIDER_CUDA, resolve_ort_providers
 from ..runtime.precision import PRECISION_BF16, PRECISION_FLOAT16
-from ..runtime.runtime_targets import validate_bf16_export_environment_versions
 
 
 def validate_export_environment(
@@ -27,12 +26,6 @@ def validate_export_environment(
             raise ValueError(
                 "bf16 ONNX export requires --validation-devices cuda"
             )
-        validate_bf16_export_environment_versions(
-            torch_version=torch.__version__,
-            onnx_version=onnx.__version__,
-            onnxscript_version=onnxscript.__version__,
-            ort_version=ort.__version__,
-        )
     resolved_ort_providers = resolve_ort_providers(ort, ort_provider)
     if precision == PRECISION_BF16:
         if not torch.cuda.is_available():
@@ -58,7 +51,6 @@ def import_onnx_dependencies():
         import onnxscript
     except ModuleNotFoundError as exc:
         raise RuntimeError(
-            "ONNX export dependencies are missing; run "
-            "python -m pip install -r requirements-onnx.txt"
+            "ONNX export dependencies are missing. Run `uv sync --locked`."
         ) from exc
     return onnx, ort, onnxscript

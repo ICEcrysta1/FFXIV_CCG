@@ -18,6 +18,7 @@ DEPENDENCY_INSTALL_REACHED = 73
 NODE_DEPENDENCY_INSTALL_REACHED = 74
 FAKE_COMMAND = r'''
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -44,48 +45,26 @@ elif command.name == "node":
         print("v" + metadata["version"])
     else:
         sys.exit(74)
-elif command.name == "apt-get":
-    if (root / "apt_failed").exists():
-        sys.exit(42)
-    if arguments[0] == "install":
-        (root / "ensurepip_ready").touch()
-elif command.name.startswith("python3"):
-    environment = root / ".venv"
-    in_environment = command.parent == environment / "bin"
-    version = "3.12" if command.name == "python3.12" else "3.14"
-    if arguments[0] == "-c":
-        code = arguments[1]
-        if "sysconfig.get_path" in code and (root / "python_headers_missing").exists():
-            print(f"缺少 Python 开发头文件：/usr/include/python{version}/Python.h，请先安装 python{version}-dev 后重新运行。", file=sys.stderr)
-            sys.exit(1)
-        if "import venv, ensurepip" in code:
-            sys.exit(0 if (root / "ensurepip_ready").exists() else 1)
-        if "sys._base_executable" in code:
-            version_file = environment / "base_python"
-            print(root / "commands" / (version_file.read_text() if version_file.exists() else "python3"))
-        elif "print(f" in code:
-            print(f"python{version}-venv")
-        elif "sys.prefix" in code:
-            if not in_environment or not (environment / "pyvenv.cfg").exists():
-                print(".venv 需要有效的 Python 3.12+ 虚拟环境", file=sys.stderr)
-                sys.exit(1)
-    elif arguments[:2] == ["-m", "venv"]:
-        if not (root / "ensurepip_ready").exists():
-            sys.exit(1)
-        (environment / "bin").mkdir(parents=True, exist_ok=True)
-        interpreter = environment / "bin/python3"
-        if not interpreter.exists():
-            interpreter.symlink_to(command)
-        (environment / "pyvenv.cfg").touch()
-        (environment / "pip_ready").touch()
-    elif arguments[:3] == ["-m", "pip", "--version"]:
-        sys.exit(0 if (environment / "pip_ready").exists() else 1)
-    elif arguments[:3] == ["-m", "pip", "install"]:
-        sys.exit(0 if (root / "test_node_setup").exists() else 73)
-    elif arguments[:3] == ["-m", "pip", "show"]:
-        sys.exit(1)
-    else:
+elif command.name == "uv":
+    if os.environ.get("UV_PROJECT_ENVIRONMENT") != str(root / ".venv"):
         sys.exit(99)
+    sys.exit(0 if (root / "test_node_setup").exists() else 73)
+elif command.name.startswith("python3"):
+    if arguments[0] != "-c":
+        sys.exit(99)
+    environment = root / ".venv"
+    code = arguments[1]
+    if "sysconfig.get_path" in code and (root / "python_headers_missing").exists():
+        version = "3.12" if command.name == "python3.12" else "3.14"
+        print(f"缺少 Python 开发头文件：/usr/include/python{version}/Python.h，请先安装 python{version}-dev 后重新运行。", file=sys.stderr)
+        sys.exit(1)
+    if "sys._base_executable" in code:
+        version_file = environment / "base_python"
+        print(root / "commands" / (version_file.read_text() if version_file.exists() else "python3"))
+    elif "sys.prefix" in code:
+        if command.parent != environment / "bin" or not (environment / "pyvenv.cfg").exists():
+            print(".venv 需要有效的 Python 3.12+ 虚拟环境", file=sys.stderr)
+            sys.exit(1)
 '''
 
 
@@ -105,22 +84,20 @@ class SetupTests(unittest.TestCase):
             executable = shutil.which(name)
             self.assertIsNotNone(executable)
             (self.commands / name).symlink_to(executable)
-        for name in ("python3", "python3.12", "rustc", "cargo", "cc", "apt-get", "git", "curl", "tar", "xz", "sha256sum", "uname", "node"):
+        for name in ("python3", "python3.12", "rustc", "cargo", "cc", "uv", "git", "curl", "tar", "xz", "sha256sum", "uname", "node"):
             path = self.commands / name
             path.write_text(f"#!{sys.executable}\n" + FAKE_COMMAND, encoding="utf-8")
             path.chmod(0o755)
 
-    def prepare_environment(self, *, pip_ready=False):
+    def prepare_environment(self):
         environment = self.root / ".venv"
         (environment / "bin").mkdir(parents=True)
         (environment / "bin/python3").symlink_to(self.commands / "python3")
         (environment / "pyvenv.cfg").touch()
-        if pip_ready:
-            (environment / "pip_ready").touch()
         return environment
 
     def run_setup(self):
-        # PATH 只含替身，避免测试意外调用真实 apt-get 或下载工具。
+        # PATH 只含替身，避免测试意外调用真实 uv 或下载工具。
         result = subprocess.run(
             [self.bash, str(self.setup)], cwd=self.root,
             env={**os.environ, "PATH": str(self.commands)},
@@ -129,9 +106,13 @@ class SetupTests(unittest.TestCase):
         calls = [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
         return result, calls
 
-    def assert_ready(self, result, calls):
+    def assert_sync(self, result, calls, interpreter="python3"):
         self.assertEqual(result.returncode, DEPENDENCY_INSTALL_REACHED, result.stdout + result.stderr)
-        self.assertEqual(calls[-1], [str(self.root / ".venv/bin/python3"), ["-m", "pip", "install", "--upgrade", "pip"]])
+        self.assertEqual(calls[-1], [
+            str(self.commands / "uv"),
+            ["sync", "--locked", "--python", str(self.commands / interpreter),
+             "--reinstall-package", "fight-engine-native"],
+        ])
 
     def prepare_node_runtime(self, runtime, *, platform="linux", arch="x64", version="22.0.0", exit_code=0):
         (runtime / "bin").mkdir(parents=True, exist_ok=True)
@@ -143,7 +124,7 @@ class SetupTests(unittest.TestCase):
         return runtime
 
     def prepare_node_setup(self, *, host_arch="x86_64"):
-        self.prepare_environment(pip_ready=True)
+        self.prepare_environment()
         (self.root / "test_node_setup").touch()
         (self.root / "host_arch").write_text(host_arch, encoding="utf-8")
         (self.root / ".node-version").write_text("22\n", encoding="utf-8")
@@ -177,62 +158,22 @@ class SetupTests(unittest.TestCase):
         self.assertTrue((self.root / ".node/npm-cache/keep").exists())
         self.assertEqual(list((self.root / ".node").glob("stage.*")), [])
 
-    def test_creates_missing_environment(self):
-        (self.root / "ensurepip_ready").touch()
+    def test_sync_uses_system_python_for_new_environment(self):
         result, calls = self.run_setup()
-        self.assert_ready(result, calls)
-        self.assertTrue((self.root / ".venv/pip_ready").exists())
-        self.assertFalse(any(Path(command).name == "apt-get" for command, _ in calls))
+        self.assert_sync(result, calls)
 
-    def test_repairs_missing_pip_without_removing_existing_packages(self):
-        environment = self.prepare_environment()
-        existing_package = environment / "existing_package"
-        existing_package.write_text("保留已有依赖", encoding="utf-8")
-        (self.root / "ensurepip_ready").touch()
-        result, calls = self.run_setup()
-        self.assert_ready(result, calls)
-        self.assertEqual(existing_package.read_text(encoding="utf-8"), "保留已有依赖")
-        self.assertTrue((environment / "pip_ready").exists())
-
-    def test_repairs_directory_without_interpreter(self):
-        (self.root / ".venv").mkdir()
-        (self.root / "ensurepip_ready").touch()
-        result, calls = self.run_setup()
-        self.assert_ready(result, calls)
-
-    @unittest.skipUnless(os.geteuid() == 0, "此用例覆盖 root 自动安装分支")
-    def test_installs_matching_venv_package_and_recovers_on_retry(self):
-        self.prepare_environment()
-        result, calls = self.run_setup()
-        self.assert_ready(result, calls)
-        apt_calls = [arguments for command, arguments in calls if Path(command).name == "apt-get"]
-        self.assertEqual(apt_calls, [["update"], ["install", "-y", "python3.14-venv"]])
-        (self.root / "calls.jsonl").unlink()
-        result, calls = self.run_setup()
-        self.assert_ready(result, calls)
-        self.assertFalse(any(Path(command).name == "apt-get" or arguments[:2] == ["-m", "venv"] for command, arguments in calls))
-
-    @unittest.skipUnless(os.geteuid() == 0, "此用例覆盖 root 自动安装分支")
-    def test_repair_uses_existing_environment_python_version(self):
+    def test_sync_reuses_existing_environment_python_version(self):
         environment = self.prepare_environment()
         (environment / "base_python").write_text("python3.12")
         result, calls = self.run_setup()
-        self.assert_ready(result, calls)
-        self.assertIn([str(self.commands / "apt-get"), ["install", "-y", "python3.12-venv"]], calls)
-        self.assertIn([str(self.commands / "python3.12"), ["-m", "venv", ".venv"]], calls)
-
-    def test_valid_environment_is_reused_without_venv_support(self):
-        self.prepare_environment(pip_ready=True)
-        result, calls = self.run_setup()
-        self.assert_ready(result, calls)
-        self.assertFalse(any(Path(command).name == "apt-get" or arguments[:2] == ["-m", "venv"] for command, arguments in calls))
+        self.assert_sync(result, calls, "python3.12")
 
     def test_missing_python_headers_report_selected_interpreter_before_installation(self):
         (self.root / "python_headers_missing").touch()
         for interpreter, version in (("python3", "3.14"), ("python3.12", "3.12")):
             with self.subTest(interpreter=interpreter):
                 if interpreter == "python3.12":
-                    environment = self.prepare_environment(pip_ready=True)
+                    environment = self.prepare_environment()
                     (environment / "base_python").write_text(interpreter)
                 (self.root / "calls.jsonl").unlink(missing_ok=True)
                 result, calls = self.run_setup()
@@ -240,29 +181,20 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("Python.h", result.stderr)
                 self.assertIn(f"python{version}-dev", result.stderr)
                 self.assertEqual(Path(calls[-1][0]).name, interpreter)
-                self.assertFalse(any(Path(command).name == "apt-get" or arguments[:1] == ["-m"]
-                                     for command, arguments in calls))
+                self.assertFalse(any(Path(command).name == "uv" for command, _ in calls))
 
-    def test_missing_package_manager_reports_manual_install(self):
-        (self.commands / "apt-get").unlink()
-        result, calls = self.run_setup()
+    def test_missing_uv_reports_manual_install(self):
+        (self.commands / "uv").unlink()
+        result, _ = self.run_setup()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("python3.14-venv", result.stderr)
-        self.assertFalse(any(arguments[:2] == ["-m", "venv"] for _, arguments in calls))
-
-    @unittest.skipUnless(os.geteuid() == 0, "此用例覆盖 root 自动安装分支")
-    def test_package_install_failure_stops_before_dependencies(self):
-        (self.root / "apt_failed").touch()
-        result, calls = self.run_setup()
-        self.assertEqual(result.returncode, 42)
-        self.assertFalse(any(arguments[:2] == ["-m", "venv"] for _, arguments in calls))
+        self.assertIn("缺少命令：uv", result.stderr)
 
     def test_rejects_windows_environment(self):
         (self.root / ".venv/Scripts").mkdir(parents=True)
         result, calls = self.run_setup()
         self.assertEqual(result.returncode, 1)
         self.assertIn("不是有效的 Linux 虚拟环境", result.stderr)
-        self.assertFalse(any(Path(command).name == "apt-get" for command, _ in calls))
+        self.assertFalse(any(Path(command).name == "uv" for command, _ in calls))
 
     def test_rejects_interpreter_outside_virtual_environment(self):
         environment = self.prepare_environment()
@@ -270,7 +202,7 @@ class SetupTests(unittest.TestCase):
         result, calls = self.run_setup()
         self.assertEqual(result.returncode, 1)
         self.assertIn("有效的 Python", result.stderr)
-        self.assertFalse(any(Path(command).name == "apt-get" for command, _ in calls))
+        self.assertFalse(any(Path(command).name == "uv" for command, _ in calls))
 
     def test_reuses_compatible_node_runtime(self):
         runtime = self.prepare_node_setup()

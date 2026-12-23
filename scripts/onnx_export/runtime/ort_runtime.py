@@ -71,8 +71,8 @@ def create_ort_session(ort, model_path, requested: str):
         raise RuntimeError(
             "ORT failed to initialize the requested Execution Provider: "
             f"requested={requested!r}, onnxruntime={version}. "
-            "For project GPU inference, reinstall the active virtual environment "
-            "from requirements.txt and requirements-onnx-gpu.txt; CPU fallback is disabled."
+            "For project GPU inference, run "
+            "`uv sync --locked --reinstall-package onnxruntime-gpu`. CPU fallback is disabled."
         ) from exc
     active = tuple(session.get_providers())
     if not active:

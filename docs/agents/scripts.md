@@ -164,7 +164,7 @@ FFXIV_CCG/
 │   │   │   ├── checkpoint.py                         checkpoint 加载、部署 profile 读取和部署契约装配
 │   │   │   ├── context.py                            各导出阶段之间传递的契约、ONNX 产物和运行时验收结果
 │   │   │   ├── documents.py                          golden、容量报告、导出报告和 manifest 落盘与自校验
-│   │   │   ├── environment.py                        ONNX 依赖、精度、设备和 ORT provider 门禁
+│   │   │   ├── environment.py                        导入 ONNX 依赖并检查精度、设备和 ORT provider
 │   │   │   ├── graph.py                              ONNX 导出、metadata 盖章、checker/shape inference 和体量审计
 │   │   │   ├── publish.py                            部署目录原子发布与 Windows 文件占用重试
 │   │   │   └── runtime.py                            ORT 会话、运行时契约和 PyTorch/ORT 精度矩阵验收
@@ -181,7 +181,7 @@ FFXIV_CCG/
 │   │   │   ├── __init__.py                           运行时子包入口
 │   │   │   ├── ort_runtime.py                        ORT provider 与 session 策略
 │   │   │   ├── precision.py                          PyTorch、ORT、TensorProto、manifest dtype 和数值门槛规格
-│   │   │   ├── runtime_targets.py                    正式导出与运行库目标矩阵
+│   │   │   ├── runtime_targets.py                    按导出时的 ORT 版本生成 Python 和 .NET 部署目标
 │   │   │   ├── tensor_runtime.py                     PyTorch/ORT 共用的 Tensor 执行与 BF16 golden 编码
 │   │   │   └── validation.py                         动态长度与固定容量的 CPU/CUDA/ORT padding 矩阵验收
 │   │   ├── __init__.py                               ONNX 导出脚本包入口
@@ -194,7 +194,7 @@ FFXIV_CCG/
 │   └── tensorboard_server.py                         仅加载所选 BC/GRPO 阶段配置后启动监控，使用根目录 `.env` 的模型选择与端口，支持后台就绪检查、训练入口退出时回收服务和打开本机 Web 视图
 ├── ffxiv_ccg.sh                                      Bash 薄入口，调用 Python 九项工具菜单和 `--action` 分发
 ├── main.py                                           命令行入口，提供 `validate`、`list-skills`、`list-actions`、`smoke` 等最小手动验证命令；`list-actions` 和 `smoke` 共用原生多队列接口，`--queues` 可并发运行多个独立自检
-└── setup.sh                                          Linux 环境准备入口：复用 `.venv`、检查对应 Python 开发头文件、安装本地 Node 与锁定依赖、构建 Rust release 扩展并验证 CUDA provider，不覆盖 `.env`
+└── setup.sh                                          Linux 环境准备入口，检查 Python 开发头文件，用 uv 同步 `.venv` 并重建 Rust release 扩展，安装本地 Node 与锁定依赖，输出 CUDA 和 ORT provider 信息，保留 `.env`
 ```
 
 ## 回放评估与调度

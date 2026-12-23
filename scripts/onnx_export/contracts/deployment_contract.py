@@ -474,7 +474,7 @@ class DeploymentManifest:
             import jsonschema
         except ModuleNotFoundError as exc:
             raise RuntimeError(
-                "manifest validation requires requirements-onnx.txt"
+                "Manifest validation requires jsonschema. Run `uv sync --locked`."
             ) from exc
         jsonschema.Draft202012Validator(schema).validate(payload)
         contract = DeploymentContract.from_dict(

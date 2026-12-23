@@ -18,11 +18,12 @@
 - 模型状态移除可由 MP 与上限推导的 `mp_ratio`，黑魔基础状态及 null/reset mask 由 `82` 维缩减为 `80` 维，总状态由 `232` 维缩减为 `230` 维；旧缓存需从 raw 重建，checkpoint 需重新训练，部署包与 GRPO 轨迹需重新生成。通用 seconds/GCD 展示输出保留该比例；本分支已升级的契约版本不重复递增，需重装修改后的原生扩展。
 - 死亡历史新增 `history_dead_positions`／`history_dead_mask` 两项模型输入，checkpoint 输入契约由 `23` 升至 `24`，ONNX 部署契约由 `27` 升至 `28`，图输入由 `12` 项增至 `14` 项；旧 checkpoint 需重新训练，部署包需重新导出，旧 GRPO 轨迹需重新生成。本次独立技能状态表改造要求旧 compiled PT 从 raw 重新转换。
 - 模型容量配置由 `model.scene_capacity`／`model.history_capacity` 改为统一的 `model.context_capacity`，旧字段不再接受。checkpoint 输入描述和 ONNX 部署容量契约同步调整，旧 checkpoint 与部署包明确拒绝复用，需重新训练、导出；本次读取侧窗口调整不要求重新转换已符合当前缓存契约的完整 PT。
-- 状态机不再提供旧 `FightEngine.dll` 接口。安装需 Rust stable、Cargo 和 C 编译器；修改 Rust 或共享 schema 后，需执行 `.venv/bin/python3 -m pip install ./fight-engine/python` 并重启已加载扩展的进程。
+- 状态机不再提供旧 `FightEngine.dll` 接口。安装需 Rust stable、Cargo 和 C 编译器；修改 Rust 或共享 schema 后，需执行 `uv sync --locked --reinstall-package fight-engine-native` 并重启已加载扩展的进程。
 - 时间、计算及 canonical 数值使用 `f64`，取消四位小数舍入；模型 tensor 仍为 FP32／INT32，模型维度与既有数据契约保持不变。
 
 ### Changed
 
+- Python 依赖改由 uv 管理。`setup.sh` 按 `uv.lock` 同步项目环境，默认安装开发工具和 GPU 版 ONNX Runtime。PyTorch 和 ONNX 相关依赖的版本由 uv 锁定，BF16 导出保留设备和执行提供程序检查，部署包记录实际导出版本。
 - 四路 mHC 的首层和读流融合支持不同主干宽度，投影反向可处理不足一个分块的尾列。变长注意力根据设备能力选择执行路径，非对齐头宽补零后仍按原始维度缩放。CUDA Muon 对同形矩阵分批更新，限制深层模型的临时显存占用。
 - 黑魔 Artzip 的 BC 训练批量由 `20` 调整为 `32`，内存中最多驻留的编译缓存分片由 `16` 增至 `32`。既有数据缓存可继续使用，每轮优化器更新次数随批量改变。
 - 新写入的训练缓存分片改用列式 PT，按列校验张量，同一分片内相同的场景只保存一份。组批时复用相同场景的窗口终点。样本顺序、原始精度和完整历史保持不变，仍可读取原行式分片。

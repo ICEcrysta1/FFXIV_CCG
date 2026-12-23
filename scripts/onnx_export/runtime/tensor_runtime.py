@@ -22,7 +22,7 @@ def run_ort_tensors(
         import onnxruntime as ort
     except ModuleNotFoundError as exc:
         raise RuntimeError(
-            "ONNX Runtime tensor execution requires requirements-onnx.txt"
+            "ONNX Runtime is missing for tensor execution. Run `uv sync --locked`."
         ) from exc
 
     device = _session_torch_device(session)

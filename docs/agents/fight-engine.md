@@ -127,6 +127,6 @@ with InProcessEngine("black_mage", capacity=16) as engine:
 
 `fight-engine/python` 只装配职业并转换边界值，所有核心执行、锁等待和观测编码均在 PyO3 `detach` 中释放 GIL；独立队列可以并行准备数据。原生扩展返回 `bytes`，Python 通过标准库 `pickle.loads` 批量还原现有 dict/list 契约。编码器只产生基础值指令，输入仅来自当前扩展生成的观测，不读取外部 pickle 文件。Python 容器还原及后续 Python 逻辑仍受 GIL 约束，不能把多线程等同于整条转换流程完全并行。每次观测的可变容器保持独立，只有不可变字符串在单个包内复用。
 
-原生扩展在编译时嵌入 `config/schema.yaml` 的运行时契约版本；Python 首次使用时惰性导入并核对该版本，拒绝旧构建产物。修改 Rust 或 schema 后运行 `.venv/bin/python3 -m pip install ./fight-engine/python` 并重启已加载扩展的进程。转换的 spawn worker 只导入适配器，通过父进程 RPC 使用共享引擎，不加载原生扩展。
+原生扩展在编译时嵌入 `config/schema.yaml` 的运行时契约版本；Python 首次使用时惰性导入并核对该版本，拒绝旧构建产物。修改 Rust 或 schema 后运行 `uv sync --locked --reinstall-package fight-engine-native` 并重启已加载扩展的进程。转换的 spawn worker 只导入适配器，通过父进程 RPC 使用共享引擎，不加载原生扩展。
 
 Python 接入的真实差分覆盖双职业接口与黑魔 M5s／FRU 共 1,367 个样本的完整缓存。离散值、形状、dtype 和 metadata 一致；正式 FP32 状态张量因移除旧四位小数输出而有差异。仅在忽略目录副本恢复原舍入后，通过同一正式 CLI 重编的全部张量逐字节一致，生产实现不保留该舍入路径。`queue_entry_count` 统计 Rust 当前事件表大小，旧 C# 堆可能包含已取消的残留节点，因此该诊断值不要求一致。

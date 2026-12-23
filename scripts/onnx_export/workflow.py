@@ -18,7 +18,6 @@ from .release.policy import validate_release_scenario_request
 from .release.release import verify_release
 from .runtime.ort_runtime import ORT_PROVIDER_CUDA
 from .runtime.precision import PRECISION_BF16, parity_max_abs_tolerance
-from .runtime.runtime_targets import validate_bf16_export_environment_versions
 
 WORKFLOW_ACTIONS = (
     "all",
@@ -69,7 +68,7 @@ def run_export(*, checkpoint: Path | None = None) -> None:
 
 
 def check_environment(*, checkpoint: Path | None = None) -> None:
-    """按导出精度检查当前 PyTorch/ONNX Runtime 环境。"""
+    """打印依赖版本并检查 BF16 导出所需的设备和 provider。"""
     import onnx
     import onnxruntime as ort
     import onnxscript
@@ -90,12 +89,6 @@ def check_environment(*, checkpoint: Path | None = None) -> None:
     )
     if config.precision != PRECISION_BF16:
         return
-    validate_bf16_export_environment_versions(
-        torch_version=torch.__version__,
-        onnx_version=onnx.__version__,
-        onnxscript_version=onnxscript.__version__,
-        ort_version=ort.__version__,
-    )
     if config.ort_provider != ORT_PROVIDER_CUDA or ORT_PROVIDER_CUDA not in providers:
         raise RuntimeError("正式 BF16 流程要求 CUDAExecutionProvider")
     if not torch.cuda.is_available():
@@ -110,7 +103,7 @@ def run_parities(scenarios, *, checkpoint: Path | None = None) -> None:
     for scenario in scenarios:
         try:
             requests.append(_parity_request(scenario, checkpoint=checkpoint))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- 单个场景准备失败时仍验收其余场景
             failures.append(f"{scenario}: {exc}")
     if requests:
         configs, settings = zip(*requests)
@@ -120,7 +113,7 @@ def run_parities(scenarios, *, checkpoint: Path | None = None) -> None:
         try:
             for path in run_rollout_parities(configs, output_paths=[item["output_path"] for item in settings], **kwargs):
                 print(path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- 批量回放错误与场景准备错误一起上报
             failures.append(str(exc))
     if failures:
         raise AssertionError("; ".join(failures))
@@ -226,24 +219,23 @@ def _run_all(*, checkpoint: Path | None = None) -> int:
     """顺序执行完整发布流程；各步骤统一接收可选的显式 checkpoint。"""
     try:
         check_environment(checkpoint=checkpoint)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- 依赖加载和设备初始化失败都必须阻止导出
         print(f"ONNX 环境检查失败，已停止发布流程：{exc}")
         return 1
     try:
         run_export(checkpoint=checkpoint)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- 任一导出阶段失败都应停止，避免验收旧包
         print(f"ONNX 导出失败，已停止发布流程：{exc}")
         return 1
     failures: list[str] = []
     try:
         run_parities(("empty", "scene"), checkpoint=checkpoint)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- 回放失败后仍需审计发布状态
         failures.append(str(exc))
         print(f"parity 未通过，各场景验收结果已汇总：{exc}")
     try:
         print_release_status(checkpoint=checkpoint)
-    except Exception as exc:
-        # 验收可能在生成报告前失败，状态审计异常也必须纳入失败汇总。
+    except Exception as exc:  # noqa: BLE001 -- 审计异常不能覆盖之前的验收错误
         failures.append(f"发布状态校验失败：{exc}")
     if failures:
         print()

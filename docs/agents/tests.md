@@ -64,7 +64,7 @@ FFXIV_CCG/
 │   │   ├── onnx_export/                              独立 ONNX 导出脚本测试子目录
 │   │   │   ├── __init__.py                           子包入口
 │   │   │   ├── test_config.py                        ONNX `.env` 合并、checkpoint→部署目录映射、无重复 history 容量和 parity 参数校验
-│   │   │   ├── test_exporter.py                      固定容量/全 dtype 零补位、完整 BF16 版本矩阵、公共确定性 golden I/O、TensorProto dtype 常量、精度专属 parity 容差、产物 SHA 绑定、发布状态晋升、失败不覆盖、profile 路径、ORT provider、报告兼容，以及安装 ONNX extras 后本地执行的 tiny checkpoint 导出/checker/PT-ORT parity 快速门禁
+│   │   │   ├── test_exporter.py                      固定容量/全 dtype 零补位、BF16 设备检查与导出版本记录、公共确定性 golden I/O、TensorProto dtype 常量、精度专属 parity 容差、产物 SHA 绑定、发布状态晋升、失败不覆盖、profile 路径、ORT provider、报告兼容，以及安装 ONNX 依赖组后本地执行的 tiny checkpoint 导出/checker/PT-ORT parity 快速门禁
 │   │   │   ├── test_policy.py                        纯 Tensor policy 测试，覆盖 scene 类型投影、稳定 masked softmax、逐层 padding 矩阵、raw logits 对齐、策略边界和 `torch.export` 图捕获
 │   │   │   ├── test_real_checkpoint_padding.py       本地真实 46.9M 参数 BF16 checkpoint 的 profile/vocab/容量与 CUDA padding 回归；`RUN_REAL_ONNX_EXPORT=1` 时额外执行 BF16 export/checker/ORT 全链路慢速门禁，artifact 缺失时跳过
 │   │   │   └── test_tensor_runtime.py                ORT Tensor I/O 职责级测试，覆盖 CPU I/O Binding、bool NumPy 回退、非 bool DLPack 路径和 CUDA BF16 golden NPZ 字节确定性
@@ -81,7 +81,8 @@ FFXIV_CCG/
 │   │   ├── test_model_analysis.py                    科研模型分析工具的独立 token 元数据、显式决策位置、职业标签、固定动作/DataSpec 对齐、PCA、hidden/attention/state/skill PNG 输出和 CLI metadata 测试
 │   │   ├── test_resume_menu.py                       Linux 菜单分发与交互续训在验证份数变化或旧 checkpoint 缺字段时的确认测试
 │   │   ├── test_scene_source.py                      参考场景选择测试：高百分位优先、无效缓存回退及训练/VAL/回放脱离转换配置的只读复用
-│   │   └── test_scene_state.py                       scene 事实流端点、状态各段自身时间、feature key 重排、原始时间精度和非法时间拒绝回归
+│   │   ├── test_scene_state.py                       scene 事实流端点、状态各段自身时间、feature key 重排、原始时间精度和非法时间拒绝回归
+│   │   └── test_setup.py                             验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
 │   ├── training/                                     训练模块测试子目录
 │   │   ├── __init__.py                               子包入口
 │   │   ├── _causal_fixtures.py                       固定动作 DataSpec、新输入契约和因果 batch 的测试夹具

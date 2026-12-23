@@ -35,25 +35,24 @@
 
 ## 🚀 通过命令快速开始
 
-项目开发与运行主线为 Linux／WSL2，统一使用 `python3` 和 Bash 入口。先安装 Python 3.12+（含 venv）、通过 rustup 管理的 Rust stable（含 Cargo）、C 编译器、Git、curl、tar、xz，以及支持 CUDA 13.x 的 NVIDIA 驱动；`setup.sh` 会安装项目专用 Linux Node 22、pnpm 10 和 Python 依赖，并以 release 模式构建 Rust 原生扩展。详细参数见 [命令行使用说明](./docs/命令行使用说明.md)。
+项目面向 Linux／WSL2，使用 uv 管理 Python 依赖。先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.12+ 及对应的开发头文件、通过 rustup 管理的 Rust stable（含 Cargo）、C 编译器、Git、curl、tar、xz，以及支持 CUDA 13.x 的 NVIDIA 驱动。`setup.sh` 按 `uv.lock` 同步根目录 `.venv`，以 release 模式构建 Rust 原生扩展，并安装项目专用的 Node 22 和 pnpm 10。详细参数见 [命令行使用说明](./docs/命令行使用说明.md)。
 
 ```bash
-# 1) 一键准备环境：创建根目录 .venv 和项目本地 .node，安装 Python GPU 与 Node 依赖
+# 1) 准备项目环境，默认安装 GPU 依赖和开发工具
 ./setup.sh
 
 # 2) 按 .env.example 配置职业、模型变体、FFLogs 凭证及本机参数
 [ -f .env ] || cp .env.example .env
 
-# 3) 修改 Rust 状态机或共享 schema 后，重新构建并安装原生扩展
-.venv/bin/python3 -m pip install ./fight-engine/python
+# 3) 验证配置与 Rust 状态机链路
+uv run --locked python3 main.py validate --job-tag black_mage
+uv run --locked python3 main.py smoke --job-tag black_mage
 
-# 4) 验证配置与 Rust 状态机链路
-.venv/bin/python3 main.py validate --job-tag black_mage
-.venv/bin/python3 main.py smoke --job-tag black_mage
-
-# 5) 启动工具菜单：输入 1～9 执行对应工具，10 退出
+# 4) 启动工具菜单，输入 1～9 执行对应工具，10 退出
 ./ffxiv_ccg.sh
 ```
+
+仅同步 Python 依赖时运行 `uv sync --locked`。修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
 
 Windows 的 `.venv` 和 `.node` 不能搬入 Linux 复用，需要在 Linux 重新运行 `./setup.sh`。
 

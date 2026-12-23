@@ -108,7 +108,7 @@ FFXIV_CCG/
 ├── .git/                                             Git 元数据目录，记录版本历史、分支和对象数据，不手动修改内部内容
 ├── .node/                                            项目本地 Node 22、pnpm 10 与包缓存，setup.sh 自动安装并复用，不提交
 ├── .tmp/                                             临时输出目录，当前主要放 pytest 缓存和状态机示例导出文件
-├── .venv/                                            本地 Python 虚拟环境目录，不承载项目业务代码
+├── .venv/                                            uv 按锁文件同步的项目 Python 虚拟环境
 ├── .vscode/                                          VS Code 本地工作区配置目录，不属于项目实现
 ├── .zcode/                                           本地辅助运行目录，存放 plans 等本地辅助数据，不属于项目实现
 ├── artifacts/                                        训练运行时产物，自动生成不手动维护
@@ -179,11 +179,10 @@ FFXIV_CCG/
 ├── CHANGELOG.md                                      项目变更说明文件，记录当前重构后的里程碑和后续变更
 ├── package-lock.json                                 离线动作质量桥接的 DOM 依赖锁文件，Node 依赖统一安装在项目根目录
 ├── package.json                                      离线动作质量桥接的独立 DOM 依赖声明（jsdom），Node 依赖统一安装在项目根目录
+├── pyproject.toml                                    Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具和互斥的 ONNX Runtime 依赖组
 ├── README.md                                         项目命令说明文件
-├── requirements-onnx-gpu.txt                         本地 NVIDIA CUDA 13.x ONNX 导出与 ORT GPU 回放依赖，与 CPU 版依赖二选一安装
-├── requirements-onnx.txt                             独立 CPU ONNX 导出与 ONNX Runtime 校验依赖，不耦合训练主环境安装流程
-├── requirements.txt                                  项目 Python 运行依赖与训练、TensorBoard、FFLogs 抓取及测试所需依赖
-└── THIRD_PARTY_NOTICES.md                            第三方组件来源、使用范围及原始版权和许可文本
+├── THIRD_PARTY_NOTICES.md                            第三方组件来源、使用范围及原始版权和许可文本
+└── uv.lock                                           uv 生成的 Python 依赖锁文件
 ```
 
 ## 上下文与缓存契约

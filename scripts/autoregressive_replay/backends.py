@@ -319,7 +319,7 @@ class OrtPolicyBackend(_MeasuredBackend):
             import onnxruntime as ort
         except ModuleNotFoundError as exc:
             raise RuntimeError(
-                "ONNX Runtime replay requires requirements-onnx.txt"
+                "ONNX Runtime is missing for replay. Run `uv sync --locked`."
             ) from exc
         # manifest 和配套文件全部校验完成后才允许创建 session。
         self.session, _requested_providers, self.providers = create_ort_session(
