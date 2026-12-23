@@ -3,10 +3,11 @@ name = "ffxiv-ccg"
 version = "0.2.0"
 requires-python = ">=3.12"
 dependencies = [
-    "brotli>=1.1",
     "ccg-cli",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
+    "ccg-models-analysis",
+    "ccg-runtime",
     "fight-engine-native",
     "matplotlib>=3.7",
     "numpy>=1.24",
@@ -28,12 +29,20 @@ default-groups = ["dev", "onnx-gpu"]
 conflicts = [[{ group = "onnx-cpu" }, { group = "onnx-gpu" }]]
 
 [tool.uv.workspace]
-members = ["packages/ccg-cli", "packages/ccg-fflogs-convert", "packages/ccg-fflogs-download"]
+members = [
+    "packages/ccg-cli",
+    "packages/ccg-fflogs-convert",
+    "packages/ccg-fflogs-download",
+    "packages/ccg-models-analysis",
+    "packages/ccg-runtime",
+]
 
 [tool.uv.sources]
 ccg-cli = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-fflogs-download = { workspace = true }
+ccg-models-analysis = { workspace = true }
+ccg-runtime = { workspace = true }
 fight-engine-native = { path = "packages/ccg-fight-engine-python" }
 torch = { index = "pytorch-cu132" }
 

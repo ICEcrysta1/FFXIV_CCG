@@ -15,6 +15,7 @@ from ccg_fflogs_convert.cache import (
     prepare_training_caches,
 )
 from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
+from ccg_runtime.json_io import atomic_write_json
 
 from common.policy.data import ActionSpace, Normalizer
 from common.policy.data.cache import prepared_sources
@@ -24,7 +25,6 @@ from common.policy.data.cache.compiled_cache import (
     cache_path_for_source,
 )
 from common.policy.data.cache.prepared_sources import select_prepared_training_sources
-from scripts.common.json_io import atomic_write_json
 from tests.helpers import build_test_scene_context, targetable_window_token
 
 
@@ -554,7 +554,7 @@ def test_real_process_cache_compile_matches_serial_and_keeps_full_history(tmp_pa
     """从压缩日志到最终 PT 走正式入口，逐项比较共享引擎的并发与串行结果。"""
     from dataclasses import asdict, is_dataclass
 
-    from scripts.common.inprocess_backend import InProcessEngine
+    from ccg_runtime.inprocess_backend import InProcessEngine
 
     torch = pytest.importorskip("torch")
     sources = []
@@ -728,9 +728,9 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     from copy import deepcopy
 
     import torch
+    from ccg_runtime.scene_state import SceneStateLookup, rewrite_scene_player_state
 
     from scripts.autoregressive_replay.context import SceneTemplateProvider
-    from scripts.common.scene_state import SceneStateLookup, rewrite_scene_player_state
     from tests.helpers import forced_movement_window_token
 
     scene = build_test_scene_context(

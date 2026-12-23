@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import pickle
 import threading
-from pathlib import Path
 from typing import Any, Self
 
 from common.context.contracts import SIDECAR_CONTRACT_VERSION
-from scripts.common.state_machine_types import (
+from common.game.config import PROJECT_ROOT
+
+from .state_machine_types import (
     ActionSubmissionResult,
     ExternalEventResult,
     ObservationResult,
@@ -18,7 +19,6 @@ from scripts.common.state_machine_types import (
     ValidationResult,
 )
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _NATIVE_LOCK = threading.Lock()
 _NATIVE_MODULE: Any | None = None
 # 与 Rust 引擎的 MAX_QUEUE_CAPACITY 一致；实际并发由所属工作流的 .env 参数决定。
@@ -75,7 +75,7 @@ class InProcessEngine:
         native = _load_native_module()
         self.job_tag = job_tag
         self.capacity = capacity
-        self._engine = native.SimulationEngine(str(_PROJECT_ROOT), job_tag, capacity)
+        self._engine = native.SimulationEngine(str(PROJECT_ROOT), job_tag, capacity)
 
     def _require_engine(self) -> Any:
         if self._engine is None:

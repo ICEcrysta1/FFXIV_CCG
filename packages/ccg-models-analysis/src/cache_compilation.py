@@ -5,13 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from common.game.config import PROJECT_ROOT
+
 if TYPE_CHECKING:
     from common.policy.data.contracts.action_space import ActionSpace
     from common.policy.data.contracts.skill_vocab import SkillVocab
     from common.policy.data.encoding.normalizer import Normalizer
-
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def compile_raw_training_caches(

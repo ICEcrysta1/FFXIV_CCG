@@ -65,8 +65,7 @@ def history_vector_value(history_payload, group_key: str, feature_key: str, *, t
 
 def require_inprocess_backend() -> None:
     import pytest
-
-    from scripts.common.inprocess_backend import _load_native_module
+    from ccg_runtime.inprocess_backend import _load_native_module
 
     try:
         _load_native_module()

@@ -35,7 +35,8 @@ def project_job_tag(monkeypatch):
 @pytest.fixture
 def cs_backend():
     """黑魔状态机后端（每个测试独立会话，结束后释放）。"""
-    from scripts.common.inprocess_backend import InProcessEngine
+    from ccg_runtime.inprocess_backend import InProcessEngine
+
     from tests.helpers import require_inprocess_backend
 
     require_inprocess_backend()

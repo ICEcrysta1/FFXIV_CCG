@@ -11,6 +11,8 @@ from dataclasses import replace
 from itertools import islice
 from pathlib import Path
 
+from ccg_runtime.inprocess_backend import MAX_QUEUE_CAPACITY, InProcessEngine
+
 from common.policy.data.cache.compiled_cache import (
     DEFAULT_CACHE_MAX_SHARDS,
     DEFAULT_CACHE_SHARD_SIZE,
@@ -28,7 +30,6 @@ from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.contracts.skill_vocab import SkillVocab
 from common.policy.data.encoding.normalizer import Normalizer
 from common.pytorch.dependencies import import_torch
-from scripts.common.inprocess_backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
 from ..config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
 from ..source.raw_source import convert_raw_file

@@ -911,7 +911,9 @@ def test_live_unknown_recovery_preserves_absolute_mp_and_checks_current_time():
 
 def test_live_scene_eta_is_shared_by_both_build_entries_and_preserves_other_tokens():
     from copy import deepcopy
-    from scripts.common.scene_state import SceneStateLookup
+
+    from ccg_runtime.scene_state import SceneStateLookup
+
     from tests.helpers import build_test_scene_context, targetable_window_token
     builder, canonical = _live_builder_fixture()
     scene = build_test_scene_context(targetable_tokens=[

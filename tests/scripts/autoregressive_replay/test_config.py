@@ -8,12 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_runtime.json_io import atomic_write_json
 
 from common.policy.config import load_model_config
 from common.policy.data import ActionSpace, DataSpec
 from scripts.autoregressive_replay import config as replay_config_module
 from scripts.autoregressive_replay.config import load_replay_config
-from scripts.common.json_io import atomic_write_json
 
 
 def test_replay_scene_defaults_to_prepared_cache(monkeypatch, tmp_path):

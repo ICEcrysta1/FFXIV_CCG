@@ -16,15 +16,16 @@ from __future__ import annotations
 import math
 from dataclasses import asdict
 
-from common.context.contracts import SCENE_EPSILON
-from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION
-from scripts.common.inprocess_backend import _build_death_token
-from scripts.common.scene_state import (
+from ccg_runtime.inprocess_backend import _build_death_token
+from ccg_runtime.scene_state import (
     SceneFactScheduler,
     _state_facts,
     rewrite_scene_player_state,
 )
-from scripts.common.state_machine_types import ActionSubmissionResult
+from ccg_runtime.state_machine_types import ActionSubmissionResult
+
+from common.context.contracts import SCENE_EPSILON
+from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 
 from ..config.constants import _round_time
 from ..scene.scene_context import (

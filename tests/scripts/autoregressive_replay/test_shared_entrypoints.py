@@ -8,14 +8,14 @@ from types import SimpleNamespace
 import pytest
 import torch
 from ccg_fflogs_convert.cache import cache_compile
+from ccg_runtime.inprocess_backend import InProcessEngine
+from ccg_runtime.json_io import atomic_write_json
 
 from common.policy.data import DataSpec, ModelInputContract, SkillVocab
 from common.policy.model.repetition import RepetitionConfig
 from common.policy.replay import AutoregressiveReplayConfig
 from scripts.autoregressive_replay import parallel, parity
 from scripts.autoregressive_replay.batch_replay import run_replays
-from scripts.common.inprocess_backend import InProcessEngine
-from scripts.common.json_io import atomic_write_json
 from tests.training._common_fixtures import make_dataset, make_demo_pt
 
 
@@ -170,8 +170,12 @@ def test_parallel_parity_isolates_reports_and_registers_all_results_on_owner(pol
 
 
 def test_queue_and_replay_require_explicit_shared_owners(policy_config):
-    from scripts.common.inprocess_backend import InProcessBackend
-    from scripts.autoregressive_replay.replay import AutoregressiveReplay, AutoregressiveReplaySession
+    from ccg_runtime.inprocess_backend import InProcessBackend
+
+    from scripts.autoregressive_replay.replay import (
+        AutoregressiveReplay,
+        AutoregressiveReplaySession,
+    )
 
     policy, config = policy_config
     with pytest.raises(TypeError, match="engine"):

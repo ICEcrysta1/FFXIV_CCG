@@ -23,6 +23,8 @@
 
 ### Changed
 
+- 模型分析迁到 `packages/ccg-models-analysis`。统一入口 `./ffxiv_ccg.sh --action analysis` 支持分析参数，保留原命令 `python3 -m scripts.model_analysis` 和默认输出目录。分析图和损失地形的元数据使用原子写入。
+- `packages/ccg-runtime` 统一提供原生战斗引擎适配、场景处理、数据文件读写和文件清单。下载、转换、分析和回放等工具共用这些实现。已有环境运行 `uv sync --locked` 即可安装新包。
 - FFLogs 下载器迁到 `packages/ccg-fflogs-download`。菜单第 1 项保留交互下载，`./ffxiv_ccg.sh --action fflogs` 也可直接接 `single`、`batch` 或 `encounters`。原有 `python3 -m scripts.fflogs_scraper` 命令仍可使用。
 - 菜单和命令分发迁到 `packages/ccg-cli`，FFLogs 转换逻辑迁到 `packages/ccg-fflogs-convert`。两个包共用根目录的 uv 工作区。保留 `./ffxiv_ccg.sh` 和原有 Python 模块命令，`./ffxiv_ccg.sh --action convert --help` 可查看转换参数。
 - 状态机核心、黑魔、机工和 Python 绑定迁到 `packages/` 下的四个平级目录，共用根目录的 Cargo 工作区和 `Cargo.lock`。Rust 包名和 Python 导入名保持不变，已有环境运行 `uv sync --locked` 即可切换到新路径。

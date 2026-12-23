@@ -13,8 +13,7 @@ from ccg_fflogs_download.download.sampling import (
     _allocate_percentile_quotas,
     _iter_historical_reports,
 )
-
-from scripts.common.json_io import atomic_write_json, read_json
+from ccg_runtime.json_io import atomic_write_json, read_json
 
 
 def _stub_report_download(monkeypatch, client, meta):

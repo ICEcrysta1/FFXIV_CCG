@@ -15,11 +15,11 @@ import pytest
 from ccg_fflogs_convert.cache import cache_compile as cache_compile_module
 from ccg_fflogs_convert.cache import precompile_raw_training_caches
 from ccg_fflogs_convert.cache import process_compile as process_compile_module
+from ccg_runtime.inprocess_backend import InProcessEngine
+from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.state_machine_types import ExternalEventResult
 
 from common.policy.data import Normalizer
-from scripts.common.inprocess_backend import InProcessEngine
-from scripts.common.json_io import atomic_write_json
-from scripts.common.state_machine_types import ExternalEventResult
 
 
 class _FakeBackend:
@@ -197,8 +197,7 @@ def _child_diagnostics():
     """在真正的 spawn worker 内检查运行时，避免只验证父进程配置。"""
     import torch
     from ccg_fflogs_convert.cache import process_compile
-
-    from scripts.common import inprocess_backend
+    from ccg_runtime import inprocess_backend
 
     return {
         "pid": os.getpid(), "start_method": multiprocessing.get_start_method(),

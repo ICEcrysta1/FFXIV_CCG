@@ -6,10 +6,10 @@ from dataclasses import asdict
 
 import pytest
 import torch
+from ccg_runtime.json_io import atomic_write_json
 
 from common.policy.config import ModelConfig
 from scripts.autoregressive_replay import config as replay_config_module
-from scripts.common.json_io import atomic_write_json
 from tests.training._causal_fixtures import make_data_spec, make_input_contract
 
 

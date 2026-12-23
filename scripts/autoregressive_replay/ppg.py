@@ -7,11 +7,11 @@ import math
 from dataclasses import dataclass
 
 import torch
+from ccg_runtime.inprocess_backend import InProcessBackend
+from ccg_runtime.scene_state import SceneStateLookup
 
 from common.policy.data import Normalizer
 from common.pytorch.runtime import autocast_context
-from scripts.common.inprocess_backend import InProcessBackend
-from scripts.common.scene_state import SceneStateLookup
 
 from .context import LiveBatchBuilder, SceneTemplateProvider
 from .parallel import ParallelRollouts, TrainingPolicyBackend

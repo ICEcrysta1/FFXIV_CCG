@@ -10,7 +10,7 @@ from itertools import islice
 from pathlib import Path
 from threading import Event
 
-from scripts.common.file_inventory import FileInventory
+from ccg_runtime.file_inventory import FileInventory
 
 from .runner import annotation_is_current
 

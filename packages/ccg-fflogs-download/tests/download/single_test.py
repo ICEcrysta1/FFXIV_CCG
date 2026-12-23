@@ -5,8 +5,7 @@ from types import SimpleNamespace
 import pytest
 from ccg_fflogs_download import FFLogsV2Client
 from ccg_fflogs_download.download import single
-
-from scripts.common.json_io import read_json
+from ccg_runtime.json_io import read_json
 
 
 @pytest.mark.parametrize("events_only", [True, False])

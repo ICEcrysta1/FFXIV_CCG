@@ -6,8 +6,8 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scripts.common.inprocess_backend import InProcessEngine
-from scripts.common.json_io import read_json
+from ccg_runtime.inprocess_backend import InProcessEngine
+from ccg_runtime.json_io import JSON_BROTLI_SUFFIX, read_json
 
 from ..config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
 from ..pipeline import convert_report_to_training_payload
@@ -40,7 +40,7 @@ def convert_raw_file(
         if isinstance(first_fight, dict):
             encounter_name = first_fight.get("name")
 
-    report_code = str(payload.get("report_code", input_path.name.removesuffix(".json.br")))
+    report_code = str(payload.get("report_code", input_path.name.removesuffix(JSON_BROTLI_SUFFIX)))
     player_name = str(payload.get("player_name", "?"))
     project_config = load_job_project_config(job_tag)
     # 转换始终保留完整历史；只释放本文件的队列，共享引擎由批次持有。

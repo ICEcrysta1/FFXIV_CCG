@@ -15,6 +15,8 @@ from ccg_fflogs_convert.cache import (
     load_raw_compiled_cache,
     precompile_raw_training_caches,
 )
+from ccg_runtime.inprocess_backend import InProcessBackend, InProcessEngine
+from ccg_runtime.json_io import read_json
 
 from common.game.config import load_project_config
 from common.game.skills import SkillBook
@@ -26,8 +28,6 @@ from common.policy.data.cache.compiled_cache import (
 )
 from common.policy.model.repetition import apply_repetition_penalty
 from common.pytorch.precision import load_precision_config
-from scripts.common.inprocess_backend import InProcessBackend, InProcessEngine
-from scripts.common.json_io import read_json
 
 from .backends import (
     OrtPolicyBackend,

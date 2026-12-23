@@ -19,9 +19,9 @@ from ccg_fflogs_convert import (
     load_job_project_config,
 )
 from ccg_fflogs_convert.extraction.extraction import _get_ability_id
+from ccg_runtime.json_io import atomic_write_json, read_json
 
 from scripts.action_quality import cli, config, runner
-from scripts.common.json_io import atomic_write_json, read_json
 from training.config import load_run_config
 
 

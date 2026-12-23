@@ -15,6 +15,8 @@ from ccg_fflogs_convert.config import (
     resolve_convert_fflogs_job_tag,
 )
 from ccg_fflogs_convert.config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
+from ccg_runtime.inprocess_backend import MAX_QUEUE_CAPACITY
+from ccg_runtime.json_io import is_json_file
 
 from common.configuration.environment import resolve_positive_worker_count
 from common.data.layout import find_dataset_json_files
@@ -27,8 +29,6 @@ from common.policy.config import (
 )
 from common.policy.data import Normalizer
 from common.pytorch.precision import load_precision_config
-from scripts.common.inprocess_backend import MAX_QUEUE_CAPACITY
-from scripts.common.json_io import is_json_file
 from training.config import load_run_config
 
 logger = logging.getLogger(__name__)

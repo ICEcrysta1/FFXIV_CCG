@@ -10,6 +10,7 @@ from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
 from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
+from ccg_runtime.inprocess_backend import InProcessEngine
 
 from common.game.models import ActionKind
 from common.policy.config import ModelConfig
@@ -18,7 +19,6 @@ from common.policy.data.cache.compiled_cache import (
     build_cache_signature,
     cache_path_for_source,
 )
-from scripts.common.inprocess_backend import InProcessEngine
 from training import TrainingDataset
 
 _TEST_TRAINING_PAYLOADS: dict[Path, dict[str, object]] = {}

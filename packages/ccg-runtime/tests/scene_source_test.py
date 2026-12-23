@@ -1,27 +1,32 @@
 """参考场景只读选择与缓存有效性回归测试。"""
 
-from pathlib import Path
-from dataclasses import replace
-from types import SimpleNamespace
-import json
 import io
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.scene_source import find_prepared_scene_source
 
-from common.pytorch.precision import load_precision_config
 from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
-from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION, TRAINING_SOURCE_FORMAT, TrainingSchema, StateFeatureGroup
-from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.cache.compiled_cache import (
     CACHE_FORMAT,
     build_cache_signature,
     cache_path_for_source,
 )
+from common.policy.data.contracts.action_space import ActionSpace
+from common.policy.data.schema import (
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+    TRAINING_SOURCE_FORMAT,
+    StateFeatureGroup,
+    TrainingSchema,
+)
+from common.pytorch.precision import load_precision_config
 from common.pytorch.serialization import safe_torch_load
-from scripts.common.json_io import atomic_write_json
-from scripts.common.scene_source import find_prepared_scene_source
 
 
 def _scene_data_spec():
@@ -191,8 +196,8 @@ def test_readonly_cache_consumers_do_not_load_conversion_yaml(scene_cache, monke
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
     actions = ActionSpace.from_job_tag("black_mage")
-    args = dict(int_dtype=precision.resolve_int_dtype(), float_dtype=precision.resolve_float_dtype(),
-                cache_dir=cache_dir)
+    args = {"int_dtype": precision.resolve_int_dtype(), "float_dtype": precision.resolve_float_dtype(),
+                "cache_dir": cache_dir}
     assert _select(root, cache_dir) == source
     assert select_prepared_training_sources(root, max_files=1, job_tag="black_mage", shard_size=768, **args) == [source]
     assert select_prepared_validation_sources(max_files=1, data_dir=root, job_tag="black_mage",
@@ -306,10 +311,11 @@ def test_scene_source_does_not_hide_memory_error(scene_cache, monkeypatch):
 def test_default_replay_uses_saved_contract_without_recompiling(
     scene_cache, monkeypatch, tmp_path, backend, current_cache_exists, action_drift,
 ):
+    from dataclasses import asdict
+
+    from common.policy.config import ModelConfig
     from scripts.autoregressive_replay import config as config_module
     from scripts.autoregressive_replay import replay as replay_module
-    from dataclasses import asdict
-    from common.policy.config import ModelConfig
 
     root, cache_dir, create = scene_cache
     normalizer = Normalizer()
@@ -428,8 +434,8 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
     monkeypatch.setattr(ActionSpace, "from_job_tag", lambda _job: pytest.fail("已有模型兼容缓存不应重建动作空间"))
     monkeypatch.setattr(cache_compile, "_compile_raw_source_worker", lambda *_a, **_kw: pytest.fail("不应补编译"))
     store = ReplayCacheStore(max_shards=2)
-    kwargs = dict(job_tag="black_mage", normalizer=normalizer, expected_action_space=saved_actions,
-                  expected_skill_vocab=SkillVocab.build_from_job_tag("black_mage"), engine=engine)
+    kwargs = {"job_tag": "black_mage", "normalizer": normalizer, "expected_action_space": saved_actions,
+                  "expected_skill_vocab": SkillVocab.build_from_job_tag("black_mage"), "engine": engine}
     store.prepare([config], workers=2, **kwargs)
     reader = store.load(config, **kwargs)
     assert reader.action_keys == saved_actions.action_keys
@@ -471,8 +477,8 @@ def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cach
     config = SimpleNamespace(scene_json_path=source, cache_dir=cache_dir, cache_shard_size=768, cache_max_shards=2)
     normalizer = Normalizer()
     engine = SimpleNamespace(job_tag="black_mage", capacity=2)
-    kwargs = dict(job_tag="black_mage", normalizer=normalizer, expected_action_space=saved_actions,
-                  expected_skill_vocab=SkillVocab.build_from_job_tag("black_mage"), engine=engine)
+    kwargs = {"job_tag": "black_mage", "normalizer": normalizer, "expected_action_space": saved_actions,
+                  "expected_skill_vocab": SkillVocab.build_from_job_tag("black_mage"), "engine": engine}
     store = ReplayCacheStore(max_shards=2)
     with pytest.raises(ValueError, match="current YAML differs.*model action contract"):
         store.prepare([config], workers=2, **kwargs)
@@ -522,8 +528,8 @@ def test_model_cache_reuses_complete_vocab_without_current_yaml(scene_cache, mon
     monkeypatch.setattr(SkillVocab, "build_from_job_tag", lambda *_a, **_kw: pytest.fail("兼容缓存不读取当前词表 YAML"))
     monkeypatch.setattr(ActionSpace, "from_job_tag", lambda *_a, **_kw: pytest.fail("兼容缓存不重建动作空间"))
     store = ReplayCacheStore(max_shards=2)
-    kwargs = dict(job_tag="black_mage", normalizer=normalizer, expected_action_space=saved_actions,
-                  expected_skill_vocab=saved_vocab, engine=engine)
+    kwargs = {"job_tag": "black_mage", "normalizer": normalizer, "expected_action_space": saved_actions,
+                  "expected_skill_vocab": saved_vocab, "engine": engine}
     store.prepare([config], workers=2, **kwargs)
     reader = store.load(config, **kwargs)
     saved_vocab.assert_matches(reader.vocab_signature, context="test")
@@ -564,7 +570,10 @@ def test_model_cache_rejects_inactive_row_drift_before_recompiling(scene_cache, 
 
 @pytest.mark.parametrize("saved", [None, {"movement": {"speed": 0.5}}])
 def test_compiled_cache_compares_caller_config_map_without_reading_yaml(scene_cache, saved):
-    from common.policy.data.cache.compiled_cache import CompiledShardCache, load_compiled_cache
+    from common.policy.data.cache.compiled_cache import (
+        CompiledShardCache,
+        load_compiled_cache,
+    )
 
     _, cache_dir, create = scene_cache
     source = create("FRU/90-100/config.json.br")
@@ -575,8 +584,8 @@ def test_compiled_cache_compares_caller_config_map_without_reading_yaml(scene_ca
     else:
         payload.pop("config_dependencies", None)
     torch.save(payload, artifact)
-    args = dict(signature=payload["cache_signature"], expected_action_space=ActionSpace.from_job_tag("black_mage"),
-                shard_cache=CompiledShardCache(1))
+    args = {"signature": payload["cache_signature"], "expected_action_space": ActionSpace.from_job_tag("black_mage"),
+                "shard_cache": CompiledShardCache(1)}
     assert load_compiled_cache(artifact, source, **args) is not None
     current = {"movement": {"speed": 0.5}}
     matched = load_compiled_cache(artifact, source, expected_config=current, **args)
@@ -631,9 +640,9 @@ def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(
         return str(task[0]), 1, 1
 
     monkeypatch.setattr(cache_compile, "_compile_raw_source_worker", compile_worker)
-    args = dict(job_tag="black_mage", normalizer=Normalizer(), int_dtype=torch.int32,
-                float_dtype=torch.float32, cache_dir=cache_dir, shard_size=768,
-                engine=SimpleNamespace(job_tag="black_mage", capacity=1))
+    args = {"job_tag": "black_mage", "normalizer": Normalizer(), "int_dtype": torch.int32,
+                "float_dtype": torch.float32, "cache_dir": cache_dir, "shard_size": 768,
+                "engine": SimpleNamespace(job_tag="black_mage", capacity=1)}
     assert cache_compile.precompile_raw_training_caches([source], **args) == [source]
     assert compiled == [source]
     config_path.write_text("# 新注释\nmovement: {gap: 1, speed: 0.5}\n", encoding="utf-8", newline="\n")
@@ -655,10 +664,10 @@ def test_conversion_inventory_only_reloads_changed_and_new_caches(scene_cache, m
     actions = ActionSpace.from_job_tag("black_mage")
     vocab = SkillVocab.build_from_job_tag("black_mage")
     precision = load_precision_config()
-    args = dict(job_tag="black_mage", normalizer=Normalizer(), cache_dir=cache_dir, shard_size=768,
-                int_dtype=precision.resolve_int_dtype(), float_dtype=precision.resolve_float_dtype(),
-                expected_action_space=actions, expected_skill_vocab=vocab,
-                engine=SimpleNamespace(job_tag="black_mage", capacity=2))
+    args = {"job_tag": "black_mage", "normalizer": Normalizer(), "cache_dir": cache_dir, "shard_size": 768,
+                "int_dtype": precision.resolve_int_dtype(), "float_dtype": precision.resolve_float_dtype(),
+                "expected_action_space": actions, "expected_skill_vocab": vocab,
+                "engine": SimpleNamespace(job_tag="black_mage", capacity=2)}
     assert cache_compile.precompile_raw_training_caches(sources, **args) == sources
     original_load = cache_load._load_cache
     reads, compiled = [], []

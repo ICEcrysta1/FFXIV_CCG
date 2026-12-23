@@ -959,3 +959,70 @@ def test_quality_padding_preserves_all_empty_and_missing_labels():
     assert batch["quality_label_levels"].shape == batch["quality_label_mask"].shape == (2, 0)
     assert batch["quality_label_levels"].dtype == torch.int32
     assert batch["quality_label_mask"].dtype == torch.bool
+
+
+def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
+    from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
+    from common.policy.data import DataSpec, ModelInputContract
+    from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION, TrainingSchema
+    from training.loop.checkpoint import _save_checkpoint
+
+    torch = pytest.importorskip("torch")
+    model = torch.nn.Linear(1, 1)
+    optimizer = torch.optim.AdamW(model.parameters())
+    config = RunConfig(
+        raw_data_dir=tmp_path,
+        output_dir=tmp_path,
+        job_tag=None,
+        model_variant="artzip",
+    )
+    data_spec = DataSpec(
+        job_tag="black_mage",
+        num_actions=1,
+        state_dim=7,
+        base_state_dim=1,
+        scene_dim=0,
+        skill_feature_dim=1,
+        num_scene_types=0,
+        action_keys=("fire",),
+        action_to_vocab_id=(1,),
+        action_is_gcd=(True,),
+        skill_feature_names=("id",),
+    )
+    normalizer = Normalizer()
+    normalizer.configure_job_resources("black_mage")
+    normalizer = Normalizer.from_contract({
+        **normalizer.normalization_contract, "skill_charge_limits": {"fire": 2},
+    })
+    input_contract = ModelInputContract.from_training(
+        skill_vocab=SkillVocab.from_entries([(1001, 1)]),
+        data_spec=data_spec,
+        schema=TrainingSchema(
+            serialization_format="test",
+            sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
+            context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION,
+            scene_context_mode="absolute",
+            scene_windows=(),
+            state_groups=make_state_groups({"player_state": ("request_state.time_seconds",)}, ("fire",)),
+            state_snapshots=("previous_action_after", "request_state"),
+            skill_history_fields=("id",),
+        ),
+        normalizer=normalizer,
+    )
+    checkpoint_path = tmp_path / "checkpoint.pt"
+
+    _save_checkpoint(
+        checkpoint_path,
+        model,
+        optimizer,
+        1,
+        config,
+        data_spec,
+        {},
+        input_contract=input_contract,
+    )
+    payload = safe_torch_load(checkpoint_path)
+
+    assert payload["job_tag"] == "black_mage"
+    assert payload["model_variant"] == "artzip"
+    assert payload["data_spec"]["job_tag"] == "black_mage"

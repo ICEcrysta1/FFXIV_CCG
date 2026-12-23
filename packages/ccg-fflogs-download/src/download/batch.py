@@ -6,6 +6,9 @@ import os
 import sys
 from pathlib import Path
 
+from ccg_runtime.file_inventory import FileInventory
+from ccg_runtime.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, read_json
+
 from common.configuration.environment import resolve_project_path
 from common.data.layout import percentile_directory
 from common.policy.config import (
@@ -14,8 +17,6 @@ from common.policy.config import (
     resolve_policy_model_config_path,
     resolve_policy_model_job_tag,
 )
-from scripts.common.file_inventory import FileInventory
-from scripts.common.json_io import atomic_write_json, read_json
 
 from ..api.client import FFLogsV2Client
 from ..config.batch import load_validation_ratio
@@ -189,7 +190,7 @@ def _existing_local_inventory(
     seen: set[tuple[str, int, str]] = set()
     for bucket, quota in quotas.items():
         directory = percentile_directory(output_dir, bucket) if bucket_directories else output_dir
-        for path in sorted(directory.glob("*.json.br")):
+        for path in sorted(directory.glob(f"*{JSON_BROTLI_SUFFIX}")):
             identity = _indexed_download_identity(
                 inventory, path, bucket=bucket, mode=mode, metric=metric, server_region=server_region,
             )

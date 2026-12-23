@@ -6,6 +6,9 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
+from ccg_runtime.json_io import is_json_file
+from ccg_runtime.scene_source import find_prepared_scene_source
+
 from common.configuration.environment import (
     PROJECT_JOB_TAG_ENV,
     load_root_dotenv,
@@ -26,8 +29,6 @@ from common.policy.data import ActionSpace, DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel
 from common.policy.replay import AutoregressiveReplayConfig
 from common.pytorch.serialization import safe_torch_load
-from scripts.common.json_io import is_json_file
-from scripts.common.scene_source import find_prepared_scene_source
 from scripts.onnx_export.config.config import (
     AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV,
     AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV,

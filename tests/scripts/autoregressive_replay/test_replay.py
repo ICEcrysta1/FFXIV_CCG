@@ -119,11 +119,12 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
     """真实会话、场景同步和预读首个技能贯通，不需要训练或模型推理。"""
     from dataclasses import asdict
 
+    from ccg_runtime.inprocess_backend import InProcessEngine
+
     from common.policy.config import ModelConfig
     from common.policy.data import DataSpec, ModelInputContract
     from common.policy.model import CausalPolicyModel
     from scripts.autoregressive_replay.backends import PyTorchPolicyBackend
-    from scripts.common.inprocess_backend import InProcessEngine
     from tests.training._common_fixtures import make_dataset, make_demo_pt
 
     source = make_demo_pt(tmp_path, ["fire_iii"], fight_id="precast")

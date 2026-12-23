@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -10,6 +9,7 @@ from time import perf_counter
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from ccg_runtime.json_io import atomic_write_json
 from matplotlib.colors import Normalize
 from torch import nn
 from torch.nn import functional as F
@@ -177,11 +177,7 @@ def plot_loss_landscape(
         "baseline_loss": baseline_loss,
         "layers": direction_metadata,
     }
-    metadata_path.write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-        newline="\n",
-    )
+    atomic_write_json(metadata_path, metadata)
     return [surface_path, contour_path, values_path, metadata_path]
 
 

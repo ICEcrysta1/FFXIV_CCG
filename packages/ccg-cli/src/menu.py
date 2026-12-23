@@ -265,6 +265,65 @@ def run_conversion(argv: list[str], *, default_training_selection: bool) -> None
     convert.run(args, parser)
 
 
+def run_analysis(argv: list[str], *, checkpoint: Path | None = None, prog: str | None = None) -> None:
+    parser = argparse.ArgumentParser(prog=prog, description="生成模型科研分析 PNG")
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=checkpoint,
+        help="模型 checkpoint，默认使用模型配置下的权重路径",
+    )
+    parser.add_argument("--model-config", type=Path, default=None, help="模型 YAML，默认读取根目录 .env")
+    parser.add_argument("--raw-json", type=Path, default=None, help="参考 JSON，优先读取 MODEL_ANALYSIS_SCENE_JSON，否则选择已有有效缓存（优先 90-100）")
+    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "artifacts/model_analysis")
+    parser.add_argument("--max-samples", type=int, default=256, help="用于分析的样本数，<=0 表示整份 compiled cache")
+    parser.add_argument("--max-tokens", type=int, default=20000, help="每层最多保留的有效 token 数")
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument(
+        "--loss-landscape",
+        action="store_true",
+        help="导出逐 Transformer 层损失地图，计算量与层数和分辨率平方成正比",
+    )
+    parser.add_argument("--loss-landscape-only", action="store_true", help="仅导出损失地图，跳过其他分析图")
+    parser.add_argument(
+        "--loss-landscape-resolution",
+        type=int,
+        default=31,
+        help="逐层损失地图单轴采样点数，必须是 >=3 的奇数，默认 31",
+    )
+    parser.add_argument(
+        "--loss-landscape-radius",
+        type=float,
+        default=0.5,
+        help="filter-normalized 参数方向的正负扰动半径，默认 0.5",
+    )
+    parser.add_argument(
+        "--loss-landscape-max-samples",
+        type=int,
+        default=None,
+        help="损失地图固定样本数，默认复用 --max-samples，0 表示完整数据集",
+    )
+    parser.add_argument(
+        "--loss-landscape-seed",
+        type=int,
+        default=3407,
+        help="逐层正交参数方向的可复现随机种子",
+    )
+    parser.add_argument(
+        "--attention-steps",
+        type=int,
+        default=28,
+        help="从 compiled cache 前 N 个真实决策中选取最长上下文绘制注意力矩阵，默认 28",
+    )
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    args = parser.parse_args(argv)
+
+    from ccg_models_analysis.analysis import generate_analysis
+
+    for path in generate_analysis(**vars(args)):
+        print(path)
+
+
 def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: bool = False,
                 force_resume_data_mismatch: bool = False, action_args: list[str] | None = None) -> int:
     if action == "fflogs":
@@ -294,8 +353,15 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             if selected is None:
                 print("已取消操作。")
                 return 0
-        else:
+        elif action != "analysis":
             selected = configured_checkpoint(checkpoint)
+    if action == "analysis":
+        run_analysis(
+            action_args or [],
+            checkpoint=Path(selected["path"]) if selected else checkpoint,
+            prog="./ffxiv_ccg.sh --action analysis",
+        )
+        return 0
     if action == "resume":
         if selected["source"] == "grpo":
             raise ValueError("恢复训练仅支持 BC checkpoint；GRPO checkpoint 可作为新的 GRPO 权重起点。")
@@ -307,7 +373,6 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
         "resume": ("training.train", ["--resume", selected["path"]] if selected else []),
         "grpo": ("grpo", ["--checkpoint", selected["path"]] if selected else []),
         "export": ("scripts.onnx_export.workflow", ["all", "--checkpoint", selected["path"]] if selected else []),
-        "analysis": ("scripts.model_analysis", ["--checkpoint", selected["path"]] if selected else []),
         "replay": ("scripts.autoregressive_replay", ["--checkpoint", selected["path"]] if selected else []),
     }
     module, arguments = modules[action]
@@ -338,14 +403,14 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action fflogs --help 或 --action convert --help 查看下载或转换参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、convert 或 analysis 的参数。",
     )
     parser.add_argument("-h", "--help", action="store_true", help="显示帮助并退出")
     parser.add_argument("--action", default="menu", help="menu 或 " + ", ".join(action for action, _ in MENU_ENTRIES))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")
     parser.add_argument("--force-resume-data-mismatch", action="store_true", help="明确允许续训数据份数变化")
     args, extra = parser.parse_known_args(argv)
-    if args.action.strip().lower() in {"fflogs", "convert"}:
+    if args.action.strip().lower() in {"fflogs", "convert", "analysis"}:
         if args.help:
             extra.append("--help")
     elif args.help:

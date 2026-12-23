@@ -7,12 +7,13 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
+from concurrent.futures import ThreadPoolExecutor
+
+from ccg_runtime.inprocess_backend import InProcessEngine
 
 from common.game.config import load_project_config
 from common.game.skills import SkillBook
-from scripts.common.inprocess_backend import InProcessEngine
 
 
 def _resolve_job_tag(job_tag: str | None) -> str:

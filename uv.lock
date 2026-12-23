@@ -19,6 +19,8 @@ members = [
     "ccg-cli",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
+    "ccg-models-analysis",
+    "ccg-runtime",
     "ffxiv-ccg",
 ]
 
@@ -73,12 +75,16 @@ source = { editable = "packages/ccg-cli" }
 dependencies = [
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
+    { name = "ccg-models-analysis" },
+    { name = "ccg-runtime" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
+    { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
 ]
 
 [[package]]
@@ -86,22 +92,66 @@ name = "ccg-fflogs-convert"
 version = "0.2.0"
 source = { editable = "packages/ccg-fflogs-convert" }
 dependencies = [
+    { name = "ccg-runtime" },
     { name = "numpy" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "numpy", specifier = ">=1.24" }]
+requires-dist = [
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+    { name = "numpy", specifier = ">=1.24" },
+]
 
 [[package]]
 name = "ccg-fflogs-download"
 version = "0.2.0"
 source = { editable = "packages/ccg-fflogs-download" }
 dependencies = [
+    { name = "ccg-runtime" },
     { name = "curl-cffi" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "curl-cffi", specifier = ">=0.7" }]
+requires-dist = [
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+    { name = "curl-cffi", specifier = ">=0.7" },
+]
+
+[[package]]
+name = "ccg-models-analysis"
+version = "0.2.0"
+source = { editable = "packages/ccg-models-analysis" }
+dependencies = [
+    { name = "ccg-fflogs-convert" },
+    { name = "ccg-runtime" },
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "torch" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+    { name = "matplotlib", specifier = ">=3.7" },
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
+]
+
+[[package]]
+name = "ccg-runtime"
+version = "0.2.0"
+source = { editable = "packages/ccg-runtime" }
+dependencies = [
+    { name = "brotli" },
+    { name = "fight-engine-native" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "brotli", specifier = ">=1.1" },
+    { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
+]
 
 [[package]]
 name = "certifi"
@@ -330,10 +380,11 @@ version = "0.2.0"
 source = { virtual = "." }
 default-groups = ["dev", "onnx-gpu"]
 dependencies = [
-    { name = "brotli" },
     { name = "ccg-cli" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
+    { name = "ccg-models-analysis" },
+    { name = "ccg-runtime" },
     { name = "fight-engine-native" },
     { name = "matplotlib" },
     { name = "numpy" },
@@ -368,10 +419,11 @@ onnx-gpu = [
 
 [package.metadata]
 requires-dist = [
-    { name = "brotli", specifier = ">=1.1" },
     { name = "ccg-cli", editable = "packages/ccg-cli" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
+    { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },

@@ -1,6 +1,6 @@
 """绝对时间 scene window 的运行时查询。
 
-场景标量（移动、停手）由 `scripts.common.scene_state` 承担；本模块只保留
+场景标量（移动、停手）由 `ccg_runtime.scene_state` 承担；本模块只保留
 样本装配需要的窗口查询：完整 scene_context 视图、人工排查锚点与停手总时长。
 """
 

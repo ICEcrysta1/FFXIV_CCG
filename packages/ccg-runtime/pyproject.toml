@@ -1,0 +1,12 @@
+[project]
+name = "ccg-runtime"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = ["brotli>=1.1", "fight-engine-native"]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_runtime = "src" }

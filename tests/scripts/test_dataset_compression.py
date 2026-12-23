@@ -3,8 +3,8 @@
 import json
 
 import pytest
+from ccg_runtime.json_io import read_json
 
-from scripts.common.json_io import read_json
 from scripts.dataset_compression import main, migrate_file
 
 

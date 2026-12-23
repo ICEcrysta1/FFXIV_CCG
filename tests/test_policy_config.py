@@ -1,12 +1,22 @@
 """策略配置清单的动作质量和独立优化器子配置加载测试。"""
 
+import os
 from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 import yaml
 
-from common.policy.config import ModelConfig, load_model_config, load_policy_config
+from common.configuration.environment import load_root_dotenv
+from common.policy.config import (
+    ModelConfig,
+    load_model_config,
+    load_policy_config,
+    resolve_policy_checkpoint_path,
+    resolve_policy_device,
+    resolve_policy_model_config_path,
+    resolve_policy_model_job_tag,
+)
 
 _REMOVED_RESIDUAL_MIX_FIELDS = (
     "residual_mix_r_start", "residual_mix_r_end",
@@ -205,3 +215,38 @@ def test_positive_fp32_model_parameters_reject_invalid_values(value, field):
     with pytest.raises(ValueError) as direct_error:
         ModelConfig(**{field: value})
     assert str(direct_error.value) == message
+
+
+def test_training_model_defaults_use_root_env_and_model_output_dir(monkeypatch):
+    monkeypatch.setenv("TRAINING_MODEL_CHECKPOINT", "best.pt")
+    monkeypatch.setenv("FFXIV_JOB_TAG", "black_mage")
+    config_path = resolve_policy_model_config_path()
+    checkpoint_path = resolve_policy_checkpoint_path(config_path)
+
+    assert config_path.name == "config.yaml"
+    assert config_path.parent.name == "artzip"
+    assert resolve_policy_model_job_tag(config_path) == "black_mage"
+    assert checkpoint_path.parent.name == "artzip_bc"
+    assert checkpoint_path.name == "best.pt"
+
+
+def test_training_device_comes_from_root_env(monkeypatch):
+    monkeypatch.setenv("TRAINING_DEVICE", "cpu")
+
+    assert resolve_policy_device() == "cpu"
+
+
+def test_load_root_dotenv_uses_python_dotenv_parser(monkeypatch, tmp_path: Path):
+    quoted_key = "CODEX_TEST_DOTENV_QUOTED"
+    exported_key = "CODEX_TEST_DOTENV_EXPORTED"
+    monkeypatch.delenv(quoted_key, raising=False)
+    monkeypatch.delenv(exported_key, raising=False)
+    (tmp_path / ".env").write_text(
+        f'{quoted_key}="hello world"\n'
+        f'export {exported_key}=exported\n',
+        encoding="utf-8",
+    )
+
+    assert load_root_dotenv(tmp_path) == tmp_path / ".env"
+    assert os.environ[quoted_key] == "hello world"
+    assert os.environ[exported_key] == "exported"

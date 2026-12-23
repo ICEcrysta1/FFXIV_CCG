@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from scripts.common.json_io import atomic_write_json, read_json
+from ccg_runtime.json_io import atomic_write_json, read_json
 
 
 def _stage(path: Path) -> Path:

@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件集中记录 `packages/` 下的命令行、FFLogs 下载与转换、Rust 状态机测试、`tests/` 下的 Python 与 Node 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
+本文件集中记录 `packages/` 下的命令行、FFLogs 下载与转换、模型分析、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 与 Node 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
 
 ## 目录与覆盖职责
 
@@ -106,7 +106,28 @@ FFXIV_CCG/
 │   ├── ccg-fight-engine-machinist/tests/
 │   │   ├── lib_test.rs                              通过 #[path] 加载核心 tests/engine/rules_test.rs 验证机工回放
 │   │   └── jobs_machinist.json                      机工回放基线
-│   └── ccg-fight-engine-python/src/packet.rs        私有编码单测，覆盖整数位宽、IEEE 浮点及可变容器不复用
+│   ├── ccg-fight-engine-python/src/packet.rs        私有编码单测，覆盖整数位宽、IEEE 浮点及可变容器不复用
+│   ├── ccg-models-analysis/tests/                    模型分析测试
+│   │   ├── job_labels/
+│   │   │   └── black_mage_test.py                    黑魔 AF/UI 状态和 MP 标签
+│   │   ├── outputs/
+│   │   │   ├── attention_test.py                     token 计数、历史分组和注意力矩阵双轴去除 padding
+│   │   │   ├── hidden_statistics_test.py             隐藏层统计和多种分析图的 PNG 输出
+│   │   │   ├── history_embedding_test.py             历史向量与有效位置筛选
+│   │   │   ├── loss_landscape_test.py                损失曲面计算和输出
+│   │   │   ├── pca_layers_test.py                    各层 PCA 主轴
+│   │   │   └── skill_embedding_test.py               技能标签拒绝空数据集
+│   │   ├── analysis_test.py                          统一命令行、注意力文件及分析元数据
+│   │   ├── cache_compilation_test.py                 分析缓存批量编译
+│   │   ├── common_test.py                            场景来源、设备、输入契约、精度、trace 提取、token 预算和绘图工具
+│   │   ├── conftest.py                               分析 schema、绘图上下文和历史编码夹具
+│   │   └── token_metadata_test.py                    历史身份、当前状态位置和职业标签
+│   └── ccg-runtime/tests/                            共享运行工具测试
+│       ├── file_inventory_test.py                     持久校验复用、依赖变化、索引损坏回退和增量校验
+│       ├── inprocess_backend_test.py                  动作校验、读条覆盖、原生观测、批量回放包隔离、多线程共享引擎和队列生命周期
+│       ├── json_io_test.py                            JSON 文件原子写入、Brotli 压缩读取和无效输入处理
+│       ├── scene_source_test.py                       参考场景高百分位优先、无效缓存回退和已编译缓存只读复用
+│       └── scene_state_test.py                        场景事实流端点、分段时间、特征键重排、原始时间精度和非法时间拒绝
 ├── tests/                                            测试目录，按源代码模块拆分，并包含根目录公共工具回归测试
 │   ├── grpo/                                         独立 GRPO 后训练测试
 │   │   ├── test_grpo.py                              GRPO 配置、优势/loss、变长 batch、CLI 和优化器更新测试
@@ -124,9 +145,6 @@ FFXIV_CCG/
 │   │   │   ├── test_replay.py                        回放核心逻辑测试，覆盖预测模式、解码、KV-cache 开关、历史消融、事件时间线、无合法动作推进、共享 session/cache 生命周期和 Markdown/CLI 输出
 │   │   │   ├── test_scheduler.py                     共享 `DecisionScheduler` 的绝对时间推进、scene 边界同步、读条/GCD/oGCD 调度与无法动作时间调度测试
 │   │   │   └── test_shared_entrypoints.py            冷缓存并行补编译与回放共用单引擎、显式资源归属、16 队列自检、历史消融及多场景 CLI/验收报告隔离测试
-│   │   ├── common/
-│   │   │   ├── inprocess_backend_test.py             InProcessBackend 动作校验、读条覆盖、无子进程调用和 Python 原生观测类型测试
-│   │   │   └── json_io_test.py                       JSON 文件原子写入、Brotli 压缩读取和无效输入处理
 │   │   ├── onnx_export/                              独立 ONNX 导出脚本测试子目录
 │   │   │   ├── __init__.py                           子包入口
 │   │   │   ├── test_config.py                        ONNX `.env` 合并、checkpoint→部署目录映射、无重复 history 容量和 parity 参数校验
@@ -138,14 +156,8 @@ FFXIV_CCG/
 │   │   ├── action_quality_runtime.test.cjs           Node 职业路由、实例事件匹配、消息序列化与机工量谱循环引用边界测试
 │   │   ├── test_action_quality.py                    离线标注 raw 保留、目录映射、失败保护、.env 和职业权重隔离测试
 │   │   ├── test_action_quality_pool.py               常驻 Node 客户端与线程池的并发、复用、异常、取消和资源回收测试
-│   │   ├── test_context_packet.py                    原生批量回放包、可变容器隔离、并发编码及重置回归
 │   │   ├── test_dataset_compression.py               旧战斗数据压缩迁移、标注来源一致性和验证后删除测试
 │   │   ├── test_dataset_layout.py                    数据阶段路径映射、区间目录校验、旧目录兼容与转换按副本/区间分组测试
-│   │   ├── test_file_inventory.py                    持久校验复用、依赖变化、索引损坏回退和 2000 份已有文件中只校验 200 份变化与 200 份新增的测试
-│   │   ├── test_inprocess_engine.py                  16 个 Python 线程共用引擎、6 个转换任务完整历史等价，以及容量、失败重置和关闭隔离测试
-│   │   ├── test_model_analysis.py                    科研模型分析工具的独立 token 元数据、显式决策位置、职业标签、固定动作/DataSpec 对齐、PCA、hidden/attention/state/skill PNG 输出和 CLI metadata 测试
-│   │   ├── test_scene_source.py                      参考场景选择测试：高百分位优先、无效缓存回退及训练/VAL/回放脱离转换配置的只读复用
-│   │   ├── test_scene_state.py                       scene 事实流端点、状态各段自身时间、feature key 重排、原始时间精度和非法时间拒绝回归
 │   │   └── test_setup.py                             验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
 │   ├── training/                                     训练模块测试子目录
 │   │   ├── __init__.py                               子包入口
@@ -159,7 +171,7 @@ FFXIV_CCG/
 │   │   ├── test_bc_optimizer_config.py               BC/GRPO 独立优化器 YAML 配置、默认 AdamW、重复和非法参数校验测试
 │   │   ├── test_causal_data_contract.py              当前状态、固定动作、旧产物拒绝、完整 history bank 和窗口复用测试
 │   │   ├── test_common_norm.py                       训练公共层归一化与 scene schema 测试，覆盖时间/威力/资源/状态上限和 scene 窗口索引
-│   │   ├── test_common_pt.py                         训练公共层 PT、行式与列式缓存、DataLoader 和 batch padding 测试
+│   │   ├── test_common_pt.py                         训练公共层 PT、行式与列式缓存、DataLoader、batch padding 和 checkpoint 顶层职业标识
 │   │   ├── test_common_vocab.py                      训练公共层 shard batch sampler 与序列过采样测试
 │   │   ├── test_context_encoding.py                  raw 双 bank 编码、字段恢复、分段窗口、场景差分与 FP32 精度测试
 │   │   ├── test_delta_initialization.py              新增零初始化 reset 投影不改变公共参数和初始化随机状态的测试
@@ -188,11 +200,11 @@ FFXIV_CCG/
 │   ├── test_black_mage_skill_config.py               黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
 │   ├── test_common_boundaries.py                     冷启动验证基础组件与共享训练配置不隐式加载脚本、训练或 PyTorch，并约束 common 不反向导入业务入口
 │   ├── test_main.py                                  根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
-│   ├── test_policy_config.py                         策略配置清单测试，覆盖动作质量权重合并、相对路径解析与旧清单兼容
+│   ├── test_policy_config.py                         策略清单权重合并、相对路径解析、旧清单兼容及根目录 .env 加载、模型默认值、输出目录和设备选择
 │   ├── test_torch_serialization.py                   根目录公共 PyTorch 安全文件读取测试，覆盖恶意 pickle 拒绝和旧 checkpoint Path 元数据兼容
 │   └── test_yaml_config.py                           根目录公共 YAML mapping loader 测试，覆盖空文档/`null` 归一化和 falsey 非 mapping 顶层值校验
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现
 ├── conftest.py                                       pytest 公共引导、独立临时目录、默认职业与模型变体，以及黑魔 cs_backend 与 cs_skill_book 共享夹具
-└── pytest.ini                                        配置根目录和三个 uv 工作区成员的测试发现路径与缓存目录，将仓库根目录加入导入路径，采用 importlib 区分不同目录中的同名测试模块
+└── pytest.ini                                        配置根目录和各 uv 工作区成员的测试发现路径与缓存目录，将仓库根目录加入导入路径，采用 importlib 区分不同目录中的同名测试模块
 ```

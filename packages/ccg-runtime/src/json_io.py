@@ -1,4 +1,4 @@
-"""脚本共用的 Brotli JSON 读取与原子写入。"""
+"""Brotli 数据集读取和 JSON 文件原子写入。"""
 
 import json
 import os
@@ -41,7 +41,7 @@ def atomic_write_json(output_path: str | Path, payload: object) -> None:
             mode="wb", dir=path.parent, suffix=".tmp", delete=False,
         ) as output:
             temporary_path = Path(output.name)
-            if path.name.lower().endswith(JSON_BROTLI_SUFFIX):
+            if is_json_file(path):
                 content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
                 output.write(brotli.compress(content, quality=3))
             else:

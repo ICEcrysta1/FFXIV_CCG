@@ -9,11 +9,11 @@
 ```text
 FFXIV_CCG/
 ├── packages/ccg-cli/                                 统一命令行入口与交互菜单
-│   ├── pyproject.toml                                uv 工作区成员 ccg-cli 依赖下载和转换包，setuptools 将 ccg_cli 映射到 src/
+│   ├── pyproject.toml                                uv 工作区成员 ccg-cli 的包配置，setuptools 将 ccg_cli 映射到 src/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_cli 包入口
 │   │   ├── __main__.py                               python3 -m ccg_cli 入口，调用 menu.main
-│   │   ├── menu.py                                   解析菜单编号、--action 及下载和转换参数，选择 checkpoint、确认续训并分发命令。--action fflogs 支持交互下载或指定 single、batch、encounters
+│   │   ├── menu.py                                   解析菜单编号、--action 及下载、转换和模型分析参数，选择 checkpoint、确认续训并分发命令。--action fflogs 支持交互下载或指定 single、batch、encounters
 │   │   ├── convert.py                                解析输入路径和模型配置，调用 ccg_fflogs_convert 按训练配额或指定文件编译缓存
 │   │   └── download.py                               校验下载参数，管理认证、请求中断和连接释放，调用 ccg_fflogs_download
 │   └── tests/                                        菜单、续训确认、Bash 入口、下载和转换命令测试
@@ -43,7 +43,7 @@ FFXIV_CCG/
 │   │   │   ├── __init__.py                           scene window 子包入口，重导出 scene build/query 的正式入口
 │   │   │   ├── scene_builders.py                     scene window 构造、输入规范化和 token 生成；从实际双目标命中事件生成仅含 `target_count >= 2` 的辅助标记，按 2s 观测超时切段并在最后事件后保留 1.5s，不生成单目标/停机填充 token
 │   │   │   ├── scene_context.py                      scene context 公共导出 facade，汇总 builders 与 queries 的正式入口，包含多目标辅助标记 builder/token
-│   │   │   └── scene_queries.py                      绝对时间 scene window 查询：完整 scene_context 视图、人工排查 anchor 与停手总时长；移动与停手标量由 `scripts/common/scene_state.py` 承担
+│   │   │   └── scene_queries.py                      查询绝对时间 scene window、完整 scene_context 视图、人工排查 anchor 与停手总时长。移动与停手标量由 `packages/ccg-runtime/src/scene_state.py` 计算
 │   │   ├── source/                                   raw source 子包：raw JSON 只读解析与内存训练源读取
 │   │   │   ├── __init__.py                           raw source 门面，导出 raw JSON 转换与内存训练源读取器
 │   │   │   ├── raw_source.py                         raw JSON 只读解析入口，从批次共享引擎创建完整历史队列，成功或失败均释放队列；独立调用也使用同一转换路径，结果在内存中交给 cache 编译
@@ -76,7 +76,7 @@ FFXIV_CCG/
 │   │   │   ├── __init__.py                           契约子包入口
 │   │   │   ├── events.py                             嵌套技能适配、友好关系与事件完整性标记
 │   │   │   ├── models.py                             FightInfo 和 ReportMeta 元数据容器
-│   │   │   ├── rankings.py                           历史击杀记录、匿名筛选与 ranking 元数据契约；百分位分档复用脚本公共目录约定
+│   │   │   ├── rankings.py                           历史击杀记录、匿名筛选与 ranking 元数据契约，百分位分档复用 common.data.layout
 │   │   │   └── report.py                             V2 报告适配、真实 fight ID 选择和训练索引包装
 │   │   ├── download/                                 下载与目录查询编排
 │   │   │   ├── __init__.py                           下载子包入口
@@ -90,7 +90,39 @@ FFXIV_CCG/
 │   │   │   └── urls.py                               FFLogs URL 的 report、fight 和 source 解析
 │   │   └── __init__.py                               公开导出 API 客户端、元数据容器和 URL 解析器
 │   └── tests/                                        与 src/ 对应的下载、配置、格式契约及 I/O 测试
-├── scripts/                                          离线标注、模型回放分析、独立 ONNX 导出、公共辅助工具和原有命令入口
+├── packages/ccg-models-analysis/                     模型分析与图表输出包
+│   ├── pyproject.toml                                uv 工作区成员 ccg-models-analysis 的包配置，setuptools 将 ccg_models_analysis 映射到 src/
+│   ├── src/                                          按 YAML 精度加载 checkpoint 和原始 JSON 对应的编译缓存，补齐缺失或过期的缓存，各输出模块独立生成分析图
+│   │   ├── job_labels/                               按职业路由科研分析标签；未知职业返回 `unknown`
+│   │   │   ├── __init__.py                           分析标签职业路由入口
+│   │   │   └── black_mage.py                         从 request_state 提取黑魔 AF/UI/MP 决策状态标签
+│   │   ├── outputs/                                  分析图输出模块目录
+│   │   │   ├── __init__.py                           输出模块导出入口
+│   │   │   ├── attention.py                          基于显式最新状态 query 对上下文的注意力热图、逐层完整 query-key 矩阵、最后一层逐 head 矩阵和 scene/state/skill 类型块汇总；mask 区域灰显，矩阵热图使用线性色阶与逐 query 行最大有效权重归一化，类型块汇总保留原始权重语义
+│   │   │   ├── hidden_statistics.py                  hidden 分布和按 token role 的范数统计图，历史状态与最新请求状态分别统计
+│   │   │   ├── history_embedding.py                  正式输入编码后历史技能与状态 token 的 PCA 图，使用显式位置和有效历史过滤 padding，支持空历史与单条历史
+│   │   │   ├── loss_landscape.py                     逐 Transformer 层 filter-normalized 正交参数方向的高精度交叉熵曲面/等高线、float64 数值网格与方法元数据导出
+│   │   │   ├── pca_layers.py                         每层 hidden 的 2D/3D PCA 在原图中将历史状态与最新请求状态列为独立显示组，沿用普通 token 样式
+│   │   │   └── skill_embedding.py                    原始技能 ID embedding PCA 图
+│   │   ├── __init__.py                               分析包入口
+│   │   ├── analysis.py                               generate_analysis 生成基础图与元数据，支持单独生成损失曲面或在释放基础图上下文后追加损失曲面
+│   │   ├── cache_compilation.py                      模型分析缺少 compiled cache 时，委托正式转换 API 补齐；保持源文件去重、并发和失败校验
+│   │   ├── common.py                                 checkpoint/cache 加载、统一 YAML precision 的模型 dtype/autocast、loss 轻量上下文、缺失 cache 时委托同包编译入口、逐批释放 trace 的 hidden 提取、DataSpec 对齐、低内存 CPU PCA、分析角色显示标签与 magma 统一取色和统一图表布局
+│   │   └── token_metadata.py                         按实际历史/当前状态位置构造 step、label/prediction 索引、标签技能基础威力与 GCD/oGCD 分类、AF/UI、MP 和 label logit 元数据
+│   └── tests/                                        分析流程、缓存补编译、职业标签、token 元数据和图表测试
+├── packages/ccg-runtime/                             命令行、下载、标注、转换、分析和回放共享的运行工具
+│   ├── pyproject.toml                                uv 工作区成员 ccg-runtime 的包配置，setuptools 将 ccg_runtime 映射到 src/
+│   ├── src/
+│   │   ├── __init__.py                               公共辅助包入口，不隐式导入可选依赖
+│   │   ├── file_inventory.py                         下载、标注与转换共用的持久校验索引；未变化文件只检查元数据，业务契约由所属流程校验，索引损坏自动重建
+│   │   ├── inprocess_backend.py                      Rust 原生多队列适配器：惰性加载扩展，InProcessEngine 共享规则，InProcessBackend 持有队列句柄；Rust 释放 GIL 执行与编码，标准库还原独立 Python 容器
+│   │   ├── json_io.py                                下载、离线标注与转换共用的 `.json.br` 识别、Brotli 解压和原子写入，也负责分析元数据等普通 JSON 的原子写入
+│   │   ├── numeric.py                                转换与回放共用的嵌套数值映射展开，字段过滤由调用方指定
+│   │   ├── scene_source.py                           分析与回放共用的参考场景选择，只读校验已有 compiled PT，按百分位从 90-100 优先选择
+│   │   ├── scene_state.py                            共享 raw FP32 场景执行视图、同刻事实批次和纯 ETA/停机剩余合成；两段使用各自冻结时间，不回写移动/scene token
+│   │   └── state_machine_types.py                    进程内 Rust 状态机 API 的不可变返回类型：时间线位置、动作提交/校验、外部事实、policy 决策和观测结果
+│   └── tests/                                        原生引擎适配、文件索引、JSON 读写和场景测试
+├── scripts/                                          离线标注、模型回放、独立 ONNX 导出及原有命令入口
 │   ├── action_quality/                               离线动作质量桥接，自动选择职业/副本模块，原始 JSON 加 analysis 后保存到 annotated 对应层级
 │   │   ├── runtime/                                  Node 无界面分析运行层，不修改上游代码
 │   │   │   ├── extract/                              通用与职业专属结构化证据提取器
@@ -130,35 +162,8 @@ FFXIV_CCG/
 │   │   ├── ppg.py                                    训练期间的 PPG 评估：验证副本通过共享引擎并行回放和模型合批，none_ppg 使用同一接口运行单队列；保留完整时长、失败计零与逐副本平均语义
 │   │   ├── replay.py                                 状态机自回放与队列 session，显式借用共享引擎和模型后端，使用有界线程安全 cache；真实技能、策略等待及 scene 事实共用绝对时间调度，只有历史消融保存全程观测快照
 │   │   └── scheduler.py                              单轨迹绝对时间决策调度：动作占用、场景边界与无合法动作时的下一事件推进
-│   ├── common/                                       脚本包公共辅助目录：承载跨脚本复用的进程内 Rust 状态机适配器、结果类型与场景事实/输出改写层
-│   │   ├── __init__.py                               公共辅助包入口，不隐式导入可选依赖
-│   │   ├── file_inventory.py                         下载、标注与转换共用的持久校验索引；未变化文件只检查元数据，业务契约由所属流程校验，索引损坏自动重建
-│   │   ├── inprocess_backend.py                      Rust 原生多队列适配器：惰性加载扩展，InProcessEngine 共享规则，InProcessBackend 持有队列句柄；Rust 释放 GIL 执行与编码，标准库还原独立 Python 容器
-│   │   ├── json_io.py                                下载、离线标注与转换共用的 `.json.br` 识别、Brotli 解压读取及原子写入；普通 JSON 写入仅供其他小型产物使用
-│   │   ├── numeric.py                                转换与回放共用的嵌套数值映射展开，字段过滤由调用方指定
-│   │   ├── scene_source.py                           分析与回放共用的参考场景选择，只读校验已有 compiled PT，按百分位从 90-100 优先选择
-│   │   ├── scene_state.py                            共享 raw FP32 场景执行视图、同刻事实批次和纯 ETA/停机剩余合成；两段使用各自冻结时间，不回写移动/scene token
-│   │   └── state_machine_types.py                    进程内 Rust 状态机 API 的不可变返回类型：时间线位置、动作提交/校验、外部事实、policy 决策和观测结果
 │   ├── convert_fflogs/
 │   │   └── cli.py                                    保留 python3 -m scripts.convert_fflogs.cli 命令，调用 ccg_cli.menu.run_conversion，未指定 --training-selection 时转换全部输入
-│   ├── model_analysis/                               科研模型分析 PNG 输出包，中心入口统一加载 checkpoint/raw JSON 对应的 compiled cache 与 YAML 模型精度；cache 缺失或过期时委托同包缓存编译入口补齐，各 outputs 子模块独立生成分析图
-│   │   ├── job_labels/                               按职业路由科研分析标签；未知职业返回 `unknown`
-│   │   │   ├── __init__.py                           分析标签职业路由入口
-│   │   │   └── black_mage.py                         从 request_state 提取黑魔 AF/UI/MP 决策状态标签
-│   │   ├── outputs/                                  分析图输出模块目录
-│   │   │   ├── __init__.py                           输出模块导出入口
-│   │   │   ├── attention.py                          基于显式最新状态 query 对上下文的注意力热图、逐层完整 query-key 矩阵、最后一层逐 head 矩阵和 scene/state/skill 类型块汇总；mask 区域灰显，矩阵热图使用线性色阶与逐 query 行最大有效权重归一化，类型块汇总保留原始权重语义
-│   │   │   ├── hidden_statistics.py                  hidden 分布和按 token role 的范数统计图，历史状态与最新请求状态分别统计
-│   │   │   ├── history_embedding.py                  正式输入编码后历史技能与状态 token 的 PCA 图，使用显式位置和有效历史过滤 padding，支持空历史与单条历史
-│   │   │   ├── loss_landscape.py                     逐 Transformer 层 filter-normalized 正交参数方向的高精度交叉熵曲面/等高线、float64 数值网格与方法元数据导出
-│   │   │   ├── pca_layers.py                         每层 hidden 的 2D/3D PCA 在原图中将历史状态与最新请求状态列为独立显示组，沿用普通 token 样式
-│   │   │   └── skill_embedding.py                    原始技能 ID embedding PCA 图
-│   │   ├── __init__.py                               分析包入口
-│   │   ├── __main__.py                               `python3 -m scripts.model_analysis` 入口
-│   │   ├── cache_compilation.py                      模型分析缺少 compiled cache 时，委托正式转换 API 补齐；保持源文件去重、并发和失败校验
-│   │   ├── common.py                                 checkpoint/cache 加载、统一 YAML precision 的模型 dtype/autocast、loss 轻量上下文、缺失 cache 时委托同包编译入口、逐批释放 trace 的 hidden 提取、DataSpec 对齐、低内存 CPU PCA、分析角色显示标签与 magma 统一取色和统一图表布局
-│   │   ├── main.py                                   分析中心编排入口；同一命令先输出基础图，释放重上下文后以相同 checkpoint/数据/精度追加 loss landscape
-│   │   └── token_metadata.py                         按实际历史/当前状态位置构造 step、label/prediction 索引、标签技能基础威力与 GCD/oGCD 分类、AF/UI、MP 和 label logit 元数据
 │   ├── onnx_export/                                  checkpoint 后处理 ONNX 导出脚本包，与训练循环解耦；纯 Tensor policy 复用已有模型权重并输出策略后处理前 logits
 │   │   ├── io/                                       ONNX 部署产物公共 I/O
 │   │   │   ├── __init__.py                           产物处理子包入口
@@ -206,6 +211,7 @@ FFXIV_CCG/
 │   ├── dataset_compression.py                        一次性迁移旧 raw/annotated 普通 JSON 到 `.json.br`；核对标注与原始战斗一致后移除旧 source SHA，默认保留原文件
 │   ├── fflogs_scraper.py                             保留 python3 -m scripts.fflogs_scraper 命令，调用 ccg_cli.menu.run_download
 │   ├── ffxiv_ccg.py                                  保留 python3 -m scripts.ffxiv_ccg 命令，调用 ccg_cli.menu
+│   ├── model_analysis.py                             保留 python3 -m scripts.model_analysis 命令，调用 ccg_cli.menu.run_analysis
 │   └── tensorboard_server.py                         仅加载所选 BC/GRPO 阶段配置后启动监控，使用根目录 `.env` 的模型选择与端口，支持后台就绪检查、训练入口退出时回收服务和打开本机 Web 视图
 ├── ffxiv_ccg.sh                                      Bash 入口，定位项目环境并将交互菜单和 --action 命令交给 ccg_cli
 ├── main.py                                           命令行入口，提供 `validate`、`list-skills`、`list-actions`、`smoke` 等最小手动验证命令；`list-actions` 和 `smoke` 共用原生多队列接口，`--queues` 可并发运行多个独立自检

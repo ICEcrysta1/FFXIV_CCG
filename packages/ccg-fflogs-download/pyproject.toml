@@ -2,7 +2,10 @@
 name = "ccg-fflogs-download"
 version = "0.2.0"
 requires-python = ">=3.12"
-dependencies = ["curl-cffi>=0.7"]
+dependencies = ["ccg-runtime", "curl-cffi>=0.7"]
+
+[tool.uv.sources]
+ccg-runtime = { workspace = true }
 
 [build-system]
 requires = ["setuptools>=64"]

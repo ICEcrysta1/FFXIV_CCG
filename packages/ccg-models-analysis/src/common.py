@@ -15,6 +15,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from ccg_runtime.scene_source import find_prepared_scene_source
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
@@ -45,10 +46,9 @@ from common.policy.model.layers.input_encoder import (
 from common.pytorch.precision import load_precision_config
 from common.pytorch.runtime import autocast_context, model_dtype, move_batch
 from common.pytorch.serialization import safe_torch_load
-from scripts.common.scene_source import find_prepared_scene_source
-from scripts.model_analysis.cache_compilation import compile_raw_training_caches
 from training import TrainingCollator, TrainingDataset
 
+from .cache_compilation import compile_raw_training_caches
 from .token_metadata import ANALYSIS_FEATURES, build_token_metadata, current_state_mask
 
 logger = logging.getLogger(__name__)
