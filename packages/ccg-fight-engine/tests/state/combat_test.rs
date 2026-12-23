@@ -6,11 +6,12 @@ use fight_engine::state::{CombatState, CooldownState, DotState, StatusState};
 use fight_engine::system::timeline::{Timeline, TimelineMutation};
 use serde_json::json;
 
-use crate::common::{self, assert_equivalent};
+use crate::assert_equivalent;
+use crate::config::foundation;
 
 #[test]
 fn resource_deadlines_and_clone_isolation_match_csharp() {
-    let baseline = common::foundation();
+    let baseline = foundation();
     let mut state = CombatState::default();
     state
         .statuses

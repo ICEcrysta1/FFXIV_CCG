@@ -3,3 +3,5 @@
 
 mod replay_test;
 mod session_test;
+
+pub(crate) use session_test::{policy_registry, policy_sessions, policy_summary};

@@ -4,7 +4,10 @@
 use fight_engine::engine::sessions::{SessionOptions, SimulationEngine, SimulationSession};
 use serde_json::{Value, json};
 
-use crate::common::{self, probe};
+use super::rules;
+use crate::assert_equivalent;
+use crate::outputs::legacy_model_state;
+use crate::policy::{policy_registry, policy_sessions};
 
 fn projection(session: &SimulationSession) -> Value {
     let mut stats = serde_json::to_value(session.statistics().unwrap()).unwrap();
@@ -22,10 +25,10 @@ fn options(value: &Value) -> SessionOptions {
 
 #[test]
 fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
-    let baseline = common::policy_sessions();
+    let baseline = policy_sessions();
     let expected = &baseline["sessions"];
-    let rules = probe::rules(&baseline, None);
-    let registry = probe::policy_registry(&baseline, true);
+    let rules = rules(&baseline, None);
+    let registry = policy_registry(&baseline, true);
     let engine = SimulationEngine::new(rules.clone(), registry.clone(), 2).unwrap();
     let a = engine
         .create_session(options(&expected["options"][0]))
@@ -34,7 +37,7 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
         .create_session(options(&expected["options"][1]))
         .unwrap();
     let initial = json!({"capacity":engine.capacity(),"job_tag":engine.job_tag(),"active_count":engine.active_count().unwrap(),"ids":[a.id(),b.id()],"states":[projection(&a),projection(&b)]});
-    common::assert_equivalent(&expected["initial"], &initial, "sessions.initial");
+    assert_equivalent(&expected["initial"], &initial, "sessions.initial");
     assert_eq!(
         expected["capacity_error"],
         json!(engine.create_session(SessionOptions::default()).is_err())
@@ -48,33 +51,33 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
         })
         .is_err();
     assert_eq!(expected["invalid_reset"], json!(invalid_reset));
-    common::assert_equivalent(
+    assert_equivalent(
         &expected["after_invalid_reset"],
         &projection(&a),
         "sessions.after_invalid_reset",
     );
     let validation = json!({"bad_observe":a.observe_at(105.0,"bad",None).is_err(),"bad_vector_next":a.observe_at(105.0,"vector",Some(104.0)).is_err(),
         "bounded_delta":a.observe_vector_delta_at(105.0,106.0,0).is_err(),"bad_cast":a.submit_action(105.0,"cast",Some(-1.0)).is_err(),"time_after":a.statistics().unwrap().timestamp});
-    common::assert_equivalent(
+    assert_equivalent(
         &expected["validation_errors"],
         &validation,
         "sessions.validation_errors",
     );
     let reset = a.reset(options(&expected["reset_options"])).unwrap();
-    common::assert_equivalent(
+    assert_equivalent(
         &expected["reset"],
         &serde_json::to_value(reset).unwrap(),
         "sessions.reset",
     );
-    common::assert_equivalent(
+    assert_equivalent(
         &expected["after_reset"],
         &projection(&a),
         "sessions.after_reset",
     );
     let delta = a.observe_vector_delta_at(10.0, 12.25, 0).unwrap();
-    common::assert_equivalent(
+    assert_equivalent(
         &expected["initial_delta"],
-        &common::legacy_model_state(serde_json::to_value(delta).unwrap()),
+        &legacy_model_state(serde_json::to_value(delta).unwrap()),
         "sessions.initial_delta",
     );
     let workers = expected["parallel_inputs"]
@@ -102,7 +105,7 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
     for worker in workers {
         worker.join().unwrap();
     }
-    common::assert_equivalent(
+    assert_equivalent(
         &expected["parallel"],
         &json!([projection(&a), projection(&b)]),
         "sessions.parallel",
@@ -125,7 +128,7 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
     let lifecycle = json!({"closed":closed,"closed_error":closed_error,"closed_reset":closed_reset,"active_after_close":active_after_close,"replacement":replacement_state,
         "active_after_engine_close":engine.active_count().unwrap(),"all_closed":[b.is_closed().unwrap(),replacement.is_closed().unwrap()],
         "create_closed_error":engine.create_session(SessionOptions::default()).is_err(),"old_observe_error":b.observe_at(300.0,"seconds",None).is_err()});
-    common::assert_equivalent(&expected["lifecycle"], &lifecycle, "sessions.lifecycle");
+    assert_equivalent(&expected["lifecycle"], &lifecycle, "sessions.lifecycle");
     let errors = json!({"zero":SimulationEngine::new(rules.clone(),registry.clone(),0).is_err(),"too_large":SimulationEngine::new(rules.clone(),registry.clone(),101).is_err()});
     assert_eq!(expected["capacity_errors"], errors);
     let owner = SimulationEngine::new(rules, registry, 1).unwrap();

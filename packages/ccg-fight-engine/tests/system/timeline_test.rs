@@ -8,10 +8,10 @@ use fight_engine::system::timeline::{
 };
 use serde_json::{Value, json};
 
-use crate::common::assert_equivalent;
+use crate::assert_equivalent;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/system.json")).unwrap()
+    serde_json::from_str(include_str!("system.json")).unwrap()
 }
 
 fn event(time: f64, priority: Priority, kind: Kind, owner: &str) -> TimelineEvent {

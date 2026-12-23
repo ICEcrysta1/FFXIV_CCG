@@ -7,13 +7,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fight_engine::config::{ProjectConfig, ResourceValue, SchemaConfig};
-use fight_engine::contracts::JobRegistry;
+use fight_engine::contracts::{JobFactory, JobRegistry};
 use fight_engine::engine::simulator::Simulator;
 use fight_engine::engine::{ActionRequest, EngineRules};
 use fight_engine::state::{CombatState, CooldownState, ExternalCombatEvent, ModelStateFrame};
 use serde_json::{Value, json};
 
-use super::common;
+#[path = "../lib_test.rs"]
+mod lib_test;
+
+use lib_test::{assert_equivalent, project_root};
 
 fn project(baseline: &Value) -> ProjectConfig {
     let mut project: ProjectConfig = serde_json::from_value(baseline["project"].clone()).unwrap();
@@ -168,7 +171,7 @@ fn execute(simulator: &mut Simulator, input: &Value) -> Value {
     match input["op"].as_str().unwrap() {
         "submit" => {
             if let Some(legal) = input["legal_keys"].as_array() {
-                common::assert_equivalent(
+                assert_equivalent(
                     &json!(legal),
                     &json!(simulator.available_action_keys_at(time).unwrap()),
                     "legal_keys",
@@ -210,14 +213,18 @@ fn execute(simulator: &mut Simulator, input: &Value) -> Value {
     }
 }
 
-pub fn run_fixture(baseline: &Value, registry: &JobRegistry, schema: Arc<SchemaConfig>) {
+pub(crate) fn run_fixture<T: JobFactory>(fixture: &str) {
+    let baseline: Value = serde_json::from_str(fixture).unwrap();
+    let mut registry = JobRegistry::default();
+    registry.register::<T>().unwrap();
+    let schema = Arc::new(SchemaConfig::load(project_root()).unwrap());
     for scene in baseline["scenarios"].as_array().unwrap() {
         let name = scene["name"].as_str().unwrap();
         let rules = Arc::new(
             EngineRules::from_project(
-                Arc::new(project(baseline)),
+                Arc::new(project(&baseline)),
                 schema.clone(),
-                registry,
+                &registry,
                 scene["max_history"].as_u64().map(|value| value as usize),
             )
             .unwrap(),
@@ -226,12 +233,12 @@ pub fn run_fixture(baseline: &Value, registry: &JobRegistry, schema: Arc<SchemaC
         for (key, maximum) in &rules.project().job.resource_limits {
             registration["resources"][key]["max_value"] = json!(maximum);
         }
-        common::assert_equivalent(
+        assert_equivalent(
             &registration["resources"],
             &json!(rules.job().runtime().resources.definitions()),
             "registration.resources",
         );
-        common::assert_equivalent(
+        assert_equivalent(
             &registration["statuses"],
             &json!(rules.job().runtime().statuses.definitions()),
             "registration.statuses",
@@ -242,9 +249,9 @@ pub fn run_fixture(baseline: &Value, registry: &JobRegistry, schema: Arc<SchemaC
             let previous = simulator.history_cursor();
             let result = execute(&mut simulator, &step["input"]);
             let path = format!("{name}.steps[{index}]");
-            common::assert_equivalent(&step["result"], &result, &format!("{path}.result"));
+            assert_equivalent(&step["result"], &result, &format!("{path}.result"));
             let actual_state = state_projection(&simulator, previous);
-            common::assert_equivalent(&step["state"], &actual_state, &format!("{path}.state"));
+            assert_equivalent(&step["state"], &actual_state, &format!("{path}.state"));
         }
     }
 }

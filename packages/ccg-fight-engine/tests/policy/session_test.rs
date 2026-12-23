@@ -3,12 +3,41 @@
 
 use std::sync::Arc;
 
+use fight_engine::config::{PolicyActionDefinition, PolicyActionRegistry, SkillBook};
 use fight_engine::engine::ActionRequest;
 use fight_engine::engine::simulator::Simulator;
 use fight_engine::policy::{PolicyDecision, PolicySession};
 use serde_json::{Value, json};
 
-use crate::common::{self, probe};
+use crate::assert_equivalent;
+use crate::engine::{initial_state, rules};
+use crate::outputs::legacy_model_state;
+
+pub(crate) fn policy_sessions() -> Value {
+    legacy_model_state(serde_json::from_str(include_str!("policy_sessions.json")).unwrap())
+}
+
+pub(crate) fn policy_registry(baseline: &Value, extended: bool) -> Arc<PolicyActionRegistry> {
+    let project = serde_json::from_value(baseline["project"].clone()).unwrap();
+    let book = SkillBook::from_project_config(&project).unwrap();
+    let definitions: Vec<PolicyActionDefinition> = serde_json::from_value(
+        baseline[if extended {
+            "actions"
+        } else {
+            "default_actions"
+        }]
+        .clone(),
+    )
+    .unwrap();
+    Arc::new(PolicyActionRegistry::new(definitions, &book).unwrap())
+}
+
+pub(crate) fn policy_summary(sim: &Simulator, policy: &PolicySession) -> Value {
+    let state = sim.get_state();
+    json!({"time":sim.time(),"mp":state.mp,"history_cursor":sim.history_cursor(),
+        "action_history_count":state.history.len(),"policy_history_count":policy.history_count(),
+        "cumulative_potency":state.cumulative_potency,"cumulative_dot_potency":state.cumulative_dot_potency})
+}
 
 fn operation(
     sim: &mut Simulator,
@@ -69,7 +98,7 @@ fn operation(
             let mut fork_policy = policy.fork();
             let time = fork_sim.time();
             fork_policy.record(&mut fork_sim, time, "ogcd_wait", 6.0)?;
-            json!({"original":policy.build_vector_context(sim,6.0)?,"fork":fork_policy.build_vector_context(&fork_sim,6.0)?,"fork_state":probe::policy_summary(&fork_sim,&fork_policy)})
+            json!({"original":policy.build_vector_context(sim,6.0)?,"fork":fork_policy.build_vector_context(&fork_sim,6.0)?,"fork_state":policy_summary(&fork_sim,&fork_policy)})
         }
         "pair_restore_record" => {
             let paired_sim = sim.create_snapshot();
@@ -108,30 +137,27 @@ fn operation(
 
 #[test]
 fn policy_wait_history_delta_and_snapshot_match_baseline() {
-    let baseline = common::policy_sessions();
+    let baseline = policy_sessions();
     for scene in baseline["scenarios"].as_array().unwrap() {
         let limit = scene["max_history"].as_u64().map(|n| n as usize);
-        let rules = probe::rules(&baseline, limit);
-        let mut sim = Simulator::from_state(
-            rules.clone(),
-            probe::initial_state(&rules, &scene["initial"]),
-        )
-        .unwrap();
+        let rules = rules(&baseline, limit);
+        let mut sim =
+            Simulator::from_state(rules.clone(), initial_state(&rules, &scene["initial"])).unwrap();
         let mut policy = PolicySession::new(
-            probe::policy_registry(&baseline, scene["extended"].as_bool().unwrap()),
+            policy_registry(&baseline, scene["extended"].as_bool().unwrap()),
             limit,
         );
         let mut saved = Vec::new();
         for (index, step) in scene["steps"].as_array().unwrap().iter().enumerate() {
             let path = format!("{}.steps[{index}]", scene["name"].as_str().unwrap());
-            let output = common::legacy_model_state(
+            let output = legacy_model_state(
                 operation(&mut sim, &mut policy, &mut saved, &step["input"])
                     .unwrap_or_else(|_| json!({"error":true})),
             );
-            common::assert_equivalent(&step["output"], &output, &format!("{path}.output"));
-            common::assert_equivalent(
+            assert_equivalent(&step["output"], &output, &format!("{path}.output"));
+            assert_equivalent(
                 &step["state"],
-                &probe::policy_summary(&sim, &policy),
+                &policy_summary(&sim, &policy),
                 &format!("{path}.state"),
             );
         }
@@ -140,11 +166,11 @@ fn policy_wait_history_delta_and_snapshot_match_baseline() {
 
 #[test]
 fn policy_record_rejects_invalid_times_without_mutation() {
-    let baseline = common::policy_sessions();
+    let baseline = policy_sessions();
     for limit in [None, Some(0), Some(1)] {
-        let rules = probe::rules(&baseline, limit);
+        let rules = rules(&baseline, limit);
         let mut sim = Simulator::new(rules, -2.0, None).unwrap();
-        let mut policy = PolicySession::new(probe::policy_registry(&baseline, true), limit);
+        let mut policy = PolicySession::new(policy_registry(&baseline, true), limit);
         let first = policy.record(&mut sim, -2.0, "ogcd_wait", -1.0).unwrap();
         let simulator_before = sim.create_snapshot();
         let policy_before = policy.create_snapshot();
@@ -174,10 +200,10 @@ fn policy_record_rejects_invalid_times_without_mutation() {
 
 #[test]
 fn policy_composition_preserves_frozen_skill_charges_and_adds_wait_state() {
-    let baseline = common::policy_sessions();
-    let rules = probe::rules(&baseline, None);
+    let baseline = policy_sessions();
+    let rules = rules(&baseline, None);
     let mut sim = Simulator::new(rules, 0.0, None).unwrap();
-    let mut policy = PolicySession::new(probe::policy_registry(&baseline, false), None);
+    let mut policy = PolicySession::new(policy_registry(&baseline, false), None);
     assert!(
         sim.submit_action(
             ActionRequest {

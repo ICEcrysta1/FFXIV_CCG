@@ -3,3 +3,5 @@
 
 mod project_test;
 mod yaml_test;
+
+pub(crate) use project_test::foundation;

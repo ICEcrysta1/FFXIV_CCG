@@ -3,8 +3,6 @@
 
 //! 真实 C# 回放门面对照：绝对请求、固定随机流、完整快照和独立队列。
 
-use crate::common::{self, probe};
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -17,12 +15,14 @@ use fight_engine::state::CombatState;
 use fight_engine::system::timeline::SimulationSnapshot;
 use serde_json::{Value, json};
 
+use super::{initial_state, rules};
+use crate::outputs::legacy_model_state;
+use crate::{assert_equivalent, project_root};
+
 type Snapshot = SimulationSnapshot<EnginePayload>;
 
 fn fixture() -> Value {
-    common::legacy_model_state(
-        serde_json::from_str(include_str!("../fixtures/replays.json")).unwrap(),
-    )
+    legacy_model_state(serde_json::from_str(include_str!("replays.json")).unwrap())
 }
 
 fn state(state: &CombatState) -> Value {
@@ -94,9 +94,9 @@ fn session_state(session: &SimulationSession) -> Value {
 }
 
 fn create_engine(baseline: &Value, capacity: usize) -> Arc<SimulationEngine> {
-    let rules = probe::rules(baseline, None);
+    let rules = rules(baseline, None);
     let book = SkillBook::from_project_config(rules.project()).unwrap();
-    let root = crate::common::project_root();
+    let root = project_root();
     let registry = Arc::new(PolicyActionRegistry::load(root, &book).unwrap());
     SimulationEngine::new(rules, registry, capacity).unwrap()
 }
@@ -121,7 +121,7 @@ fn assert_parity(expected: &Value, actual: &Value, path: &str) {
         {
             assert_eq!(expected.as_f64(), actual.as_f64(), "{path}: 时刻不同");
         }
-        _ => common::assert_equivalent(expected, actual, path),
+        _ => assert_equivalent(expected, actual, path),
     }
 }
 
@@ -145,7 +145,7 @@ fn normalize_sequence(mut output: Value) -> Value {
         }
     }
     output["action_ids_unique"] = json!(true);
-    common::legacy_model_state(output)
+    legacy_model_state(output)
 }
 
 #[test]
@@ -308,12 +308,9 @@ fn cache_operation(
 fn replay_cache_snapshots_are_isolated_and_restore_queued_lifecycle() {
     let baseline = fixture();
     let case = &baseline["cache"];
-    let rules = probe::rules(&baseline, None);
-    let mut source = Simulator::from_state(
-        rules.clone(),
-        probe::initial_state(&rules, &case["initial"]),
-    )
-    .unwrap();
+    let rules = rules(&baseline, None);
+    let mut source =
+        Simulator::from_state(rules.clone(), initial_state(&rules, &case["initial"])).unwrap();
     for request in serde_json::from_value::<Vec<ActionRequest>>(case["prepare"].clone()).unwrap() {
         assert!(source.submit_action(request, None).unwrap().accepted);
     }

@@ -17,10 +17,10 @@ use fight_engine::system::timeline::{
 };
 use serde_json::{Value, json};
 
-use crate::common::assert_equivalent;
+use crate::{assert_equivalent, project_root};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("fixtures/job_contracts.json")).unwrap()
+    serde_json::from_str(include_str!("job_contracts.json")).unwrap()
 }
 
 fn empty_runtime() -> JobRuntime {
@@ -94,7 +94,7 @@ impl<const ID: u8> JobFactory for Probe<ID> {
 
 #[test]
 fn registration_is_lazy_idempotent_and_returns_independent_instances() {
-    let root = crate::common::project_root();
+    let root = project_root();
     let project = Arc::new(ProjectConfig::load(root, "black_mage").unwrap());
     let system =
         Arc::new(SystemRules::new(project.engine_timing.clone(), project.system.clone()).unwrap());
@@ -514,7 +514,7 @@ fn system_and_job_expiry_hooks_preserve_grant_order_and_residual_stacks() {
     };
     use serde_json::json;
 
-    let root = crate::common::project_root();
+    let root = project_root();
     let expected = fixture();
     for (name, scope) in [
         ("system", TimelineEventScope::System),

@@ -15,10 +15,10 @@ use fight_engine::system::timeline::{
 };
 use serde_json::{Value, json};
 
-use crate::common::assert_equivalent;
+use crate::assert_equivalent;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/shared_system.json")).unwrap()
+    serde_json::from_str(include_str!("shared_system.json")).unwrap()
 }
 
 fn rules() -> SystemRules {

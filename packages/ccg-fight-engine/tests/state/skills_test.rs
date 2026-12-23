@@ -9,11 +9,13 @@ use fight_engine::engine::simulator::Simulator;
 use fight_engine::outputs::OutputFormatter;
 use serde_json::json;
 
-use crate::common::{self, probe};
+use crate::engine::rules;
+use crate::outputs::observations;
+use crate::project_root;
 
 #[test]
 fn registered_skill_states_expand_automatically_and_keep_charges_when_unavailable() {
-    let mut baseline = common::observations();
+    let mut baseline = observations();
     let mut added = baseline["project"]["job"]["skills"][0].clone();
     added["key"] = json!("added_skill");
     added["game_id"] = json!(7654321);
@@ -21,7 +23,7 @@ fn registered_skill_states_expand_automatically_and_keep_charges_when_unavailabl
         .as_array_mut()
         .unwrap()
         .push(added);
-    let rules = probe::rules(&baseline, None);
+    let rules = rules(&baseline, None);
     let mut state = rules.initial_state(None, None, 0.0).unwrap();
     for (moving, mp) in [(true, 10000), (false, 0)] {
         state.is_moving = moving;
@@ -41,7 +43,7 @@ fn registered_skill_states_expand_automatically_and_keep_charges_when_unavailabl
     );
     assert!(!current.request_state.skill_state.contains_key("disabled"));
 
-    let root = common::project_root();
+    let root = project_root();
     let schema = Arc::new(SchemaConfig::load(root).unwrap());
     let output = OutputFormatter::new(
         rules.project().clone(),
@@ -86,8 +88,8 @@ fn registered_skill_states_expand_automatically_and_keep_charges_when_unavailabl
 
 #[test]
 fn skill_states_freeze_each_snapshot_and_survive_charge_recovery_and_restore() {
-    let baseline = common::observations();
-    let rules = probe::rules(&baseline, None);
+    let baseline = observations();
+    let rules = rules(&baseline, None);
     let mut simulator = Simulator::new(rules, 0.0, None).unwrap();
     let initial = simulator
         .capture_model_state(&simulator.get_state())

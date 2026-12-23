@@ -4,3 +4,5 @@
 mod replay_test;
 mod sessions_test;
 mod simulator_test;
+
+pub(crate) use simulator_test::{initial_state, rules};

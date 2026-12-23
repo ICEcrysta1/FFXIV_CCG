@@ -7,13 +7,18 @@ use fight_engine::config::{
     ActionKind, PolicyActionRegistry, PrecisionConfig, ProjectConfig, SchemaConfig, SkillBook,
     SystemConfig,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::common::{self, assert_equivalent, project_root};
+use crate::outputs::legacy_model_state;
+use crate::{assert_equivalent, project_root};
+
+pub(crate) fn foundation() -> Value {
+    serde_json::from_str(include_str!("foundation.json")).expect("C# 基线 fixture 应为有效 JSON")
+}
 
 #[test]
 fn configuration_and_skill_lookup_match_csharp() {
-    let baseline = common::foundation();
+    let baseline = foundation();
     assert_eq!(
         baseline["source_commit"],
         "815e71b439cc1820fbaa9aca07a110b4a155d0e9"
@@ -48,7 +53,7 @@ fn configuration_and_skill_lookup_match_csharp() {
         }
     }
     assert_equivalent(
-        &common::legacy_model_state(baseline["schema"].clone()),
+        &legacy_model_state(baseline["schema"].clone()),
         &schema,
         "schema",
     );

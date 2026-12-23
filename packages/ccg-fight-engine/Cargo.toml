@@ -9,7 +9,7 @@ autotests = false
 
 [[test]]
 name = "lib_test"
-path = "tests/lib_test.rs"
+path = "tests/mod.rs"
 
 [dependencies]
 indexmap = { workspace = true }

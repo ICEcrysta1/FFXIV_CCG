@@ -4,11 +4,11 @@
 use fight_engine::config::ProjectConfig;
 use serde_json::{Value, json};
 
-use crate::common::{assert_equivalent, project_root};
+use crate::{assert_equivalent, project_root};
 
 #[test]
 fn yaml_scalars_aliases_and_documents_match_csharp() {
-    let baseline: Value = serde_json::from_str(include_str!("../fixtures/yaml.json")).unwrap();
+    let baseline: Value = serde_json::from_str(include_str!("yaml.json")).unwrap();
     let root = project_root();
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

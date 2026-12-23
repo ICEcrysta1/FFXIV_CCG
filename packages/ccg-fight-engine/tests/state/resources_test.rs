@@ -28,7 +28,7 @@ fn assert_values(expected: &Value, actual: &ResourceSnapshot, tolerance: f64) {
 
 #[test]
 fn resource_types_limits_snapshots_and_consumption_match_baseline() {
-    let baseline: Value = serde_json::from_str(include_str!("../fixtures/resources.json")).unwrap();
+    let baseline: Value = serde_json::from_str(include_str!("resources.json")).unwrap();
     assert_eq!(
         baseline["source_commit"],
         "837d841ca49d504bbf7de996f90af195fc3cdb7d"

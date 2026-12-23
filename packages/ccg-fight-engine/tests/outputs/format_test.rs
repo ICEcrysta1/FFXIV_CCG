@@ -10,26 +10,28 @@ use fight_engine::outputs::{
 };
 use serde_json::json;
 
-use crate::common::{self, probe};
+use super::observations;
+use crate::engine::{initial_state, rules};
+use crate::{assert_equivalent, project_root};
 
 #[test]
 fn numeric_layouts_scene_schema_and_death_marker_match_baseline() {
-    let baseline = common::observations();
-    let root = common::project_root();
+    let baseline = observations();
+    let root = project_root();
     let schema = SchemaConfig::load(root).unwrap();
     let precision = PrecisionConfig::load(root).unwrap();
-    common::assert_equivalent(
+    assert_equivalent(
         &baseline["packing"]["output"],
         &pack_tensor_payload(&baseline["packing"]["input"], &precision).unwrap(),
         "packing",
     );
-    common::assert_equivalent(
+    assert_equivalent(
         &baseline["empty_scene"],
         &scene_context(&schema).unwrap(),
         "empty_scene",
     );
     let death = &baseline["death_token"];
-    common::assert_equivalent(
+    assert_equivalent(
         death,
         &build_death_token(
             death["timestamp"].as_f64().unwrap(),
@@ -41,9 +43,9 @@ fn numeric_layouts_scene_schema_and_death_marker_match_baseline() {
 
 #[test]
 fn tensor_precision_is_applied_without_changing_canonical_or_layout() {
-    let baseline = common::observations();
-    let rules = probe::rules(&baseline, None);
-    let root = common::project_root();
+    let baseline = observations();
+    let rules = rules(&baseline, None);
+    let root = project_root();
     let output = OutputFormatter::new(
         rules.project().clone(),
         rules.system().clone(),
@@ -52,11 +54,8 @@ fn tensor_precision_is_applied_without_changing_canonical_or_layout() {
         None,
     )
     .unwrap();
-    let simulator = Simulator::from_state(
-        rules.clone(),
-        probe::initial_state(&rules, &baseline["initial"]),
-    )
-    .unwrap();
+    let simulator =
+        Simulator::from_state(rules.clone(), initial_state(&rules, &baseline["initial"])).unwrap();
     let state = simulator.get_state();
     let current = simulator.capture_model_state(&state).unwrap();
     let keys = rules.action_keys();
@@ -103,7 +102,7 @@ fn tensor_precision_is_applied_without_changing_canonical_or_layout() {
 
 #[test]
 fn tensor_precision_rounds_once_at_midpoints_subnormals_and_overflow() {
-    let root = common::project_root();
+    let root = project_root();
     let mut precision = PrecisionConfig::load(root).unwrap();
     for (dtype, ulp, smallest, largest, overflow_midpoint) in [
         (

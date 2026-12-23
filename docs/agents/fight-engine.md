@@ -12,7 +12,7 @@
 
 ```text
 packages/ccg-fight-engine/
-├── Cargo.toml                                       核心库 fight-engine 的包元数据、依赖和 tests/lib_test.rs 集成测试入口
+├── Cargo.toml                                       核心库 fight-engine 的包元数据、依赖和 lib_test 集成测试目标
 ├── LICENSE                                          指向根目录 GPL 正文的相对符号链接
 ├── LICENSE-FightEngine-Linking-Exception            指向根目录链接例外正文的相对符号链接
 ├── src/
@@ -48,32 +48,32 @@ packages/ccg-fight-engine/
 │       ├── rules.rs                                 公共校验、动作时序、冷却、MP、DoT、外部事实及威力规则
 │       └── timeline.rs                              唯一时钟、稳定事件排序、到期待结算事实和 snapshot/fork
 └── tests/                                           纯 Rust 行为测试；不编译或执行 C#
-    ├── lib_test.rs                                  核心集成测试入口，显式声明各测试模块
+    ├── mod.rs                                       核心 lib_test 集成测试入口，声明模块并按需重导出
+    ├── lib_test.rs                                  核心和职业测试共用的仓库根目录定位与基线比较
     ├── contracts_test.rs                            职业注册、计时器、到期顺序及回调排程
+    ├── job_contracts.json                           职业契约基线
     ├── config/                                      配置、技能查询及 YAML 解析
-    ├── engine/                                      模拟器、队列和回放快照
-    ├── outputs/                                     上下文、场景、输出格式和数值精度
-    ├── policy/                                      策略会话、历史增量和批量回放
+    ├── engine/                                      模拟职业、队列和回放快照，含两个职业包共用的回放驱动
+    ├── outputs/                                     上下文、旧基线字段投影、输出格式和数值精度
+    ├── policy/                                      策略会话、历史增量、策略构造和批量回放
     ├── state/                                       战斗状态、资源和技能状态
-    ├── system/                                      公共规则和时间线
-    ├── common/                                      基线比较、职业回放、旧字段投影和通用职业探针
-    └── fixtures/                                    原 C# 实现生成的 JSON 基线，记录来源提交
+    └── system/                                      公共规则和时间线
 
 packages/ccg-fight-engine-black-mage/
 ├── Cargo.toml                                       fight-engine-black-mage 的核心库依赖及测试依赖
 ├── LICENSE                                          指向根目录 GPL 正文的相对符号链接
 ├── LICENSE-FightEngine-Linking-Exception            指向根目录链接例外正文的相对符号链接
 ├── src/lib.rs                                       BlackMage 工厂、元素、瞬发、MP、通晓和死亡规则
-├── tests/lib_test.rs                                注册黑魔并运行回放对比
-└── tests/fixtures/jobs_black_mage.json              黑魔回放基线
+├── tests/lib_test.rs                                用共享驱动验证黑魔回放
+└── tests/jobs_black_mage.json                       黑魔回放基线
 
 packages/ccg-fight-engine-machinist/
 ├── Cargo.toml                                       fight-engine-machinist 的核心库依赖及测试依赖
 ├── LICENSE                                          指向根目录 GPL 正文的相对符号链接
 ├── LICENSE-FightEngine-Linking-Exception            指向根目录链接例外正文的相对符号链接
 ├── src/lib.rs                                       Machinist 工厂、连击、整备、过热、野火和冷却规则
-├── tests/lib_test.rs                                注册机工并运行回放对比
-└── tests/fixtures/jobs_machinist.json               机工回放基线
+├── tests/lib_test.rs                                用共享驱动验证机工回放
+└── tests/jobs_machinist.json                        机工回放基线
 
 packages/ccg-fight-engine-python/
 ├── Cargo.toml                                       fight-engine-python 的 PyO3、核心库与职业库依赖
@@ -83,7 +83,9 @@ packages/ccg-fight-engine-python/
     └── packet.rs                                    私有 pickle 2 基础值编码，不复用可变容器
 ```
 
-目录模块的 `mod.rs` 只声明子模块并导出必要接口，具体实现按职责放在同目录的 `snake_case` 源文件中。核心集成测试由 `tests/lib_test.rs` 统一注册，各业务测试目录的 `mod.rs` 声明对应的 `*_test.rs` 模块。核心包的 `tests/common/baseline.rs` 负责定位仓库根目录和比较基线。两个职业包复用该文件及同目录的 `jobs.rs` 驱动，读取各自包内的回放基线。
+目录模块的 `mod.rs` 只声明子模块并导出必要接口，具体实现按职责放在同目录的 `snake_case` 源文件中。核心包的 `lib_test` 测试目标从 `tests/mod.rs` 加载各模块。测试目录与 `src/` 对应，JSON 基线放在读取它的 `*_test.rs` 旁。
+
+只有两个职业包的 `tests/lib_test.rs` 通过 `#[path]` 加载核心包的 `tests/engine/rules_test.rs`。该文件负责注册职业和执行回放，并复用核心包的 `tests/lib_test.rs` 定位仓库根目录和比较基线。
 
 核心不得引用或写死具体职业，职业通过接口和注册机制接入。内部时间、计算及 canonical 输出保留 `f64`；通用 `format_tensors`／`pack_tensor_payload` 显式接收已从 `config/precision.yaml` 加载的 `PrecisionConfig`，在输出末端按 `float_dtype` 量化为 FP32／FP16／BF16，整数与缺失掩码保持原布局。模型输入与 raw bank 仍固定 FP32；事件序号和索引保留所需位宽。行为比较严格检查离散结果、事件与动作顺序，浮点按误差验证，不要求旧舍入结果逐字节一致。
 
