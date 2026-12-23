@@ -24,5 +24,5 @@ FFXIV_CCG/
 ## 相关入口
 
 - 共享策略模型、输入契约、优化器、监控及模型变体配置见[公共](./common.md)。
-- 多队列引擎与死亡、复活规则见[状态机](./fight-engine.md)，共享回放调度与 PPG 见[脚本](./scripts.md)。
+- 多队列引擎与死亡、复活规则见[状态机](./fight-engine.md)，共享回放调度、PPG 和 TensorBoard 服务见[命令行与工具](./tools.md)。
 - BC 预训练见[训练](./training.md)，GRPO 回归覆盖见[tests](./tests.md)。

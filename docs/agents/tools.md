@@ -1,8 +1,8 @@
-# 脚本
+# 命令行与工具
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件记录数据下载、离线标注、转换编译、模型回放、分析、ONNX 导出和根目录命令入口。共享模型与数据契约见[公共](./common.md)，底层引擎规则见[状态机](./fight-engine.md)。
+本文件记录根目录命令入口、数据下载、离线标注、转换编译、模型回放、分析、ONNX 导出和 TensorBoard 服务。共享模型与数据契约见[公共](./common.md)，底层引擎规则见[状态机](./fight-engine.md)。
 
 ## 目录与职责
 
@@ -13,13 +13,13 @@ FFXIV_CCG/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_cli 包入口
 │   │   ├── __main__.py                               python3 -m ccg_cli 入口，调用 menu.main
-│   │   ├── menu.py                                   解析菜单编号、--action 及下载、标注、转换、分析、导出和回放参数，交互选择 checkpoint、确认续训并分发命令。--action fflogs 支持交互下载或指定 single、batch、encounters。--action export 默认执行 all
+│   │   ├── menu.py                                   解析菜单编号和 --action 参数，交互选择 checkpoint、确认续训并分发命令。--action tensorboard 独立启动监控，训练、续训与 GRPO 按配置自动启停服务
 │   │   ├── annotate.py                               发现批量输入，调用 ccg_fflogs_action_quality 预检并调度缺失或过期的标注，报告进度、失败和退出状态
 │   │   ├── convert.py                                解析输入路径和模型配置，调用 ccg_fflogs_convert 按训练配额或指定文件编译缓存
-│   │   ├── download.py                               校验下载参数，管理认证、请求中断和连接释放，调用 ccg_fflogs_download
-│   │   ├── export.py                                 调用 ccg_models_export 和 ccg_models_replay。graph 导出并验证 ONNX 图，all 串联环境检查、导出、空场景与副本场景验收及发布校验，也支持单独运行各步骤和 ONNX 回放
+│   │   ├── download.py                               --action fflogs 支持交互下载或指定 single、batch、encounters。校验下载参数，管理认证、请求中断和连接释放，调用 ccg_fflogs_download
+│   │   ├── export.py                                 --action export 默认执行 all，调用 ccg_models_export 和 ccg_models_replay 串联环境检查、导出、双场景验收和发布校验。graph 单独导出并验证 ONNX 图，另支持 env、empty-parity、scene-parity、verify 和 run
 │   │   └── replay.py                                 按交互选择的 checkpoint 或 --action replay 子参数调用 ccg_models_replay，编排多场景回放、历史消融和 PT/ORT 轨迹对比，输出 Markdown 或 parity JSON
-│   └── tests/                                        菜单、续训确认、Bash 入口、下载、标注、转换、ONNX 导出和回放命令测试
+│   └── tests/                                        菜单、续训确认、TensorBoard 启停、Bash 入口、下载、标注、转换、ONNX 导出和回放命令测试
 ├── packages/ccg-fflogs-action-quality/               FFLogs 离线动作质量标注包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-action-quality 的包配置，setuptools 将 ccg_fflogs_action_quality 映射到 src/ 并打包 Node 运行时的 .cjs 文件
 │   ├── src/                                          按职业和副本选择分析模块，在原始 JSON 中加入 analysis，保存到 annotated 对应层级
@@ -210,20 +210,12 @@ FFXIV_CCG/
 │   │   ├── scene_state.py                            共享 raw FP32 场景执行视图、同刻事实批次和纯 ETA/停机剩余合成；两段使用各自冻结时间，不回写移动/scene token
 │   │   └── state_machine_types.py                    进程内 Rust 状态机 API 的不可变返回类型：时间线位置、动作提交/校验、外部事实、policy 决策和观测结果
 │   └── tests/                                        原生引擎适配、文件索引、JSON 读写和场景测试
-├── scripts/                                          数据压缩、TensorBoard 服务及原有命令入口
-│   ├── convert_fflogs/
-│   │   └── cli.py                                    保留 python3 -m scripts.convert_fflogs.cli 命令，调用 ccg_cli.menu.run_conversion，未指定 --training-selection 时转换全部输入
-│   ├── onnx_export/                                  原有 ONNX 命令入口，参数解析和工作流由 ccg_cli 负责
-│   │   ├── __main__.py                               保留 python3 -m scripts.onnx_export 命令，调用 ccg_cli.menu.run_graph_export
-│   │   └── workflow.py                               保留 python3 -m scripts.onnx_export.workflow 命令，调用 ccg_cli.menu.run_export，支持 all、env、empty-parity、scene-parity、verify 和 run
-│   ├── __init__.py                                   scripts 包入口
-│   ├── action_quality.py                             保留 python3 -m scripts.action_quality 命令，调用 ccg_cli.menu.run_annotation
-│   ├── autoregressive_replay.py                      保留 python3 -m scripts.autoregressive_replay 命令，调用 ccg_cli.menu.run_replay
-│   ├── dataset_compression.py                        一次性迁移旧 raw/annotated 普通 JSON 到 `.json.br`；核对标注与原始战斗一致后移除旧 source SHA，默认保留原文件
-│   ├── fflogs_scraper.py                             保留 python3 -m scripts.fflogs_scraper 命令，调用 ccg_cli.menu.run_download
-│   ├── ffxiv_ccg.py                                  保留 python3 -m scripts.ffxiv_ccg 命令，调用 ccg_cli.menu
-│   ├── model_analysis.py                             保留 python3 -m scripts.model_analysis 命令，调用 ccg_cli.menu.run_analysis
-│   └── tensorboard_server.py                         仅加载所选 BC/GRPO 阶段配置后启动监控，使用根目录 `.env` 的模型选择与端口，支持后台就绪检查、训练入口退出时回收服务和打开本机 Web 视图
+├── packages/ccg-tensorboard/                         BC 与 GRPO 共用的 TensorBoard 服务
+│   ├── pyproject.toml                                uv 工作区成员 ccg-tensorboard 的包配置，setuptools 将 ccg_tensorboard 映射到 src/
+│   ├── src/
+│   │   ├── __init__.py                               ccg_tensorboard 包入口
+│   │   └── server.py                                 按 BC 或 GRPO 配置选择事件目录，读取根目录 .env 的模型选择与端口，管理后台服务就绪检查、浏览器启动和训练进程退出时的服务回收
+│   └── tests/                                        服务配置、就绪检查和进程回收测试
 ├── ffxiv_ccg.sh                                      Bash 入口，定位项目环境并将交互菜单和 --action 命令交给 ccg_cli
 ├── main.py                                           命令行入口，提供 `validate`、`list-skills`、`list-actions`、`smoke` 等最小手动验证命令；`list-actions` 和 `smoke` 共用原生多队列接口，`--queues` 可并发运行多个独立自检
 └── setup.sh                                          Linux 环境准备入口，检查 Python 开发头文件，用 uv 同步 `.venv` 并重建 Rust release 扩展，安装本地 Node 与锁定依赖，输出 CUDA 和 ORT provider 信息，保留 `.env`

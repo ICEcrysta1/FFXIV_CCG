@@ -24,6 +24,7 @@ members = [
     "ccg-models-export",
     "ccg-models-replay",
     "ccg-runtime",
+    "ccg-tensorboard",
     "ffxiv-ccg",
 ]
 
@@ -83,6 +84,7 @@ dependencies = [
     { name = "ccg-models-export" },
     { name = "ccg-models-replay" },
     { name = "ccg-runtime" },
+    { name = "ccg-tensorboard" },
 ]
 
 [package.metadata]
@@ -94,6 +96,7 @@ requires-dist = [
     { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+    { name = "ccg-tensorboard", editable = "packages/ccg-tensorboard" },
 ]
 
 [[package]]
@@ -205,6 +208,21 @@ dependencies = [
 requires-dist = [
     { name = "brotli", specifier = ">=1.1" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
+]
+
+[[package]]
+name = "ccg-tensorboard"
+version = "0.2.0"
+source = { editable = "packages/ccg-tensorboard" }
+dependencies = [
+    { name = "ccg-runtime" },
+    { name = "tensorboard" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+    { name = "tensorboard", specifier = ">=2.14" },
 ]
 
 [[package]]
@@ -442,6 +460,7 @@ dependencies = [
     { name = "ccg-models-export" },
     { name = "ccg-models-replay" },
     { name = "ccg-runtime" },
+    { name = "ccg-tensorboard" },
     { name = "fight-engine-native" },
     { name = "matplotlib" },
     { name = "numpy" },
@@ -484,6 +503,7 @@ requires-dist = [
     { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+    { name = "ccg-tensorboard", editable = "packages/ccg-tensorboard" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },

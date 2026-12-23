@@ -14,8 +14,9 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from ccg_runtime.json_io import atomic_write_json
+
 from common.configuration.environment import (
-    load_root_dotenv,
     resolve_project_path,
     resolve_tensorboard_port,
 )
@@ -55,12 +56,8 @@ def _pid_is_alive(pid: object) -> bool:
 def _check_existing_service(port: int, log_dir: Path) -> bool:
     if not _is_ready(port):
         return False
-    record = _record_path(port)
-    try:
-        metadata = json.loads(record.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        metadata = None
-    if not isinstance(metadata, dict) or not _pid_is_alive(metadata.get("pid")):
+    metadata = _read_record(port)
+    if metadata is None or not _pid_is_alive(metadata.get("pid")):
         raise RuntimeError(
             f"端口 {port} 已有 TensorBoard，但无法确认它的事件目录；"
             "请关闭旧服务或修改 .env 的 TENSORBOARD_PORT。"
@@ -83,21 +80,10 @@ def _write_record(
     spawner_pid: int | None = None,
     ready: bool = True,
 ) -> None:
-    record = _record_path(port)
-    descriptor, temporary_name = tempfile.mkstemp(prefix=record.name, dir=record.parent)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary:
-            metadata = {"pid": pid, "log_dir": str(log_dir.resolve())}
-            if owner_pid is not None:
-                metadata.update(
-                    owner_pid=owner_pid,
-                    spawner_pid=spawner_pid,
-                    ready=ready,
-                )
-            json.dump(metadata, temporary)
-        os.replace(temporary_name, record)
-    finally:
-        Path(temporary_name).unlink(missing_ok=True)
+    metadata = {"pid": pid, "log_dir": str(log_dir.resolve())}
+    if owner_pid is not None:
+        metadata.update(owner_pid=owner_pid, spawner_pid=spawner_pid, ready=ready)
+    atomic_write_json(_record_path(port), metadata)
 
 
 def _read_record(port: int) -> dict[str, object] | None:
@@ -112,8 +98,9 @@ def _stop_path(port: int, pid: int) -> Path:
     return Path(tempfile.gettempdir()) / f"ffxiv-ccg-tensorboard-{port}-{pid}.stop"
 
 
-def _stop_owned(port: int, owner_pid: int) -> None:
+def stop_owned(owner_pid: int) -> None:
     """仅请求关闭属于当前训练入口的后台服务。"""
+    port = resolve_tensorboard_port(project_root=PROJECT_ROOT)
     metadata = _read_record(port)
     if metadata is None or metadata.get("owner_pid") != owner_pid:
         return
@@ -197,13 +184,12 @@ def _start_owned_background(*, port: int, log_dir: Path, owner_pid: int) -> None
     worker_command = [
         sys.executable,
         "-m",
-        "scripts.tensorboard_server",
-        "--owned-worker",
+        "ccg_tensorboard.server",
         "--owner-pid",
         str(owner_pid),
         "--spawner-pid",
         str(os.getpid()),
-        "--internal-port",
+        "--port",
         str(port),
         "--logdir",
         str(log_dir),
@@ -305,126 +291,66 @@ def _start_background(
     raise RuntimeError(f"TensorBoard 启动超时；请查看日志：{log_path}")
 
 
-def main() -> int:
+def _command(port: int, log_dir: Path) -> list[str]:
+    return [
+        sys.executable, "-m", "tensorboard.main", "--logdir", str(log_dir),
+        "--host", "127.0.0.1", "--port", str(port),
+    ]
+
+
+def start(
+    *,
+    config: Path | None = None,
+    logdir: Path | None = None,
+    background: bool = False,
+    open_browser: bool = False,
+    if_enabled: bool = False,
+    scope: str = "bc",
+    owner_pid: int | None = None,
+) -> int:
     """按所选模型配置启动 TensorBoard，网页仅监听本机回环地址。"""
-    parser = argparse.ArgumentParser(
-        description="启动项目 TensorBoard Web 视图；端口读取根目录 .env 的 TENSORBOARD_PORT"
-    )
-    parser.add_argument(
-        "--config",
-        type=Path,
-        default=None,
-        help="模型配置清单；默认按根目录 .env 选择职业和模型变体",
-    )
-    parser.add_argument(
-        "--logdir",
-        type=Path,
-        default=None,
-        help="覆盖默认事件目录；默认读取所选模型的 <model_variant>_tensorboard",
-    )
-    parser.add_argument(
-        "--background", action="store_true", help="后台启动并等待网页就绪"
-    )
-    parser.add_argument("--open-browser", action="store_true", help="就绪后打开浏览器")
-    parser.add_argument(
-        "--if-enabled", action="store_true", help="仅在训练配置启用 TensorBoard 时启动"
-    )
-    parser.add_argument(
-        "--scope",
-        choices=("bc", "grpo"),
-        default="bc",
-        help="自动启动时检查 BC 或 GRPO 的 TensorBoard 开关",
-    )
-    parser.add_argument("--owner-pid", type=int, help="训练入口进程 PID")
-    parser.add_argument("--spawner-pid", type=int, help=argparse.SUPPRESS)
-    parser.add_argument("--internal-port", type=int, help=argparse.SUPPRESS)
-    parser.add_argument("--owned-worker", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--stop-owned", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args()
-
-    if args.owned_worker:
-        if not all((args.owner_pid, args.spawner_pid, args.internal_port, args.logdir)):
-            parser.error("owned worker 缺少必要参数")
-        command = [
-            sys.executable,
-            "-m",
-            "tensorboard.main",
-            "--logdir",
-            str(args.logdir),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(args.internal_port),
-        ]
-        return _run_owned_worker(
-            command,
-            port=args.internal_port,
-            log_dir=args.logdir,
-            owner_pid=args.owner_pid,
-            spawner_pid=args.spawner_pid,
-        )
-    if args.stop_owned:
-        if not args.owner_pid:
-            parser.error("--stop-owned 需要 --owner-pid")
-        load_root_dotenv(PROJECT_ROOT)
-        _stop_owned(resolve_tensorboard_port(project_root=PROJECT_ROOT), args.owner_pid)
-        return 0
-    if args.owner_pid is not None and not args.background:
-        parser.error("--owner-pid 需要 --background")
-
-    load_root_dotenv(PROJECT_ROOT)
     port = resolve_tensorboard_port(project_root=PROJECT_ROOT)
-    config_path = resolve_policy_model_config_path(args.config)
-    if args.scope == "bc":
+    config_path = resolve_policy_model_config_path(config)
+    if scope == "bc":
         from training.config import load_run_config
 
-        config = load_run_config(config_path)
+        run_config = load_run_config(config_path)
     else:
         from grpo.config import load_grpo_config, load_grpo_run_config
 
-        config = load_grpo_run_config(config_path)
-    if args.if_enabled:
-        tensorboard_config = (
-            config.tensorboard
-            if args.scope == "bc"
-            else load_grpo_config(config_path).tensorboard
-        )
-        if not tensorboard_config.enabled:
-            print(f"当前模型未启用 {args.scope.upper()} TensorBoard，跳过 Web 监控。", flush=True)
+        run_config = load_grpo_run_config(config_path)
+    if if_enabled:
+        settings = run_config.tensorboard if scope == "bc" else load_grpo_config(config_path).tensorboard
+        if not settings.enabled:
+            print(f"当前模型未启用 {scope.upper()} TensorBoard，跳过 Web 监控。", flush=True)
             return 0
-    model_variant = resolve_policy_model_variant(config_path)
+
     log_dir = (
-        resolve_project_path(args.logdir, project_root=PROJECT_ROOT)
-        if args.logdir is not None
-        else resolve_tensorboard_root(config.output_dir, model_variant)
+        resolve_project_path(logdir, project_root=PROJECT_ROOT)
+        if logdir is not None
+        else resolve_tensorboard_root(run_config.output_dir, resolve_policy_model_variant(config_path))
     )
     log_dir.mkdir(parents=True, exist_ok=True)
-
-    command = [
-        sys.executable,
-        "-m",
-        "tensorboard.main",
-        "--logdir",
-        str(log_dir),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(port),
-    ]
-    print(f"TensorBoard 网页: http://127.0.0.1:{port}", flush=True)
-    print(f"事件目录: {log_dir}", flush=True)
-    if args.background:
-        if args.owner_pid is None:
-            _start_background(command, port=port, log_dir=log_dir)
-        else:
-            _start_background(
-                command, port=port, log_dir=log_dir, owner_pid=args.owner_pid
-            )
-        if args.open_browser:
+    command = _command(port, log_dir)
+    print(f"TensorBoard 网页 http://127.0.0.1:{port}", flush=True)
+    print(f"事件目录 {log_dir}", flush=True)
+    if background:
+        _start_background(command, port=port, log_dir=log_dir, owner_pid=owner_pid)
+        if open_browser:
             webbrowser.open(f"http://127.0.0.1:{port}")
         return 0
     return subprocess.call(command, cwd=PROJECT_ROOT)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description="托管训练入口启动的 TensorBoard 子进程")
+    parser.add_argument("--owner-pid", type=int, required=True)
+    parser.add_argument("--spawner-pid", type=int, required=True)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--logdir", type=Path, required=True)
+    args = parser.parse_args()
+    raise SystemExit(_run_owned_worker(
+        _command(args.port, args.logdir),
+        port=args.port, log_dir=args.logdir,
+        owner_pid=args.owner_pid, spawner_pid=args.spawner_pid,
+    ))

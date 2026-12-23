@@ -75,7 +75,7 @@ class SetupTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.commands = self.root / "commands"
         self.commands.mkdir()
-        project = Path(__file__).resolve().parents[2]
+        project = Path(__file__).resolve().parents[1]
         self.setup = self.root / "setup.sh"
         self.setup.write_bytes((project / "setup.sh").read_bytes())
         self.bash = shutil.which("bash")

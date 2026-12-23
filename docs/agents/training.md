@@ -41,5 +41,5 @@ FFXIV_CCG/
 ## 相关入口
 
 - 模型变体配置、compiled cache 数据目录与输入契约见[公共](./common.md)。
-- cache 编译、PPG 评估、训练菜单与 TensorBoard 启动见[脚本](./scripts.md)。
+- cache 编译、PPG 评估、训练菜单与 TensorBoard 启动见[命令行与工具](./tools.md)。
 - 后训练见[GRPO](./grpo.md)，回归覆盖见[tests](./tests.md)。

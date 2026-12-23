@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件记录 `packages/` 下四个 Rust 状态机包的目录和运行边界。Python 适配器见[脚本](./scripts.md)，测试工程见[tests](./tests.md)，模型输入与缓存契约见[公共](./common.md)。
+本文件记录 `packages/` 下四个 Rust 状态机包的目录和运行边界。Python 适配器见[命令行与工具](./tools.md)，测试工程见[tests](./tests.md)，模型输入与缓存契约见[公共](./common.md)。
 
 ## 目录与职责
 

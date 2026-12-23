@@ -7,6 +7,6 @@
 | 状态机 | [状态机](./fight-engine.md) | `packages/ccg-fight-engine*/` 下的核心、两个职业库与 Python 原生扩展，引擎与队列生命周期、死亡复活、历史保留 |
 | 训练 | [训练](./training.md) | `training/`，BC 数据管线、损失、训练循环与 checkpoint |
 | GRPO | [GRPO](./grpo.md) | `grpo/`，rollout、轨迹存储、策略更新与后训练编排 |
-| 脚本 | [脚本](./scripts.md) | `ffxiv_ccg.sh` 与 `packages/ccg-cli/` 统一入口、`packages/ccg-fflogs-download/` 下载包、`packages/ccg-fflogs-action-quality/` 标注包、`packages/ccg-fflogs-convert/` 转换包、`packages/ccg-models-analysis/` 模型分析包、`packages/ccg-models-export/` ONNX 导出包、`packages/ccg-models-replay/` 自回归回放包、`packages/ccg-runtime/` 共享运行工具、`scripts/` 原有命令入口及辅助工具，以及 `main.py`、`setup.sh` |
+| 工具 | [命令行与工具](./tools.md) | `ffxiv_ccg.sh` 与 `packages/ccg-cli/` 统一入口、`packages/ccg-fflogs-download/` 下载包、`packages/ccg-fflogs-action-quality/` 标注包、`packages/ccg-fflogs-convert/` 转换包、`packages/ccg-models-analysis/` 模型分析包、`packages/ccg-models-export/` ONNX 导出包、`packages/ccg-models-replay/` 自回归回放包、`packages/ccg-runtime/` 共享运行工具、`packages/ccg-tensorboard/` 监控服务，以及 `main.py`、`setup.sh` |
 | 公共 | [公共](./common.md) | `common/`、`config/`、共享数据与产物目录、根目录公共文件，策略模型与输入契约 |
 | tests | [tests](./tests.md) | `tests/`、各 uv 工作区成员的 `packages/ccg-*/tests/`、`packages/ccg-fight-engine*/` 各包的 Rust 测试、根目录 pytest 配置与测试产物 |

@@ -11,6 +11,7 @@ dependencies = [
     "ccg-models-export",
     "ccg-models-replay",
     "ccg-runtime",
+    "ccg-tensorboard",
     "fight-engine-native",
     "matplotlib>=3.7",
     "numpy>=1.24",
@@ -41,6 +42,7 @@ members = [
     "packages/ccg-models-export",
     "packages/ccg-models-replay",
     "packages/ccg-runtime",
+    "packages/ccg-tensorboard",
 ]
 
 [tool.uv.sources]
@@ -52,6 +54,7 @@ ccg-models-analysis = { workspace = true }
 ccg-models-export = { workspace = true }
 ccg-models-replay = { workspace = true }
 ccg-runtime = { workspace = true }
+ccg-tensorboard = { workspace = true }
 fight-engine-native = { path = "packages/ccg-fight-engine-python" }
 torch = { index = "pytorch-cu132" }
 

@@ -1,9 +1,9 @@
 """公共组件的依赖方向与基础包导入边界回归。"""
 
 import ast
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -21,7 +21,7 @@ import pytest
     "common.training.tensorboard",
 ])
 def test_foundation_imports_do_not_load_training_or_torch(module):
-    """非计算入口可独立使用，不隐式初始化脚本、训练或 PyTorch。"""
+    """非计算入口可独立使用，不隐式初始化命令行、监控、训练或 PyTorch。"""
     probe = """
 import importlib
 import sys
@@ -29,7 +29,7 @@ import sys
 importlib.import_module(sys.argv[1])
 unexpected = sorted(
     name for name in sys.modules
-    if name.split('.')[0] in {'scripts', 'training', 'grpo', 'torch'}
+    if name.split('.')[0] in {'ccg_cli', 'ccg_tensorboard', 'training', 'grpo', 'torch'}
 )
 assert not unexpected, unexpected
 """
@@ -39,6 +39,7 @@ assert not unexpected, unexpected
         capture_output=True,
         text=True,
         timeout=30,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
 
@@ -46,7 +47,7 @@ assert not unexpected, unexpected
 def test_common_does_not_import_application_modules():
     """共享组件不能反向加载业务入口，包括函数内的延迟导入。"""
     root = Path(__file__).resolve().parents[1]
-    forbidden = {"scripts", "training", "grpo"}
+    forbidden = {"ccg_cli", "ccg_tensorboard", "training", "grpo"}
     violations = []
     for path in sorted((root / "common").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

@@ -10,6 +10,7 @@ dependencies = [
     "ccg-models-export",
     "ccg-models-replay",
     "ccg-runtime",
+    "ccg-tensorboard",
 ]
 
 [tool.uv.sources]
@@ -20,6 +21,7 @@ ccg-models-analysis = { workspace = true }
 ccg-models-export = { workspace = true }
 ccg-models-replay = { workspace = true }
 ccg-runtime = { workspace = true }
+ccg-tensorboard = { workspace = true }
 
 [build-system]
 requires = ["setuptools>=64"]

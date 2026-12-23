@@ -16,7 +16,7 @@ def test_module_help_runs_without_credentials():
     process_env.pop("FFLOGS_V2_CLIENT_ID", None)
     process_env.pop("FFLOGS_V2_CLIENT_SECRET", None)
     result = subprocess.run(
-        [sys.executable, "-X", "utf8", "-B", "-m", "scripts.fflogs_scraper", "--help"],
+        [sys.executable, "-X", "utf8", "-B", "-m", "ccg_cli", "--action", "fflogs", "--help"],
         cwd=Path(__file__).resolve().parents[3],
         env=process_env,
         capture_output=True,

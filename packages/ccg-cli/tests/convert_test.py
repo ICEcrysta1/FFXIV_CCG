@@ -101,8 +101,8 @@ def test_cli_fails_when_annotated_inputs_produce_no_compiled_cache(tmp_path, mon
     )
 
     with pytest.raises(RuntimeError, match="均未编译成功"):
-        menu.run_conversion(argv, default_training_selection=True)
+        menu.run_conversion(argv)
     assert calls["max_workers"] == 3
     source.unlink()
     with pytest.raises(FileNotFoundError, match="没有找到 FFLogs JSON"):
-        menu.run_conversion(argv, default_training_selection=True)
+        menu.run_conversion(argv)

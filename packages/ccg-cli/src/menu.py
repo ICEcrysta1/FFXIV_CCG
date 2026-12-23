@@ -21,19 +21,20 @@ MENU_ENTRIES = (
     ("analysis", "模型分析图生成（不含损失地形图）"),
     ("replay", "模型自回归回放"),
 )
+ACTIONS = ("menu", *(action for action, _ in MENU_ENTRIES), "tensorboard")
 CHECKPOINT_ACTIONS = {"resume", "grpo", "export", "analysis", "replay"}
 
 
 def resolve_action(value: str, *, allow_number: bool = False) -> str:
     value = value.strip().lower()
-    if value == "menu":
+    if value in ACTIONS:
         return value
     if allow_number and value == "10":
         return "exit"
     for number, (action, _label) in enumerate(MENU_ENTRIES, 1):
-        if value == action or (allow_number and value == str(number)):
+        if allow_number and value == str(number):
             return action
-    raise ValueError(f"未知操作：{value}，可用值：{', '.join(action for action, _ in MENU_ENTRIES)}，或 menu")
+    raise ValueError(f"未知操作：{value}，可用值：{', '.join(ACTIONS)}")
 
 
 def show_menu() -> str:
@@ -162,9 +163,9 @@ def run_module(module: str, *arguments: str) -> int:
     return subprocess.run([sys.executable, "-m", module, *arguments], cwd=PROJECT_ROOT, check=False).returncode
 
 
-def run_download(argv: list[str], *, prog: str | None = None) -> None:
+def run_download(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(
-        prog=prog,
+        prog="./ffxiv_ccg.sh --action fflogs",
         description="FFLogs 战斗数据拉取工具 (V2 GraphQL API)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
@@ -231,8 +232,8 @@ def run_download(argv: list[str], *, prog: str | None = None) -> None:
     download.run(args, parser)
 
 
-def run_annotation(argv: list[str], *, prog: str | None = None) -> int:
-    parser = argparse.ArgumentParser(prog=prog, description="raw JSON -> annotated JSON 离线动作质量标注")
+def run_annotation(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action annotate", description="raw JSON -> annotated JSON 离线动作质量标注")
     parser.add_argument("inputs", nargs="*", type=Path, help="raw JSON 文件或目录，默认从模型输入阶段定位同级 raw")
     parser.add_argument("--output-root", type=Path, help="评估输出根目录，默认 raw 同级 annotated")
     parser.add_argument("--source-root", type=Path, help="自定义输入阶段根目录，保留其下相对层级")
@@ -247,12 +248,10 @@ def run_annotation(argv: list[str], *, prog: str | None = None) -> int:
     return annotate.run(args, parser)
 
 
-def run_conversion(argv: list[str], *, default_training_selection: bool) -> None:
-    """菜单默认按训练配额转换，原模块命令默认转换全部输入。"""
+def run_conversion(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(
-        prog="./ffxiv_ccg.sh --action convert" if default_training_selection else None,
-        description="编译 FFLogs JSON 缓存。"
-        + ("省略输入时按训练和验证配额选取文件。" if default_training_selection else "默认转换全部输入。"),
+        prog="./ffxiv_ccg.sh --action convert",
+        description="编译 FFLogs JSON 缓存。省略输入时按训练和验证配额选取文件。",
     )
     parser.add_argument("inputs", nargs="*", help="FFLogs JSON 文件或目录，省略时读取模型 YAML 的 raw_data_dir")
     parser.add_argument("--job-tag", help="用于解析动作的职业标签")
@@ -268,8 +267,7 @@ def run_conversion(argv: list[str], *, default_training_selection: bool) -> None
     explicit_inputs = bool(args.inputs) or args.source is not None or args.encounter is not None
     if args.training_selection and explicit_inputs:
         parser.error("--training-selection 不能与输入路径、--source 或 --encounter 一起使用")
-    if default_training_selection and not explicit_inputs:
-        args.training_selection = True
+    args.training_selection = not explicit_inputs
     if args.max_files is not None:
         if args.max_files < 1:
             parser.error("--max-files 必须为正整数")
@@ -289,8 +287,8 @@ def _policy_precision(value: str) -> str:
     return value
 
 
-def run_graph_export(argv: list[str], *, checkpoint: Path | None = None, prog: str | None = None) -> int:
-    parser = argparse.ArgumentParser(prog=prog, description="导出并验证固定容量 ONNX policy")
+def run_graph_export(argv: list[str], *, checkpoint: Path | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action export graph", description="导出并验证固定容量 ONNX policy")
     parser.add_argument("--checkpoint", type=Path, default=checkpoint)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--deployment-profile", type=Path, help="默认按 checkpoint 职业读取内置部署画像")
@@ -308,11 +306,11 @@ def run_graph_export(argv: list[str], *, checkpoint: Path | None = None, prog: s
     return 0
 
 
-def run_export(argv: list[str], *, checkpoint: Path | None = None, prog: str | None = None) -> int:
+def run_export(argv: list[str], *, checkpoint: Path | None = None) -> int:
     if argv and argv[0] == "graph":
-        return run_graph_export(argv[1:], checkpoint=checkpoint, prog=f"{prog} graph" if prog else None)
+        return run_graph_export(argv[1:], checkpoint=checkpoint)
     parser = argparse.ArgumentParser(
-        prog=prog, description="执行 ONNX 导出和发布校验",
+        prog="./ffxiv_ccg.sh --action export", description="执行 ONNX 导出和发布校验",
         epilog="单独导出 ONNX 图可运行 %(prog)s graph --help 查看参数。",
     )
     parser.add_argument("action", choices=("all", "env", "empty-parity", "scene-parity", "verify", "run"))
@@ -324,8 +322,8 @@ def run_export(argv: list[str], *, checkpoint: Path | None = None, prog: str | N
     return export.run(args.action, checkpoint=args.checkpoint)
 
 
-def run_analysis(argv: list[str], *, checkpoint: Path | None = None, prog: str | None = None) -> None:
-    parser = argparse.ArgumentParser(prog=prog, description="生成模型科研分析 PNG")
+def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action analysis", description="生成模型科研分析 PNG")
     parser.add_argument(
         "--checkpoint",
         type=Path,
@@ -383,8 +381,8 @@ def run_analysis(argv: list[str], *, checkpoint: Path | None = None, prog: str |
         print(path)
 
 
-def run_replay(argv: list[str], *, checkpoint: Path | None = None, prog: str | None = None) -> None:
-    parser = argparse.ArgumentParser(prog=prog, description="使用状态机和 checkpoint 执行模型自回归回放")
+def run_replay(argv: list[str], *, checkpoint: Path | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action replay", description="使用状态机和 checkpoint 执行模型自回归回放")
     parser.add_argument("--backend", choices=("pytorch", "onnxruntime"))
     parser.add_argument("--checkpoint", type=Path, default=checkpoint)
     parser.add_argument("--onnx-package", type=Path)
@@ -446,8 +444,39 @@ def run_replay(argv: list[str], *, checkpoint: Path | None = None, prog: str | N
     replay.run(args)
 
 
+def run_tensorboard(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="./ffxiv_ccg.sh --action tensorboard",
+        description="启动本机 TensorBoard，端口由根目录 .env 的 TENSORBOARD_PORT 设置。",
+    )
+    parser.add_argument("--config", type=Path, help="模型配置清单，默认按职业和模型变体选择")
+    parser.add_argument("--logdir", type=Path, help="覆盖当前模型的事件目录")
+    parser.add_argument("--background", action="store_true", help="后台启动并等待网页就绪")
+    parser.add_argument("--open-browser", action="store_true", help="后台启动就绪后打开浏览器")
+    parser.add_argument("--if-enabled", action="store_true", help="仅在训练配置启用 TensorBoard 时启动")
+    parser.add_argument("--scope", choices=("bc", "grpo"), default="bc", help="选择 BC 或 GRPO 训练配置")
+    parser.add_argument("--owner-pid", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--stop-owned", action="store_true", help=argparse.SUPPRESS)
+    options = vars(parser.parse_args(argv))
+    stop = options.pop("stop_owned")
+    owner = options["owner_pid"]
+    if stop and not owner:
+        parser.error("--stop-owned 需要 --owner-pid")
+    if owner is not None and not (stop or options["background"]):
+        parser.error("--owner-pid 需要 --background")
+
+    from ccg_tensorboard import server
+
+    if stop:
+        server.stop_owned(owner)
+        return 0
+    return server.start(**options)
+
+
 def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: bool = False,
                 force_resume_data_mismatch: bool = False, action_args: list[str] | None = None) -> int:
+    if action == "tensorboard":
+        return run_tensorboard(action_args or [])
     if action == "fflogs":
         if not action_args:
             target = input("请输入副本代号（如 FRU、M1s）或 Zone ID（直接回车取消）：").strip()
@@ -460,12 +489,12 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             if count < 1:
                 raise ValueError("训练集目标份数必须是正整数。")
             action_args = ["batch", target, "--count", str(count)]
-        run_download(action_args, prog="./ffxiv_ccg.sh --action fflogs")
+        run_download(action_args)
         return 0
     if action == "annotate":
-        return run_annotation(action_args or [], prog="./ffxiv_ccg.sh --action annotate")
+        return run_annotation(action_args or [])
     if action == "convert":
-        run_conversion(action_args or [], default_training_selection=True)
+        run_conversion(action_args or [])
         return 0
     selected = None
     selection = None
@@ -485,7 +514,6 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             selected = configured_checkpoint(checkpoint)
         status = run_export(
             arguments, checkpoint=Path(selected["path"]) if selected else checkpoint,
-            prog="./ffxiv_ccg.sh --action export",
         )
         if status == 2:
             raise RuntimeError("ONNX 图已导出，但 PT/ORT parity 门禁未通过，请检查 parity JSON 和 release_report.json。")
@@ -495,7 +523,6 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
         run(
             action_args or [],
             checkpoint=Path(selected["path"]) if selected else checkpoint,
-            prog=f"./ffxiv_ccg.sh --action {action}",
         )
         return 0
     if action == "resume":
@@ -512,9 +539,10 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
     if action == "resume" and force_resume_data_mismatch:
         arguments.append("--force-resume-data-mismatch")
     owner = str(os.getpid())
+    monitor = ("ccg_cli", "--action", "tensorboard")
     try:
         scope = "grpo" if action == "grpo" else "bc"
-        if run_module("scripts.tensorboard_server", "--background", "--open-browser", "--if-enabled", "--scope", scope, "--owner-pid", owner):
+        if run_module(*monitor, "--background", "--open-browser", "--if-enabled", "--scope", scope, "--owner-pid", owner):
             print("TensorBoard Web 监控启动失败；训练仍会继续。", file=sys.stderr)
         status = run_module(module, *arguments)
         if status != 0:
@@ -522,7 +550,7 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
         return 0
     finally:
         try:
-            if run_module("scripts.tensorboard_server", "--stop-owned", "--owner-pid", owner):
+            if run_module(*monitor, "--stop-owned", "--owner-pid", owner):
                 print("TensorBoard Web 监控关闭失败，请检查占用端口的进程。", file=sys.stderr)
         except OSError as error:
             print(f"TensorBoard Web 监控关闭失败：{error}", file=sys.stderr)
@@ -531,14 +559,14 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert、export、analysis 或 replay 的参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert、export、analysis、replay 或 tensorboard 的参数。",
     )
     parser.add_argument("-h", "--help", action="store_true", help="显示帮助并退出")
-    parser.add_argument("--action", default="menu", help="menu 或 " + ", ".join(action for action, _ in MENU_ENTRIES))
+    parser.add_argument("--action", default="menu", help=", ".join(ACTIONS))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")
     parser.add_argument("--force-resume-data-mismatch", action="store_true", help="明确允许续训数据份数变化")
     args, extra = parser.parse_known_args(argv)
-    if args.action.strip().lower() in {"fflogs", "annotate", "convert", "export", "analysis", "replay"}:
+    if args.action.strip().lower() in {"fflogs", "annotate", "convert", "export", "analysis", "replay", "tensorboard"}:
         if args.help:
             extra.append("--help")
     elif args.help:

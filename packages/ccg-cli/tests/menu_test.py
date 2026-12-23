@@ -51,10 +51,10 @@ def test_resume_confirm_passes_force_and_reaps_monitor_on_training_error(monkeyp
     with pytest.raises(RuntimeError, match="训练失败"):
         menu.invoke_tool("resume", interactive=True)
     assert "--force-resume-data-mismatch" in calls[1][1]
-    assert calls[0][0] == calls[-1][0] == "scripts.tensorboard_server"
-    assert calls[0][1][:3] == ("--background", "--open-browser", "--if-enabled")
-    assert calls[0][1][3:5] == ("--scope", "bc")
-    assert calls[-1][1][0] == "--stop-owned"
+    assert calls[0][0] == calls[-1][0] == "ccg_cli"
+    assert calls[0][1][:5] == ("--action", "tensorboard", "--background", "--open-browser", "--if-enabled")
+    assert calls[0][1][5:7] == ("--scope", "bc")
+    assert calls[-1][1][:3] == ("--action", "tensorboard", "--stop-owned")
     assert calls[0][1][-1] == calls[-1][1][-1]
 
 
@@ -62,7 +62,7 @@ def test_resume_confirm_passes_force_and_reaps_monitor_on_training_error(monkeyp
     ("train", "bc", "training.train"),
     ("grpo", "grpo", "grpo"),
 ])
-def test_training_menu_uses_script_monitor_with_selected_scope(
+def test_training_menu_uses_tensorboard_with_selected_scope(
     monkeypatch, action, scope, training_module
 ):
     monkeypatch.setattr(menu, "configured_checkpoint", lambda _path: selected_checkpoint())
@@ -75,12 +75,12 @@ def test_training_menu_uses_script_monitor_with_selected_scope(
     assert menu.invoke_tool(action) == 0
 
     owner = str(menu.os.getpid())
-    assert calls[0] == ("scripts.tensorboard_server", (
-        "--background", "--open-browser", "--if-enabled",
+    assert calls[0] == ("ccg_cli", (
+        "--action", "tensorboard", "--background", "--open-browser", "--if-enabled",
         "--scope", scope, "--owner-pid", owner,
     ))
     assert calls[1][0] == training_module
-    assert calls[2] == ("scripts.tensorboard_server", ("--stop-owned", "--owner-pid", owner))
+    assert calls[2] == ("ccg_cli", ("--action", "tensorboard", "--stop-owned", "--owner-pid", owner))
 
 
 def test_resume_unchanged_data_does_not_prompt_or_force(monkeypatch):
@@ -106,7 +106,7 @@ def test_noninteractive_resume_never_reads_stdin(monkeypatch):
 def test_tool_failure_returns_one_and_reports_error(monkeypatch, capsys, action, message):
     monkeypatch.setattr(menu, "configured_checkpoint", lambda _path: selected_checkpoint())
     monkeypatch.setattr(menu, "run_export", lambda *_args, **_kwargs: 2)
-    monkeypatch.setattr(menu, "run_module", lambda module, *_args: 0 if module == "scripts.tensorboard_server" else 2)
+    monkeypatch.setattr(menu, "run_module", lambda module, *_args: 0 if module == "ccg_cli" else 2)
     assert menu.main(["--action", action]) == 1
     assert f"执行失败：{message}" in capsys.readouterr().err
 

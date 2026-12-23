@@ -13,6 +13,8 @@
 
 ### Breaking Changes
 
+- 删除 `scripts/` 目录，所有 `python3 -m scripts.*` 命令停止支持。请改用 `./ffxiv_ccg.sh --action <操作名>`。旧数据的一次性压缩迁移工具一并移除，现有 `.json.br` 文件仍可正常读写。
+- TensorBoard 服务迁到 `packages/ccg-tensorboard`。手动启动请使用 `./ffxiv_ccg.sh --action tensorboard`。BC 训练、续训与 GRPO 仍按各自配置自动启停监控。
 - 主干普通残差由逐层 `r*x+a*x0` 替换为四路 Hyper-Connections：attention／FFN 各自学习动态 pre、post 与 Sinkhorn 残差混合，pre 交给下一子层，末端按最后 pre 加权读出；移除四个 `residual_mix_*` 配置，保留与 Full AttnRes 的互斥选择，主干统一要求 PreNorm。SwiGLU 在 FP32 中将 up 裁剪至 `[-10, 10]`，gate 在 SiLU 前仅裁剪上界 `10`。checkpoint 输入契约一次由 `25` 升至 `26`，旧 checkpoint 需重新训练，部署包和 GRPO 轨迹需重新生成；本次不改变 raw bank、归一化或 compiled cache，可复用既有数据缓存。
 - 模型基础状态仅战斗时间保留重锚与 DELTA 编码，MP、布尔、层数、量谱及有上限的剩余时长均逐步使用归一化绝对值；场景起止时间继续相对编码，持续时长使用绝对值。相对时间与绝对时长分别保存 `time_scale`、`duration_scale`，默认均为 `270` 秒；旧归一化和输入描述不再兼容，缓存、checkpoint、GRPO 轨迹及部署包需重新生成，本分支契约版本不重复递增。
 - 模型状态移除可由 MP 与上限推导的 `mp_ratio`，黑魔基础状态及 null/reset mask 由 `82` 维缩减为 `80` 维，总状态由 `232` 维缩减为 `230` 维；旧缓存需从 raw 重建，checkpoint 需重新训练，部署包与 GRPO 轨迹需重新生成。通用 seconds/GCD 展示输出保留该比例；本分支已升级的契约版本不重复递增，需重装修改后的原生扩展。
@@ -23,13 +25,13 @@
 
 ### Changed
 
-- ONNX 导出、部署契约和发布校验迁到 `packages/ccg-models-export`。回放包共用部署契约。菜单第 7 项和 `./ffxiv_ccg.sh --action export` 默认执行完整发布流程，新增的 `graph` 子命令只导出并验证整图。原有两个 Python 命令继续可用。
-- 模型自回归回放迁到 `packages/ccg-models-replay`，训练验证、GRPO 和 ONNX 导出共用该包。`./ffxiv_ccg.sh --action replay` 支持多场景回放、历史消融和一致性验收参数，保留原命令 `python3 -m scripts.autoregressive_replay`。
-- FFLogs 离线动作质量标注和 Node 桥接迁到 `packages/ccg-fflogs-action-quality`。`./ffxiv_ccg.sh --action annotate` 现在接受输入路径和标注参数，原命令 `python3 -m scripts.action_quality` 继续可用。
-- 模型分析迁到 `packages/ccg-models-analysis`。统一入口 `./ffxiv_ccg.sh --action analysis` 支持分析参数，保留原命令 `python3 -m scripts.model_analysis` 和默认输出目录。分析图和损失地形的元数据使用原子写入。
+- ONNX 导出、部署契约和发布校验迁到 `packages/ccg-models-export`。回放包共用部署契约。菜单第 7 项和 `./ffxiv_ccg.sh --action export` 默认执行完整发布流程，新增的 `graph` 子命令只导出并验证整图。
+- 模型自回归回放迁到 `packages/ccg-models-replay`，训练验证、GRPO 和 ONNX 导出共用该包。`./ffxiv_ccg.sh --action replay` 支持多场景回放、历史消融和一致性验收参数。
+- FFLogs 离线动作质量标注和 Node 桥接迁到 `packages/ccg-fflogs-action-quality`。`./ffxiv_ccg.sh --action annotate` 现在接受输入路径和标注参数。
+- 模型分析迁到 `packages/ccg-models-analysis`。统一入口 `./ffxiv_ccg.sh --action analysis` 支持分析参数，默认输出目录保持不变。分析图和损失地形的元数据使用原子写入。
 - `packages/ccg-runtime` 统一提供原生战斗引擎适配、场景处理、数据文件读写和文件清单。下载、转换、分析和回放等工具共用这些实现。已有环境运行 `uv sync --locked` 即可安装新包。
-- FFLogs 下载器迁到 `packages/ccg-fflogs-download`。菜单第 1 项保留交互下载，`./ffxiv_ccg.sh --action fflogs` 也可直接接 `single`、`batch` 或 `encounters`。原有 `python3 -m scripts.fflogs_scraper` 命令仍可使用。
-- 菜单和命令分发迁到 `packages/ccg-cli`，FFLogs 转换逻辑迁到 `packages/ccg-fflogs-convert`。两个包共用根目录的 uv 工作区。保留 `./ffxiv_ccg.sh` 和原有 Python 模块命令，`./ffxiv_ccg.sh --action convert --help` 可查看转换参数。
+- FFLogs 下载器迁到 `packages/ccg-fflogs-download`。菜单第 1 项保留交互下载，`./ffxiv_ccg.sh --action fflogs` 也可直接接 `single`、`batch` 或 `encounters`。
+- 菜单和命令分发迁到 `packages/ccg-cli`，FFLogs 转换逻辑迁到 `packages/ccg-fflogs-convert`。运行 `./ffxiv_ccg.sh --action convert` 默认按训练和验证配额选取文件，显式传入目录可转换其中的全部数据。
 - 状态机核心、黑魔、机工和 Python 绑定迁到 `packages/` 下的四个平级目录，共用根目录的 Cargo 工作区和 `Cargo.lock`。Rust 包名和 Python 导入名保持不变，已有环境运行 `uv sync --locked` 即可切换到新路径。
 - Python 依赖改由 uv 管理。`setup.sh` 按 `uv.lock` 同步项目环境，默认安装开发工具和 GPU 版 ONNX Runtime。PyTorch 和 ONNX 相关依赖的版本由 uv 锁定，BF16 导出保留设备和执行提供程序检查，部署包记录实际导出版本。
 - 四路 mHC 的首层和读流融合支持不同主干宽度，投影反向可处理不足一个分块的尾列。变长注意力根据设备能力选择执行路径，非对齐头宽补零后仍按原始维度缩放。CUDA Muon 对同形矩阵分批更新，限制深层模型的临时显存占用。
