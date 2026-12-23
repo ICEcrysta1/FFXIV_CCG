@@ -1,4 +1,4 @@
-"""训练专用系数核；由 CUDA 路径延迟导入，CPU 与导出不依赖 Triton。"""
+"""训练专用残差混合核；由 CUDA 路径延迟导入，CPU 与导出不依赖 Triton。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import torch
 import triton
 import triton.language as tl
 from torch.library import register_autograd, triton_op, wrap_triton
+from triton.language.extra.cuda import libdevice
 
 
 @triton.jit
@@ -164,3 +165,228 @@ def _backward(ctx, grad_pre, grad_post, grad_comb):
 
 
 register_autograd("ffxiv_ccg::hc_coefficients", _backward, setup_context=_setup_context)
+
+
+@triton.jit
+def _projection_input_grad(
+    streams, weight, grad_linear, rms_grad, residual, grad_streams, count,
+    WIDTH: tl.constexpr, ROWS: tl.constexpr, COLS: tl.constexpr,
+):
+    # 四路混合的 24 个系数补齐到 32，直接合并投影和 RMS 两路输入梯度。
+    row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    col = tl.program_id(1) * COLS + tl.arange(0, COLS)
+    k = tl.arange(0, 32)
+    valid = row < count
+    offset = row[:, None] * WIDTH + col[None, :]
+    x = tl.load(streams + offset, valid[:, None], 0.0).to(tl.float32)
+    scale = tl.load(rms_grad + row, valid, 0.0)
+    dy = tl.load(grad_linear + row[:, None] * 24 + k[None, :], valid[:, None] & (k[None, :] < 24), 0.0)
+    w = tl.load(weight + k[:, None] * WIDTH + col[None, :], k[:, None] < 24, 0.0)
+    dx = tl.dot(dy, w, input_precision="ieee") + x * scale[:, None]
+    if residual is not None:
+        # 保留原图中输入梯度先舍入再与残差支路相加的顺序。
+        dx = dx.to(tl.bfloat16).to(tl.float32)
+        dx += tl.load(residual + offset, valid[:, None], 0.0).to(tl.float32)
+    tl.store(grad_streams + offset, dx, valid[:, None])
+
+
+@triton.jit
+def _projection_weight_grad(
+    streams, grad, partial, count, WIDTH: tl.constexpr, SPLIT: tl.constexpr, ROWS: tl.constexpr, COLS: tl.constexpr,
+):
+    # 分组读取原始 BF16 流，寄存器中转 FP32，省去整份四路流的 FP32 临时副本。
+    group = tl.program_id(1)
+    col = tl.program_id(0) * COLS + tl.arange(0, COLS)
+    k = tl.arange(0, 32)
+    acc = tl.full((32, COLS), 0.0, tl.float32)
+    for block in range(group, tl.cdiv(count, ROWS), SPLIT):
+        row = block * ROWS + tl.arange(0, ROWS)
+        valid = row[:, None] < count
+        dy = tl.load(grad + row[:, None] * 24 + k[None, :], valid & (k[None, :] < 24), 0.0)
+        x = tl.load(streams + row[:, None] * WIDTH + col[None, :], valid, 0.0).to(tl.float32)
+        acc = tl.dot(tl.trans(dy), x, acc, input_precision="ieee")
+    tl.store(partial + (group * 24 + k[:, None]) * WIDTH + col[None, :], acc, k[:, None] < 24)
+
+
+@torch.compile(fullgraph=True, dynamic=True)
+def _project_streams(streams, weight, eps):
+    torch._dynamo.mark_static(streams, -2)
+    torch._dynamo.mark_static(streams, -1)
+    flat = streams.flatten(-2).float()
+    inv = torch.rsqrt(flat.square().mean(dim=-1, keepdim=True) + eps)
+    linear = torch.nn.functional.linear(flat, weight)
+    return linear * inv, linear, inv
+
+
+@torch.compile(fullgraph=True, dynamic=True)
+def _projection_grads(grad, linear, inv, width):
+    torch._dynamo.mark_static(grad, -1)
+    # 每个 token 只需一个 RMS 梯度系数，最后的乘法放到写回输入梯度时做。
+    return grad * inv, -(grad * linear).sum(dim=-1, keepdim=True) * inv.pow(3) / width
+
+
+class ProjectStreams(torch.autograd.Function):
+    """只保留原始流、权重和每个 token 的 24 个投影与一个倒 RMS。"""
+
+    @staticmethod
+    def forward(ctx, streams, weight, eps):
+        ctx.set_materialize_grads(False)
+        mixes, linear, inv = _project_streams(streams, weight, eps)
+        ctx.save_for_backward(streams, weight, linear, inv)
+        return mixes, streams
+
+    @staticmethod
+    def backward(ctx, grad, residual):
+        if grad is None:
+            return residual, None, None
+        streams, weight, linear, inv = ctx.saved_tensors
+        width = weight.shape[1]
+        with torch.autocast("cuda", enabled=False, cache_enabled=False):
+            grad_linear, rms_grad = _projection_grads(grad, linear, inv, width)
+            grad_linear = grad_linear.reshape(-1, 24).contiguous()
+            count = grad_linear.shape[0]
+            grad_streams = torch.empty_like(streams)
+            _projection_input_grad[(triton.cdiv(count, 128), width // 64)](
+                streams, weight, grad_linear, rms_grad, None if residual is None else residual.contiguous(),
+                grad_streams, count, width, 128, 64,
+            )
+            # 固定分组数和归约顺序，短序列的空组贡献零，无需按尾批长度重新编译。
+            groups = 16
+            partial = weight.new_empty((groups, 24, width))
+            _projection_weight_grad[(width // 64, groups)](
+                streams, grad_linear, partial, count, width, groups, 32, 64,
+            )
+            grad_weight = partial.sum(0)
+        return grad_streams, grad_weight, None
+
+
+@triton.jit
+def _read_backward(x, pre, dy, residual, dx, dpre, eps, D: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    col = tl.arange(0, BLOCK)
+    valid = col < D
+    base = row * 4 * D + col
+    offset = row * 4
+    p0 = tl.load(pre + offset)
+    p1 = tl.load(pre + offset + 1)
+    p2 = tl.load(pre + offset + 2)
+    p3 = tl.load(pre + offset + 3)
+    x0 = tl.load(x + base, valid, 0.).to(tl.float32)
+    x1 = tl.load(x + base + D, valid, 0.).to(tl.float32)
+    x2 = tl.load(x + base + 2 * D, valid, 0.).to(tl.float32)
+    x3 = tl.load(x + base + 3 * D, valid, 0.).to(tl.float32)
+    g = tl.load(dy + row * D + col, valid, 0.).to(tl.float32)
+
+    # 先按原顺序重算四路读流与 RMSNorm，保留原前反向到残差精度的两次舍入。
+    z = ((p0 * x0 + p1 * x1) + p2 * x2) + p3 * x3
+    z = z.to(tl.bfloat16).to(tl.float32)
+    inv = libdevice.rsqrt(tl.sum(z * z, axis=0) / D + eps)
+    dot = tl.sum(g * z, axis=0)
+    coeff = (dot * -0.5) * ((inv * inv) * inv) * (1. / D)
+    dz = (g * inv + coeff * (2. * z)).to(tl.bfloat16).to(tl.float32)
+
+    streams = (x0, x1, x2, x3)
+    weights = (p0, p1, p2, p3)
+    for i in tl.static_range(4):
+        tl.store(dpre + offset + i, tl.sum(dz * streams[i], axis=0))
+        part = dz * weights[i]
+        if residual is not None:
+            # 原图的加法发生在读流梯度已经回写 BF16 之后。
+            part = part.to(tl.bfloat16).to(tl.float32)
+            part += tl.load(residual + base + i * D, valid, 0.).to(tl.float32)
+        tl.store(dx + base + i * D, part, valid)
+
+
+class ReadStreams(torch.autograd.Function):
+    """读流和残差返回同一输入的两条分支，反向直接合并梯度。"""
+
+    @staticmethod
+    def forward(ctx, layer, x, pre, norm):
+        ctx.set_materialize_grads(False)
+        ctx.save_for_backward(x, pre)
+        ctx.eps = norm.eps if norm.eps is not None else torch.finfo(torch.float32).eps
+        with torch.autocast("cuda", enabled=False, cache_enabled=False):
+            y = layer._compiled_collapse(x, pre, norm, torch.float32)
+        # 供后续只读路径使用，同一份存储，不在梯度或输入上做原地写。
+        return y, x
+
+    @staticmethod
+    def backward(ctx, dy, residual):
+        if dy is None:
+            return None, residual, None, None
+        x, pre = ctx.saved_tensors
+        dx = torch.empty_like(x)
+        dpre = torch.empty_like(pre)
+        width = x.shape[-1]
+        _read_backward[(x.numel() // (4 * width),)](
+            x, pre, dy.contiguous(), None if residual is None else residual.contiguous(), dx, dpre,
+            ctx.eps, width, triton.next_power_of_2(width), num_warps=4, enable_fp_fusion=False,
+        )
+        return None, dx, dpre, None
+
+
+@triton.jit
+def _combine_backward(
+    dy, x, out, comb, post, dx, dout, dcomb, dpost,
+    D: tl.constexpr, BLOCK: tl.constexpr, EXPANDED: tl.constexpr,
+):
+    token = tl.program_id(0)
+    col = tl.arange(0, BLOCK)
+    valid = col < D
+    base = token * 4 * D + col
+    g0 = tl.load(dy + base, valid, 0.).to(tl.float32)
+    g1 = tl.load(dy + base + D, valid, 0.).to(tl.float32)
+    g2 = tl.load(dy + base + 2 * D, valid, 0.).to(tl.float32)
+    g3 = tl.load(dy + base + 3 * D, valid, 0.).to(tl.float32)
+
+    # 子层输出与四路旧残差共享同一个雅可比矩阵的计算，差别仅是权重和地址。
+    for i in tl.static_range(5):
+        if i == 4:
+            weights = post + token * 4
+            dweights = dpost + token * 4
+            values = tl.load(out + token * D + col, valid, 0.).to(tl.float32)
+        else:
+            weights = comb + token * 16 + i * 4
+            dweights = dcomb + token * 16 + i * 4
+            if EXPANDED:
+                values = tl.load(x + token * D + col, valid, 0.).to(tl.float32)
+            else:
+                values = tl.load(x + base + i * D, valid, 0.).to(tl.float32)
+        grad = g0 * tl.load(weights) + g1 * tl.load(weights + 1)
+        grad += g2 * tl.load(weights + 2)
+        grad += g3 * tl.load(weights + 3)
+        if i == 4:
+            tl.store(dout + token * D + col, grad, valid)
+        else:
+            # 首层 x 虽然是零步长，但其四路梯度独立，交给 ExpandBackward 聚合。
+            tl.store(dx + base + i * D, grad, valid)
+        tl.store(dweights, tl.sum(values * g0, axis=0))
+        tl.store(dweights + 1, tl.sum(values * g1, axis=0))
+        tl.store(dweights + 2, tl.sum(values * g2, axis=0))
+        tl.store(dweights + 3, tl.sum(values * g3, axis=0))
+
+
+class CombineStreams(torch.autograd.Function):
+    """一次读入四路上游梯度，同时求子层输出、残差和两组混合系数的梯度。"""
+
+    @staticmethod
+    def forward(ctx, layer, output, residual, post, comb):
+        ctx.save_for_backward(output, residual, post, comb)
+        with torch.autocast("cuda", enabled=False, cache_enabled=False):
+            return layer._compiled_combine(output, residual, post, comb)
+
+    @staticmethod
+    def backward(ctx, dy):
+        output, residual, post, comb = ctx.saved_tensors
+        width = output.shape[-1]
+        count = output.numel() // width
+        dout = torch.empty_like(output)
+        dres = torch.empty_like(residual, memory_format=torch.contiguous_format)
+        dpost = torch.empty_like(post)
+        dcomb = torch.empty_like(comb)
+        expanded = residual.stride(-2) == 0
+        _combine_backward[(count,)](
+            dy.contiguous(), residual, output, comb, post, dres, dout, dcomb, dpost,
+            width, triton.next_power_of_2(width), expanded, num_warps=2 if expanded else 4,
+        )
+        return None, dout, dres, dpost, dcomb

@@ -63,7 +63,7 @@ FFXIV_CCG/
 │   │   │   ├── cache_compile.py                      raw JSON → compiled cache 的编译编排，训练副本/区间与 VAL 副本同批处理，各组先复用有效 PT、再从组内补编译，最后统一报告缺额；单路直接执行，多路通过有界 Python 进程共享父进程的多队列引擎，进程数不超过可用 CPU、在途任务不超过用户并发上限；编译固定保留完整状态机历史与完整 history bank，每个样本只保存历史引用
 │   │   │   ├── cache_config.py                       转换缓存配置依赖声明，收集实际移动/GCD、标签准入、状态机、当前职业、schema 和转换选项 map；训练窗口与本机并发不参与
 │   │   │   ├── cache_load.py                         raw JSON 对应 compiled cache 的签名校验与加载，以及转换预检索引；索引绑定源文件、manifest、分片和正式配置契约，只读取最终 cache，不触发 raw 转换；支持由 replay session 注入共享 shard cache
-│   │   │   ├── cache_writer.py                       最终 compiled cache manifest/shard 写入器，只写 `.cache`，不写 raw 或中间训练格式；PT 内保存配置依赖 map 供转换阶段判断重建；manifest 持有 source 级 history bank 与稳定 `history_bank_id`，shard 样本只写 `history_end` / `history_length`
+│   │   │   ├── cache_writer.py                       最终 compiled cache 清单与列式 PT 分片写入器，只写 `.cache`，不写 raw 或中间训练格式；PT 内保存配置依赖 map 供转换阶段判断重建；manifest 持有 source 级 history bank 与稳定 `history_bank_id`，shard 样本只写 `history_end` / `history_length`
 │   │   │   └── process_compile.py                    转换专用 spawn 进程池与有界请求通道：子进程解析、编码、写缓存，父进程独立服务线程操作共享状态机队列；仅传请求和增量观测包，子进程 Torch 内部线程固定为 1，异常及退出时回收队列、管道和进程
 │   │   ├── config/                                   转换配置子包：YAML 与根目录 `.env` 加载、GCD 参数校验和共享常量
 │   │   │   ├── __init__.py                           转换配置门面，导出 `config/convert_fflogs/` 与根目录 `.env` 加载入口

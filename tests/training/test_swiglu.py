@@ -144,6 +144,31 @@ def test_cuda_compiled_swiglu_matches_eager_gradients_without_fp32_hidden_storag
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("recompute", (False, True))
+def test_cuda_packed_swiglu_matches_separate_projections(recompute):
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        pytest.skip("需要 CUDA BF16 验证合并投影")
+    torch.manual_seed(41)
+    layer = TraceableTransformerEncoderLayer(
+        d_model=384, nhead=6, dim_feedforward=1536, activation="swiglu", dropout=0.0,
+    ).cuda().train()
+    reference = deepcopy(layer).eval()
+    x = torch.randn(1, 257, 384, device="cuda", requires_grad=True)
+    ref_x = x.detach().clone().requires_grad_()
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        actual = layer._ff_block(x, recompute_gate=recompute)
+        expected = reference._ff_block(ref_x)
+    upstream = torch.randn_like(actual)
+    actual.backward(upstream)
+    expected.backward(upstream)
+    # 合并矩阵乘改变了输入梯度的累加顺序，按向量相对误差比较。
+    for output, target in ((actual, expected), (x.grad, ref_x.grad)):
+        assert (output.float() - target.float()).norm() < 0.015 * target.float().norm()
+    for name in ("linear1", "gate_proj", "linear2"):
+        for param, ref in zip(getattr(layer, name).parameters(), getattr(reference, name).parameters(), strict=True):
+            assert (param.grad - ref.grad).norm() < 0.015 * ref.grad.norm()
+
+
 def _activation_spec() -> DataSpec:
     return DataSpec(
         job_tag="black_mage",

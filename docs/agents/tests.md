@@ -43,7 +43,7 @@ FFXIV_CCG/
 │   │   │   ├── test_convert.py                       FFLogs 转换脚本测试，覆盖动作提取、begincast.duration 基础 GCD 校准、整场战斗保留、多目标辅助标记、场景上下文装配和训练样本构建链路
 │   │   │   ├── test_inprocess_backend.py                    InProcessBackend 动作校验、读条覆盖、无子进程调用和 Python 原生观测类型测试
 │   │   │   ├── test_history_deduplication.py         冻结历史前缀复用、完整 bank、公开观测和样本修改隔离及存储规模回归
-│   │   │   ├── test_incremental_history.py           增量游标与三通道一致性、批量回放和逐步回放逐值等价及分片批量编码回归
+│   │   │   ├── test_incremental_history.py           增量游标与三通道一致性、批量回放和逐步回放逐值等价及列式分片批量编码、变长场景与列损坏回归
 │   │   │   ├── test_movement.py                      连续速度移动窗口回归，覆盖长观测间隔、二维速度、贝塞尔交点、GCD 合并、实际读条与瞬发保留、最短长度和正式转换场景平移
 │   │   │   ├── test_process_compile.py               Python 编译进程与共享状态机请求通道、错误语义、借用引擎隔离及进程/队列/管道回收回归
 │   │   │   ├── test_timestamp_normalization.py       FFLogs 请求时间恢复与全局归零测试，覆盖硬读条 0.5s 提前结算、瞬发原时刻、场景同步平移、取消读条配对拒绝和小范围动作顺序稳定化
@@ -89,12 +89,12 @@ FFXIV_CCG/
 │   │   ├── test_action_space.py                      固定动作空间的启用排序、共享 embedding 行和保存 GCD 类型契约测试
 │   │   ├── test_attention_residual.py                Full AttnRes 的均匀初始化与 pseudo-query 反向传播测试
 │   │   ├── test_bc_monitoring.py                     BC 区间样本加权、实际更新学习率、真实编码输入/输出复用和全验证集诊断接入测试
-│   │   ├── test_bc_optimizer.py                      共享 Muon/AdamW 参数分组、原生更新等价性、调度、状态恢复与 BC 训练集成测试
+│   │   ├── test_bc_optimizer.py                      共享 Muon/AdamW 参数分组、原生更新等价性、调度、状态恢复、CUDA 动量缓冲区校验与 BC 训练集成测试
 │   │   ├── test_bc_optimizer_checkpoint.py           BC 优化器续训契约测试，拒绝优化器切换或 Muon 参数不匹配并兼容旧 AdamW
 │   │   ├── test_bc_optimizer_config.py               BC/GRPO 独立优化器 YAML 配置、默认 AdamW、重复和非法参数校验测试
 │   │   ├── test_causal_data_contract.py              当前状态、固定动作、旧产物拒绝、完整 history bank 和窗口复用测试
 │   │   ├── test_common_norm.py                       训练公共层归一化与 scene schema 测试，覆盖时间/威力/资源/状态上限和 scene 窗口索引
-│   │   ├── test_common_pt.py                         训练公共层 PT、compiled cache、DataLoader 和 batch padding 测试
+│   │   ├── test_common_pt.py                         训练公共层 PT、行式与列式缓存、DataLoader 和 batch padding 测试
 │   │   ├── test_common_vocab.py                      训练公共层 shard batch sampler 与序列过采样测试
 │   │   ├── test_context_encoding.py                  raw 双 bank 编码、字段恢复、分段窗口、场景差分与 FP32 精度测试
 │   │   ├── test_delta_initialization.py              新增零初始化 reset 投影不改变公共参数和初始化随机状态的测试
@@ -109,15 +109,15 @@ FFXIV_CCG/
 │   │   ├── test_optimizer_master_weights.py          BF16 小更新累计、FP32 原生参考、梯度生命周期、新旧主权重 checkpoint 恢复与 CUDA 更新测试
 │   │   ├── test_output_head.py                       独立动作头复制初值、动作行顺序、FP32 softcap 与数值边界、分离梯度及低精度主权重连续恢复测试
 │   │   ├── test_position_encoding.py                 共享 RoPE 公式、位置编号和各设备/精度一致性测试
-│   │   ├── test_residual_mix.py                      正式残差混合的初始化、真实 skip、初始 token 梯度、trace、KV 和激活重算一致性测试
+│   │   ├── test_residual_mix.py                      正式残差混合的初始化、四路 CUDA 投影分组归约与读流梯度累加、初始 token 梯度、trace、KV 和激活重算一致性测试
 │   │   ├── test_runtime_debug.py                     训练运行时诊断测试，覆盖 RuntimeDebugRecorder 的 batch 上下文写入、Attention/FFN 阶段记录与事件聚合
 │   │   ├── test_state_features.py                    有序状态布局、唯一读取/拼接、二值表、错序与坏原料拒绝回归
-│   │   ├── test_swiglu.py                            SwiGLU 三投影门控公式、参数预算、GELU/ReLU 兼容性、激活配置 checkpoint 往返、主干激活与独立输入投影、旧融合布局拒绝测试
+│   │   ├── test_swiglu.py                            SwiGLU 三投影门控公式、CUDA 合并投影及重算梯度、参数预算、GELU/ReLU 兼容性、激活配置 checkpoint 往返、主干激活与独立输入投影、旧融合布局拒绝测试
 │   │   ├── test_tensorboard.py                       TensorBoard 配置校验、BC/GRPO 独立开关与共用事件根目录、启动器 `.env` 自动选择、可选依赖提示和标量过滤测试
 │   │   ├── test_tensorboard_graph.py                 CPU FP32/CUDA BF16 真实模型结构图、重复惩罚和 RNG/参数/模式/KV/诊断状态恢复测试
 │   │   ├── test_tensorboard_monitor.py               真实面板事件、Projector 行映射、有限有界分布、确定性 PR reservoir 和禁用路径测试
 │   │   ├── test_train_cli.py                         训练 CLI 直接执行入口和 `--resume` 参数转发测试
-│   │   └── test_training_optimizations.py            因果层等价性、重复惩罚缓存、padding、指标累积和 checkpoint/梯度等价性测试
+│   │   └── test_training_optimizations.py            因果层和变长 CUDA 图重放等价性、重复惩罚缓存、padding、指标累积和 checkpoint/梯度等价性测试
 │   ├── __init__.py                                   测试包入口，显式声明 `tests` 为可导入包
 │   ├── conftest.py                                   pytest 公共引导与共享夹具，保证项目根目录可稳定导入、隔离 Windows 临时目录权限并提供默认黑魔/机工状态机
 │   ├── helpers.py                                    测试辅助函数模块，集中封装自动推进、向量取值、复用正式 scene token 构造器的场景上下文构造、canonical 输出断言和 YAML 写入

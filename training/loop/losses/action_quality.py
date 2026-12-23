@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import lru_cache
 
 import torch
 
 from ...config import ActionQualityLossConfig
+
+
+@lru_cache(maxsize=8)
+def _severity_lookup(weights: tuple[float, ...], device: torch.device) -> torch.Tensor:
+    """同一设备和配置只上传一次严重度表，避免每批在前向结束时同步。"""
+    return torch.tensor((0.0, *weights), device=device, dtype=torch.float32)
 
 
 def action_quality_sample_weights(
@@ -39,10 +46,8 @@ def action_quality_sample_weights(
     tagged = mask.any(dim=1)
     # 无标签样本的排名可以缺失或非有限，先隔离它们，避免零严重度乘出 NaN。
     normalized_quality = quality.float().masked_fill(~tagged, 0.0)
-    severity_lookup = torch.tensor(
-        (0.0, *config.severity_weights), device=labels.device, dtype=torch.float32
-    )
-    severity = severity_lookup[levels.masked_fill(~mask, 0).long()].max(dim=1).values
+    severity_lookup = _severity_lookup(tuple(config.severity_weights), labels.device)
+    severity = severity_lookup[levels.masked_fill(~mask, 0).long()].amax(dim=1)
     exponent = torch.pow(
         normalized_quality.clamp_min(0.0) / config.scale, config.exponent
     )

@@ -578,7 +578,11 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
     for index in range(source_reader.num_samples):
         expected = source_reader.history_markers(index)
         assert written.history_markers(index) == restored.history_markers(index) == expected
-        assert restored.sample(index).keys() == builder.build(source_reader, index).keys()
+        _assert_compiled_equal(builder.build(source_reader, index), restored.sample(index))
+    restored.sample(0)["scene_vectors"][0, 0] += 1
+    restored.sample(0)["scene_types"][0] += 1
+    restored.sample(0)["action_keys"].append("caller_only")
+    _assert_compiled_equal(builder.build(source_reader, 1), restored.sample(1))
     assert restored.history_markers(1) == ()
     assert len(restored.history_markers(2)) == len(restored.history_markers(3)) == 1
     assert len(restored.history_markers(4)) == 2
@@ -591,10 +595,45 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
     reader = CompiledCacheReader(corrupted, cache_path=cache, shard_cache=CompiledShardCache())
     with pytest.raises(ValueError, match="history marker"):
         reader.history_markers(2)
+    with pytest.raises(ValueError, match="history marker"):
+        reader.history_markers(2, sample=reader.sample(2))
     corrupted = dict(stored)
     corrupted.pop("history_markers")
     with pytest.raises(KeyError, match="history_markers"):
         CompiledCacheReader(corrupted, cache_path=cache, shard_cache=CompiledShardCache())
+
+
+def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tmp_path):
+    """兼容旧分片逐行的场景长度与质量等级，损坏的列不能错配到相邻样本。"""
+    from common.policy.data.cache.compiled_cache import (
+        CACHE_FORMAT,
+        COLUMN_SHARD_LAYOUT,
+    )
+    from scripts.convert_fflogs.cache.cache_writer import write_compiled_cache_stream
+
+    torch, _, source, bank, builder = _batch_components("int64", "bfloat16")
+    rows = builder.build_batch(source, 0, source.num_samples)
+    for key in ("scene_vectors", "scene_types"):
+        rows[1][key] = rows[1][key][:0]
+        rows[3][key] = rows[3][key][:1]
+    reader = write_compiled_cache_stream(
+        tmp_path / "mixed.compiled.pt", tmp_path / "source.json", signature={}, config_dependencies={},
+        reader=source, sample_batches=[rows], num_samples=len(rows), vocab_signature=(),
+        shard_size=len(rows), history_bank=bank,
+    )
+    packed = torch.load(reader.shard_paths[0], weights_only=True)
+    assert packed["shard_layout"] == COLUMN_SHARD_LAYOUT
+    legacy = {"cache_format": CACHE_FORMAT, "shard_index": 0, "samples": rows}
+    _assert_compiled_equal(reader.decode_shard(legacy, 0), reader.samples(range(len(rows))))
+
+    for key in ("quality_offsets", "scene_offsets"):
+        with pytest.raises(ValueError):
+            reader.decode_shard({**packed, key: [*packed[key][:-1], packed[key][-1] + 1]}, 0)
+        with pytest.raises(ValueError):
+            reader.decode_shard({k: v for k, v in packed.items() if k != key}, 0)
+    columns = packed["columns"]
+    with pytest.raises(ValueError):
+        reader.decode_shard({**packed, "columns": {**columns, "action_values": columns["action_values"][:-1]}}, 0)
 
 
 def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(tmp_path):

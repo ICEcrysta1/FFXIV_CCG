@@ -45,12 +45,14 @@ def build_allowed_mask(
 
 @dataclass(frozen=True)
 class SegmentAttentionMask:
-    """单段 attention 预先算好的 mask 与全屏蔽行处理。"""
+    """各层共享的可见性信息，变长注意力使用累计长度划分样本边界。"""
 
     allowed: torch.Tensor | None
     attn_mask: torch.Tensor | None
     fully_blocked: torch.Tensor | None
     is_causal: bool
+    cu_seqlens: torch.Tensor | None = None
+    max_seqlen: int = 0
 
 
 def build_segment_mask(

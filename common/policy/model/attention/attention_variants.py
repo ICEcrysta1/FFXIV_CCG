@@ -21,15 +21,12 @@ def run_head_attention(
     key_heads: torch.Tensor,
     value_heads: torch.Tensor,
     *,
-    rotary_position_encoding,
-    position_ids: torch.Tensor,
     key_valid: torch.Tensor | None = None,
     causal: bool,
     causal_offset: int = 0,
     collect_attention: bool,
     force_explicit_mask: bool = False,
     segment_mask: SegmentAttentionMask | None = None,
-    rotary_cosine_sine: tuple[torch.Tensor, torch.Tensor] | None = None,
 ):
     """执行单段 attention 并投影，供 prefix/KV-cache 路径复用。"""
     if key_heads.shape[1] != value_heads.shape[1]:
@@ -71,17 +68,27 @@ def run_head_attention(
     else:
         fully_blocked = segment_mask.fully_blocked
         safe_allowed = segment_mask.attn_mask
+        dropout_p = float(layer.self_attn.dropout) if layer.training else 0.0
 
         def sdpa(query_value, key_value, value_value):
             with layer._debug_stage("attention"):
+                cu = segment_mask.cu_seqlens
+                if cu is not None:
+                    # 变长核按样本边界独立计算，保留训练 dropout 和共享 K/V 头。
+                    # ATen 入口不经过 SDPA 的自动类型转换，归一化后的 Q/K 需转回 V 的精度。
+                    q, k, v = (x[0].transpose(0, 1).to(value_value.dtype)
+                               for x in (query_value, key_value, value_value))
+                    limit = segment_mask.max_seqlen
+                    result = torch.ops.aten._flash_attention_forward(
+                        q, k, v, cu, cu, limit, limit, dropout_p, True, False,
+                    )[0]
+                    return result.transpose(0, 1).unsqueeze(0)
                 return scaled_dot_product_attention(
                     query_value,
                     key_value,
                     value_value,
                     attn_mask=safe_allowed,
-                    dropout_p=(
-                        float(layer.self_attn.dropout) if layer.training else 0.0
-                    ),
+                    dropout_p=dropout_p,
                     is_causal=segment_mask.is_causal,
                 )
 
@@ -104,9 +111,6 @@ def run_head_attention(
             attended = attended.masked_fill(fully_blocked.unsqueeze(-1), 0.0)
         weights = None
 
-    attended = rotary_position_encoding.apply(
-        attended, position_ids, rotary_cosine_sine, inverse=True,
-    )
     return layer.self_attn.out_proj(merge_heads(attended)), weights
 
 

@@ -1,4 +1,4 @@
-"""训练热路径优化的 CPU 等价性、调用次数与同步边界回归。"""
+"""训练热路径优化的等价性、调用次数与同步边界回归。"""
 
 from collections import Counter
 from copy import deepcopy
@@ -49,13 +49,18 @@ def _reference_causal_layer(layer, encoded, rope):
     """用完整矩阵和显式 KV 扩展验证因果层的输出及梯度。"""
     from common.policy.model.attention.attention_masks import build_allowed_mask
     values = layer.norm1(encoded["tokens"]) if layer.norm_first else encoded["tokens"]
-    query, key, _ = causal.project_qkv(layer.self_attn, values)
+    query, key, value = causal.project_qkv(layer.self_attn, values)
     query, key = causal.rotate_qk(
         rope, causal.split_heads(query, 4),
         causal.split_heads(key, causal.kv_head_count(layer.self_attn)),
         encoded["position_ids"], encoded["position_ids"],
     )
-    value = key
+    # 独立公式覆盖投影和 RoPE 后的逐 head RMSNorm，不复用正式 helper。
+    query = query / (query.square().mean(-1, keepdim=True) + torch.finfo(query.dtype).eps).sqrt()
+    key = key / (key.square().mean(-1, keepdim=True) + torch.finfo(key.dtype).eps).sqrt()
+    query = query * layer.qk_norm_scale
+    key = key * layer.qk_norm_scale
+    value = causal.split_heads(value, causal.kv_head_count(layer.self_attn))
     factor = 4 // causal.kv_head_count(layer.self_attn)
     key = key.repeat_interleave(factor, dim=1)
     value = value.repeat_interleave(factor, dim=1)
@@ -66,7 +71,6 @@ def _reference_causal_layer(layer, encoded, rope):
     attended = torch.nn.functional.scaled_dot_product_attention(
         query, key, value, attn_mask=allowed, dropout_p=0.0,
     )
-    attended = rope.apply(attended, encoded["position_ids"], inverse=True)
     attended = layer.self_attn.out_proj(attended.transpose(1, 2).reshape_as(values))
     return causal.finish_layer(layer, encoded["tokens"], attended)
 
@@ -98,6 +102,84 @@ def test_causal_layer_matches_explicit_attention_outputs_and_gradients(norm_firs
         torch.testing.assert_close(actual_param.grad, expected_param.grad, atol=1e-10, rtol=1e-8)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 变长注意力")
+def test_packed_current_state_matches_masked_attention_and_gradients():
+    from common.policy.model import CausalPolicyModel
+
+    if not torch.cuda.is_bf16_supported() or not torch.backends.cuda.is_flash_attention_available():
+        pytest.skip("需要支持 BF16 和 FlashAttention 的显卡")
+    torch.manual_seed(42)
+    config = ModelConfig(
+        d_model=64, n_heads=4, num_kv_heads=1, n_layers=2, ff_dim=96, dropout=0.0,
+        transformer_activation="swiglu", full_attention_residuals=False,
+    )
+    encoder = CausalPolicyModel(make_data_spec(), config, vocab_size=3).encoder.cuda().train()
+    # 短历史、只有当前状态和完整历史同时出现，末尾状态与前缀之间包含补齐。
+    valid = torch.tensor([[1, 1, 0, 0, 1], [0, 0, 0, 0, 1], [1, 1, 1, 1, 1]], device="cuda", dtype=torch.bool)
+    tokens = torch.randn(3, 5, 64, device="cuda", requires_grad=True)
+    encoded = {"tokens": tokens, "valid": valid, "position_ids": valid.long().cumsum(1) - 1}
+    probe = torch.randn_like(tokens[:, -1])
+    shapes = []
+    hook = encoder.layers[-1].linear1.register_forward_pre_hook(lambda _, args: shapes.append(args[0].shape))
+    results = []
+    for packed in (True, False):
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            hidden = causal.run_causal_encoder(encoder, encoded, current_only=packed)[0]
+        if not packed:
+            hidden = hidden[:, -1]
+        grads = torch.autograd.grad((hidden * probe).sum(), (tokens, *encoder.parameters()))
+        results.append((hidden, grads[0], torch.cat([g.flatten() for g in grads[1:]])))
+    hook.remove()
+    assert shapes == [(1, 3, 64), (3, 5, 64)]
+    assert results[0][1][~valid].count_nonzero() == 0
+    for actual, expected in zip(*results, strict=True):
+        assert (actual - expected).norm() < 0.03 * expected.norm()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 计算图")
+def test_packed_training_graph_replays_with_new_lengths_and_weights():
+    from common.policy.model import CausalPolicyModel
+
+    if not torch.cuda.is_bf16_supported() or not torch.backends.cuda.is_flash_attention_available():
+        pytest.skip("需要支持 BF16 和 FlashAttention 的显卡")
+    torch._dynamo.reset()
+    torch.manual_seed(42)
+    config = ModelConfig(
+        d_model=64, n_heads=4, num_kv_heads=1, n_layers=2, ff_dim=96, dropout=0.0,
+        transformer_activation="swiglu", full_attention_residuals=False,
+    )
+    encoder = CausalPolicyModel(make_data_spec(), config, vocab_size=3).encoder.cuda().train()
+    graph = causal.capture_training_graph(encoder, 3, 16, torch.bfloat16)
+    seen = []
+
+    def replay(*inputs):
+        output = graph(*inputs)
+        seen.append(output is not None)
+        return output
+
+    # 交替图的执行顺序，随后覆盖满长批次、尾批和超出捕获批量的动态路径。
+    for lengths in ([1, 4, 16], [9, 8, 10], [8, 7, 4], [16, 16, 16], [6], [7, 8, 6, 3]):
+        tokens = torch.randn(len(lengths), 16, 64, device="cuda", requires_grad=True)
+        valid = torch.arange(16, device="cuda") < torch.tensor(lengths, device="cuda")[:, None] - 1
+        valid[:, -1] = True
+        probe = torch.randn_like(tokens[:, -1])
+        results = []
+        for runner in (replay, None):
+            encoded = {"tokens": tokens, "valid": valid}
+            if runner is not None:
+                encoded["_packed_count"] = sum(lengths)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                hidden = causal.run_causal_encoder(encoder, encoded, current_only=True, training_graph=runner)[0]
+            grads = torch.autograd.grad((hidden * probe).sum(), (tokens, *encoder.parameters()))
+            results.append((hidden, grads[0], torch.cat([g.flatten() for g in grads[1:]])))
+        assert results[0][1][~valid].count_nonzero() == 0
+        for actual, expected in zip(*results, strict=True):
+            assert (actual - expected).norm() < 0.03 * expected.norm()
+        with torch.no_grad():
+            encoder.layers[0].linear1.weight.mul_(0.8)
+    assert seen == [True, True, True, True, True, False]
+
+
 def test_shared_projections_and_single_causal_sdpa_run_once(monkeypatch):
     encoder = torch.nn.TransformerEncoder(_layer(), 1, enable_nested_tensor=False)
     encoder.rotary_position_encoding = RotaryPositionEncoding(2)
@@ -106,9 +188,8 @@ def test_shared_projections_and_single_causal_sdpa_run_once(monkeypatch):
     handles = []
     for name, module in (
         ("norm1", layer.norm1), ("norm2", layer.norm2),
-        ("q_a", layer.self_attn.q_a), ("q_norm", layer.self_attn.q_norm),
-        ("q_b", layer.self_attn.q_b), ("kv", layer.self_attn.kv_proj),
-        ("kv_norm", layer.self_attn.kv_norm), ("out", layer.self_attn.out_proj),
+        ("q", layer.self_attn.q_proj), ("k", layer.self_attn.k_proj),
+        ("v", layer.self_attn.v_proj), ("out", layer.self_attn.out_proj),
         ("ff_up", layer.linear1), ("ff_gate", layer.gate_proj), ("ff_down", layer.linear2),
     ):
         handles.append(module.register_forward_hook(lambda _m, _i, _o, name=name: counts.update([name])))
@@ -123,7 +204,7 @@ def test_shared_projections_and_single_causal_sdpa_run_once(monkeypatch):
     for handle in handles:
         handle.remove()
     assert counts.pop("sdpa") == 1
-    assert len(counts) == 11
+    assert len(counts) == 9
     assert set(counts.values()) == {1}
 
 
@@ -162,17 +243,16 @@ def test_full_attention_residual_aggregates_each_depth_once_and_preserves_trace(
         hidden = aggregate(sources, 0)
         expected_layers = []
         for index, layer in enumerate(reference.layers):
-            query, key, _ = causal.project_qkv(layer.self_attn, layer.norm1(hidden))
+            query, key, value = causal.project_qkv(layer.self_attn, layer.norm1(hidden))
             query, key = causal.rotate_qk(
                 reference.rotary_position_encoding,
                 causal.split_heads(query, layer.self_attn.num_heads),
                 causal.split_heads(key, causal.kv_head_count(layer.self_attn)),
                 encoded["position_ids"], encoded["position_ids"],
             )
+            query, key = causal.normalize_qk(query, key, scale=layer.qk_norm_scale)
             attended, _ = attention_variants_module.run_head_attention(
-                layer, query, key, key,
-                rotary_position_encoding=reference.rotary_position_encoding,
-                position_ids=encoded["position_ids"],
+                layer, query, key, causal.split_heads(value, causal.kv_head_count(layer.self_attn)),
                 key_valid=encoded["valid"], causal=True, collect_attention=False,
             )
             sources.append(layer.dropout1(attended))
@@ -289,7 +369,12 @@ def test_native_padding_preserves_values_dtypes_empty_shapes_and_null_mask(lengt
     contract = make_input_contract(make_data_spec(base_state_dim=3, scene_dim=3))
     encoder = ContextEncoder(contract.create_normalizer(), contract.schema, layout=contract.schema.state_layout(tuple(contract.data_spec["action_keys"])))
     expected = [encoder.encode(TrainingCollator()([sample])) for sample in samples]
-    batch = encoder.encode(TrainingCollator()(samples))
+    prepared = TrainingCollator(plan_packing=True)(samples)
+    batch = encoder.encode(prepared)
+    assert prepared["_scene_width"] == batch["scene_mask"].shape[1]
+    assert prepared["_packed_count"] == int(
+        batch["scene_mask"].sum() + 2 * batch["history_mask"].sum() + batch["history_dead_mask"].sum()
+    ) + len(samples)
     for kind, key in (("history", "history_skill_ids"), ("scene", "scene_vectors")):
         sizes = [sample[key].shape[1] for sample in expected]
         expected_mask = [[index < length for index in range(max(sizes))] for length in sizes]
@@ -317,8 +402,11 @@ def test_compact_padding_mask_and_history_truncation_stay_aligned():
         def randint(self, _start, _end):
             return 2
 
-    collator = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0, rng=KeepTwo())
+    collator = TrainingCollator(
+        history_truncation_enabled=True, history_truncation_probability=1.0, rng=KeepTwo(), plan_packing=True,
+    )
     batch = collator([compact, dict(compact, history_end=0, history_length=0)])
+    assert batch["_packed_count"] == 6
     assert batch["history_lengths"].tolist() == [2, 0]
     assert batch["history_mask"].tolist() == [[True, True], [False, False]]
     assert batch["history_action_keys"] == [["b", "ogcd_wait"], []]

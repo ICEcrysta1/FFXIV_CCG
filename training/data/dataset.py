@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from functools import cached_property
 from pathlib import Path
 
 try:  # pragma: no cover - 缺依赖时由调用方感知
@@ -11,7 +12,6 @@ except ModuleNotFoundError:  # pragma: no cover
     class Dataset:  # type: ignore[no-redef]
         pass
 
-from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.cache.compiled_cache import (
     DEFAULT_CACHE_MAX_SHARDS,
     DEFAULT_CACHE_SHARD_SIZE,
@@ -20,17 +20,18 @@ from common.policy.data.cache.compiled_cache import (
     build_cache_signature,
     load_compiled_cache_for_source,
 )
+from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.contracts.context_fields import (
     HISTORY_BANK_FIELDS,
     HISTORY_BANK_METADATA_NAMES,
     RAW_SCENE_FIELDS,
 )
+from common.policy.data.contracts.skill_vocab import SkillVocab
 from common.policy.data.encoding.history_window import (
     history_window_length,
     scene_window_end_times,
 )
 from common.policy.data.encoding.normalizer import Normalizer
-from common.policy.data.contracts.skill_vocab import SkillVocab
 
 
 class TrainingDataset(Dataset):
@@ -135,7 +136,7 @@ class TrainingDataset(Dataset):
         """训练数据定义的状态向量维度。"""
         return self.state_layout.state_dim
 
-    @property
+    @cached_property
     def state_layout(self):
         return self._schema.state_layout(self.action_keys)
 
@@ -171,16 +172,13 @@ class TrainingDataset(Dataset):
     def __len__(self) -> int:
         return self._sample_offsets[-1]
 
-    def compiled_shard_indices(self) -> tuple[tuple[int, ...], ...]:
+    def compiled_shard_indices(self) -> tuple[range, ...]:
         """返回按源缓存 shard 分组的全局样本索引。"""
-        groups: list[tuple[int, ...]] = []
-        for reader_index, reader in enumerate(self._readers):
-            base_index = self._sample_offsets[reader_index]
-            for shard_index in range((reader.num_samples + reader.shard_size - 1) // reader.shard_size):
-                start = shard_index * reader.shard_size
-                stop = min(start + reader.shard_size, reader.num_samples)
-                groups.append(tuple(base_index + index for index in range(start, stop)))
-        return tuple(groups)
+        return tuple(
+            range(start, min(start + reader.shard_size, indices.stop))
+            for reader, indices in zip(self._readers, self.iter_source_index_ranges(), strict=True)
+            for start in range(indices.start, indices.stop, reader.shard_size)
+        )
 
     def iter_source_index_ranges(self):
         """按 raw source 依次返回连续全局样本索引，供序列级采样规则使用。"""
@@ -257,8 +255,10 @@ class TrainingDataset(Dataset):
         for reader_index, grouped_indices in grouped.items():
             reader = self._readers[reader_index]
             samples = reader.samples([sample_idx for _, sample_idx in grouped_indices])
-            for (output_index, sample_idx), sample in zip(grouped_indices, samples):
-                results[output_index] = self._prepare_sample(sample, reader, sample_idx)
+            previous = None
+            for (output_index, sample_idx), sample in zip(grouped_indices, samples, strict=True):
+                previous = self._prepare_sample(sample, reader, sample_idx, previous)
+                results[output_index] = previous
         if any(sample is None for sample in results):
             raise RuntimeError("compiled batch fetch returned an incomplete sample batch")
         return [sample for sample in results if sample is not None]
@@ -268,42 +268,42 @@ class TrainingDataset(Dataset):
         sample: dict[str, object],
         reader: CompiledCacheReader,
         sample_idx: int,
+        previous: dict[str, object] | None = None,
     ) -> dict[str, object]:
         sample = self._attach_history_bank(sample, reader)
-        sample["_history_markers"] = reader.history_markers(sample_idx)
-        sample = self._apply_history_limit(sample)
+        sample["_history_markers"] = reader.history_markers(sample_idx, sample=sample)
         if tuple(sample["action_keys"]) != self._action_keys:
             raise ValueError("compiled sample action output order mismatch")
-        return sample
 
-    def _apply_history_limit(self, sample: dict[str, object]) -> dict[str, object]:
-        """在读取时裁剪完整历史 bank 的引用窗口，不改变磁盘 cache。"""
         history_length = int(sample["history_length"])
         bank_id = sample["history_bank_id"]
         time_index = self.state_layout.request_time_index
-        ends = scene_window_end_times(sample["scene_abs_values"], sample["scene_types"], self.schema)
-        if bank_id not in self._context_request_times:
-            self._context_request_times[bank_id] = tuple(
-                sample["history_bank_state_abs_values"][1:, time_index].tolist()
-            )
+        # 同批相邻样本通常共享整场窗口；逐行场景确实相同时才复用终点。
+        if (previous is not None and sample["scene_abs_values"].equal(previous["scene_abs_values"])
+                and sample["scene_types"].equal(previous["scene_types"])):
+            ends = previous["_history_budget"]["scene_end_times"]
+        else:
+            ends = scene_window_end_times(sample["scene_abs_values"], sample["scene_types"], self.schema)
+        request_times = self._context_request_times.get(bank_id)
+        if request_times is None:
+            # 分片顺序读取只需缓存当前源，已发出的样本仍持有各自的时间序列。
+            request_times = tuple(sample["history_bank_state_abs_values"][1:, time_index].tolist())
+            self._context_request_times = {bank_id: request_times}
         # 正式窗口只在这里规划；随机裁短只需具名预算与缓存时间，不接触 bank 布局。
         budget = {
             "context_capacity": self._context_capacity,
             "total_history": int(sample["history_end"]) - 1,
-            "request_times": self._context_request_times[bank_id],
+            "request_times": request_times,
             "scene_end_times": ends,
             "current_request_time": float(sample["current_state_abs_values"][time_index]),
             "history_markers": sample["_history_markers"],
         }
-        sample = dict(sample, _history_budget=budget)
-        limited_length = min(history_length, history_window_length(
+        # _attach_history_bank 已复制样本字典，裁剪只更新本次读取的窗口。
+        sample["_history_budget"] = budget
+        sample["history_length"] = min(history_length, history_window_length(
             reset_keep=self._history_reset_keep, max_history=self._max_history, **budget,
         ))
-        if limited_length == history_length:
-            return sample
-        limited = dict(sample)
-        limited["history_length"] = limited_length
-        return limited
+        return sample
 
     def _attach_history_bank(
         self,

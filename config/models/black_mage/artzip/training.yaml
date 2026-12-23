@@ -29,7 +29,7 @@ training:
   # ------------------------------
 
   # 每个 GPU batch 的样本数；显存不足时优先降低此值。
-  batch_size: 20
+  batch_size: 32
 
   # 最大训练轮数。
   max_epochs: 8
@@ -80,7 +80,7 @@ training:
   compiled_cache_shard_size: 768
 
   # 所有源 cache 之间最多同时驻留多少个编译 shard；只影响内存占用。
-  compiled_cache_max_shards: 16
+  compiled_cache_max_shards: 32
 
   # ----------------------------
   # 训练增强

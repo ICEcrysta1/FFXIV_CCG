@@ -43,9 +43,6 @@ def compute_value_preference_loss(
     if legal_mask is not None:
         pair_mask &= legal_mask.to(dtype=torch.bool)
 
-    if not pair_mask.any():
-        return logits.new_zeros(())
-
     chosen_logits = logits.gather(1, labels.unsqueeze(1))
     logit_delta = chosen_logits - logits
     pair_margin = value_delta * config.margin_scale
@@ -54,4 +51,6 @@ def compute_value_preference_loss(
         if sample_weights.shape != labels.shape:
             raise ValueError("value preference sample weights must be [batch]")
         pair_loss = pair_loss * sample_weights.float().unsqueeze(1)
-    return pair_loss[pair_mask].mean().to(dtype=logits.dtype)
+    # 固定形状归约，避免逐步同步设备以判断空集、获取动态索引长度。
+    loss = pair_loss.masked_fill(~pair_mask, 0.0).sum() / pair_mask.sum().clamp_min(1)
+    return loss.to(dtype=logits.dtype)
