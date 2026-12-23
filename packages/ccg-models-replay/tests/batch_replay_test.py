@@ -11,8 +11,8 @@ from ccg_config.policy import ModelConfig
 from ccg_fflogs_convert.cache import cache_compile
 from ccg_models_replay.batch_replay import run_replays
 from ccg_models_replay.parallel import ParallelRollouts
-from ccg_runtime.inprocess_backend import InProcessEngine
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
+from ccg_runtime.engine.backend import InProcessEngine
 
 from common.policy.data import DataSpec, SkillVocab
 

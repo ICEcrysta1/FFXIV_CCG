@@ -19,6 +19,7 @@ from ccg_config.repetition import (
     repetition_config_from_checkpoint,
 )
 from ccg_config.tensorboard import TensorBoardConfig
+from ccg_runtime.pytorch.serialization import safe_torch_load
 from torch import nn
 
 import training.config as config_module
@@ -37,8 +38,6 @@ from common.policy.model.layers.attention_residual import FullAttentionResidual
 from common.policy.model.layers.input_encoder import CausalInputEncoder
 from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
 from common.policy.model.repetition import apply_repetition_penalty
-from common.pytorch.runtime import autocast_context, move_batch
-from common.pytorch.serialization import safe_torch_load
 from tests.training._causal_fixtures import (
     make_batch,
     make_checkpoint,
@@ -968,17 +967,8 @@ def test_training_helpers_and_epoch_metrics(tmp_path, monkeypatch):
     assert model_dtype("bf16") is torch.bfloat16
     with pytest.raises(ValueError, match="unsupported precision"):
         model_dtype("int8")
-    with autocast_context(torch.device("cpu"), "float32"):
-        pass
-    with pytest.raises(ValueError, match="requires a CUDA device"):
-        autocast_context(torch.device("cpu"), "float16")
     assert training_loop_impl._lr_lambda(0, 2, 10) == pytest.approx(0.5)
     assert 0.0 <= training_loop_impl._lr_lambda(5, 2, 10) <= 1.0
-
-    batch = {"tensor": torch.ones(1), "metadata": "keep"}
-    moved = move_batch(batch, torch.device("cpu"))
-    assert moved["metadata"] == "keep"
-    assert torch.equal(moved["tensor"], batch["tensor"])
 
     class EmptyShards:
         def compiled_shard_indices(self):
@@ -1259,7 +1249,7 @@ def test_build_dataloaders_rejects_empty_inputs_and_missing_skill_values(tmp_pat
         )
 
 
-def test_compose_training_loss_and_autocast_success_paths(monkeypatch):
+def test_compose_training_loss_with_value_preference():
     output = {
         "logits": torch.tensor([[2.0, 0.0]], requires_grad=True),
     }
@@ -1277,17 +1267,6 @@ def test_compose_training_loss_and_autocast_success_paths(monkeypatch):
     )
     assert losses.auxiliary["value_preference_loss"].item() > 0.0
     assert losses.total.item() > losses.primary.item()
-
-    called = {}
-
-    def fake_autocast(**kwargs):
-        called.update(kwargs)
-        return nullcontext()
-
-    monkeypatch.setattr(torch, "autocast", fake_autocast)
-    with autocast_context(torch.device("cuda"), "bf16"):
-        pass
-    assert called == {"device_type": "cuda", "dtype": torch.bfloat16}
 
 
 def test_run_training_rejects_device_and_data_contract_errors(tmp_path, monkeypatch):
@@ -2136,7 +2115,7 @@ def test_read_checkpoint_epoch_uses_mmap_without_loading_storages(tmp_path, monk
         calls.update(kwargs)
         return {"epoch": 4}
 
-    monkeypatch.setattr("common.pytorch.serialization.safe_torch_load", fake_safe_torch_load)
+    monkeypatch.setattr("ccg_runtime.pytorch.serialization.safe_torch_load", fake_safe_torch_load)
 
     checkpoint_path = tmp_path / "epoch_004.pt"
     assert training_module.read_checkpoint_epoch(checkpoint_path) == 4

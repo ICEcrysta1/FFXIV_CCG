@@ -25,7 +25,7 @@ def capture_cases():
         LiveBatchBuilder,
         SceneTemplateProvider,
     )
-    from ccg_runtime.inprocess_backend import InProcessEngine
+    from ccg_runtime.engine.backend import InProcessEngine
 
     from common.policy.data import Normalizer, SkillVocab
     from tests.helpers import (
@@ -135,7 +135,7 @@ def main():
         raise FileExistsError(f"refuse to overwrite frozen baseline: {output}")
     os.chdir(repo)
     sys.path.insert(0, str(repo))
-    from ccg_runtime.json_io import JSON_BROTLI_SUFFIX, atomic_write_json
+    from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX, atomic_write_json
 
     if not output.name.lower().endswith(JSON_BROTLI_SUFFIX):
         parser.error(f"baseline output must end with {JSON_BROTLI_SUFFIX}")
@@ -160,7 +160,7 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
     from copy import deepcopy
 
     import torch
-    from ccg_runtime.json_io import read_json
+    from ccg_runtime.data.json_io import read_json
 
     from tests.helpers import require_inprocess_backend
 

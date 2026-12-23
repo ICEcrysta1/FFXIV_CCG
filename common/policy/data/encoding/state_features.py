@@ -6,8 +6,9 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from ccg_runtime.pytorch.dependencies import import_torch
+
 from common.context.output import SKILL_STATE_FIELDS
-from common.pytorch.dependencies import import_torch
 
 from ..schema import StateFeatureLayout
 

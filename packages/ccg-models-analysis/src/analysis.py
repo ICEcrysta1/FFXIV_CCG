@@ -12,7 +12,7 @@ from ccg_config.policy import (
     resolve_policy_model_config_path,
     resolve_policy_model_identity,
 )
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
 
 from training.config import load_run_config
 

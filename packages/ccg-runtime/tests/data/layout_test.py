@@ -2,7 +2,7 @@
 
 import pytest
 from ccg_cli.convert import _resolve_input_files
-from ccg_runtime.layout import (
+from ccg_runtime.data.layout import (
     PERCENTILE_BUCKETS,
     find_dataset_json_files,
     map_dataset_output_path,

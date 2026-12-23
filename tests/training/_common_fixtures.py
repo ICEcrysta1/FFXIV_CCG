@@ -12,8 +12,8 @@ from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
 from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 from ccg_fflogs_convert.training.training import build_training_samples
-from ccg_runtime.file_inventory import FileInventory
-from ccg_runtime.inprocess_backend import InProcessEngine
+from ccg_runtime.data.file_inventory import FileInventory
+from ccg_runtime.engine.backend import InProcessEngine
 
 from common.policy.data import ActionSpace, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (

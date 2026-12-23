@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from ccg_runtime.json_io import JSON_BROTLI_SUFFIX
+from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX
 
 from ..config.validation import _validate_report_code
 

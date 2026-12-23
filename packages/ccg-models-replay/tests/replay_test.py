@@ -20,8 +20,8 @@ from ccg_models_replay.replay import (
     ReplayRow,
     ReplaySnapshot,
 )
-from ccg_runtime.inprocess_backend import InProcessEngine
-from ccg_runtime.scene_state import SceneFactScheduler
+from ccg_runtime.engine.backend import InProcessEngine
+from ccg_runtime.scene.state import SceneFactScheduler
 
 from common.policy.data import SkillVocab
 
@@ -621,7 +621,7 @@ def test_replay_rejects_unreached_max_gcd_target(scripted_replay):
 
 
 def test_queue_and_replay_require_explicit_shared_owners(policy_config):
-    from ccg_runtime.inprocess_backend import InProcessBackend
+    from ccg_runtime.engine.backend import InProcessBackend
 
     policy, config = policy_config
     with pytest.raises(TypeError, match="engine"):

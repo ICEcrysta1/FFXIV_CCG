@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from ccg_runtime.file_inventory import FileInventory
+from ccg_runtime.data.file_inventory import FileInventory
 
 
 def test_inventory_reuses_validation_and_invalidates_changed_dependencies(tmp_path):
@@ -60,7 +60,7 @@ def test_inventory_does_not_save_result_when_file_changes_during_validation(tmp_
 
 
 def test_inventory_write_failure_does_not_break_processing(tmp_path, monkeypatch):
-    from ccg_runtime import file_inventory
+    from ccg_runtime.data import file_inventory
 
     def fail(*_args):
         raise PermissionError("read-only inventory")

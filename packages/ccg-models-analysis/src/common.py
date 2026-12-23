@@ -27,7 +27,9 @@ from ccg_config.project import (
     resolve_project_job_tag,
 )
 from ccg_config.repetition import repetition_config_from_checkpoint
-from ccg_runtime.scene_source import find_prepared_scene_source
+from ccg_runtime.pytorch.execution import autocast_context, move_batch
+from ccg_runtime.pytorch.serialization import safe_torch_load
+from ccg_runtime.scene.source import find_prepared_scene_source
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
@@ -46,8 +48,6 @@ from common.policy.model.layers.input_encoder import (
     ROLE_SKILL,
     ROLE_STATE,
 )
-from common.pytorch.runtime import autocast_context, move_batch
-from common.pytorch.serialization import safe_torch_load
 from training import TrainingCollator, TrainingDataset
 
 from .token_metadata import ANALYSIS_FEATURES, build_decision_metadata

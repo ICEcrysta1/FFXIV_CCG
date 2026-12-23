@@ -7,8 +7,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 import torch
-from ccg_runtime.numeric import flatten_numeric_mapping
-from ccg_runtime.scene_state import SceneFactScheduler, rewrite_scene_player_state
+from ccg_runtime.data.numeric import flatten_numeric_mapping
+from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
 
 from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data.encoding.context_encoding import ContextEncoder, raw_state_delta

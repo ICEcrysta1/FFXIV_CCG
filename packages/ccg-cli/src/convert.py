@@ -18,9 +18,9 @@ from ccg_fflogs_convert.cache.cache_compile import (
     prepare_training_and_validation_caches,
 )
 from ccg_fflogs_convert.config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
-from ccg_runtime.inprocess_backend import MAX_QUEUE_CAPACITY
-from ccg_runtime.json_io import is_json_file
-from ccg_runtime.layout import find_dataset_json_files
+from ccg_runtime.data.json_io import is_json_file
+from ccg_runtime.data.layout import find_dataset_json_files
+from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY
 
 from common.policy.data import Normalizer
 from training.config import load_run_config

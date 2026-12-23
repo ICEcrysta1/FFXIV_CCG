@@ -8,9 +8,8 @@ import pickle
 from collections.abc import Callable
 from pathlib import Path
 
-from ccg_runtime.layout import find_source_stage
-
-from common.pytorch.serialization import safe_torch_load
+from ccg_runtime.data.layout import find_source_stage
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from ..contracts.action_space import ActionSpace
 from ..contracts.skill_vocab import SkillVocab

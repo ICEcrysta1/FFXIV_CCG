@@ -116,7 +116,7 @@ cargo clippy --locked --offline --workspace --all-targets
 多队列入口是 `engine::sessions::SimulationEngine`，Python 对应 `InProcessEngine`。一个引擎装载一份职业规则、技能表和配置，多个队列分别持有基础 GCD、战斗状态、事件时间线、策略历史及输出缓存。执行请求只获取所在队列的锁；注册锁只管理创建和释放。同队列事件必须由调用方按时间顺序提交，不同队列可以由不同 Python 线程驱动。该共享关系位于同一进程中。
 
 ```python
-from ccg_runtime.inprocess_backend import InProcessEngine
+from ccg_runtime.engine.backend import InProcessEngine
 
 with InProcessEngine("black_mage", capacity=16) as engine:
     # 转换与回放保留完整记录；模型读取时按 context_capacity 选择输入窗口。

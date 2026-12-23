@@ -202,6 +202,7 @@ version = "0.2.0"
 source = { editable = "packages/ccg-models-export" }
 dependencies = [
     { name = "ccg-config" },
+    { name = "ccg-runtime" },
     { name = "numpy" },
     { name = "torch" },
 ]
@@ -209,6 +210,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
 ]
@@ -244,12 +246,19 @@ dependencies = [
     { name = "fight-engine-native" },
 ]
 
+[package.optional-dependencies]
+torch = [
+    { name = "torch" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "brotli", specifier = ">=1.1" },
     { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
+    { name = "torch", marker = "extra == 'torch'", index = "https://download.pytorch.org/whl/cu132" },
 ]
+provides-extras = ["torch"]
 
 [[package]]
 name = "ccg-tensorboard"

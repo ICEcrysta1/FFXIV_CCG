@@ -63,11 +63,6 @@ FFXIV_CCG/
     │   │   ├── model.py                              固定动作因果策略模型，trace 通过 collect_attention 控制注意力采集，独立无 bias 动作头、FP32 softcap 与 checkpoint 架构校验，输入技能 embedding 和输出头分别训练
     │   │   └── repetition.py                         连续重复动作软惩罚策略
     │   └── __init__.py                               策略共享层入口，不隐式导入可选依赖
-    ├── pytorch/                                      PyTorch 依赖、运行时和安全序列化工具
-    │   ├── __init__.py                               轻量包入口，不提前导入 PyTorch
-    │   ├── dependencies.py                           PyTorch 延迟导入与缺失依赖错误
-    │   ├── runtime.py                                batch 搬运与 autocast 上下文
-    │   └── serialization.py                          weights_only 安全读取、checkpoint 元数据按需读取、Path 类型允许列表与保存前路径字符串化
     ├── training/                                     跨 BC 与 GRPO 共用的优化器、训练指标与监控组件
     │   ├── __init__.py                               轻量包入口，不隐式加载计算或监控依赖
     │   ├── master_weights.py                         低精度模型的 FP32 主权重与优化器状态，保留小更新、兼容旧状态迁移并完整保存恢复累计值
@@ -175,7 +170,7 @@ FFXIV_CCG/
 │   ├── ccg-models-analysis/                          uv 工作区成员，负责模型分析、缓存补编译与分析图输出
 │   ├── ccg-models-export/                            uv 工作区成员，负责 ONNX 导出、部署契约、ORT 运行时验证与发布状态校验
 │   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证
-│   ├── ccg-runtime/                                  uv 工作区成员，提供进程内状态机适配、场景处理、数据目录映射、文件索引及 JSON 读写
+│   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、进程内战斗引擎适配、PyTorch 执行与序列化、场景选择与调度
 │   └── ccg-tensorboard/                              uv 工作区成员，负责 BC 和 GRPO 的 TensorBoard 服务、就绪检查和进程回收
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交

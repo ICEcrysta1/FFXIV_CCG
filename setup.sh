@@ -82,7 +82,7 @@ if [[ ! -f third_party/xivanalysis/package.json ]]; then
 fi
 "$NODE" "$NODE_RUNTIME/lib/node_modules/npm/bin/npm-cli.js" ci --ignore-scripts --no-audit --no-fund
 "$NODE" "$PNPM_CLI" --dir "$PROJECT_ROOT/third_party/xivanalysis" install --frozen-lockfile --store-dir "$NODE_HOME/pnpm-store"
-"$PROJECT_PYTHON" -c 'import torch, onnxruntime; from ccg_runtime.inprocess_backend import InProcessEngine; engine = InProcessEngine("black_mage"); backend = engine.create_backend(max_history=0); backend.close(); engine.close(); print("torch:", torch.__version__, "CUDA:", torch.cuda.is_available()); print("ONNX providers:", onnxruntime.get_available_providers())'
+"$PROJECT_PYTHON" -c 'import torch, onnxruntime; from ccg_runtime.engine.backend import InProcessEngine; engine = InProcessEngine("black_mage"); backend = engine.create_backend(max_history=0); backend.close(); engine.close(); print("torch:", torch.__version__, "CUDA:", torch.cuda.is_available()); print("ONNX providers:", onnxruntime.get_available_providers())'
 if [[ ! -f .env ]]; then
     printf '请参考 .env.example 创建根目录 .env：cp .env.example .env\n'
 fi

@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ccg_config.game import SkillBook
 from ccg_config.project import load_project_config, resolve_project_job_tag
-from ccg_runtime.inprocess_backend import InProcessEngine
+from ccg_runtime.engine.backend import InProcessEngine
 
 
 def cmd_validate(job_tag: str | None) -> None:

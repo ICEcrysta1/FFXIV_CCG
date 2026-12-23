@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from ccg_runtime.json_io import atomic_write_json, read_json, read_json_bytes
+from ccg_runtime.data.json_io import atomic_write_json, read_json, read_json_bytes
 
 
 def test_write_json_preserves_existing_file_on_failure_and_uses_utf8_lf(tmp_path):

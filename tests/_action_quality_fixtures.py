@@ -6,7 +6,7 @@ import subprocess
 import pytest
 from ccg_fflogs_action_quality import config
 from ccg_fflogs_action_quality.node_pool import NodePool
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
 
 
 @pytest.fixture

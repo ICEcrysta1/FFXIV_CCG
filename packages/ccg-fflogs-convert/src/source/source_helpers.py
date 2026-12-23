@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
-from ccg_runtime.numeric import flatten_numeric_mapping
+from ccg_runtime.data.numeric import flatten_numeric_mapping
 
 if TYPE_CHECKING:
     from .source_reader import TrainingSourceReader

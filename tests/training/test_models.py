@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from ccg_config.policy import ModelConfig
 from ccg_config.precision import model_dtype
+from ccg_runtime.pytorch.execution import autocast_context, move_batch
 
 from common.policy.data import DataSpec, SkillVocab
 from common.policy.data.cache.source_selection import select_training_raw_paths
@@ -17,7 +18,6 @@ from common.policy.model import (
     build_causal_attention_mask,
 )
 from common.policy.model.layers.input_encoder import build_position_ids
-from common.pytorch.runtime import autocast_context, move_batch
 from tests.training._causal_fixtures import make_batch, make_data_spec
 from tests.training._common_fixtures import make_dataset as _make_dataset
 from tests.training._common_fixtures import make_demo_pt as _make_demo_pt
@@ -806,13 +806,6 @@ def test_job_model_config_loads_repetition_policy(tmp_path):
     assert config.repetition.mode == "whitelist"
     assert config.repetition.skills == ("fire_iv", "flare")
     assert config.repetition.penalty == 1.25
-
-
-def test_low_precision_autocast_requires_cuda():
-    torch = pytest.importorskip("torch")
-
-    with pytest.raises(ValueError, match="requires a CUDA device"):
-        autocast_context(torch.device("cpu"), "bf16")
 
 
 def test_job_model_config_loads_bounded_compiled_cache(tmp_path):

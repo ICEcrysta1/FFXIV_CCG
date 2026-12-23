@@ -13,7 +13,7 @@ from ccg_fflogs_download.download.sampling import (
     _allocate_percentile_quotas,
     _iter_historical_reports,
 )
-from ccg_runtime.json_io import atomic_write_json, read_json
+from ccg_runtime.data.json_io import atomic_write_json, read_json
 
 SELECTION = {"encounter_id": 1079, "spec_name": "BlackMage", "partition": None, "bracket": 0, "metric": "rdps"}
 

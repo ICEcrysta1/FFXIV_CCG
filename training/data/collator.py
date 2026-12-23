@@ -7,6 +7,7 @@ from bisect import bisect_right
 from collections.abc import Mapping
 
 from ccg_config.precision import load_precision_config
+from ccg_runtime.pytorch.dependencies import import_torch
 
 from common.policy.data.contracts.context_fields import (
     CURRENT_STATE_RAW_FIELDS,
@@ -14,7 +15,6 @@ from common.policy.data.contracts.context_fields import (
     RAW_SCENE_FIELDS,
 )
 from common.policy.data.encoding.history_window import fit_history_suffix_length
-from common.pytorch.dependencies import import_torch
 
 
 class TrainingCollator:

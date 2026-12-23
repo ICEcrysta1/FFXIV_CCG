@@ -180,12 +180,18 @@ FFXIV_CCG/
 │   │   ├── replay_test.py                            解码、KV cache、历史消融、事件时间线、无合法动作推进和共享会话与缓存生命周期
 │   │   └── scheduler_test.py                         绝对时间推进、场景边界同步、读条及 GCD 与 oGCD 调度
 │   ├── ccg-runtime/tests/                            共享运行工具测试
-│   │   ├── file_inventory_test.py                     持久校验复用、依赖变化、索引损坏回退和增量校验
-│   │   ├── inprocess_backend_test.py                  动作校验、读条覆盖、原生观测、批量回放包隔离、多线程共享引擎和队列生命周期
-│   │   ├── json_io_test.py                            JSON 文件原子写入、Brotli 压缩读取和无效输入处理
-│   │   ├── layout_test.py                            数据阶段路径映射、验证集目录、百分位区间校验和按副本与区间分组
-│   │   ├── scene_source_test.py                       场景优先级、无效缓存回退、只读复用和读取器淘汰后同名分片的替换
-│   │   └── scene_state_test.py                        场景事实流端点、分段时间、特征键重排、原始时间精度和非法时间拒绝
+│   │   ├── data/                                     数据文件与目录测试
+│   │   │   ├── file_inventory_test.py                持久校验复用、依赖变化、索引损坏回退和增量校验
+│   │   │   ├── json_io_test.py                       JSON 文件原子写入、Brotli 压缩读取和无效输入处理
+│   │   │   └── layout_test.py                        数据阶段路径映射、验证集目录、百分位区间校验和按副本与区间分组
+│   │   ├── engine/                                   进程内引擎接口测试
+│   │   │   └── backend_test.py                       动作校验、读条覆盖、原生观测、批量回放包隔离、多线程共享引擎和队列生命周期
+│   │   ├── pytorch/                                  PyTorch 执行与序列化测试
+│   │   │   ├── execution_test.py                     批次张量设备迁移和不同计算精度下的 autocast 行为
+│   │   │   └── serialization_test.py                 恶意 pickle 拒绝、旧 checkpoint 的跨平台路径兼容和保存前路径转换
+│   │   └── scene/                                    参考场景选择与状态调度测试
+│   │       ├── source_test.py                        场景优先级、无效缓存回退、只读复用和读取器淘汰后同名分片的替换
+│   │       └── state_test.py                         场景事实流端点、分段时间、特征键重排、原始时间精度和非法时间拒绝
 │   └── ccg-tensorboard/tests/
 │       └── server_test.py                            BC 与 GRPO 阶段选择、事件目录匹配、后台就绪检查、管道关闭和托管进程回收
 ├── tests/                                            测试目录，按源代码模块拆分，并包含根目录公共工具回归测试
@@ -234,8 +240,7 @@ FFXIV_CCG/
 │   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
 │   ├── setup_test.py                                 验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
 │   ├── test_common_boundaries.py                     检查共享组件的导入边界，验证 ccg_config 和公共基础组件冷启动时不隐式加载 PyTorch
-│   ├── test_main.py                                  根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
-│   └── test_torch_serialization.py                   根目录公共 PyTorch 安全文件读取测试，覆盖恶意 pickle 拒绝和旧 checkpoint Path 元数据兼容
+│   └── test_main.py                                  根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现
 ├── conftest.py                                       pytest 公共引导、独立临时目录、默认职业与模型变体，以及黑魔 cs_backend 与 cs_skill_book 共享夹具

@@ -9,14 +9,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
-
-from common.policy.data import DataSpec, ModelInputContract
-from common.policy.model import CausalPolicyModel
-from common.pytorch.serialization import (
+from ccg_runtime.pytorch.serialization import (
     read_checkpoint_metadata,
     safe_torch_load,
     stringify_paths,
 )
+
+from common.policy.data import DataSpec, ModelInputContract
+from common.policy.model import CausalPolicyModel
 
 from ..config import RunConfig
 

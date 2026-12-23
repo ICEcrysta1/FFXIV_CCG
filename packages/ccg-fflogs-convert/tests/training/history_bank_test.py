@@ -9,7 +9,7 @@ import pytest
 from ccg_fflogs_convert.training import training
 from ccg_fflogs_convert.training.history_bank import HistoryPrefixInterner
 from ccg_fflogs_convert.training.training import build_training_samples
-from ccg_runtime.scene_state import SceneFactScheduler, rewrite_scene_player_state
+from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
 
 from tests.helpers import (
     build_test_history_context,

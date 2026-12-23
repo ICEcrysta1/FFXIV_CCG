@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 
+from ccg_runtime.pytorch.dependencies import import_torch
+
 from common.context.contracts import SCENE_CONTEXT_ABSOLUTE_MODE
 from common.context.output import (
     CANONICAL_CONTEXT_SCHEMA_VERSION,
@@ -26,7 +28,6 @@ from common.policy.data.schema import (
     StateFeatureGroup,
     TrainingSchema,
 )
-from common.pytorch.dependencies import import_torch
 
 from .source_helpers import (
     SKILL_HISTORY_FIELDS,

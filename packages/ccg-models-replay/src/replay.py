@@ -17,10 +17,10 @@ from ccg_config.project import decision_timing, load_project_config
 from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_fflogs_convert.cache.cache_compile import precompile_raw_training_caches
 from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
-from ccg_runtime.file_inventory import FileInventory
-from ccg_runtime.inprocess_backend import InProcessEngine
-from ccg_runtime.json_io import read_json
-from ccg_runtime.state_machine_types import ObservationResult
+from ccg_runtime.data.file_inventory import FileInventory
+from ccg_runtime.data.json_io import read_json
+from ccg_runtime.engine.backend import InProcessEngine
+from ccg_runtime.engine.types import ObservationResult
 
 from common.policy.data import ActionSpace, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (

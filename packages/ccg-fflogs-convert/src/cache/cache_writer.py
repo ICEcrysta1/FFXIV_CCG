@@ -7,7 +7,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ccg_runtime.file_inventory import FileInventory
+from ccg_runtime.data.file_inventory import FileInventory
+from ccg_runtime.pytorch.dependencies import import_torch
 
 from common.policy.data.cache.compiled_cache import (
     CACHE_FORMAT,
@@ -16,7 +17,6 @@ from common.policy.data.cache.compiled_cache import (
     CompiledShardCache,
     pack_compiled_shard,
 )
-from common.pytorch.dependencies import import_torch
 
 
 def write_compiled_cache_stream(

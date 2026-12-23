@@ -4,6 +4,9 @@ version = "0.2.0"
 requires-python = ">=3.12"
 dependencies = ["ccg-config", "brotli>=1.1", "fight-engine-native"]
 
+[project.optional-dependencies]
+torch = ["torch"]
+
 [tool.uv.sources]
 ccg-config = { workspace = true }
 

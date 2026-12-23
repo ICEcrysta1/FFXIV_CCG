@@ -9,10 +9,10 @@ import pytest
 import torch
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
 from common.policy.data.schema import TrainingSchema
-from common.pytorch.serialization import safe_torch_load
 from tests.training._causal_fixtures import make_state_groups
 from training.config import RunConfig
 from training.loop.checkpoint import _save_checkpoint, _validate_resume_checkpoint

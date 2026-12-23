@@ -26,7 +26,7 @@ from ccg_config.project import (
     resolve_tensorboard_port,
 )
 from ccg_config.tensorboard import resolve_tensorboard_root
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
 
 
 def _is_ready(port: int) -> bool:

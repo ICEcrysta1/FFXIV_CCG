@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_fflogs_convert.source import raw_source
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
 
 
 def test_convert_raw_file_reads_brotli_json(tmp_path, monkeypatch):

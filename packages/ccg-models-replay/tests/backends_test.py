@@ -201,7 +201,7 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
             token["player_state"].extend([0.0] * 4)
             token["skill_state"] = [1, 1, 0] * (2 * spec.num_actions)
 
-    from ccg_runtime.scene_state import SceneFactScheduler
+    from ccg_runtime.scene.state import SceneFactScheduler
 
     def build(saved_vocab, saved_normalizer):
         return LiveBatchBuilder(

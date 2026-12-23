@@ -5,7 +5,7 @@ from subprocess import CompletedProcess
 import pytest
 from ccg_config.project import PROJECT_ROOT
 from ccg_fflogs_action_quality import config
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
 
 from tests import _action_quality_fixtures as fixtures
 from training.config import load_run_config

@@ -95,7 +95,7 @@ def test_no_weave_candidate_advances_to_gcd_request_then_next_event():
 def test_scene_fp32_boundary_below_decision_epsilon_still_advances(request_time):
     import struct
 
-    from ccg_runtime.scene_state import SceneFactScheduler
+    from ccg_runtime.scene.state import SceneFactScheduler
 
     from common.context.contracts import FORCED_MOVEMENT_CONTEXT_KEY
 

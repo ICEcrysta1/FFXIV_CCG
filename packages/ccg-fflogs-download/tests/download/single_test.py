@@ -4,7 +4,7 @@
 import pytest
 from ccg_fflogs_download.api.client import FFLogsV2Client
 from ccg_fflogs_download.download import single
-from ccg_runtime.json_io import read_json
+from ccg_runtime.data.json_io import read_json
 
 
 @pytest.mark.parametrize("events_only", [True, False])

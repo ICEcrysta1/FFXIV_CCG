@@ -9,8 +9,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 from ccg_config.precision import load_precision_config
-from ccg_runtime.json_io import atomic_write_json
-from ccg_runtime.scene_source import find_prepared_scene_source
+from ccg_runtime.data.json_io import atomic_write_json
+from ccg_runtime.pytorch.serialization import safe_torch_load
+from ccg_runtime.scene.source import find_prepared_scene_source
 
 from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
@@ -26,7 +27,6 @@ from common.policy.data.schema import (
     StateFeatureGroup,
     TrainingSchema,
 )
-from common.pytorch.serialization import safe_torch_load
 
 
 def _scene_data_spec():

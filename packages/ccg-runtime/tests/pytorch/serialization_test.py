@@ -7,9 +7,7 @@ from pathlib import Path, PureWindowsPath, WindowsPath
 
 import pytest
 import torch
-
-from common.pytorch.serialization import safe_torch_load, stringify_paths
-
+from ccg_runtime.pytorch.serialization import safe_torch_load, stringify_paths
 
 _EXECUTED: list[bool] = []
 

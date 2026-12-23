@@ -13,8 +13,8 @@ from types import ModuleType
 
 import pytest
 from ccg_fflogs_convert.training.training import build_training_samples
-from ccg_runtime import inprocess_backend as backend_module
-from ccg_runtime.inprocess_backend import MAX_QUEUE_CAPACITY, InProcessEngine
+from ccg_runtime.engine import backend as backend_module
+from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
 from common.context.output import (
     CANONICAL_CONTEXT_SCHEMA_VERSION,

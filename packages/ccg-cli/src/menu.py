@@ -110,8 +110,7 @@ def select_checkpoint(candidates: list[CheckpointCandidate]) -> CheckpointCandid
 def configured_checkpoint(requested: Path | None) -> Path:
     from ccg_config.policy import resolve_policy_checkpoint_path
     from ccg_config.project import resolve_project_path
-
-    from common.pytorch.serialization import read_checkpoint_metadata
+    from ccg_runtime.pytorch.serialization import read_checkpoint_metadata
 
     path = resolve_project_path(requested) if requested else resolve_policy_checkpoint_path()
     if not path.is_file():

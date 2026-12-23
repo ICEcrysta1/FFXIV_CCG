@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from ccg_config.precision import model_dtype
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
 from matplotlib.colors import Normalize
 from torch import nn
 from torch.nn import functional as F

@@ -20,8 +20,8 @@ from ccg_fflogs_action_quality.runner import (
     output_path_for_source,
 )
 from ccg_fflogs_action_quality.scan import AnnotationInventory
-from ccg_runtime.json_io import is_json_file
-from ccg_runtime.layout import find_dataset_json_files
+from ccg_runtime.data.json_io import is_json_file
+from ccg_runtime.data.layout import find_dataset_json_files
 
 logger = logging.getLogger(__name__)
 

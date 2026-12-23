@@ -3,7 +3,7 @@
 import logging
 import os
 
-from ccg_runtime.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, is_json_file
+from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, is_json_file
 
 from ..api.client import FFLogsV2Client
 from ..config.validation import _validate_report_code

@@ -15,7 +15,7 @@ from ccg_fflogs_convert.cache.cache_compile import (
 )
 from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
 from ccg_fflogs_convert.training.training import build_training_samples
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
 
 from common.policy.data import ActionSpace, Normalizer
 from common.policy.data.cache import prepared_sources
@@ -370,13 +370,13 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
         build_conversion_config_dependencies,
     )
     from ccg_fflogs_convert.config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
+    from ccg_runtime.pytorch.serialization import safe_torch_load
 
     from common.policy.data.schema import (
         SceneWindowSchema,
         StateFeatureGroup,
         TrainingSchema,
     )
-    from common.pytorch.serialization import safe_torch_load
     stored = safe_torch_load(manifest, safe_globals=(SceneWindowSchema, StateFeatureGroup, TrainingSchema))
     assert stored["config_dependencies"] == build_conversion_config_dependencies(
         "black_mage", downtime_gap_seconds=DEFAULT_DOWNTIME_GAP_SECONDS,
@@ -627,7 +627,7 @@ def test_real_process_cache_compile_matches_serial_and_keeps_full_history(tmp_pa
     """从压缩日志到最终 PT 走正式入口，逐项比较共享引擎的并发与串行结果。"""
     from dataclasses import asdict, is_dataclass
 
-    from ccg_runtime.inprocess_backend import InProcessEngine
+    from ccg_runtime.engine.backend import InProcessEngine
 
     torch = pytest.importorskip("torch")
     sources = []
@@ -802,7 +802,7 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
 
     import torch
     from ccg_models_replay.context import SceneTemplateProvider
-    from ccg_runtime.scene_state import SceneStateLookup, rewrite_scene_player_state
+    from ccg_runtime.scene.state import SceneStateLookup, rewrite_scene_player_state
 
     from tests.helpers import forced_movement_window_token
 

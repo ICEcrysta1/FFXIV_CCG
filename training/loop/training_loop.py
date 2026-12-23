@@ -13,6 +13,7 @@ import torch
 from ccg_config.policy import resolve_policy_cache_dir
 from ccg_config.precision import load_precision_config, model_dtype
 from ccg_config.project import resolve_registered_job_tags
+from ccg_runtime.pytorch.execution import autocast_context
 
 from common.policy.data import DataSpec, ModelInputContract
 from common.policy.data.encoding.context_encoding import ContextEncoder
@@ -21,7 +22,6 @@ from common.policy.model.execution.causal_encoder import (
     capture_training_graph,
     run_causal_encoder,
 )
-from common.pytorch.runtime import autocast_context
 from common.training.optimizer import build_optimizer
 from common.training.tensorboard import (
     close_tensorboard_writer,

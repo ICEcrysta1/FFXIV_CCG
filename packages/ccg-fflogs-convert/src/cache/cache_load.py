@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from ccg_runtime.file_inventory import FileInventory
+from ccg_runtime.data.file_inventory import FileInventory
 
 from common.policy.data.cache.compiled_cache import (
     CACHE_FORMAT,

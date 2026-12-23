@@ -13,10 +13,10 @@ import torch
 from ccg_models_analysis import common as analysis_common
 from ccg_models_analysis.common import pca_projection, skill_name_by_vocab_id
 from ccg_models_analysis.outputs import pca_layers as pca_output
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from common.policy.data import ActionSpace, Normalizer, SkillVocab
 from common.policy.model.layers.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
-from common.pytorch.serialization import safe_torch_load
 
 
 def test_analysis_scene_uses_independent_env_and_cli_override(monkeypatch, tmp_path):

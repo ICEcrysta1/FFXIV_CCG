@@ -17,7 +17,7 @@ from ccg_config.project import (
     resolve_env_path,
     resolve_project_path,
 )
-from ccg_runtime.layout import find_source_stage
+from ccg_runtime.data.layout import find_source_stage
 
 RUNTIME = Path(__file__).parent / "runtime" / "pool.cjs"
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ccg_config.project import decision_timing
-from ccg_runtime.scene_state import SceneFactScheduler
+from ccg_runtime.scene.state import SceneFactScheduler
 
 DECISION_TIME_EPSILON = 1e-6
 OGCD_WAIT_ACTION_KEY = "ogcd_wait"

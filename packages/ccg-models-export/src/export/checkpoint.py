@@ -9,10 +9,10 @@ from pathlib import Path
 import torch
 from ccg_config.precision import PRECISION_BF16, model_dtype
 from ccg_config.repetition import repetition_config_from_checkpoint
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from common.policy.data import DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel
-from common.pytorch.serialization import safe_torch_load
 
 from ..contracts.contract import CapacityContract
 from ..contracts.deployment_contract import DeploymentContract

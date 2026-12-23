@@ -6,8 +6,8 @@ import math
 from collections import deque
 from dataclasses import asdict
 
-from ccg_runtime.inprocess_backend import replay_policy_sequence
-from ccg_runtime.scene_state import (
+from ccg_runtime.engine.backend import replay_policy_sequence
+from ccg_runtime.scene.state import (
     SceneFactScheduler,
     rewrite_scene_player_state,
 )

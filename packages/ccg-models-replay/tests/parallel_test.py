@@ -7,11 +7,11 @@ import torch
 from ccg_config.policy import ModelConfig
 from ccg_models_replay import parallel
 from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
+from ccg_runtime.pytorch.execution import move_batch
 
 from common.policy.data import DataSpec, SkillVocab
 from common.policy.data.encoding.context_encoding import ContextEncoder
 from common.policy.model import CausalPolicyModel
-from common.pytorch.runtime import move_batch
 from training import TrainingCollator
 
 

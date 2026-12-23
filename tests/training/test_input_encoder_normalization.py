@@ -7,10 +7,10 @@ import copy
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
+from ccg_runtime.pytorch.execution import autocast_context, move_batch
 from torch import nn
 
 from common.policy.model.layers.input_encoder import CausalInputEncoder
-from common.pytorch.runtime import autocast_context, move_batch
 from tests.training._causal_fixtures import make_batch, make_data_spec
 
 

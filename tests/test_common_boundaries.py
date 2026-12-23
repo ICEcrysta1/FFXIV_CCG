@@ -19,7 +19,7 @@ import pytest
     "ccg_config.project",
     "ccg_config.game",
     "ccg_config.precision",
-    "common.pytorch.serialization",
+    "ccg_runtime.pytorch.serialization",
     "common.training",
     "ccg_config.optimizer",
     "common.training.tensorboard",

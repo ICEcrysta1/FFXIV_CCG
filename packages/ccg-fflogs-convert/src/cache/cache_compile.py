@@ -12,8 +12,9 @@ from functools import partial
 from itertools import islice
 from pathlib import Path
 
-from ccg_runtime.file_inventory import FileInventory
-from ccg_runtime.inprocess_backend import MAX_QUEUE_CAPACITY, InProcessEngine
+from ccg_runtime.data.file_inventory import FileInventory
+from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
+from ccg_runtime.pytorch.dependencies import import_torch
 
 from common.policy.data.cache.compiled_cache import (
     DEFAULT_CACHE_MAX_SHARDS,
@@ -31,7 +32,6 @@ from common.policy.data.cache.source_selection import (
 from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.contracts.skill_vocab import SkillVocab
 from common.policy.data.encoding.normalizer import Normalizer
-from common.pytorch.dependencies import import_torch
 
 from ..config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
 from ..source.raw_source import convert_raw_file

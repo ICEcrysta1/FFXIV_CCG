@@ -15,8 +15,8 @@ import pytest
 from ccg_fflogs_convert.cache import cache_compile as cache_compile_module
 from ccg_fflogs_convert.cache import process_compile as process_compile_module
 from ccg_fflogs_convert.cache.cache_compile import precompile_raw_training_caches
-from ccg_runtime.inprocess_backend import InProcessEngine, replay_policy_sequence
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
+from ccg_runtime.engine.backend import InProcessEngine, replay_policy_sequence
 
 from common.policy.data import Normalizer
 
@@ -186,12 +186,12 @@ def _child_diagnostics():
     """在真正的 spawn worker 内检查运行时，避免只验证父进程配置。"""
     import torch
     from ccg_fflogs_convert.cache import process_compile
-    from ccg_runtime import inprocess_backend
+    from ccg_runtime.engine import backend
 
     return {
         "pid": os.getpid(), "start_method": multiprocessing.get_start_method(),
         "torch_threads": torch.get_num_threads(), "torch_interop_threads": torch.get_num_interop_threads(),
-        "native_loaded": inprocess_backend._NATIVE_MODULE is not None,
+        "native_loaded": backend._NATIVE_MODULE is not None,
         "engine_type": type(process_compile._WORKER_ENGINE).__name__,
     }
 

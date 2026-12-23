@@ -7,6 +7,7 @@ import pytest
 import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
+from ccg_runtime.pytorch.execution import move_batch
 
 from common.policy.data.encoding.context_encoding import ContextEncoder, raw_state_delta
 from common.policy.model import repetition as repetition_module
@@ -17,7 +18,6 @@ from common.policy.model.attention.position_encoding import RotaryPositionEncodi
 from common.policy.model.execution import causal_encoder as causal
 from common.policy.model.layers.attention_residual import FullAttentionResidual
 from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
-from common.pytorch.runtime import move_batch
 from common.training.metrics import MetricAccumulator
 from tests.training._causal_fixtures import (
     make_batch,

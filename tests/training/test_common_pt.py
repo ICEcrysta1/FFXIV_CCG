@@ -6,6 +6,7 @@ import pytest
 from ccg_config.game import SkillBook
 from ccg_config.precision import load_precision_config
 from ccg_config.project import load_project_config
+from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from common.policy.data import ActionSpace, CompiledCacheReader, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (
@@ -17,7 +18,6 @@ from common.policy.data.cache.compiled_cache import (
     load_compiled_cache,
 )
 from common.policy.data.cache.prepared_sources import select_prepared_validation_sources
-from common.pytorch.serialization import safe_torch_load
 from tests.training._causal_fixtures import (
     make_data_spec,
     make_input_contract,

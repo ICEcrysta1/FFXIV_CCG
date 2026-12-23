@@ -8,7 +8,7 @@ from ccg_fflogs_convert.scene.scene_builders import (
     build_target_count_window_token,
     build_targetable_window_token,
 )
-from ccg_runtime.scene_state import (
+from ccg_runtime.scene.state import (
     BOSS_TARGETABLE_CHANGED,
     RAID_BUFF_WINDOW_CHANGED,
     TARGET_COUNT_CHANGED,
@@ -22,7 +22,7 @@ from tests.helpers import build_test_scene_context
 def test_scene_lookup_cache_preserves_boundaries_is_bounded_and_releases_owner():
     import weakref
 
-    from ccg_runtime import scene_state as module
+    from ccg_runtime.scene import state as module
 
     from common.context.contracts import FORCED_MOVEMENT_CONTEXT_KEY, SCENE_EPSILON
 
@@ -175,7 +175,7 @@ def _state_rewrite_context(previous_time=9.0, request_time=12.0):
 def test_scene_rewrite_reads_each_snapshot_time_without_skill_timestamp():
     from types import SimpleNamespace
 
-    from ccg_runtime.scene_state import rewrite_scene_player_state
+    from ccg_runtime.scene.state import rewrite_scene_player_state
     canonical = {
         "current_state_context": _state_rewrite_context(9.0, 12.0),
         "state_history_context": _state_rewrite_context(8.0, 11.0),
@@ -197,7 +197,7 @@ def test_scene_rewrite_reads_each_snapshot_time_without_skill_timestamp():
 def test_scene_rewrite_preserves_raw_boundary_precision_and_uses_names_with_reordered_fields():
     from types import SimpleNamespace
 
-    from ccg_runtime.scene_state import rewrite_scene_player_state
+    from ccg_runtime.scene.state import rewrite_scene_player_state
     context = _state_rewrite_context(9.99996, 10.0)
     context["player_state_feature_keys"].reverse()
     context["tokens"][0]["player_state"].reverse()
@@ -216,7 +216,7 @@ def test_scene_rewrite_preserves_raw_boundary_precision_and_uses_names_with_reor
 def test_scene_rewrite_rejects_missing_or_invalid_time(invalid):
     from copy import deepcopy
 
-    from ccg_runtime.scene_state import rewrite_scene_player_state
+    from ccg_runtime.scene.state import rewrite_scene_player_state
     context = _state_rewrite_context(invalid, 12.0)
     canonical = {"state_history_context": context, "current_state_context": deepcopy(context)}
     with pytest.raises(ValueError, match="time_seconds must be finite numeric"):
@@ -224,7 +224,7 @@ def test_scene_rewrite_rejects_missing_or_invalid_time(invalid):
 
 
 def test_scene_rewrite_rejects_missing_time_key():
-    from ccg_runtime.scene_state import rewrite_scene_player_state
+    from ccg_runtime.scene.state import rewrite_scene_player_state
     context = _state_rewrite_context()
     context["player_state_feature_keys"][context["player_state_feature_keys"].index("previous_action_after.time_seconds")] = "unknown"
     with pytest.raises(ValueError, match="lacks previous_action_after"):
@@ -237,7 +237,7 @@ def test_scene_execution_fp32_projection_and_facts_share_exact_boundaries():
     import struct
     from copy import deepcopy
 
-    from ccg_runtime.scene_state import MOVEMENT_CHANGED, SceneStateLookup
+    from ccg_runtime.scene.state import MOVEMENT_CHANGED, SceneStateLookup
 
     from tests.helpers import forced_movement_window_token
 
@@ -270,7 +270,7 @@ def test_scene_execution_fp32_projection_and_facts_share_exact_boundaries():
 def test_scene_sync_batches_every_same_time_fact_and_resets_nonzero_origin():
     from types import SimpleNamespace
 
-    from ccg_runtime.scene_state import MOVEMENT_CHANGED
+    from ccg_runtime.scene.state import MOVEMENT_CHANGED
 
     from tests.helpers import forced_movement_window_token
 
@@ -302,7 +302,7 @@ def test_scene_sync_batches_every_same_time_fact_and_resets_nonzero_origin():
 def test_scene_rewrite_only_copies_changed_state_fields_and_is_idempotent():
     from copy import deepcopy
 
-    from ccg_runtime.scene_state import SceneStateLookup, rewrite_scene_player_state
+    from ccg_runtime.scene.state import SceneStateLookup, rewrite_scene_player_state
     scene = build_test_scene_context(targetable_tokens=[
         build_targetable_window_token(10, 20, targetable=False, segment_kind="downtime"),
     ])
@@ -332,7 +332,7 @@ def test_scene_rewrite_only_copies_changed_state_fields_and_is_idempotent():
     (20.0, 10.0, "start <= end"),
 ])
 def test_scene_execution_rejects_invalid_bounds_before_scheduling(start, end, error):
-    from ccg_runtime.scene_state import SceneStateLookup
+    from ccg_runtime.scene.state import SceneStateLookup
 
     from common.context.contracts import FORCED_MOVEMENT_CONTEXT_KEY
     scene = {FORCED_MOVEMENT_CONTEXT_KEY: {

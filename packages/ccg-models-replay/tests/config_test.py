@@ -14,7 +14,7 @@ from ccg_config.policy import (
 )
 from ccg_models_replay import config as replay_config_module
 from ccg_models_replay.config import load_replay_config
-from ccg_runtime.json_io import atomic_write_json
+from ccg_runtime.data.json_io import atomic_write_json
 
 from common.policy.data import ActionSpace, DataSpec
 

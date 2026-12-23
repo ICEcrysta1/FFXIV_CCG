@@ -32,12 +32,12 @@ from ccg_models_export.config.config import (
     resolve_onnx_package_path,
     resolve_ort_provider,
 )
-from ccg_runtime.json_io import is_json_file
-from ccg_runtime.scene_source import find_prepared_scene_source
+from ccg_runtime.data.json_io import is_json_file
+from ccg_runtime.pytorch.serialization import read_checkpoint_metadata
+from ccg_runtime.scene.source import find_prepared_scene_source
 
 from common.policy.data import ActionSpace, DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel
-from common.pytorch.serialization import read_checkpoint_metadata
 
 AUTOREGRESSIVE_REPLAY_BACKEND_ENV = "AUTOREGRESSIVE_REPLAY_BACKEND"
 AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV = "AUTOREGRESSIVE_REPLAY_CHECKPOINT"

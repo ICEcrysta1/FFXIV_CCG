@@ -99,7 +99,7 @@ FFXIV_CCG/
 │   │   │   ├── __init__.py                           契约子包入口
 │   │   │   ├── events.py                             嵌套技能适配、友好关系与事件完整性标记
 │   │   │   ├── models.py                             FightInfo 和 ReportMeta 元数据容器
-│   │   │   ├── rankings.py                           历史击杀记录、匿名筛选与 ranking 元数据契约，百分位分档复用 ccg_runtime.layout
+│   │   │   ├── rankings.py                           历史击杀记录、匿名筛选与 ranking 元数据契约，百分位分档复用 ccg_runtime.data.layout
 │   │   │   └── report.py                             V2 报告适配、真实 fight ID 选择和训练索引包装
 │   │   ├── download/                                 批量和单报告下载
 │   │   │   ├── __init__.py                           下载子包入口
@@ -132,7 +132,7 @@ FFXIV_CCG/
 │   │   └── token_metadata.py                         每个决策记录一次动作索引、预测、威力、GCD 类型、职业状态和标签分数
 │   └── tests/                                        分析流程、缓存补编译、职业标签、token 元数据和图表测试
 ├── packages/ccg-models-export/                       ONNX 模型导出、部署契约和运行时验收包
-│   ├── pyproject.toml                                uv 工作区成员 ccg-models-export 的包配置，setuptools 将 ccg_models_export 映射到 src/，打包 manifest schema 和职业 profile
+│   ├── pyproject.toml                                声明 ccg-runtime 等工作区依赖，将 ccg_models_export 映射到 src/，打包 manifest schema 和职业 profile
 │   ├── src/                                          从 checkpoint 导出固定容量的纯 Tensor 策略，复用已有模型权重并输出宿主后处理前的 logits
 │   │   ├── io/                                       ONNX 部署产物公共 I/O
 │   │   │   ├── __init__.py                           产物处理子包入口
@@ -191,19 +191,30 @@ FFXIV_CCG/
 │   │   ├── replay.py                                 管理状态机队列与有界缓存，按源文件和清单身份复用读取器。普通回放和 GRPO 共用动作采样，历史消融从同一次决策观测保存快照
 │   │   └── scheduler.py                              直接调度引擎队列和场景事实，按绝对时间处理动作占用、场景边界和无合法动作时的下一事件
 │   └── tests/                                        回放配置、场景上下文、轨迹调度、历史消融、PPG 与 PT/ORT 一致性测试
-├── packages/ccg-runtime/                             命令行、下载、标注、转换、分析和回放共享的运行工具
-│   ├── pyproject.toml                                uv 工作区成员 ccg-runtime 的包配置，setuptools 将 ccg_runtime 映射到 src/
+├── packages/ccg-runtime/                             数据处理、训练、分析、导出和回放共享的运行工具
+│   ├── pyproject.toml                                将 ccg_runtime 映射到 src/，声明工作区依赖与可选的 PyTorch 依赖
 │   ├── src/
-│   │   ├── __init__.py                               公共辅助包入口，不隐式导入可选依赖
-│   │   ├── file_inventory.py                         下载、标注与转换共用的持久校验索引；未变化文件只检查元数据，业务契约由所属流程校验，索引损坏自动重建
-│   │   ├── inprocess_backend.py                      Rust 原生多队列适配器。InProcessEngine 共享规则，InProcessBackend 持有队列句柄，replay_policy_sequence 统一处理本地与跨进程的批量请求和帧包解码
-│   │   ├── json_io.py                                下载、离线标注与转换共用的 `.json.br` 识别、Brotli 解压和原子写入，也负责分析元数据等普通 JSON 的原子写入
-│   │   ├── layout.py                                 下载、标注、转换和训练共用的数据阶段定位、副本与百分位目录、Brotli JSON 发现和输出路径映射
-│   │   ├── numeric.py                                转换与回放共用的嵌套数值映射展开，字段过滤由调用方指定
-│   │   ├── scene_source.py                           分析与回放共用的参考场景选择，只读校验已有 compiled PT，按百分位从 90-100 优先选择
-│   │   ├── scene_state.py                            将场景窗口转换为按时间排序的事件，实时同步和批量回放共用缓存的事件与起始状态，按冻结时间合成状态字段
-│   │   └── state_machine_types.py                    进程内状态机的不可变返回类型，外部事件回执统一生成历史标记
-│   └── tests/                                        原生引擎适配、文件索引、JSON 读写、数据目录映射和场景测试
+│   │   ├── __init__.py                               轻量包入口，不隐式导入可选依赖
+│   │   ├── data/                                     数据文件与字段处理
+│   │   │   ├── __init__.py                           数据工具包入口
+│   │   │   ├── file_inventory.py                     持久化文件校验结果，未变化文件只检查元数据，索引损坏时自动重建
+│   │   │   ├── json_io.py                            读取 Brotli 压缩的 JSON 数据，原子写入普通和压缩 JSON
+│   │   │   ├── layout.py                             定位数据阶段与副本、百分位目录，查找压缩 JSON 并映射输出路径
+│   │   │   └── numeric.py                            按调用方指定的过滤规则展开嵌套数值映射
+│   │   ├── engine/                                   进程内 Rust 战斗引擎接口
+│   │   │   ├── __init__.py                           引擎适配包入口
+│   │   │   ├── backend.py                            InProcessEngine 共享职业规则，InProcessBackend 持有队列句柄，replay_policy_sequence 处理本地与跨进程的批量请求和帧包解码
+│   │   │   └── types.py                              状态机的不可变返回类型和外部事件回执的历史标记
+│   │   ├── pytorch/                                  PyTorch 依赖、执行与序列化
+│   │   │   ├── __init__.py                           轻量包入口，不提前加载 PyTorch
+│   │   │   ├── dependencies.py                       延迟导入 PyTorch 并报告缺失依赖
+│   │   │   ├── execution.py                          将批次中的张量移到目标设备，按计算精度创建 autocast 上下文
+│   │   │   └── serialization.py                      通过 weights_only 和路径类型允许列表读取 checkpoint 与缓存，支持按需读取元数据和保存前将路径转为字符串
+│   │   └── scene/                                    参考场景选择与状态调度
+│   │       ├── __init__.py                           场景工具包入口
+│   │       ├── source.py                             只读校验已有编译缓存，优先从 90-100 百分位区间选择分析与回放的参考场景
+│   │       └── state.py                              按时间排列场景事件，实时同步与批量回放共用事件和起始状态，按冻结时间合成状态字段
+│   └── tests/                                        按 data、engine、pytorch 和 scene 分类的运行工具测试
 ├── packages/ccg-tensorboard/                         BC 与 GRPO 共用的 TensorBoard 服务
 │   ├── pyproject.toml                                uv 工作区成员 ccg-tensorboard 的包配置，setuptools 将 ccg_tensorboard 映射到 src/
 │   ├── src/

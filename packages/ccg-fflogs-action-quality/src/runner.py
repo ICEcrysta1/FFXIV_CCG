@@ -9,8 +9,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
 
-from ccg_runtime.json_io import atomic_write_json, read_json_bytes
-from ccg_runtime.layout import find_source_stage, map_dataset_output_path
+from ccg_runtime.data.json_io import atomic_write_json, read_json_bytes
+from ccg_runtime.data.layout import find_source_stage, map_dataset_output_path
 
 from .config import BridgeConfig
 from .node_pool import NodePool

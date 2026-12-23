@@ -3,7 +3,7 @@
 import math
 from dataclasses import dataclass
 
-from ccg_runtime.layout import percentile_bucket
+from ccg_runtime.data.layout import percentile_bucket
 
 from ..config.validation import _validate_report_code, validate_integer
 

@@ -11,7 +11,7 @@ from ccg_config.project import PROJECT_ROOT
 
 from common.context.contracts import SIDECAR_CONTRACT_VERSION
 
-from .state_machine_types import (
+from .types import (
     ActionSubmissionResult,
     ExternalEventResult,
     ObservationResult,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-from ccg_runtime.file_inventory import FileInventory
+from ccg_runtime.data.file_inventory import FileInventory
 
 from tests.helpers import (
     build_test_scene_context,
