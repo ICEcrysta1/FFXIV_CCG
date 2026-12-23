@@ -9,13 +9,14 @@
 ```text
 FFXIV_CCG/
 ├── packages/ccg-cli/                                 统一命令行入口与交互菜单
-│   ├── pyproject.toml                                uv 工作区成员 ccg-cli 依赖 ccg-fflogs-convert，setuptools 将 ccg_cli 映射到 src/
+│   ├── pyproject.toml                                uv 工作区成员 ccg-cli 依赖下载和转换包，setuptools 将 ccg_cli 映射到 src/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_cli 包入口
 │   │   ├── __main__.py                               python3 -m ccg_cli 入口，调用 menu.main
-│   │   ├── menu.py                                   解析菜单编号、--action 和转换参数，选择 checkpoint、确认续训并分发命令
-│   │   └── convert.py                                解析输入路径和模型配置，调用 ccg_fflogs_convert 按训练配额或指定文件编译缓存
-│   └── tests/                                        菜单、续训确认、Bash 入口和转换命令测试
+│   │   ├── menu.py                                   解析菜单编号、--action 及下载和转换参数，选择 checkpoint、确认续训并分发命令。--action fflogs 支持交互下载或指定 single、batch、encounters
+│   │   ├── convert.py                                解析输入路径和模型配置，调用 ccg_fflogs_convert 按训练配额或指定文件编译缓存
+│   │   └── download.py                               校验下载参数，管理认证、请求中断和连接释放，调用 ccg_fflogs_download
+│   └── tests/                                        菜单、续训确认、Bash 入口、下载和转换命令测试
 ├── packages/ccg-fflogs-convert/                      FFLogs 日志转换与训练缓存编译包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-convert 的包配置，setuptools 将 ccg_fflogs_convert 映射到 src/
 │   ├── src/                                          提取动作、构建场景上下文、驱动状态机回放并编译最终训练 cache
@@ -58,7 +59,38 @@ FFXIV_CCG/
 │   │   ├── pipeline.py                               报告→训练两级转换流水线；报告阶段从日志解析请求/读条，结合技能表与职业配置检测基础 GCD，再把整场时间线归一到最早请求为 0，训练阶段以 0 初始化后端并导出训练样本
 │   │   └── utils.py                                  转换使用的静态职业配置与技能索引
 │   └── tests/                                        与 src/ 对应的 pytest 测试和非状态字段回归基线
-├── scripts/                                          FFLogs 抓取、离线标注、模型回放分析、独立 ONNX 导出和公共辅助工具
+├── packages/ccg-fflogs-download/                     FFLogs 报告、事件下载和副本查询包
+│   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-download 的包配置，setuptools 将 ccg_fflogs_download 映射到 src/
+│   ├── src/                                          查询 FFLogs V2 API，解析并保存整场报告与事件，供离线分析及转换
+│   │   ├── api/                                      FFLogs V2 API 访问
+│   │   │   ├── __init__.py                           API 子包入口
+│   │   │   └── client.py                             OAuth、按地区绑定 GraphQL 端点、事件分页、玩家解析、API 默认/指定分区与角色历史排名查询
+│   │   ├── config/                                   下载常量、环境变量与输入校验
+│   │   │   ├── __init__.py                           配置子包入口
+│   │   │   ├── batch.py                              加载并校验批量下载的验证集比例配置
+│   │   │   ├── constants.py                          请求指纹、事件上限、格式版本与补丁日期常量
+│   │   │   ├── encounters.py                         加载并校验下载目标 YAML；副本代号或单战斗 Zone ID 解析
+│   │   │   ├── environment.py                        通过 python-dotenv 加载根目录 .env，环境变量优先
+│   │   │   └── validation.py                         GraphQL 标量、排行指标和报告编号校验
+│   │   ├── contracts/                                报告、战斗和事件格式契约
+│   │   │   ├── __init__.py                           契约子包入口
+│   │   │   ├── events.py                             嵌套技能适配、友好关系与事件完整性标记
+│   │   │   ├── models.py                             FightInfo 和 ReportMeta 元数据容器
+│   │   │   ├── rankings.py                           历史击杀记录、匿名筛选与 ranking 元数据契约；百分位分档复用脚本公共目录约定
+│   │   │   └── report.py                             V2 报告适配、真实 fight ID 选择和训练索引包装
+│   │   ├── download/                                 下载与目录查询编排
+│   │   │   ├── __init__.py                           下载子包入口
+│   │   │   ├── batch.py                              历史百分位十档配额下载、同档失败补位、本地有效库存核算及代号目标目录解析
+│   │   │   ├── encounters.py                         副本区域与战斗目录展示
+│   │   │   ├── sampling.py                           总量均分、API 默认/指定分区角色发现、匿名排除与历史记录去重；不负责文件下载
+│   │   │   └── single.py                             单报告下载，支持整场事件与伤害表模式
+│   │   ├── io/                                       下载链接解析与文件名构造
+│   │   │   ├── __init__.py                           I/O 子包入口
+│   │   │   ├── filenames.py                          单场与批量文件名构造及路径字符隔离
+│   │   │   └── urls.py                               FFLogs URL 的 report、fight 和 source 解析
+│   │   └── __init__.py                               公开导出 API 客户端、元数据容器和 URL 解析器
+│   └── tests/                                        与 src/ 对应的下载、配置、格式契约及 I/O 测试
+├── scripts/                                          离线标注、模型回放分析、独立 ONNX 导出、公共辅助工具和原有命令入口
 │   ├── action_quality/                               离线动作质量桥接，自动选择职业/副本模块，原始 JSON 加 analysis 后保存到 annotated 对应层级
 │   │   ├── runtime/                                  Node 无界面分析运行层，不修改上游代码
 │   │   │   ├── extract/                              通用与职业专属结构化证据提取器
@@ -109,36 +141,6 @@ FFXIV_CCG/
 │   │   └── state_machine_types.py                    进程内 Rust 状态机 API 的不可变返回类型：时间线位置、动作提交/校验、外部事实、policy 决策和观测结果
 │   ├── convert_fflogs/
 │   │   └── cli.py                                    保留 python3 -m scripts.convert_fflogs.cli 命令，调用 ccg_cli.menu.run_conversion，未指定 --training-selection 时转换全部输入
-│   ├── fflogs_scraper/                               FFLogs 下载工具包，按 API、配置、格式契约、下载编排和文件 I/O 分层；保存整场报告和事件供离线分析与训练转换
-│   │   ├── api/                                      FFLogs V2 API 访问
-│   │   │   ├── __init__.py                           API 子包入口
-│   │   │   └── client.py                             OAuth、按地区绑定 GraphQL 端点、事件分页、玩家解析、API 默认/指定分区与角色历史排名查询
-│   │   ├── config/                                   下载常量、环境变量与输入校验
-│   │   │   ├── __init__.py                           配置子包入口
-│   │   │   ├── batch.py                              加载并校验批量下载的验证集比例配置
-│   │   │   ├── constants.py                          请求指纹、事件上限、格式版本与补丁日期常量
-│   │   │   ├── encounters.py                         加载并校验下载目标 YAML；副本代号或单战斗 Zone ID 解析
-│   │   │   ├── environment.py                        通过 python-dotenv 加载根目录 .env，环境变量优先
-│   │   │   └── validation.py                         GraphQL 标量、排行指标和报告编号校验
-│   │   ├── contracts/                                报告、战斗和事件格式契约
-│   │   │   ├── __init__.py                           契约子包入口
-│   │   │   ├── events.py                             嵌套技能适配、友好关系与事件完整性标记
-│   │   │   ├── models.py                             FightInfo 和 ReportMeta 元数据容器
-│   │   │   ├── rankings.py                           历史击杀记录、匿名筛选与 ranking 元数据契约；百分位分档复用脚本公共目录约定
-│   │   │   └── report.py                             V2 报告适配、真实 fight ID 选择和训练索引包装
-│   │   ├── download/                                 下载与目录查询编排
-│   │   │   ├── __init__.py                           下载子包入口
-│   │   │   ├── batch.py                              历史百分位十档配额下载、同档失败补位、本地有效库存核算及代号目标目录解析
-│   │   │   ├── encounters.py                         副本区域与战斗目录展示
-│   │   │   ├── sampling.py                           总量均分、API 默认/指定分区角色发现、匿名排除与历史记录去重；不负责文件下载
-│   │   │   └── single.py                             单报告下载，支持整场事件与伤害表模式
-│   │   ├── io/                                       下载链接解析与文件名构造
-│   │   │   ├── __init__.py                           I/O 子包入口
-│   │   │   ├── filenames.py                          单场与批量文件名构造及路径字符隔离
-│   │   │   └── urls.py                               FFLogs URL 的 report、fight 和 source 解析
-│   │   ├── __init__.py                               公开导出 API 客户端、元数据容器和 URL 解析器
-│   │   ├── __main__.py                               python3 -m scripts.fflogs_scraper 模块入口
-│   │   └── cli.py                                    命令参数、认证、中断处理和子命令分发
 │   ├── model_analysis/                               科研模型分析 PNG 输出包，中心入口统一加载 checkpoint/raw JSON 对应的 compiled cache 与 YAML 模型精度；cache 缺失或过期时委托同包缓存编译入口补齐，各 outputs 子模块独立生成分析图
 │   │   ├── job_labels/                               按职业路由科研分析标签；未知职业返回 `unknown`
 │   │   │   ├── __init__.py                           分析标签职业路由入口
@@ -202,6 +204,7 @@ FFXIV_CCG/
 │   │   └── workflow.py                               根目录 Bash 菜单入口的 Python 工作流入口；empty/scene 验收共享模型与多队列引擎，普通 ONNX 回放复用批量入口
 │   ├── __init__.py                                   scripts 包入口
 │   ├── dataset_compression.py                        一次性迁移旧 raw/annotated 普通 JSON 到 `.json.br`；核对标注与原始战斗一致后移除旧 source SHA，默认保留原文件
+│   ├── fflogs_scraper.py                             保留 python3 -m scripts.fflogs_scraper 命令，调用 ccg_cli.menu.run_download
 │   ├── ffxiv_ccg.py                                  保留 python3 -m scripts.ffxiv_ccg 命令，调用 ccg_cli.menu
 │   └── tensorboard_server.py                         仅加载所选 BC/GRPO 阶段配置后启动监控，使用根目录 `.env` 的模型选择与端口，支持后台就绪检查、训练入口退出时回收服务和打开本机 Web 视图
 ├── ffxiv_ccg.sh                                      Bash 入口，定位项目环境并将交互菜单和 --action 命令交给 ccg_cli

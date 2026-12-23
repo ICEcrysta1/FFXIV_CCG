@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件集中记录 `packages/` 下的命令行、日志转换和 Rust 状态机测试、`tests/` 下的 Python 与 Node 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
+本文件集中记录 `packages/` 下的命令行、FFLogs 下载与转换、Rust 状态机测试、`tests/` 下的 Python 与 Node 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
 
 ## 目录与覆盖职责
 
@@ -11,7 +11,8 @@ FFXIV_CCG/
 ├── packages/
 │   ├── ccg-cli/tests/
 │   │   ├── menu_test.py                              菜单分发、checkpoint 选择、交互续训确认、监控回收和 Bash 入口帮助
-│   │   └── convert_test.py                           转换命令的输入路径与选项、默认训练配额、并发上限和空编译结果处理
+│   │   ├── convert_test.py                           转换命令的输入路径与选项、默认训练配额、并发上限和空编译结果处理
+│   │   └── download_test.py                          下载命令帮助、参数校验与分发、认证和中断后的客户端回收
 │   ├── ccg-fflogs-convert/tests/                     FFLogs 转换测试，按包内 src/ 的目录和模块名组织 *_test.py
 │   │   ├── cache/
 │   │   │   ├── cache_compile_test.py                 训练与验证配额、缓存签名及复用、共享引擎和串并行编译一致性
@@ -39,6 +40,25 @@ FFXIV_CCG/
 │   │   │   ├── sample_builder_test.py                死亡标记、变长场景、跨分片批量编码与列损坏校验
 │   │   │   └── training_test.py                      动作排队、策略等待、死亡重置、动作前上下文和标签泄漏检测
 │   │   └── pipeline_test.py                          转换时保留完整战斗与长停手区间，依据真实施法时长标注移动
+│   ├── ccg-fflogs-download/tests/                    FFLogs 下载测试，目录和 *_test.py 文件名对应包内 src/
+│   │   ├── conftest.py                              analysis_meta 夹具，共用报告、玩家、宠物和敌人实例元数据
+│   │   ├── api/
+│   │   │   └── client_test.py                       GraphQL 参数校验、分区与地区路由、事件完整分页、历史排名查询和 HTTP 会话回收
+│   │   ├── config/
+│   │   │   ├── batch_test.py                        批量下载的验证集比例配置与参数校验
+│   │   │   ├── encounters_test.py                   下载目标 YAML、单战斗 Zone 及 M12s 上下场映射
+│   │   │   └── environment_test.py                  根目录 .env 定位和已有环境变量优先级
+│   │   ├── contracts/
+│   │   │   ├── events_test.py                       技能字段结构、外部增益与目标可选中状态
+│   │   │   ├── rankings_test.py                     百分位分档和历史排名记录
+│   │   │   └── report_test.py                       报告元数据、地区、玩家归属及训练字段兼容性
+│   │   ├── download/
+│   │   │   ├── batch_test.py                        分档保存、同档补位、库存完整性与提前停止
+│   │   │   ├── sampling_test.py                     十档配额、历史记录发现、匿名排除和记录去重
+│   │   │   └── single_test.py                       单场战斗选择、事件完整性和无效输出拒绝
+│   │   └── io/
+│   │       ├── filenames_test.py                    下载文件名构造及路径字符隔离
+│   │       └── urls_test.py                         FFLogs 报告 URL 解析
 │   ├── ccg-fight-engine/tests/                      核心集成测试，目录与 src/ 对应，JSON 基线与读取它的测试同目录
 │   │   ├── mod.rs                                   Cargo 的 lib_test 入口，只声明模块和重导出
 │   │   ├── lib_test.rs                              从包清单目录定位仓库根目录，逐字段比较基线
@@ -105,18 +125,8 @@ FFXIV_CCG/
 │   │   │   ├── test_scheduler.py                     共享 `DecisionScheduler` 的绝对时间推进、scene 边界同步、读条/GCD/oGCD 调度与无法动作时间调度测试
 │   │   │   └── test_shared_entrypoints.py            冷缓存并行补编译与回放共用单引擎、显式资源归属、16 队列自检、历史消融及多场景 CLI/验收报告隔离测试
 │   │   ├── common/
-│   │   │   └── inprocess_backend_test.py             InProcessBackend 动作校验、读条覆盖、无子进程调用和 Python 原生观测类型测试
-│   │   ├── fflogs_scraper/                           FFLogs 下载工具包的职责测试
-│   │   │   ├── __init__.py                           测试子包入口
-│   │   │   ├── conftest.py                           共用报告、玩家、宠物和敌人实例元数据
-│   │   │   ├── test_api.py                           GraphQL 参数校验、事件完整分页与历史排名查询口径测试
-│   │   │   ├── test_batch_config.py                  批量下载比例 YAML 校验与向上取整配置测试
-│   │   │   ├── test_cli.py                           模块入口、命令分发与根目录 .env 定位测试
-│   │   │   ├── test_contracts.py                     报告与事件适配、玩家归属和训练字段兼容测试
-│   │   │   ├── test_download.py                      下载模式、分档保存、同档补位、已有文件完整性与提前停止测试
-│   │   │   ├── test_encounters.py                    下载目标 YAML、单战斗 Zone 及 M12s 上下场映射测试
-│   │   │   ├── test_io.py                            URL、文件名安全和 UTF-8/LF 原子写入测试
-│   │   │   └── test_sampling.py                      十档配额、百分位边界、非最佳历史记录、匿名/隐藏排除、记录去重和 API 分区一致性测试
+│   │   │   ├── inprocess_backend_test.py             InProcessBackend 动作校验、读条覆盖、无子进程调用和 Python 原生观测类型测试
+│   │   │   └── json_io_test.py                       JSON 文件原子写入、Brotli 压缩读取和无效输入处理
 │   │   ├── onnx_export/                              独立 ONNX 导出脚本测试子目录
 │   │   │   ├── __init__.py                           子包入口
 │   │   │   ├── test_config.py                        ONNX `.env` 合并、checkpoint→部署目录映射、无重复 history 容量和 parity 参数校验
@@ -184,5 +194,5 @@ FFXIV_CCG/
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现
 ├── conftest.py                                       pytest 公共引导、独立临时目录、默认职业与模型变体，以及黑魔 cs_backend 与 cs_skill_book 共享夹具
-└── pytest.ini                                        配置 pytest 对根目录 tests/、ccg-cli 和 ccg-fflogs-convert 包内测试的发现路径与缓存目录
+└── pytest.ini                                        配置根目录和三个 uv 工作区成员的测试发现路径与缓存目录，将仓库根目录加入导入路径，采用 importlib 区分不同目录中的同名测试模块
 ```

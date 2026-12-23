@@ -124,7 +124,7 @@ FFXIV_CCG/
 │   │   │   ├── black_mage.yaml                       黑魔 FFLogs 转换配置，定义基础 GCD 探针技能、`probe_skill_cast_time_seconds` 与需排除的加速 Buff ID
 │   │   │   └── machinist.yaml                        机工 FFLogs 转换配置，定义机工基础 GCD 探针技能与职业专用日志解释参数
 │   │   └── default.yaml                              FFLogs 转换全局 GCD 检测与连续速度阈值/采样参数；职业标签及转换 worker 分别读取根目录 `.env` 的 `FFXIV_JOB_TAG` 和 `CONVERT_FFLOGS_WORKERS`
-│   ├── fflogs_scraper/                               FFLogs 下载目标配置目录
+│   ├── fflogs_scraper/                               ccg-fflogs-download 使用的批量下载比例与副本目标配置
 │   │   ├── batch.yaml                                批量下载时验证集目标占训练集目标的比例
 │   │   └── encounters.yaml                           副本代号到 Zone/Encounter ID 的映射：FRU、M1s～M11s、M12sI/II 与 DancingMad
 │   ├── models/                                       训练与推理共用的策略模型配置，按 `.env` 的 `FFXIV_JOB_TAG` 与 `FFXIV_MODEL_VARIANT` 选择职业目录下的模型变体
@@ -167,8 +167,9 @@ FFXIV_CCG/
 │   ├── Tools/                                        旧工具脚本和辅助程序
 │   └── Training/                                     旧训练代码与配置
 ├── packages/
-│   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择和转换参数解析
+│   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择和下载、转换参数解析
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
+│   ├── ccg-fflogs-download/                          uv 工作区成员，负责 FFLogs API 查询、报告解析和单场及批量下载
 │   ├── ccg-fight-engine/                             Rust 状态机核心和共享基线测试工具
 │   ├── ccg-fight-engine-black-mage/                  黑魔职业库与黑魔回放基线
 │   ├── ccg-fight-engine-machinist/                   机工职业库与机工回放基线
@@ -191,7 +192,7 @@ FFXIV_CCG/
 ├── deny.toml                                         cargo-deny 的依赖安全公告、许可证、版本与来源检查规则
 ├── package-lock.json                                 离线动作质量桥接的 DOM 依赖锁文件，Node 依赖统一安装在项目根目录
 ├── package.json                                      离线动作质量桥接的独立 DOM 依赖声明（jsdom），Node 依赖统一安装在项目根目录
-├── pyproject.toml                                    uv 工作区成员 ccg-cli、ccg-fflogs-convert 及 Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具和互斥的 ONNX Runtime 依赖组
+├── pyproject.toml                                    uv 工作区成员 ccg-cli、ccg-fflogs-convert、ccg-fflogs-download 及 Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具和互斥的 ONNX Runtime 依赖组
 ├── README.md                                         项目命令说明文件
 ├── rust-toolchain.toml                               固定 Rust 1.100.1 工具链及 rustfmt、Clippy 组件
 ├── rustfmt.toml                                      工作区 Rust 代码格式设置

@@ -1,4 +1,4 @@
-"""模块入口、命令分发和拆分后的根目录环境变量定位测试。"""
+"""下载模块入口、参数分发和会话管理。"""
 
 import os
 import subprocess
@@ -7,9 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-from scripts.fflogs_scraper import cli
-from scripts.fflogs_scraper.config import environment
+from ccg_cli import download as cli
+from ccg_cli import menu
 
 
 def test_module_help_runs_without_credentials():
@@ -31,29 +30,6 @@ def test_module_help_runs_without_credentials():
     assert "FFLogs 战斗数据拉取" in result.stdout
 
 
-def test_dotenv_resolves_project_root_after_move_and_preserves_environment(monkeypatch, tmp_path):
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    (project_root / ".env").write_text(
-        "FFLOGS_V2_CLIENT_ID=root-id\nFFLOGS_V2_CLIENT_SECRET=root-secret\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    (tmp_path / ".env").write_text(
-        "FFLOGS_V2_CLIENT_ID=wrong-id\n", encoding="utf-8", newline="\n",
-    )
-    monkeypatch.setattr(
-        environment, "__file__",
-        str(project_root / "scripts/fflogs_scraper/config/environment.py"),
-    )
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("FFLOGS_V2_CLIENT_ID", raising=False)
-    monkeypatch.setenv("FFLOGS_V2_CLIENT_SECRET", "existing-secret")
-    environment._load_dotenv()
-    assert os.environ["FFLOGS_V2_CLIENT_ID"] == "root-id"
-    assert os.environ["FFLOGS_V2_CLIENT_SECRET"] == "existing-secret"
-
-
 @pytest.mark.parametrize("arguments, command, expected", [
     (["single", "https://www.fflogs.com/reports/ABC123?fight=last&source=1"],
      "single", {"url": "https://www.fflogs.com/reports/ABC123?fight=last&source=1"}),
@@ -70,7 +46,6 @@ def test_dotenv_resolves_project_root_after_move_and_preserves_environment(monke
     (["encounters", "-z", "39"], "encounters", {"zone": 39}),
 ])
 def test_cli_dispatch_preserves_arguments(monkeypatch, arguments, command, expected):
-    monkeypatch.setattr(sys, "argv", ["fflogs_scraper", *arguments])
     monkeypatch.setattr(cli, "_load_dotenv", lambda: None)
     monkeypatch.setenv("FFLOGS_V2_CLIENT_ID", "test-id")
     monkeypatch.setenv("FFLOGS_V2_CLIENT_SECRET", "test-secret")
@@ -99,7 +74,7 @@ def test_cli_dispatch_preserves_arguments(monkeypatch, arguments, command, expec
             ("batch", training_client, args, validation_client),
         ),
     )
-    cli.main()
+    assert menu.main(["--action", "fflogs", *arguments]) == 0
     expected_regions = ("CN", "NA") if command == "batch" else (None,)
     assert credentials == [
         (("test-id", "test-secret"), {"server_region": region} if region else {})
@@ -116,7 +91,7 @@ def test_cli_dispatch_preserves_arguments(monkeypatch, arguments, command, expec
 
 
 def test_cli_closes_http_session_when_download_fails(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["fflogs_scraper", "batch", "-e", "98", "--output", "raw/FRU"])
+    arguments = ["batch", "-e", "98", "--output", "raw/FRU"]
     monkeypatch.setattr(cli, "_load_dotenv", lambda: None)
     monkeypatch.setenv("FFLOGS_V2_CLIENT_ID", "test-id")
     monkeypatch.setenv("FFLOGS_V2_CLIENT_SECRET", "test-secret")
@@ -133,12 +108,12 @@ def test_cli_closes_http_session_when_download_fails(monkeypatch):
     monkeypatch.setattr(cli, "_cmd_batch", fail_download)
 
     with pytest.raises(RuntimeError, match="下载失败"):
-        cli.main()
+        menu.run_download(arguments)
     assert closed == [True, True]
 
 
 def test_batch_interrupt_cancels_both_region_clients(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["fflogs_scraper", "batch", "-e", "1079", "--output", "raw/FRU"])
+    arguments = ["batch", "-e", "1079", "--output", "raw/FRU"]
     monkeypatch.setattr(cli, "_load_dotenv", lambda: None)
     monkeypatch.setenv("FFLOGS_V2_CLIENT_ID", "test-id")
     monkeypatch.setenv("FFLOGS_V2_CLIENT_SECRET", "test-secret")
@@ -158,7 +133,7 @@ def test_batch_interrupt_cancels_both_region_clients(monkeypatch):
     monkeypatch.setattr(cli, "FFLogsV2Client", make_client)
     monkeypatch.setattr(cli.signal, "signal", lambda _signal, callback: callbacks.append(callback))
     monkeypatch.setattr(cli, "_cmd_batch", lambda *_args: callbacks[0](None, None))
-    cli.main()
+    menu.run_download(arguments)
     assert [client.server_region for client in clients] == ["CN", "NA"]
     assert cancelled == ["CN", "NA"]
 
@@ -168,18 +143,18 @@ def test_batch_interrupt_cancels_both_region_clients(monkeypatch):
     ("--partition", "0"), ("--partition", "-1"), ("--partition", "-2"), ("--bracket", "-1"),
 ])
 def test_batch_invalid_limits_fail_before_authentication(monkeypatch, option, value):
-    monkeypatch.setattr(sys, "argv", ["fflogs_scraper", "batch", "-e", "1079", option, value])
+    arguments = ["batch", "-e", "1079", option, value]
     def unexpected_auth():
         pytest.fail("无效参数不应读取凭证或请求 API")
     monkeypatch.setattr(cli, "_load_dotenv", unexpected_auth)
     with pytest.raises(SystemExit) as error:
-        cli.main()
+        menu.run_download(arguments)
     assert error.value.code == 2
 
 
 def test_batch_requires_output_before_authentication(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["fflogs_scraper", "batch", "-e", "1079"])
+    arguments = ["batch", "-e", "1079"]
     monkeypatch.setattr(cli, "_load_dotenv", lambda: pytest.fail("未提供输出目录不应读取凭证"))
     with pytest.raises(SystemExit) as error:
-        cli.main()
+        menu.run_download(arguments)
     assert error.value.code == 2

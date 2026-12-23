@@ -1,8 +1,7 @@
 """FFLogs 下载器测试共用的报告元数据。"""
 
 import pytest
-
-from scripts.fflogs_scraper.contracts import report
+from ccg_fflogs_download.contracts import report
 
 
 @pytest.fixture

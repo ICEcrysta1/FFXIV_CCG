@@ -3,8 +3,7 @@
 from pathlib import Path
 
 import pytest
-
-from scripts.fflogs_scraper.config.encounters import (
+from ccg_fflogs_download.config.encounters import (
     load_download_encounters,
     resolve_download_encounter,
 )

@@ -1,14 +1,9 @@
-"""历史记录发现、匿名排除与百分位配额测试。"""
+"""验证历史记录筛选、角色去重和百分位配额。"""
 
 from types import SimpleNamespace
 
 import pytest
-
-from scripts.fflogs_scraper.contracts.rankings import (
-    _historical_report_from_rank,
-    _percentile_bucket,
-)
-from scripts.fflogs_scraper.download.sampling import (
+from ccg_fflogs_download.download.sampling import (
     _allocate_percentile_quotas,
     _iter_historical_reports,
 )
@@ -34,36 +29,11 @@ def test_invalid_total_is_rejected(value, error_type):
         _allocate_percentile_quotas(value)
 
 
-@pytest.mark.parametrize("value,bucket", [
-    (0, "00-10"), (9.999, "00-10"), (10, "10-20"), (89.999, "80-90"),
-    (90, "90-100"), (100, "90-100"),
-])
-def test_bucket_boundaries(value, bucket):
-    assert _percentile_bucket(value) == bucket
-
-
-@pytest.mark.parametrize("value", [None, True, -0.1, 100.1, float("nan"), float("inf")])
-def test_unknown_or_invalid_percentile_is_not_guessed(value):
-    with pytest.raises((TypeError, ValueError)):
-        _percentile_bucket(value)
-
-
 def _rank(code, percentile, **extra):
     return {
         "report": {"code": code, "fightID": 33}, "spec": "BlackMage",
         "historicalPercent": percentile, "amount": 123, "lockedIn": True, **extra,
     }
-
-
-def test_parse_requires_historical_percentile_and_preserves_zero():
-    rank = _rank("ABC123", 0)
-    record = _historical_report_from_rank(rank, player_name="Player", lodestone_id=1, spec_name="BlackMage")
-    assert record.percentile == 0
-    assert record.bucket == "00-10"
-    assert record.ranking_metadata("rdps")["timeframe"] == "historical"
-    del rank["historicalPercent"]
-    rank["rankPercent"] = 90
-    assert _historical_report_from_rank(rank, player_name="Player", lodestone_id=1, spec_name="BlackMage") is None
 
 
 @pytest.mark.parametrize("partition", [None, 25])

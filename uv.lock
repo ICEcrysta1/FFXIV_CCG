@@ -18,6 +18,7 @@ conflicts = [[
 members = [
     "ccg-cli",
     "ccg-fflogs-convert",
+    "ccg-fflogs-download",
     "ffxiv-ccg",
 ]
 
@@ -71,10 +72,14 @@ version = "0.2.0"
 source = { editable = "packages/ccg-cli" }
 dependencies = [
     { name = "ccg-fflogs-convert" },
+    { name = "ccg-fflogs-download" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" }]
+requires-dist = [
+    { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
+    { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
+]
 
 [[package]]
 name = "ccg-fflogs-convert"
@@ -86,6 +91,17 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "numpy", specifier = ">=1.24" }]
+
+[[package]]
+name = "ccg-fflogs-download"
+version = "0.2.0"
+source = { editable = "packages/ccg-fflogs-download" }
+dependencies = [
+    { name = "curl-cffi" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "curl-cffi", specifier = ">=0.7" }]
 
 [[package]]
 name = "certifi"
@@ -317,7 +333,7 @@ dependencies = [
     { name = "brotli" },
     { name = "ccg-cli" },
     { name = "ccg-fflogs-convert" },
-    { name = "curl-cffi" },
+    { name = "ccg-fflogs-download" },
     { name = "fight-engine-native" },
     { name = "matplotlib" },
     { name = "numpy" },
@@ -355,7 +371,7 @@ requires-dist = [
     { name = "brotli", specifier = ">=1.1" },
     { name = "ccg-cli", editable = "packages/ccg-cli" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
-    { name = "curl-cffi", specifier = ">=0.7" },
+    { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },

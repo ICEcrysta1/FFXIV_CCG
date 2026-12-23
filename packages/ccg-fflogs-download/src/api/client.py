@@ -215,7 +215,7 @@ class FFLogsV2Client:
             report = data.get("reportData", {}).get("report", {})
             events_wrapper = report.get("events") if report else None
             if not isinstance(events_wrapper, dict) or not isinstance(events_wrapper.get("data"), list):
-                raise RuntimeError("FFLogs 未返回有效 events.data，不能视为完整空日志")
+                raise RuntimeError("FFLogs 未返回有效 events.data，不能视为完整空日志")  # noqa: TRY004 -- 上游响应不完整
             events = events_wrapper["data"]
             next_ts = events_wrapper.get("nextPageTimestamp")
 

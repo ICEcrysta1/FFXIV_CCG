@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from common.configuration.yaml import load_yaml_mapping
+from common.game.config import PROJECT_ROOT
 
-CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "fflogs_scraper" / "encounters.yaml"
+CONFIG_PATH = PROJECT_ROOT / "config" / "fflogs_scraper" / "encounters.yaml"
 
 
 @dataclass(frozen=True)

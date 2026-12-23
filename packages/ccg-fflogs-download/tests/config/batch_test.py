@@ -3,8 +3,7 @@
 from decimal import Decimal
 
 import pytest
-
-from scripts.fflogs_scraper.config.batch import load_validation_ratio
+from ccg_fflogs_download.config.batch import load_validation_ratio
 
 
 def test_default_validation_ratio():

@@ -23,6 +23,7 @@
 
 ### Changed
 
+- FFLogs 下载器迁到 `packages/ccg-fflogs-download`。菜单第 1 项保留交互下载，`./ffxiv_ccg.sh --action fflogs` 也可直接接 `single`、`batch` 或 `encounters`。原有 `python3 -m scripts.fflogs_scraper` 命令仍可使用。
 - 菜单和命令分发迁到 `packages/ccg-cli`，FFLogs 转换逻辑迁到 `packages/ccg-fflogs-convert`。两个包共用根目录的 uv 工作区。保留 `./ffxiv_ccg.sh` 和原有 Python 模块命令，`./ffxiv_ccg.sh --action convert --help` 可查看转换参数。
 - 状态机核心、黑魔、机工和 Python 绑定迁到 `packages/` 下的四个平级目录，共用根目录的 Cargo 工作区和 `Cargo.lock`。Rust 包名和 Python 导入名保持不变，已有环境运行 `uv sync --locked` 即可切换到新路径。
 - Python 依赖改由 uv 管理。`setup.sh` 按 `uv.lock` 同步项目环境，默认安装开发工具和 GPU 版 ONNX Runtime。PyTorch 和 ONNX 相关依赖的版本由 uv 锁定，BF16 导出保留设备和执行提供程序检查，部署包记录实际导出版本。

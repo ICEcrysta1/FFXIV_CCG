@@ -1,4 +1,4 @@
-"""FFLogs 下载器 download 职责回归测试。"""
+"""验证批量下载的分桶配额、分区、数据源和本地报告复用。"""
 
 from dataclasses import replace
 from decimal import Decimal
@@ -6,16 +6,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-from scripts.common.json_io import read_json
-from scripts.common.json_io import atomic_write_json
-from scripts.fflogs_scraper import FFLogsV2Client
-from scripts.fflogs_scraper.contracts.rankings import HistoricalReport
-from scripts.fflogs_scraper.download import batch, single
-from scripts.fflogs_scraper.download.sampling import (
+from ccg_fflogs_download import FFLogsV2Client
+from ccg_fflogs_download.contracts.rankings import HistoricalReport
+from ccg_fflogs_download.download import batch
+from ccg_fflogs_download.download.sampling import (
     _allocate_percentile_quotas,
     _iter_historical_reports,
 )
+
+from scripts.common.json_io import atomic_write_json, read_json
 
 
 def _stub_report_download(monkeypatch, client, meta):
@@ -80,54 +79,6 @@ def test_batch_download_uses_combined_metadata_and_player_query(monkeypatch, tmp
     payload = read_json(next(tmp_path.glob("*.json.br")))
     assert payload["source_id"] == 1
     assert "playerDetails" not in payload
-
-
-@pytest.mark.parametrize("events_only", [True, False])
-def test_single_download_resolves_last_fight_and_fetches_full_events(monkeypatch, tmp_path, analysis_meta, events_only):
-    client = FFLogsV2Client("id", "secret")
-    monkeypatch.setattr(client, "get_report_fights", lambda code: analysis_meta)
-    requests = []
-    def get_events(code, fight, source_id=None, *, require_complete=False):
-        requests.append((fight.id, source_id, require_complete))
-        return []
-    monkeypatch.setattr(client, "get_fight_events", get_events)
-    monkeypatch.setattr(client, "get_damage_table", lambda *args: {"entries": []})
-    output = tmp_path / "single.json.br"
-    args = SimpleNamespace(url="https://www.fflogs.com/reports/ABC123?fight=last&source=1",
-                           report=None, fight=None, source=None, events_only=events_only,
-                           damage_only=False, output=str(output), output_dir=None)
-    single._cmd_single(client, args)
-    payload = read_json(output)
-    assert payload["fight_id"] == 33
-    assert payload["source_id"] == 1
-    assert payload["events_complete"] is True
-    assert requests == [(33, None, True)]
-    assert ("damage_table" in payload) is not events_only
-
-
-def test_incomplete_download_does_not_create_output(monkeypatch, tmp_path, analysis_meta):
-    client = FFLogsV2Client("id", "secret")
-    monkeypatch.setattr(client, "get_report_fights", lambda code: analysis_meta)
-    def fail(*args, **kwargs):
-        raise RuntimeError("不完整事件")
-    monkeypatch.setattr(client, "get_fight_events", fail)
-    output = tmp_path / "report.json.br"
-    args = SimpleNamespace(url=None, report="ABC123", fight=33, source=1,
-                           events_only=True, damage_only=False, output=str(output), output_dir=None)
-    with pytest.raises(RuntimeError, match="不完整事件"):
-        single._cmd_single(client, args)
-    assert not output.exists()
-
-
-def test_single_download_rejects_plain_json_before_api_request(monkeypatch, tmp_path):
-    client = FFLogsV2Client("id", "secret")
-    monkeypatch.setattr(client, "get_report_fights", lambda *_args: pytest.fail("must reject before API request"))
-    args = SimpleNamespace(
-        url=None, report="ABC123", fight=33, source=1,
-        output=str(tmp_path / "report.json"),
-    )
-    with pytest.raises(ValueError, match=".json.br"):
-        single._cmd_single(client, args)
 
 
 def test_stratified_download_saves_bucket_metadata_and_replaces_failed_candidate(monkeypatch, tmp_path, analysis_meta):

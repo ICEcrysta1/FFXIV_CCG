@@ -60,7 +60,7 @@ def _cmd_single(client: FFLogsV2Client, args) -> None:
             try:
                 table = client.get_damage_table(report_code, fight, source_id)
                 result["damage_table"] = table
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- 伤害表失败时仍需保存完整战斗事件
                 logger.warning("获取伤害表失败: %s", e)
         # 分析器需要整场事实；选定玩家只用于训练索引与伤害表。
         if fight:

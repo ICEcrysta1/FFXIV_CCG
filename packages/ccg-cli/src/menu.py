@@ -162,6 +162,75 @@ def run_module(module: str, *arguments: str) -> int:
     return subprocess.run([sys.executable, "-m", module, *arguments], cwd=PROJECT_ROOT, check=False).returncode
 
 
+def run_download(argv: list[str], *, prog: str | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog=prog,
+        description="FFLogs 战斗数据拉取工具 (V2 GraphQL API)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+常用命令
+  %(prog)s single "https://www.fflogs.com/reports/JFLCXcQjBd9zgWR1?fight=6&type=damage-done&source=10"
+  %(prog)s single --report JFLCXcQjBd9zgWR1 --fight 6 --source 10
+  %(prog)s batch FRU --count 200
+  %(prog)s batch 65 --count 200
+  %(prog)s batch -e 1079 --spec-name BlackMage --count 200 --output data/human/job/black_mage/raw/FRU
+  %(prog)s encounters -z 39
+
+认证设置
+  在 FFLogs -> 我的 -> API 获取 V2 Client ID 和 Client Secret，写入根目录 .env。
+    FFLOGS_V2_CLIENT_ID=your_client_id
+    FFLOGS_V2_CLIENT_SECRET=your_client_secret
+        """,
+    )
+
+    parser.add_argument("--verbose", "-v", action="store_true", help="详细日志")
+
+    sub = parser.add_subparsers(dest="command", required=True, help="子命令")
+
+    single = sub.add_parser("single", help="单报告下载")
+    single.add_argument("url", nargs="?", help="FFLogs 报告 URL")
+    single.add_argument("--report", "-r", help="报告码")
+    single.add_argument("--fight", "-f", type=int, default=0,
+                        help="Fight ID (0=全部, -1=最后一场)")
+    single.add_argument("--source", "-s", type=int, help="玩家 source ID")
+    single.add_argument("--output", "-o", help="输出文件路径")
+    single.add_argument("--output-dir", default="data", help="输出目录 (默认 data/)")
+    single.add_argument("--events-only", action="store_true", help="只拉事件")
+    single.add_argument("--damage-only", action="store_true", help="只拉伤害表")
+
+    batch_cmd = sub.add_parser("batch", help="国服十档训练下载，并自动补充美服高分验证数据")
+    batch_cmd.add_argument("target", nargs="?", help="配置中的副本代号，单战斗 Zone 也可输入 Zone ID")
+    batch_cmd.add_argument("--encounter", "-e", type=int, default=None,
+                           help="Encounter ID")
+    batch_cmd.add_argument("--zone", "-z", type=int, help="Zone ID (用于列出 encounters)")
+    batch_cmd.add_argument("--spec-name", default=None,
+                           help="职业名；副本代号模式默认采用当前模型职业，旧 -e 模式默认 BlackMage")
+    batch_cmd.add_argument("--count", type=int, default=200,
+                            help="国服训练目标份数，自动均分十档；美服验证目标按 config/fflogs_scraper/batch.yaml 比例计算")
+    batch_cmd.add_argument("--partition", type=int, default=None,
+                           help="API 排名分区 ID；不指定时使用 API 默认分区")
+    batch_cmd.add_argument("--bracket", "-b", type=int, default=0,
+                           help="角色发现使用的补丁分组 ID；0=不限制，非百分位档位")
+    batch_cmd.add_argument("--metric", default="rdps",
+                            choices=["dps", "rdps", "ndps", "adps"],
+                            help="排行指标 (默认 rdps)")
+    batch_cmd.add_argument("--max-pages", type=int, default=10,
+                           help="所选分区最多查询的角色榜单页数 (默认 10)")
+    batch_cmd.add_argument("--mode", "-m",
+                           choices=["default", "events-only", "damage-only"],
+                           default="default", help="下载模式")
+    batch_cmd.add_argument("--output", "-o",
+                            help="训练副本目录，必须指向 raw/<副本>；验证写入 raw/VAL/<副本>")
+
+    enc_cmd = sub.add_parser("encounters", help="列出 zones 或 zone 下的 encounters")
+    enc_cmd.add_argument("--zone", "-z", type=int, help="Zone ID (列出其 encounters)")
+    args = parser.parse_args(argv)
+
+    from . import download
+
+    download.run(args, parser)
+
+
 def run_conversion(argv: list[str], *, default_training_selection: bool) -> None:
     """菜单默认按训练配额转换，原模块命令默认转换全部输入。"""
     parser = argparse.ArgumentParser(
@@ -197,9 +266,23 @@ def run_conversion(argv: list[str], *, default_training_selection: bool) -> None
 
 
 def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: bool = False,
-                force_resume_data_mismatch: bool = False, convert_args: list[str] | None = None) -> int:
+                force_resume_data_mismatch: bool = False, action_args: list[str] | None = None) -> int:
+    if action == "fflogs":
+        if not action_args:
+            target = input("请输入副本代号（如 FRU、M1s）或 Zone ID（直接回车取消）：").strip()
+            if not target:
+                return 0
+            value = input("请输入训练集目标份数（验证集按下载器配置计算，直接回车取消）：").strip()
+            if not value:
+                return 0
+            count = int(value)
+            if count < 1:
+                raise ValueError("训练集目标份数必须是正整数。")
+            action_args = ["batch", target, "--count", str(count)]
+        run_download(action_args, prog="./ffxiv_ccg.sh --action fflogs")
+        return 0
     if action == "convert":
-        run_conversion(convert_args or [], default_training_selection=True)
+        run_conversion(action_args or [], default_training_selection=True)
         return 0
     selected = None
     selection = None
@@ -218,20 +301,7 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             raise ValueError("恢复训练仅支持 BC checkpoint；GRPO checkpoint 可作为新的 GRPO 权重起点。")
         if interactive and not force_resume_data_mismatch:
             force_resume_data_mismatch = confirm_resume(selected, selection)
-    download_arguments = []
-    if action == "fflogs":
-        target = input("请输入副本代号（如 FRU、M1s）或 Zone ID（直接回车取消）：").strip()
-        if not target:
-            return 0
-        value = input("请输入训练集目标份数（验证集按下载器配置计算，直接回车取消）：").strip()
-        if not value:
-            return 0
-        count = int(value)
-        if count < 1:
-            raise ValueError("训练集目标份数必须是正整数。")
-        download_arguments = ["batch", target, "--count", str(count)]
     modules = {
-        "fflogs": ("scripts.fflogs_scraper", download_arguments),
         "annotate": ("scripts.action_quality", []),
         "train": ("training.train", []),
         "resume": ("training.train", ["--resume", selected["path"]] if selected else []),
@@ -268,20 +338,20 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action convert --help 查看转换参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action fflogs --help 或 --action convert --help 查看下载或转换参数。",
     )
     parser.add_argument("-h", "--help", action="store_true", help="显示帮助并退出")
     parser.add_argument("--action", default="menu", help="menu 或 " + ", ".join(action for action, _ in MENU_ENTRIES))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")
     parser.add_argument("--force-resume-data-mismatch", action="store_true", help="明确允许续训数据份数变化")
     args, extra = parser.parse_known_args(argv)
-    is_convert = args.action.strip().lower() == "convert"
-    if args.help and not is_convert:
+    if args.action.strip().lower() in {"fflogs", "convert"}:
+        if args.help:
+            extra.append("--help")
+    elif args.help:
         parser.print_help()
         return 0
-    if args.help:
-        extra = ["--help"]
-    if extra and not is_convert:
+    elif extra:
         parser.error(f"无法识别的参数 {' '.join(extra)}")
     try:
         action = resolve_action(args.action)
@@ -291,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         if action == "exit":
             return 0
         return invoke_tool(action, checkpoint=args.checkpoint, interactive=interactive,
-                           force_resume_data_mismatch=args.force_resume_data_mismatch, convert_args=extra)
+                           force_resume_data_mismatch=args.force_resume_data_mismatch, action_args=extra)
     except OperationCancelled as error:
         print(str(error))
         return 0
