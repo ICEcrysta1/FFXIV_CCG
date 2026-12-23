@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,32 +186,25 @@ class OperationCancelled(Exception):
     """用户取消菜单操作。"""
 
 
-def run_module(module: str, *arguments: str) -> int:
-    from ccg_config.project import PROJECT_ROOT
-
-    return subprocess.run([sys.executable, "-m", module, *arguments], cwd=PROJECT_ROOT, check=False).returncode
+def _training_parser(action: str, description: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=f"./ffxiv_ccg.sh --action {action}", description=description, allow_abbrev=False,
+    )
+    parser.add_argument("--config", type=Path, help="职业 YAML 配置，默认按根目录 .env 选择")
+    parser.add_argument("--raw-data-dir", type=Path, help="覆盖 YAML 中的输入 JSON 目录")
+    parser.add_argument("--output-dir", type=Path, help="覆盖训练输出目录")
+    parser.add_argument("--lr", type=float, dest="learning_rate", help="覆盖学习率")
+    parser.add_argument("--max-files", type=int, help="覆盖 training.max_files，按副本目录比例最多使用 N 个输入 JSON 文件")
+    parser.add_argument("--device", help="覆盖根目录 .env 中的训练设备，可选 cuda 或 cpu")
+    return parser
 
 
 def run_bc(
     argv: list[str], *, resume: bool, checkpoint: Path | None, force_resume_data_mismatch: bool, interactive: bool,
 ) -> None:
-    action = "resume" if resume else "train"
-    parser = argparse.ArgumentParser(
-        prog=f"./ffxiv_ccg.sh --action {action}", description="训练职业行为克隆模型", allow_abbrev=False,
-    )
-    parser.add_argument("--config", type=Path, default=None, help="职业 YAML 配置；默认读取根目录 .env")
-    parser.add_argument("--raw-data-dir", type=Path, default=None, help="覆盖 YAML 中的输入 JSON 目录")
-    parser.add_argument("--output-dir", type=Path, default=None, help="覆盖 YAML 中的 checkpoint 目录")
-    parser.add_argument("--epochs", type=int, default=None, help="覆盖训练轮数")
-    parser.add_argument("--batch-size", type=int, default=None, help="覆盖 batch size")
-    parser.add_argument("--lr", type=float, default=None, help="覆盖学习率")
-    parser.add_argument(
-        "--max-files",
-        type=int,
-        default=None,
-        help="覆盖 training.max_files：按副本目录比例最多使用 N 个输入 JSON 文件；省略时读取 YAML",
-    )
-    parser.add_argument("--device", default=None, help="覆盖根目录 .env 中的训练设备：cuda 或 cpu")
+    parser = _training_parser("resume" if resume else "train", "训练职业行为克隆模型")
+    parser.add_argument("--epochs", type=int, help="覆盖训练轮数")
+    parser.add_argument("--batch-size", type=int, help="覆盖 batch size")
     if resume:
         parser.epilog = CHECKPOINT_HELP + " --force-resume-data-mismatch 允许训练或验证数据份数变化。"
     args = parser.parse_args(argv)
@@ -227,6 +219,36 @@ def run_bc(
     args.force_resume_data_mismatch = force_resume_data_mismatch
     with training_monitor("bc", config=args.config):
         training.run(args)
+
+
+def run_grpo(argv: list[str], *, checkpoint: Path | None = None) -> None:
+    parser = _training_parser("grpo", "使用真实战斗场景和贪心基准进行 GRPO 后训练")
+    parser.epilog = CHECKPOINT_HELP + " 可从 BC 或 GRPO 权重开始新一轮训练。"
+    parser.add_argument("--precision", choices=("float32", "float16", "bf16"), help="回放和训练的前向精度")
+    parser.add_argument("--samples-per-scene", "--group-size", dest="group_size", type=int,
+                        help="每个场景采样的轨迹数，不含贪心基准")
+    parser.add_argument("--prompt-batch-size", type=int, help="每轮战斗场景数")
+    parser.add_argument("--iterations", dest="max_iterations", type=int, help="后训练迭代轮数")
+    parser.add_argument("--max-duration-seconds", type=float, help="每条轨迹的时间上限，单位为秒")
+    parser.add_argument("--temperature", type=float, help="采样温度")
+    parser.add_argument("--top-p", type=float, help="核采样累计概率阈值")
+    parser.add_argument("--inner-updates", type=int, help="每轮采样后遍历全部决策的次数")
+    parser.add_argument("--minibatch-size", type=int, help="每次更新使用的决策数")
+    parser.add_argument("--warmup-steps", type=int, help="学习率预热步数")
+    parser.add_argument("--clip-low", type=float, help="策略概率比的下界裁剪幅度")
+    parser.add_argument("--clip-high", type=float, help="策略概率比的上界裁剪幅度")
+    parser.add_argument("--kl-coefficient", type=float, help="KL 惩罚系数")
+    parser.add_argument("--greedy-guard-tolerance", type=float, help="回滚前允许的平均贪心 PPG 降幅")
+    parser.add_argument("--advantage-scale-floor-ratio", type=float, help="优势缩放的相对下限")
+    parser.add_argument("--advantage-clip", type=float, help="优势的对称裁剪上限")
+    args = parser.parse_args(argv)
+
+    from ccg_tensorboard.server import training_monitor
+
+    from . import grpo
+
+    with training_monitor("grpo", config=args.config):
+        grpo.run(checkpoint=checkpoint, **vars(args))
 
 
 def run_download(argv: list[str]) -> None:
@@ -547,29 +569,22 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             force_resume_data_mismatch=force_resume_data_mismatch,
         )
         return 0
-    if action != "grpo":
-        raise ValueError(f"未知操作：{action}")
-
-    from ccg_tensorboard.server import training_monitor
-
-    arguments = ["--checkpoint", str(checkpoint)] if checkpoint is not None else []
-    with training_monitor("grpo"):
-        status = run_module("grpo", *arguments)
-        if status != 0:
-            raise RuntimeError(f"工具执行失败，Python 退出码：{status}")
-    return 0
+    if action == "grpo":
+        run_grpo(action_args or [], checkpoint=checkpoint)
+        return 0
+    raise ValueError(f"未知操作：{action}")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert、train、resume、export、analysis、replay 或 tensorboard 的参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert、train、resume、grpo、export、analysis、replay 或 tensorboard 的参数。",
     )
     parser.add_argument("--action", default="menu", help=", ".join(ACTIONS))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")
     parser.add_argument("--force-resume-data-mismatch", action="store_true", help="明确允许续训数据份数变化")
     args, extra = parser.parse_known_args(argv)
-    if args.action.strip().lower() in {"menu", "grpo"}:
+    if args.action.strip().lower() == "menu":
         if "-h" in extra or "--help" in extra:
             parser.print_help()
             return 0

@@ -1,120 +1,82 @@
-"""GRPO 的混合优化器必须完整回滚矩阵动量、AdamW 状态与调度器。"""
+"""GRPO 权重、词表、优化器和调度器的保存与回滚。"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
-from types import SimpleNamespace
+from dataclasses import replace
 
 import pytest
+from ccg_config.grpo import GrpoConfig
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig, PolicyRunConfig
+from ccg_fixtures.grpo import TinyPolicy
+from ccg_fixtures.model import make_data_spec, make_input_contract
 from ccg_kernels.pytorch.backend import nn, torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_models.input_contract import ModelInputContract
+from ccg_models.model import CausalPolicyModel
+from ccg_models_replay.backends import PyTorchPolicyBackend
+from ccg_training.grpo.checkpoint import (
+    _restore_grpo_rollback_state,
+    _save_grpo_checkpoint,
+    _snapshot_optimizer_state,
+)
 from ccg_training.optimizer import build_optimizer
 
-import grpo.trainer as trainer_module
-from grpo.checkpoint import _restore_grpo_rollback_state, _snapshot_optimizer_state
-from grpo.config import GrpoConfig
 
-
-class _TinyPolicy(nn.Module):
-    """保留生产参数路径的微型 Transformer，执行真实前向与反向更新。"""
-
-    def __init__(self):
-        super().__init__()
-        layer = nn.TransformerEncoderLayer(
-            d_model=4, nhead=2, dim_feedforward=8, dropout=0.0, batch_first=True,
-        )
-        self.encoder = nn.TransformerEncoder(layer, 1, enable_nested_tensor=False)
-        self.scorer = nn.Linear(4, 2)
-
-    def forward(self, inputs):
-        return self.scorer(self.encoder(inputs))
-
-
-@pytest.mark.parametrize("name", ["adamw", "muon"])
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-def test_grpo_training_builds_its_own_optimizer_and_closes_engine(tmp_path, monkeypatch, name, dtype):
-    """正式入口使用 GRPO 参数建真实优化器，setup 中止时仍关闭共享引擎。"""
+def test_grpo_checkpoint_save_rejects_missing_model_variant(tmp_path):
     config = PolicyRunConfig(
         raw_data_dir=tmp_path,
-        output_dir=tmp_path / "output",
-        job_tag="black_mage",
-        model=ModelConfig(d_model=4, n_heads=2, n_layers=1, ff_dim=8),
+        output_dir=tmp_path,
+        job_tag=None,
     )
-    grpo = GrpoConfig(
-        optimizer=OptimizerConfig(name=name, momentum=0.8, ns_steps=3),
-        learning_rate=3e-5,
-        weight_decay=0.04,
-    )
-    model = _TinyPolicy().to(dtype=dtype)
-    model.config = config.model
-    # 来源 checkpoint 故意声明相反算法及不同 LR/WD，热启动不能复用其优化器配置。
-    checkpoint = {
-        "run_config": {
-            "optimizer": {"name": "adamw" if name == "muon" else "muon"},
-            "learning_rate": 0.2,
-            "weight_decay": 0.4,
-        },
-    }
-    checkpoint_path = tmp_path / "source.pt"
-    torch.save(checkpoint, checkpoint_path)
-    scene_path = tmp_path / "scene.json"
-    scene_path.write_text("{}", encoding="utf-8", newline="\n")
-    backend = SimpleNamespace(
-        model=model,
-        data_spec=SimpleNamespace(job_tag="black_mage", num_actions=2),
-        input_contract=object(),
-        checkpoint=checkpoint,
-    )
-    captured = {}
 
-    class FakeSession:
-        def __init__(self, *_args, **_kwargs):
-            captured["close_count"] = 0
-
-        def close(self):
-            captured["close_count"] += 1
-
-    class SetupComplete(Exception):
-        """创建优化器后主动停止，不进入状态机或 rollout。"""
-
-    def spy_builder(actual_model, optimizer_config, *, learning_rate, weight_decay):
-        assert actual_model is model
-        assert optimizer_config is grpo.optimizer
-        assert learning_rate == grpo.learning_rate
-        assert weight_decay == grpo.weight_decay
-        optimizer = build_optimizer(
-            actual_model, optimizer_config, learning_rate=learning_rate, weight_decay=weight_decay,
-        )
-        captured["optimizer"] = optimizer
-        raise SetupComplete
-
-    monkeypatch.setattr(trainer_module, "PyTorchPolicyBackend", lambda *_args, **_kwargs: backend)
-    monkeypatch.setattr("ccg_models_replay.parallel.InProcessEngine", FakeSession)
-    monkeypatch.setattr(trainer_module, "create_tensorboard_writer", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(trainer_module, "resolve_policy_cache_dir", lambda _job: tmp_path / "cache")
-    monkeypatch.setattr(trainer_module, "build_optimizer", spy_builder)
-
-    with pytest.raises(SetupComplete):
-        trainer_module.run_grpo_training(
-            config, grpo=grpo, checkpoint_path=checkpoint_path,
-            raw_paths=(scene_path,), device_name="cpu",
+    with pytest.raises(
+        ValueError,
+        match="GRPO checkpoint model_variant must be configured",
+    ):
+        _save_grpo_checkpoint(
+            tmp_path,
+            model=None,
+            optimizer=None,
+            scheduler=None,
+            iteration=1,
+            is_best=False,
+            config=config,
+            grpo=GrpoConfig(),
+            data_spec=None,
+            input_contract=None,
+            precision="float32",
+            metrics={},
         )
 
-    optimizer = captured["optimizer"]
-    assert captured["close_count"] == 1
-    assert all(group["lr"] == grpo.learning_rate for group in optimizer.param_groups)
-    assert all(group["weight_decay"] == grpo.weight_decay for group in optimizer.param_groups)
-    if dtype == torch.bfloat16:
-        assert optimizer.state_dict()["format"] == "fp32_master_v1"
-        assert all(parameter.dtype == torch.float32 for group in optimizer.param_groups for parameter in group["params"])
-    elif name == "adamw":
-        assert type(optimizer) is torch.optim.AdamW
-    if name == "muon":
-        assert [group["optimizer_name"] for group in optimizer.param_groups] == ["muon", "adamw"]
-        assert optimizer.param_groups[0]["momentum"] == grpo.optimizer.momentum
-        assert optimizer.param_groups[0]["ns_steps"] == grpo.optimizer.ns_steps
+
+def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
+    spec = make_data_spec(num_actions=3, action_keys=("fire_iii", "fire_iv", "ogcd_wait"),
+                          action_to_vocab_id=(1, 2, 4), action_is_gcd=(True, True, False))
+    input_contract = replace(make_input_contract(spec, vocab_size=5),
+                             skill_vocab_entries=((152, 1), (3577, 2), (900001, 3), (0, 4)))
+    model_config = ModelConfig(d_model=8, n_layers=1, n_heads=2, num_kv_heads=1,
+                               ff_dim=16, context_capacity=10, history_reset_keep=4, dropout=0.0)
+    config = PolicyRunConfig(raw_data_dir=tmp_path / "raw", output_dir=tmp_path,
+                           job_tag="black_mage", model_variant="artzip", model=model_config)
+    model = CausalPolicyModel(spec, model_config, vocab_size=5)
+    optimizer = torch.optim.AdamW(model.parameters())
+    path = tmp_path / "iteration_001.pt"
+    _save_grpo_checkpoint(tmp_path, model=model, optimizer=optimizer, scheduler=None, iteration=1, is_best=False,
+                          config=config, grpo=GrpoConfig(), data_spec=spec, input_contract=input_contract,
+                          precision="float32", metrics={})
+    assert {file.name for file in tmp_path.glob("*.pt")} == {"iteration_001.pt", "latest.pt"}
+    payload = safe_torch_load(path)
+    assert payload["run_config"]["raw_data_dir"] == str(config.raw_data_dir)
+    assert payload["run_config"]["output_dir"] == str(config.output_dir)
+    saved = ModelInputContract.from_checkpoint(payload)
+    assert saved.create_skill_vocab().to_dict() == input_contract.create_skill_vocab().to_dict()
+    backend = PyTorchPolicyBackend(path, device="cpu", use_kv_cache=False)
+    assert backend.vocab_entries == input_contract.skill_vocab_entries
+    assert saved.create_skill_vocab().lookup(0) == 4
+    assert saved.create_skill_vocab().lookup(900001) == 3
 
 
 def _step(model, optimizer, scheduler, seed):
@@ -156,7 +118,7 @@ def _native_states(state):
 @pytest.mark.parametrize("name", ["adamw", "muon"])
 def test_grpo_rollback_restores_optimizer_and_next_update(tmp_path, source, dtype, name):
     torch.manual_seed(113)
-    model = _TinyPolicy().to(dtype=dtype)
+    model = TinyPolicy().to(dtype=dtype)
     baseline = deepcopy(model)
     grpo = GrpoConfig(
         optimizer=OptimizerConfig(name=name),
@@ -227,7 +189,7 @@ def test_grpo_rollback_restores_optimizer_and_next_update(tmp_path, source, dtyp
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 检查回滚快照设备")
 def test_first_grpo_rollback_snapshot_copies_master_weights_to_cpu():
-    model = _TinyPolicy().to(device="cuda", dtype=torch.bfloat16)
+    model = TinyPolicy().to(device="cuda", dtype=torch.bfloat16)
     optimizer = build_optimizer(model, OptimizerConfig(), learning_rate=1e-6, weight_decay=0.0)
     snapshot = _snapshot_optimizer_state(optimizer)
     assert all(weight.device.type == "cpu" for weight in snapshot["master_weights"])

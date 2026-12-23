@@ -9,6 +9,7 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from ccg_config.grpo import GrpoConfig
 from ccg_config.policy import (
     PolicyRunConfig,
     resolve_policy_cache_dir,
@@ -29,21 +30,16 @@ from ccg_tensorboard.writer import (
     create_tensorboard_writer,
     write_scalar_metrics,
 )
-from ccg_training.optimizer import build_optimizer
 
+from ..optimizer import build_optimizer
 from .checkpoint import (
     _restore_grpo_rollback_state,
     _save_grpo_checkpoint,
     _snapshot_optimizer_state,
 )
-from .config import GrpoConfig
 from .rollout import _ppg_from_result, _run_scene_rollout
-from .storage import GrpoRolloutStore, StoredGrpoTrajectory
-from .update import (
-    _update_policy,
-    _weighted_advantage_mean,
-    _weighted_advantage_std,
-)
+from .storage import GrpoRolloutStore
+from .update import _update_policy, _weighted_advantage_stats
 
 logger = logging.getLogger(__name__)
 
@@ -178,10 +174,14 @@ def run_grpo_training(
             engine=engine, workers=rollouts.workers,
         )
 
+    def greedy_ppgs(paths):
+        tasks = ((path, 0.0, False, None) for path in paths)
+        return [_ppg_from_result(result) for result, _ in rollouts.map(run_rollout_task, tasks, prepare=prepare_rollouts)]
+
     tensorboard_writer = None
     tensorboard_monitor = None
     best_greedy_ppg = float("-inf")
-    iteration_metrics: list[dict[str, float]] = []
+    last_metrics: dict[str, float] = {}
     total_optimizer_updates = 0
     try:
         tensorboard_writer = create_tensorboard_writer(
@@ -245,15 +245,9 @@ def run_grpo_training(
                 for offset in range(grpo.prompt_batch_size)
             ]
             model.eval()
-            trajectories: list[StoredGrpoTrajectory] = []
-            reward_groups: list[list[float]] = []
-            baseline_ppgs: list[float] = []
             rollout_store = GrpoRolloutStore(rollout_root, iteration=iteration, input_contract=input_contract)
-            # 阶段一：完整自回归采样并用 Rust 状态机完成 PPG/奖励标注。
-            baseline_tasks = ((path, 0.0, False, None) for path in selected_scenes)
-            for result, _ in rollouts.map(run_rollout_task, baseline_tasks, prepare=prepare_rollouts):
-                baseline_ppgs.append(_ppg_from_result(result))
-            reward_groups = [[] for _ in selected_scenes]
+            baseline_ppgs = greedy_ppgs(selected_scenes)
+            reward_groups: list[list[float]] = [[] for _ in selected_scenes]
             sampling_tasks = (
                 (path, grpo.temperature, True,
                  config.seed + (((iteration - 1) * grpo.prompt_batch_size + scene_index)
@@ -270,12 +264,11 @@ def run_grpo_training(
                 sampled_ppg = _ppg_from_result(sampled_result)
                 delta = sampled_ppg - greedy_ppg
                 reward_groups[scene_index].append(delta)
-                stored_trajectory = rollout_store.write_trajectory(
+                rollout_store.write_trajectory(
                     scene_json_path=scene_path, decisions=decisions,
                     ppg=sampled_ppg, greedy_ppg=greedy_ppg, reward=delta,
                 )
                 del decisions, sampled_result
-                trajectories.append(stored_trajectory)
 
             # 阶段二：所有场景/样本均已标注后，才组装优势并执行真实 GRPO 反向更新。
             group_advantages = compute_baseline_relative_advantages(
@@ -312,26 +305,15 @@ def run_grpo_training(
                 repetition=backend.repetition,
                 device=device,
                 precision=resolved_precision,
-                **(
-                    {
-                        "tensorboard_writer": tensorboard_writer,
-                        "tensorboard_monitor": tensorboard_monitor,
-                        "tensorboard_log_every_steps": grpo.tensorboard.log_every_steps,
-                        "global_step_offset": total_optimizer_updates,
-                    }
-                    if tensorboard_writer is not None
-                    else {}
-                ),
+                tensorboard_writer=tensorboard_writer,
+                tensorboard_monitor=tensorboard_monitor,
+                tensorboard_log_every_steps=grpo.tensorboard.log_every_steps,
+                global_step_offset=total_optimizer_updates,
             )
             total_optimizer_updates += int(update_metrics["optimizer_updates"])
 
             model.eval()
-            post_update_greedy = []
-            for result, _ in rollouts.map(
-                run_rollout_task, ((path, 0.0, False, None) for path in selected_scenes),
-                prepare=prepare_rollouts,
-            ):
-                post_update_greedy.append(_ppg_from_result(result))
+            post_update_greedy = greedy_ppgs(selected_scenes)
             pre_mean = sum(baseline_ppgs) / len(baseline_ppgs)
             post_mean = sum(post_update_greedy) / len(post_update_greedy)
             rolled_back = post_mean < pre_mean - grpo.greedy_guard_tolerance
@@ -353,6 +335,8 @@ def run_grpo_training(
                 )
                 post_mean = pre_mean
 
+            trajectories = rollout_store.entries
+            advantage_mean, advantage_std = _weighted_advantage_stats(trajectories)
             mean_reward = sum(trajectory.reward for trajectory in trajectories) / len(trajectories)
             metrics = {
                 "iteration": float(iteration),
@@ -368,14 +352,8 @@ def run_grpo_training(
                         dtype=torch.float32,
                     ).std(unbiased=False).item()
                 ),
-                "advantage_mean": _weighted_advantage_mean(
-                    rollout_store,
-                    trajectory_advantages,
-                ),
-                "advantage_std": _weighted_advantage_std(
-                    rollout_store,
-                    trajectory_advantages,
-                ),
+                "advantage_mean": advantage_mean,
+                "advantage_std": advantage_std,
                 "advantage_abs_max": float(max(abs(value) for value in trajectory_advantages)),
                 "actions": float(rollout_store.total_decisions),
                 "rollout_max_duration_seconds": (
@@ -409,7 +387,7 @@ def run_grpo_training(
                 )
                 # 回滚完成后再记录权重与 embedding，展示实际保留的策略。
                 tensorboard_monitor.log_epoch(global_step=total_optimizer_updates)
-            iteration_metrics.append(metrics)
+            last_metrics = metrics
             logger.info(
                 "GRPO iteration %d | greedy %.2f -> %.2f | sample delta %.4f | "
                 "loss %.5f kl %.5f rollback=%s",
@@ -422,65 +400,25 @@ def run_grpo_training(
                 rolled_back,
             )
 
-            checkpoint_metrics = dict(metrics)
-            iteration_checkpoint = output_path / f"iteration_{iteration:03d}.pt"
+            is_best = post_mean >= best_greedy_ppg
+            if is_best:
+                best_greedy_ppg = post_mean
+                best_metrics = metrics
             _save_grpo_checkpoint(
-                iteration_checkpoint,
+                output_path,
                 model=model,
                 optimizer=optimizer,
                 scheduler=scheduler,
                 iteration=iteration,
+                is_best=is_best,
                 config=config,
                 grpo=grpo,
                 data_spec=data_spec,
                 input_contract=input_contract,
                 precision=resolved_precision,
-                metrics=checkpoint_metrics,
+                metrics=metrics,
             )
-            _save_grpo_checkpoint(
-                output_path / "latest.pt",
-                model=model,
-                optimizer=optimizer,
-                scheduler=scheduler,
-                iteration=iteration,
-                config=config,
-                grpo=grpo,
-                data_spec=data_spec,
-                input_contract=input_contract,
-                precision=resolved_precision,
-                metrics=checkpoint_metrics,
-            )
-            if metrics["greedy_ppg_after"] >= best_greedy_ppg:
-                best_greedy_ppg = metrics["greedy_ppg_after"]
-                best_metrics = checkpoint_metrics
-                _save_grpo_checkpoint(
-                    output_path / "best.pt",
-                    model=model,
-                    optimizer=optimizer,
-                    scheduler=scheduler,
-                    iteration=iteration,
-                    config=config,
-                    grpo=grpo,
-                    data_spec=data_spec,
-                    input_contract=input_contract,
-                    precision=resolved_precision,
-                    metrics=checkpoint_metrics,
-                )
 
-        final_metrics = iteration_metrics[-1]
-        _save_grpo_checkpoint(
-            output_path / "final.pt",
-            model=model,
-            optimizer=optimizer,
-            scheduler=scheduler,
-            iteration=grpo.max_iterations,
-            config=config,
-            grpo=grpo,
-            data_spec=data_spec,
-            input_contract=input_contract,
-            precision=resolved_precision,
-            metrics=final_metrics,
-        )
         return {
             "output_dir": output_path,
             "final_checkpoint": output_path / "final.pt",
@@ -488,17 +426,17 @@ def run_grpo_training(
             "data_spec": data_spec,
             "best_greedy_ppg": best_greedy_ppg,
             "best_metrics": best_metrics,
-            "last_metrics": final_metrics,
+            "last_metrics": last_metrics,
         }
 
     finally:
         try:
-            if tensorboard_monitor is not None and iteration_metrics:
+            if tensorboard_monitor is not None and last_metrics:
                 tensorboard_monitor.finish(
                     {
                         **{
                             f"grpo/iteration/{name}": value
-                            for name, value in iteration_metrics[-1].items()
+                            for name, value in last_metrics.items()
                         },
                         "grpo/best_greedy_ppg": best_greedy_ppg,
                     },

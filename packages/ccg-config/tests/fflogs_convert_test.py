@@ -7,8 +7,7 @@ from ccg_config.fflogs_convert import (
     load_convert_fflogs_job_config,
 )
 from ccg_config.project import load_yaml_mapping
-
-from tests.helpers import DEFAULT_BASE_GCD
+from ccg_fixtures.scene import DEFAULT_BASE_GCD
 
 
 def test_convert_fflogs_config_loads_default_values():

@@ -23,8 +23,7 @@ def test_grpo_sampling_is_independent_of_worker_count(dataset, tmp_path):
     from ccg_models.input_contract import ModelInputContract
     from ccg_models_replay.cache import ReplayCacheStore
     from ccg_models_replay.replay import AutoregressiveReplaySession
-
-    from grpo.rollout import _run_scene_rollout
+    from ccg_training.grpo.rollout import _run_scene_rollout
 
     spec = DataSpec.from_dataset(dataset)
     vocab = SkillVocab.build_from_job_tag(spec.job_tag)

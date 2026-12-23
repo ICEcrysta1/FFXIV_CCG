@@ -5,6 +5,7 @@ from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_config.tensorboard import TensorBoardConfig
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_fixtures.model import make_batch, make_data_spec
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.tensorboard import resolve_summary_writer
 from ccg_models.model import CausalPolicyModel
@@ -17,8 +18,6 @@ from google.protobuf import text_format
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 from tensorboard.plugins.custom_scalar.layout_pb2 import Layout
 from tensorboard.plugins.projector.projector_config_pb2 import ProjectorConfig
-
-from tests._model_fixtures import make_batch, make_data_spec
 
 SummaryWriter = resolve_summary_writer()
 

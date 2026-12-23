@@ -3,6 +3,7 @@
 import ast
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,8 @@ import pytest
     "ccg_kernels.pytorch.serialization",
     "ccg_training",
     "ccg_training.bc",
+    "ccg_training.grpo",
+    "ccg_config.grpo",
     "ccg_config.optimizer",
     "ccg_tensorboard.writer",
 ])
@@ -58,7 +61,7 @@ assert not unexpected, unexpected
 """
     result = subprocess.run(
         [sys.executable, "-c", probe, module],
-        cwd=Path(__file__).resolve().parents[1],
+        cwd=Path(__file__).resolve().parent,
         capture_output=True,
         text=True,
         timeout=30,
@@ -69,18 +72,22 @@ assert not unexpected, unexpected
 
 def test_shared_dependencies_and_torch_entry_points():
     """共享模块不能反向导入业务入口，PyTorch 和 Triton 由算子包统一加载。"""
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parent
     training = root / "packages/ccg-training/src"
+    fixtures = root / "packages/ccg-fixtures/src"
     kernels = root / "packages/ccg-kernels/src"
     models = root / "packages/ccg-models/src"
-    applications = {"ccg_cli", "ccg_tensorboard", "ccg_training", "grpo"}
+    applications = {"ccg_cli", "ccg_tensorboard", "ccg_training"}
     violations = []
-    sources = [root / "grpo", *(root / "packages").glob("ccg-*/src")]
+    workspace = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["workspace"]
+    sources = [root / member / "src" for member in workspace["members"]]
     for path in sorted(file for source in sources for file in source.rglob("*.py")):
         forbidden = set() if path.is_relative_to(kernels) else {"torch", "triton"}
-        forbidden.update({"common", "training"})
+        forbidden.update({"common", "training", "grpo"})
+        if not path.is_relative_to(fixtures):
+            forbidden.add("ccg_fixtures")
         if path.is_relative_to(training):
-            forbidden.update({"ccg_cli", "grpo"})
+            forbidden.add("ccg_cli")
         if path.is_relative_to(kernels) or path.is_relative_to(models):
             forbidden.update(applications)
         if path.is_relative_to(kernels):

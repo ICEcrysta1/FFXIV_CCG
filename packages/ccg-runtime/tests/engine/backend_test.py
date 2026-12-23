@@ -17,14 +17,13 @@ from ccg_contracts.output import (
     build_output_context_schema_metadata,
 )
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
-from ccg_runtime.engine import backend as backend_module
-from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
-
-from tests.helpers import (
+from ccg_fixtures.scene import (
     build_test_scene_context,
     require_inprocess_backend,
     targetable_window_token,
 )
+from ccg_runtime.engine import backend as backend_module
+from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
 
 @pytest.fixture

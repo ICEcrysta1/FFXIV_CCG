@@ -6,8 +6,7 @@ import pytest
 from ccg_config.fflogs_convert import load_convert_fflogs_config
 from ccg_fflogs_convert.extraction.actions import annotate_action_movement
 from ccg_fflogs_convert.extraction.fight_payload import build_fight_payload
-
-from tests.helpers import DEFAULT_BASE_GCD, raid_buff_window_token
+from ccg_fixtures.scene import DEFAULT_BASE_GCD, raid_buff_window_token
 
 
 def test_build_fight_payload_uses_new_scene_context_shell(cs_backend, cs_skill_book):

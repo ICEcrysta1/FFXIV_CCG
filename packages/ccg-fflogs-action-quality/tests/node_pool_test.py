@@ -14,8 +14,7 @@ import pytest
 from ccg_config.action_quality import BridgeConfig
 from ccg_config.project import PROJECT_ROOT
 from ccg_fflogs_action_quality import node_pool
-
-from tests import _action_quality_fixtures as fixtures
+from ccg_fixtures import action_quality as fixtures
 
 bridge_config = fixtures.bridge_config
 

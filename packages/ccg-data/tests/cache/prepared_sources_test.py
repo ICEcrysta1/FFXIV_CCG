@@ -13,15 +13,14 @@ from ccg_data.cache.prepared_sources import (
     select_prepared_validation_sources,
 )
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_fixtures.training_cache import make_demo_pt, write_test_compiled_cache
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
-
-from tests._training_cache_fixtures import make_demo_pt, write_test_compiled_cache
 
 
 def test_validation_selector_reads_real_compiled_pt_from_val_layout(tmp_path):
     """真实 manifest、签名和分片只会从指定阶段的 VAL 副本被选中。"""
     source = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="val_fru")
-    from tests._training_cache_fixtures import _TEST_TRAINING_PAYLOADS
+    from ccg_fixtures.training_cache import _TEST_TRAINING_PAYLOADS
 
     validation = tmp_path / "annotated" / "VAL" / "FRU" / "val_fru.json.br"
     validation.parent.mkdir(parents=True)

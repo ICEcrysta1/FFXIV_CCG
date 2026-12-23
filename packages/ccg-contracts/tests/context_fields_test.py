@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from ccg_contracts.context_fields import MODEL_INPUT_FIELDS, tensor_dimensions
-
-from tests._model_fixtures import make_data_spec
+from ccg_fixtures.model import make_data_spec
 
 
 def test_model_fields_share_combined_values_and_base_mask_dimensions():

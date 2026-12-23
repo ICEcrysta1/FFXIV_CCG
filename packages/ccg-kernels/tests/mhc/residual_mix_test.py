@@ -5,13 +5,12 @@ from copy import deepcopy
 import pytest
 import torch
 from ccg_config.policy import ModelConfig
+from ccg_fixtures.model import make_batch, make_data_spec
 from ccg_kernels.causal import encoder as causal_encoder
 from ccg_kernels.mhc import residual_mix
 from ccg_kernels.mhc.residual_mix import HyperConnections
 from ccg_models.model import CausalPolicyModel
 from torch.nn import functional as F
-
-from tests._model_fixtures import make_batch, make_data_spec
 
 
 def _model(**overrides):

@@ -13,6 +13,8 @@ from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_fixtures.model import make_data_spec
+from ccg_fixtures.training_cache import make_dataset, make_demo_pt
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import model_dtype
 from ccg_models import repetition as repetition_module
@@ -24,9 +26,6 @@ from ccg_models_replay.backends import (
     PyTorchPolicyBackend,
 )
 from ccg_models_replay.replay import AutoregressiveReplaySession
-
-from tests._model_fixtures import make_data_spec
-from tests._training_cache_fixtures import make_dataset, make_demo_pt
 
 
 def test_replay_device_rejects_unavailable_cuda(monkeypatch):
@@ -44,13 +43,12 @@ def test_backend_restores_parameter_precision_without_changing_bf16_compute(
     tmp_path, monkeypatch, metadata, precision, expected_dtype,
 ):
     """真实 CPU 前向覆盖训练精度恢复；仅将后端的 CUDA 设备要求替换为 CPU 执行。"""
+    from ccg_fixtures.onnx_export import _write_small_checkpoint
     from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
         make_inputs,
     )
-
-    from tests._onnx_export_fixtures import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     spec, _ = _write_small_checkpoint(checkpoint)
@@ -106,7 +104,7 @@ def test_backend_rejects_invalid_saved_parameter_precision_even_with_explicit_ov
     tmp_path, parameter_precision, precision,
 ):
     """显式部署精度也不能掩盖 checkpoint 中损坏的参数精度元数据。"""
-    from tests._onnx_export_fixtures import _write_small_checkpoint
+    from ccg_fixtures.onnx_export import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     _write_small_checkpoint(checkpoint)
@@ -330,13 +328,12 @@ def test_fp16_output_quantization_rejects_other_reference_precisions(precision):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
 def test_bf16_float_compute_reference_keeps_quantized_checkpoint_weights(tmp_path):
+    from ccg_fixtures.onnx_export import _write_small_checkpoint
     from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         CapacityContract,
         make_inputs,
     )
-
-    from tests._onnx_export_fixtures import _write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     data_spec, input_contract = _write_small_checkpoint(checkpoint)
@@ -393,17 +390,16 @@ def test_parity_fixed_capacity_batch_stays_on_reference_device(tmp_path, device,
     """两端应复用同一份固定输入，补位结果保留在 PT 参考模型的设备上。"""
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
+    from ccg_fixtures.onnx_export import (
+        _write_small_checkpoint,
+        _write_small_profile,
+    )
     from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
         make_inputs,
         slice_dynamic_inputs,
     )
     from ccg_models_export.export.checkpoint import load_policy_contracts
-
-    from tests._onnx_export_fixtures import (
-        _write_small_checkpoint,
-        _write_small_profile,
-    )
 
     checkpoint, profile = tmp_path / "model.pt", tmp_path / "profile.json"
     spec, input_contract = _write_small_checkpoint(checkpoint)
@@ -478,6 +474,7 @@ def test_linux_peak_memory_is_reported_in_bytes(monkeypatch):
 def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(tmp_path, precision):
     """同一真实状态机上下文经三条消费链路，只允许部署目标 dtype 引入舍入。"""
 
+    from ccg_fixtures.training_cache import _TEST_TRAINING_PAYLOADS
     from ccg_models.input_contract import ModelInputContract
     from ccg_models_export.contracts.capacity import (
         TENSOR_INPUT_NAMES,
@@ -487,9 +484,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
     from ccg_models_export.policy.onnx_policy import _build_batch
     from ccg_models_replay.backends import build_fixed_ort_inputs
     from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
-
-    from grpo.storage import GrpoDecision, GrpoRolloutStore
-    from tests._training_cache_fixtures import _TEST_TRAINING_PAYLOADS
+    from ccg_training.grpo.storage import GrpoDecision, GrpoRolloutStore
 
     source = make_demo_pt(
         tmp_path,
@@ -554,7 +549,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
                 action_index=0, old_logprob=0.0,
             ),), ppg=0.0, greedy_ppg=0.0, reward=0.0,
         )
-        restored = store._load_decisions(entry.path)[0]
+        restored = store._load_decisions(entry)[0]
         for name in TENSOR_INPUT_NAMES:
             torch.testing.assert_close(restored.batch[name], training[name], rtol=0, atol=0, msg=name)
 
@@ -577,15 +572,14 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
     ort = pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxscript")
     from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
+    from ccg_fixtures.onnx_export import (
+        _write_small_checkpoint,
+        _write_small_profile,
+    )
     from ccg_kernels.onnx.tensors import run_ort_tensors
     from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
     from ccg_models_export.export.checkpoint import load_policy_contracts
     from ccg_models_replay.backends import build_fixed_ort_inputs
-
-    from tests._onnx_export_fixtures import (
-        _write_small_checkpoint,
-        _write_small_profile,
-    )
 
     checkpoint, profile = tmp_path / "model.pt", tmp_path / "profile.json"
     spec, input_contract = _write_small_checkpoint(checkpoint)

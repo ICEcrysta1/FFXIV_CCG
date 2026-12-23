@@ -13,8 +13,7 @@ from ccg_fflogs_convert.extraction.actions import (
     extract_gcd_cast_windows,
     extract_supported_actions,
 )
-
-from tests.helpers import DEFAULT_BASE_GCD
+from ccg_fixtures.scene import DEFAULT_BASE_GCD
 
 
 def test_extract_supported_actions_resolves_action_keys_and_potion(cs_backend, cs_skill_book):

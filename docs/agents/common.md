@@ -61,7 +61,7 @@ FFXIV_CCG/
 │   │   ├── common.md                                 共享组件、配置、数据目录及仓库公共文件
 │   │   ├── fight-engine.md                           Rust 核心、职业和原生绑定及状态机运行边界
 │   │   ├── tools.md                                  统一命令行、数据下载、标注、转换、回放、模型分析、导出、TensorBoard 服务及共享运行工具
-│   │   ├── training.md                               BC 数据加载、损失与训练循环
+│   │   ├── training.md                               BC 和 GRPO 共享训练组件、BC 数据加载、损失与训练循环
 │   │   └── index.md                                  类索引，按任务定位相关文档
 │   ├── fflogs-timestamp-semantics-2026-09-14.md      FFLogs raw JSON 时间戳真实语义实测：begincast=读条开始+实际读条时长、cast=服务器提前结算、damage=落地按技能固定偏移、DoT 3s 节拍与 prepull 裁剪无负时间戳；转换层正常硬读条直接取 begincast，瞬发取 cast，仅开怪首个预读按配置 0.5s 滑步窗口恢复请求，随后统一归零
 │   └── 命令行使用说明.md                               统一菜单及 FFLogs 下载、标记、转换、训练、GRPO、ONNX 导出、模型分析、自回归回放和 TensorBoard 服务的命令参数
@@ -72,7 +72,7 @@ FFXIV_CCG/
 │   ├── Tools/                                        旧工具脚本和辅助程序
 │   └── Training/                                     旧训练代码与配置
 ├── packages/
-│   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择、下载、标注、转换、模型分析、ONNX 导出、回放和 TensorBoard 启停
+│   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择、下载、标注、转换、BC 和 GRPO 训练、模型分析、ONNX 导出、回放和 TensorBoard 启停
 │   ├── ccg-config/                                   uv 工作区成员，统一读取 Python 端的 YAML 和根目录 .env，装配游戏、策略与训练配置
 │   │   ├── pyproject.toml                            将 ccg_config 映射到 src/，声明 python-dotenv 和 PyYAML 依赖
 │   │   ├── src/
@@ -81,6 +81,7 @@ FFXIV_CCG/
 │   │   │   ├── fflogs_convert.py                     加载职业日志转换、GCD 检测、移动窗口和动作标签准入配置
 │   │   │   ├── fflogs_download.py                    加载 FFLogs 下载目标与验证集比例，按代号或 Zone ID 解析副本
 │   │   │   ├── game.py                               系统、职业、状态和技能数据类，职业契约校验与 SkillBook 技能索引
+│   │   │   ├── grpo.py                               从策略清单加载共享运行参数和顶层 grpo 配置，校验采样、策略更新及贪心保护参数
 │   │   │   ├── normalization.py                      字段归一化配置加载与 FP32 有效尺度校验
 │   │   │   ├── onnx.py                               解析 ONNX 导出、回放与发布验收的共享环境参数、路径和动作预算
 │   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
@@ -93,7 +94,7 @@ FFXIV_CCG/
 │   │   │   ├── replay.py                             自回归回放配置数据类
 │   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
 │   │   │   └── training.py                           装配 BC 运行配置，按梯度精度确定权重精度，解析历史裁剪、运行时诊断、价值偏好、PPG、优化器和数据加载参数
-│   │   └── tests/                                    游戏、策略、BC 训练、FFLogs 与 ONNX 配置及 YAML 读取测试
+│   │   └── tests/                                    游戏、策略、BC 与 GRPO 训练、FFLogs 与 ONNX 配置及 YAML 读取测试
 │   ├── ccg-contracts/                                uv 工作区成员，依照 config/schema.yaml 定义引擎输出、日志转换与模型输入共用的上下文契约
 │   │   ├── pyproject.toml                            将 ccg_contracts 映射到 src/，依赖 ccg-config 读取共享 schema
 │   │   ├── src/
@@ -134,6 +135,7 @@ FFXIV_CCG/
 │   ├── ccg-fight-engine-black-mage/                  黑魔职业库与黑魔回放基线
 │   ├── ccg-fight-engine-machinist/                   机工职业库与机工回放基线
 │   ├── ccg-fight-engine-python/                      装配核心及两个职业库的 PyO3 原生扩展
+│   ├── ccg-fixtures/                                 uv 开发依赖，提供各包测试共用的场景、模型、缓存与回放夹具，文件职责见 tests.md
 │   ├── ccg-kernels/                                  uv 工作区的 PyTorch 和 Triton 算子包，按技术分类
 │   │   ├── pyproject.toml                            声明 PyTorch CUDA 构建、Triton 和配置、契约依赖
 │   │   ├── src/
@@ -232,7 +234,7 @@ FFXIV_CCG/
 │   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证
 │   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、战斗引擎适配、ONNX Runtime 会话及场景调度
 │   ├── ccg-tensorboard/                              BC 与 GRPO 的事件写入、训练监控和 TensorBoard 服务
-│   └── ccg-training/                                 BC 和 GRPO 共用的优化器与指标，以及 BC 训练流程
+│   └── ccg-training/                                 BC 训练与续训、GRPO 后训练及共用的优化器与指标
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交
 ├── third_party/                                      外部项目源码目录，子模块版本由主仓库固定，我们的适配代码放在子模块外
@@ -251,7 +253,7 @@ FFXIV_CCG/
 ├── deny.toml                                         cargo-deny 的依赖安全公告、许可证、版本与来源检查规则
 ├── package-lock.json                                 离线动作质量桥接的 DOM 依赖锁文件，Node 依赖统一安装在项目根目录
 ├── package.json                                      离线动作质量桥接的独立 DOM 依赖声明（jsdom），Node 依赖统一安装在项目根目录
-├── pyproject.toml                                    uv 工作区成员、Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具和互斥的 ONNX Runtime 依赖组
+├── pyproject.toml                                    uv 工作区成员、Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具与测试夹具、互斥的 ONNX Runtime 依赖组
 ├── README.md                                         项目命令说明文件
 ├── rust-toolchain.toml                               固定 Rust 1.100.1 工具链及 rustfmt、Clippy 组件
 ├── rustfmt.toml                                      工作区 Rust 代码格式设置

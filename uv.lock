@@ -23,6 +23,7 @@ members = [
     "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
+    "ccg-fixtures",
     "ccg-kernels",
     "ccg-models",
     "ccg-models-analysis",
@@ -216,6 +217,41 @@ requires-dist = [
 ]
 
 [[package]]
+name = "ccg-fixtures"
+version = "0.2.0"
+source = { editable = "packages/ccg-fixtures" }
+dependencies = [
+    { name = "ccg-config" },
+    { name = "ccg-contracts" },
+    { name = "ccg-data" },
+    { name = "ccg-fflogs-action-quality" },
+    { name = "ccg-fflogs-convert" },
+    { name = "ccg-kernels" },
+    { name = "ccg-models" },
+    { name = "ccg-models-replay" },
+    { name = "ccg-runtime" },
+    { name = "ccg-training" },
+    { name = "pytest" },
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
+    { name = "ccg-data", editable = "packages/ccg-data" },
+    { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
+    { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
+    { name = "ccg-kernels", editable = "packages/ccg-kernels" },
+    { name = "ccg-models", editable = "packages/ccg-models" },
+    { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+    { name = "ccg-training", editable = "packages/ccg-training" },
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "pyyaml", specifier = ">=6.0" },
+]
+
+[[package]]
 name = "ccg-kernels"
 version = "0.2.0"
 source = { editable = "packages/ccg-kernels" }
@@ -383,6 +419,7 @@ dependencies = [
     { name = "ccg-kernels" },
     { name = "ccg-models" },
     { name = "ccg-models-replay" },
+    { name = "ccg-runtime" },
     { name = "ccg-tensorboard" },
 ]
 
@@ -394,6 +431,7 @@ requires-dist = [
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },
     { name = "ccg-models", editable = "packages/ccg-models" },
     { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "ccg-tensorboard", editable = "packages/ccg-tensorboard" },
 ]
 
@@ -645,6 +683,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "ccg-fixtures" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -689,6 +728,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "ccg-fixtures", editable = "packages/ccg-fixtures" },
     { name = "pytest", specifier = ">=8.0" },
     { name = "ruff" },
 ]

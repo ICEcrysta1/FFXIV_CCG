@@ -12,14 +12,13 @@ from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_fflogs_convert.cache import compiler
+from ccg_fixtures.model import make_data_spec, make_input_contract
+from ccg_fixtures.training_cache import make_dataset, make_demo_pt
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import ModelInputContract
 from ccg_models_replay import parallel
 from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.engine.backend import InProcessEngine
-
-from tests._model_fixtures import make_data_spec, make_input_contract
-from tests._training_cache_fixtures import make_dataset, make_demo_pt
 
 
 @pytest.fixture(autouse=True)

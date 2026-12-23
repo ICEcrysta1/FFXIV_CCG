@@ -13,19 +13,18 @@ from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
 )
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
-from ccg_models.input_contract import ModelInputContract
-from ccg_models_replay import cache as cache_module
-from ccg_models_replay.cache import ReplayCacheStore
-
-from tests import _scene_cache_fixtures as fixtures
-from tests._scene_cache_fixtures import (
+from ccg_fixtures import scene_cache as fixtures
+from ccg_fixtures.scene_cache import (
     _cache_with_inactive_vocab,
     _scene_data_spec,
     _scene_sample,
     _scene_schema,
 )
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_models.input_contract import ModelInputContract
+from ccg_models_replay import cache as cache_module
+from ccg_models_replay.cache import ReplayCacheStore
 
 scene_cache = fixtures.scene_cache
 

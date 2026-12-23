@@ -5,8 +5,7 @@ from threading import Barrier, Event
 
 import pytest
 from ccg_fflogs_action_quality import annotation
-
-from tests import _action_quality_fixtures as fixtures
+from ccg_fixtures import action_quality as fixtures
 
 raw_file = fixtures.raw_file
 bridge_config = fixtures.bridge_config

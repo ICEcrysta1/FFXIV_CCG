@@ -7,10 +7,9 @@ from ccg_config.normalization import NormalizerConfig
 from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION, Normalizer
+from ccg_fixtures.model import make_state_groups
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
-
-from tests._model_fixtures import make_state_groups
 
 
 def _encode_states(normalizer, feature_keys, rows):

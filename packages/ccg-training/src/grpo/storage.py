@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ccg_contracts.context_fields import (
@@ -20,6 +19,7 @@ from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.fields import validate_tensor
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import ModelInputContract
+from ccg_runtime.data.json_io import atomic_write_json
 
 # 轨迹的完整历史游标独立于模型 batch 保存，拒绝旧传输结构。
 GRPO_ROLLOUT_FORMAT = 7
@@ -233,15 +233,7 @@ class GrpoRolloutStore:
         if len(advantages) != len(self._entries):
             raise ValueError("GRPO trajectory/advantage count mismatch")
         self._entries = [
-            StoredGrpoTrajectory(
-                path=entry.path,
-                scene_json_path=entry.scene_json_path,
-                ppg=entry.ppg,
-                greedy_ppg=entry.greedy_ppg,
-                reward=entry.reward,
-                decision_count=entry.decision_count,
-                advantage=float(advantage),
-            )
+            replace(entry, advantage=float(advantage))
             for entry, advantage in zip(self._entries, advantages, strict=True)
         ]
         self._write_manifest()
@@ -262,7 +254,7 @@ class GrpoRolloutStore:
         pending_advantages: list[float] = []
         for entry_index in torch.randperm(len(self._entries)).tolist():
             entry = self._entries[entry_index]
-            decisions = self._load_decisions(entry.path)
+            decisions = self._load_decisions(entry)
             for decision_index in torch.randperm(len(decisions)).tolist():
                 decision = decisions[decision_index]
                 pending_decisions.append(decision)
@@ -280,7 +272,8 @@ class GrpoRolloutStore:
                 dtype=torch.float32,
             )
 
-    def _load_decisions(self, path: Path) -> tuple[GrpoDecision, ...]:
+    def _load_decisions(self, entry: StoredGrpoTrajectory) -> tuple[GrpoDecision, ...]:
+        path = entry.path
         payload = safe_torch_load(path)
         if not isinstance(payload, Mapping):
             raise TypeError(f"GRPO trajectory payload must be a mapping: {path}")
@@ -293,19 +286,13 @@ class GrpoRolloutStore:
         if not isinstance(raw_decisions, list) or not raw_decisions:
             raise ValueError(f"GRPO trajectory has no decisions: {path}")
         decisions = tuple(_decision_from_payload(item, self.data_spec, self.state_layout) for item in raw_decisions)
-        expected_count = self._entry_for_path(path).decision_count
+        expected_count = entry.decision_count
         if len(decisions) != expected_count:
             raise ValueError(
                 f"GRPO trajectory decision count mismatch: {path} "
                 f"{len(decisions)} != {expected_count}"
             )
         return decisions
-
-    def _entry_for_path(self, path: Path) -> StoredGrpoTrajectory:
-        for entry in self._entries:
-            if entry.path == path:
-                return entry
-        raise ValueError(f"GRPO trajectory is not indexed: {path}")
 
     def _write_manifest(self) -> None:
         payload = {
@@ -324,18 +311,7 @@ class GrpoRolloutStore:
                 for entry in self._entries
             ],
         }
-        temporary_path = self.manifest_path.with_name(
-            f"{self.manifest_path.name}.tmp.{os.getpid()}"
-        )
-        try:
-            temporary_path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            temporary_path.replace(self.manifest_path)
-        finally:
-            if temporary_path.exists():
-                temporary_path.unlink()
+        atomic_write_json(self.manifest_path, payload)
 
 
 def _atomic_torch_save(payload: Mapping[str, object], path: Path) -> None:

@@ -6,9 +6,8 @@ from copy import deepcopy
 
 import pytest
 from ccg_data.encoding.state_features import assemble_state_inputs, read_state_tokens
+from ccg_fixtures.model import make_state_layout
 from ccg_kernels.pytorch.backend import torch
-
-from tests._model_fixtures import make_state_layout
 
 
 def _context(layout, *, tokens=True):

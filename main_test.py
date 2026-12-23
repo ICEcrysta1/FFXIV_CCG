@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import ClassVar, Self
 
 import main
 
 
 class _FakeBackend:
-    instances: list[_FakeBackend] = []
+    instances: ClassVar[list[_FakeBackend]] = []
 
     def __init__(self, *, job_tag: str):
         self.job_tag = job_tag
@@ -15,7 +16,7 @@ class _FakeBackend:
         self.calls: list[tuple[str, object]] = []
         self.__class__.instances.append(self)
 
-    def __enter__(self) -> _FakeBackend:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_args: object) -> None:

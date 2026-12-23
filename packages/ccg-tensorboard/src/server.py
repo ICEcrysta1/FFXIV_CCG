@@ -180,7 +180,7 @@ def _settings(
         run_config = load_run_config(config_path)
         settings = run_config.tensorboard
     else:
-        from grpo.config import load_grpo_run_config
+        from ccg_config.grpo import load_grpo_run_config
 
         run_config, grpo = load_grpo_run_config(config_path)
         settings = grpo.tensorboard

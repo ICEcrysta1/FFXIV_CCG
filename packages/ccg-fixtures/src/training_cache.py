@@ -27,14 +27,14 @@ from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.data.file_inventory import FileInventory
 from ccg_runtime.engine.backend import InProcessEngine
 
-from tests.helpers import build_test_scene_context
+from .scene import build_test_scene_context
 
 _TEST_TRAINING_PAYLOADS: dict[Path, dict[str, object]] = {}
 
 
 def _build_training_samples(fight_payload: dict[str, object]) -> dict[str, object]:
     """经进程内 Rust 状态机后端构建训练样本，未构建原生扩展时跳过。"""
-    from tests.helpers import require_inprocess_backend
+    from .scene import require_inprocess_backend
 
     require_inprocess_backend()
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as backend:
@@ -88,7 +88,7 @@ def make_demo_pt(
     fight_id: str,
 ) -> Path:
     fight_duration = max(len(actions) * 3.5, 10.0)
-    from tests.helpers import require_inprocess_backend
+    from .scene import require_inprocess_backend
 
     require_inprocess_backend()
     skill_book = SkillBook.from_project_config(load_project_config(job_tag="black_mage"))
@@ -106,7 +106,7 @@ def make_demo_pt(
 
 
 def make_illegal_action_pt(tmp_path: Path) -> Path:
-    from tests.helpers import (
+    from .scene import (
         build_test_scene_context,
         forced_movement_window_token,
         raid_buff_window_token,
@@ -157,7 +157,7 @@ def make_demo_payload(
     *,
     fight_id: str,
 ) -> dict[str, object]:
-    from tests.helpers import (
+    from .scene import (
         build_test_scene_context,
         forced_movement_window_token,
         raid_buff_window_token,

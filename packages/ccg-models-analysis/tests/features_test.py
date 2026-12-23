@@ -80,7 +80,7 @@ def test_real_causal_trace_loads_metadata_and_keeps_current_query_under_token_ca
     monkeypatch, tmp_path, make_analysis_schema,
 ):
     """完整分析入口必须兼容真实 trace 和附加历史身份元数据。"""
-    from tests._model_fixtures import make_kv_batch, make_kv_model
+    from ccg_fixtures.model import make_kv_batch, make_kv_model
 
     model = make_kv_model()
     sample = {"metadata": {"fight_id": "real-trace", "step": 0}}

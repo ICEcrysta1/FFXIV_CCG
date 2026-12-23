@@ -6,12 +6,11 @@ from copy import deepcopy
 
 import pytest
 from ccg_fflogs_convert.source.reader import TrainingSourceReader
-from ccg_kernels.pytorch.backend import torch
-
-from tests._training_cache_fixtures import make_causal_source, make_sample_builder
-from tests.helpers import (
+from ccg_fixtures.scene import (
     build_test_history_context,
 )
+from ccg_fixtures.training_cache import make_causal_source, make_sample_builder
+from ccg_kernels.pytorch.backend import torch
 
 
 def _reader(context):

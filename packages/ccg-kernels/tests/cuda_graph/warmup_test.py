@@ -3,12 +3,11 @@ from __future__ import annotations
 import pytest
 from ccg_config.policy import ModelConfig
 from ccg_config.training import RunConfig
-from ccg_kernels.cuda_graph import warmup
-from ccg_kernels.pytorch.backend import torch
-
-from tests._model_fixtures import (
+from ccg_fixtures.model import (
     make_data_spec,
 )
+from ccg_kernels.cuda_graph import warmup
+from ccg_kernels.pytorch.backend import torch
 
 
 @pytest.mark.parametrize("fail", (False, True))

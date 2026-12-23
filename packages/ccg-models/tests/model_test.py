@@ -14,6 +14,15 @@ from ccg_config.repetition import (
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
+from ccg_fixtures.model import (
+    attach_rope,
+    make_batch,
+    make_checkpoint,
+    make_data_spec,
+    make_encoder_spec,
+)
+from ccg_fixtures.training_cache import make_dataset as _make_dataset
+from ccg_fixtures.training_cache import make_demo_pt as _make_demo_pt
 from ccg_kernels.attention.attention_masks import build_causal_attention_mask
 from ccg_kernels.causal.trace import trace_encoder
 from ccg_kernels.losses.primary import primary_loss
@@ -27,16 +36,6 @@ from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
 from ccg_models.repetition import apply_repetition_penalty
 from ccg_training.optimizer import build_optimizer
-
-from tests._model_fixtures import (
-    attach_rope,
-    make_batch,
-    make_checkpoint,
-    make_data_spec,
-    make_encoder_spec,
-)
-from tests._training_cache_fixtures import make_dataset as _make_dataset
-from tests._training_cache_fixtures import make_demo_pt as _make_demo_pt
 
 
 @pytest.mark.parametrize("num_kv_heads,full_attention_residuals,scale", [

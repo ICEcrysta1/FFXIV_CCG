@@ -10,16 +10,15 @@ from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_kernels.normalization.state import raw_state_delta
-from ccg_kernels.pytorch.backend import torch
-from ccg_models import repetition as repetition_module
-
-from tests._model_fixtures import (
+from ccg_fixtures.model import (
     make_batch,
     make_data_spec,
     make_input_contract,
 )
-from tests._training_cache_fixtures import make_dataset, make_demo_pt
+from ccg_fixtures.training_cache import make_dataset, make_demo_pt
+from ccg_kernels.normalization.state import raw_state_delta
+from ccg_kernels.pytorch.backend import torch
+from ccg_models import repetition as repetition_module
 
 
 def test_compact_collator_deduplicates_copied_bank_by_explicit_id(tmp_path):

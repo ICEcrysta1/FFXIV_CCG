@@ -14,17 +14,16 @@ from ccg_fflogs_convert.training.history_bank import (
     build_history_bank,
 )
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
-from ccg_kernels.pytorch.backend import torch
-from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
-
-from tests._training_cache_fixtures import make_causal_source, make_sample_builder
-from tests.helpers import (
+from ccg_fixtures.scene import (
     build_test_history_context,
     build_test_scene_context,
     forced_movement_window_token,
     raid_buff_window_token,
     targetable_window_token,
 )
+from ccg_fixtures.training_cache import make_causal_source, make_sample_builder
+from ccg_kernels.pytorch.backend import torch
+from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
 
 
 def _history_lists(context):

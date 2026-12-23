@@ -11,16 +11,15 @@ from ccg_config.tensorboard import TensorBoardConfig
 from ccg_config.training import RunConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_fixtures.model import (
+    TinyModel,
+    make_training_dataset,
+)
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.precision import model_dtype
 from ccg_models.input_contract import ModelInputContract
 from ccg_models.precision import set_parameter_dtype
 from ccg_training.bc import trainer
-
-from tests._model_fixtures import (
-    TinyModel,
-    make_training_dataset,
-)
 
 
 @pytest.mark.parametrize("seed", (0, 42, -7))

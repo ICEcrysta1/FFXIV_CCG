@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import sys
 from pathlib import Path
 
 
@@ -22,19 +21,18 @@ def capture_cases():
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
     from ccg_fflogs_convert.training.replay_samples import build_training_samples
+    from ccg_fixtures.scene import (
+        build_test_scene_context,
+        forced_movement_window_token,
+        raid_buff_window_token,
+        targetable_window_token,
+    )
     from ccg_kernels.pytorch.backend import torch
     from ccg_models_replay.context import (
         LiveBatchBuilder,
         SceneTemplateProvider,
     )
     from ccg_runtime.engine.backend import InProcessEngine
-
-    from tests.helpers import (
-        build_test_scene_context,
-        forced_movement_window_token,
-        raid_buff_window_token,
-        targetable_window_token,
-    )
 
     torch.set_num_threads(1)
     normalizer = Normalizer()
@@ -135,7 +133,6 @@ def main():
     if output.exists():
         raise FileExistsError(f"refuse to overwrite frozen baseline: {output}")
     os.chdir(repo)
-    sys.path.insert(0, str(repo))
     from ccg_runtime.data.json_io import JSON_BROTLI_SUFFIX, atomic_write_json
 
     if not output.name.lower().endswith(JSON_BROTLI_SUFFIX):

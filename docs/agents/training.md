@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-`packages/ccg-training/` 提供 BC 和 GRPO 共用的优化器装配与指标累积。`bc/` 负责行为克隆预训练和续训。
+`packages/ccg-training/` 提供 BC 和 GRPO 共用的优化器装配与指标累积。`src/bc/` 负责行为克隆预训练和续训，`src/grpo/` 负责强化学习后训练。
 
 BC 续训恢复 checkpoint 的学习率、优化器状态和 scheduler 步号，权重衰减使用当前训练配置的 `weight_decay`，使 `optimizer.yaml` 中的调整在续训时生效。
 
@@ -10,7 +10,7 @@ BC 续训恢复 checkpoint 的学习率、优化器状态和 scheduler 步号，
 
 ```text
 FFXIV_CCG/
-└── packages/ccg-training/                            训练组件与行为克隆流程
+└── packages/ccg-training/                            共享训练组件、BC 预训练与 GRPO 后训练
     ├── pyproject.toml                                将 ccg_training 映射到 src/，声明工作区依赖
     ├── src/
     │   ├── __init__.py                               轻量包入口
@@ -22,6 +22,7 @@ FFXIV_CCG/
     │   │   ├── loss.py                               组合主损失、动作质量权重与价值偏好辅助损失
     │   │   ├── progress.py                           训练和验证进度、异步读取累计指标、显存、吞吐与剩余时间估算
     │   │   └── trainer.py                            初始化模型和分层精度，安排编译预热、学习率调度、PPG 评估、监控和保存
+    │   ├── grpo/                                     自回归采样、轨迹存储、策略更新和贪心保护，文件职责见 grpo.md
     │   ├── diagnostics.py                            记录批次、输入编码、注意力、FFN、反向传播和优化器各阶段的显存与耗时
     │   ├── metrics.py                                在设备端加权累积指标，汇报时集中读取
     │   └── optimizer.py                              按模型参数及共享关系划分 Muon 和 AdamW 参数组，调用算子包构建优化器
@@ -31,5 +32,5 @@ FFXIV_CCG/
 ## 相关入口
 
 - 训练配置、数据集、算子和策略模型见[公共](./common.md)。
-- `./ffxiv_ccg.sh --action train` 与 `--action resume`、缓存转换、PPG 评估及 TensorBoard 监控见[命令行与工具](./tools.md)。
+- `./ffxiv_ccg.sh` 的 `train`、`resume` 和 `grpo` 命令、缓存转换、PPG 评估及 TensorBoard 监控见[命令行与工具](./tools.md)。
 - 后训练见[GRPO](./grpo.md)，回归覆盖见[tests](./tests.md)。

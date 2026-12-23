@@ -5,13 +5,12 @@ from __future__ import annotations
 import math
 
 import pytest
+from ccg_fixtures.onnx_export import _write_small_checkpoint, _write_small_profile
 from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.runtime.precision import (
     parity_max_abs_tolerance,
     precision_onnx_data_type,
 )
-
-from tests._onnx_export_fixtures import _write_small_checkpoint, _write_small_profile
 
 
 @pytest.mark.parametrize("precision", ("float16", "bf16"))

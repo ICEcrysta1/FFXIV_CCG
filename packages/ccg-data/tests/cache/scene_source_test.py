@@ -11,12 +11,11 @@ from ccg_data.cache.compiled_cache import (
 )
 from ccg_data.cache.scene_source import find_prepared_scene_source
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_fixtures import scene_cache as fixtures
+from ccg_fixtures.scene_cache import _scene_sample
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_kernels.pytorch.serialization import safe_torch_load
-
-from tests import _scene_cache_fixtures as fixtures
-from tests._scene_cache_fixtures import _scene_sample
 
 scene_cache = fixtures.scene_cache
 

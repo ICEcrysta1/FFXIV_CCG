@@ -7,8 +7,7 @@ from dataclasses import replace
 
 import pytest
 from ccg_contracts.schema import SceneWindowSchema
-
-from tests._model_fixtures import make_state_layout
+from ccg_fixtures.model import make_state_layout
 
 
 def test_scene_window_schema_resolves_indices_once_and_reports_missing_fields():

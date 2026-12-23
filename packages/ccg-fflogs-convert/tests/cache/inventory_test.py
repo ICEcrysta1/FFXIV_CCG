@@ -8,10 +8,9 @@ from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
 )
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_fixtures import scene_cache as fixtures
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_runtime.data.json_io import atomic_write_json
-
-from tests import _scene_cache_fixtures as fixtures
 
 scene_cache = fixtures.scene_cache
 

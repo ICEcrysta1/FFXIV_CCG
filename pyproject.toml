@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.0", "ruff"]
+dev = ["ccg-fixtures", "pytest>=8.0", "ruff"]
 onnx = ["jsonschema==4.23.0", "onnx==1.22.0", "onnxscript==0.7.1"]
 onnx-cpu = [{ include-group = "onnx" }, "onnxruntime==1.27.0"]
 onnx-gpu = [{ include-group = "onnx" }, "onnxruntime-gpu==1.27.0"]
@@ -42,6 +42,7 @@ members = [
     "packages/ccg-fflogs-action-quality",
     "packages/ccg-fflogs-convert",
     "packages/ccg-fflogs-download",
+    "packages/ccg-fixtures",
     "packages/ccg-kernels",
     "packages/ccg-models",
     "packages/ccg-models-analysis",
@@ -60,6 +61,7 @@ ccg-data = { workspace = true }
 ccg-fflogs-action-quality = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-fflogs-download = { workspace = true }
+ccg-fixtures = { workspace = true }
 ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }
 ccg-models-analysis = { workspace = true }

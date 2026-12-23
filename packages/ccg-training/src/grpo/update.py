@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from ccg_config.grpo import GrpoConfig
 from ccg_kernels.losses.grpo import clipped_policy_loss
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
@@ -14,10 +15,9 @@ from ccg_models.repetition import (
 from ccg_models_replay.parallel import collate_live_batches
 from ccg_tensorboard.monitor import TensorBoardMonitor
 from ccg_tensorboard.writer import write_scalar_metrics
-from ccg_training.metrics import MetricAccumulator
 
-from .config import GrpoConfig
-from .storage import GrpoDecision, GrpoRolloutStore
+from ..metrics import MetricAccumulator
+from .storage import GrpoDecision, GrpoRolloutStore, StoredGrpoTrajectory
 
 
 def collate_grpo_decisions(
@@ -104,6 +104,7 @@ def _update_policy(
     # rollout 行为策略和训练前向必须使用同一确定性分布；GRPO 不需要
     # BC 阶段的 dropout 噪声，否则零优势组会被 KL 项的随机 dropout 误更新。
     model.eval()
+
     def update_minibatch(
         selected_decisions: list[GrpoDecision],
         minibatch_advantages: torch.Tensor,
@@ -145,7 +146,7 @@ def _update_policy(
             repetition=repetition,
             device=device,
             precision=precision,
-            **({"diagnostics": diagnostics} if diagnostics is not None else {}),
+            diagnostics=diagnostics,
         )
         loss.backward()
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -181,28 +182,9 @@ def _update_policy(
     return totals.mean() | {"optimizer_updates": float(update_count)}
 
 
-def _weighted_advantage_mean(
-    store: GrpoRolloutStore,
-    advantages: Sequence[float],
-) -> float:
-    """按决策数量计算与旧内存实现一致的 advantage 均值。"""
-    if len(advantages) != len(store.entries) or store.total_decisions < 1:
-        raise ValueError("GRPO advantage summary is not aligned with rollout store")
-    weighted_total = sum(
-        float(advantage) * entry.decision_count
-        for entry, advantage in zip(store.entries, advantages, strict=True)
-    )
-    return weighted_total / store.total_decisions
-
-
-def _weighted_advantage_std(
-    store: GrpoRolloutStore,
-    advantages: Sequence[float],
-) -> float:
-    """按决策数量计算磁盘流式 rollout 的 advantage 标准差。"""
-    mean = _weighted_advantage_mean(store, advantages)
-    weighted_squared = sum(
-        (float(advantage) - mean) ** 2 * entry.decision_count
-        for entry, advantage in zip(store.entries, advantages, strict=True)
-    )
-    return (weighted_squared / store.total_decisions) ** 0.5
+def _weighted_advantage_stats(trajectories: Sequence[StoredGrpoTrajectory]) -> tuple[float, float]:
+    """按实际参与更新的决策数加权。"""
+    count = sum(entry.decision_count for entry in trajectories)
+    mean = sum(entry.advantage * entry.decision_count for entry in trajectories) / count
+    variance = sum((entry.advantage - mean) ** 2 * entry.decision_count for entry in trajectories) / count
+    return mean, variance ** 0.5

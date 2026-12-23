@@ -8,21 +8,21 @@ from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
+from ccg_config.grpo import GrpoConfig
 from ccg_config.policy import PolicyRunConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import safe_torch_load, stringify_paths
 
-from .config import GrpoConfig
-
 
 def _save_grpo_checkpoint(
-    path: Path,
+    output_dir: Path,
     *,
     model,
     optimizer,
     scheduler,
     iteration: int,
+    is_best: bool,
     config: PolicyRunConfig,
     grpo: GrpoConfig,
     data_spec: DataSpec,
@@ -35,7 +35,6 @@ def _save_grpo_checkpoint(
     if not isinstance(model_variant, str) or not model_variant.strip():
         raise ValueError("GRPO checkpoint model_variant must be configured before saving")
     model_variant = model_variant.strip()
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "epoch": int(iteration),
         "grpo_iteration": int(iteration),
@@ -62,7 +61,13 @@ def _save_grpo_checkpoint(
             ),
         },
     }
-    torch.save(payload, path)
+    names = [f"iteration_{iteration:03d}.pt", "latest.pt"]
+    if is_best:
+        names.append("best.pt")
+    if iteration == grpo.max_iterations:
+        names.append("final.pt")
+    for name in names:
+        torch.save(payload, output_dir / name)
 
 
 def _snapshot_optimizer_state(optimizer) -> dict:

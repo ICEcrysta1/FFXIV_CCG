@@ -22,7 +22,7 @@ from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import INPUT_CONTRACT_VERSION, ModelInputContract
 from ccg_models.model import CausalPolicyModel
 
-from tests._model_fixtures import make_state_groups
+from .model import make_state_groups
 
 CHECKPOINT_PATH = Path("artifacts/checkpoints/black_mage/artzip_bc/best.pt")
 

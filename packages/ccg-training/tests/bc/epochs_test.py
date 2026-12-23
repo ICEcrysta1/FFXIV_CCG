@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import pytest
 from ccg_config.repetition import RepetitionConfig
+from ccg_fixtures.model import TinyModel
 from ccg_kernels.pytorch.backend import torch
 from ccg_training.bc import epochs
 from ccg_training.bc.epochs import train_epoch, validate
-
-from tests._model_fixtures import TinyModel
 
 
 class _ScalarRecorder:

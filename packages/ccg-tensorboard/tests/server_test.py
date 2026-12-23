@@ -6,10 +6,9 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from ccg_config import grpo as grpo_config_module
 from ccg_config import training as training_config_module
 from ccg_tensorboard import server as tensorboard_server
-
-from grpo import config as grpo_config_module
 
 
 def test_server_uses_dotenv_selected_model_tensorboard_root(
@@ -116,7 +115,7 @@ def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope
     imported_stages = []
 
     def stage_import(name, *args, **kwargs):
-        if name == "ccg_config.training" or name.partition(".")[0] in {"training", "grpo"}:
+        if name in {"ccg_config.training", "ccg_config.grpo"} or name.partition(".")[0] == "ccg_training":
             assert name == selected_module, f"unexpected training dependency: {name}"
             imported_stages.append(name)
         return original_import(name, *args, **kwargs)
@@ -125,7 +124,7 @@ def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope
     spec = importlib.util.spec_from_file_location("_tensorboard_scope_test", tensorboard_server.__file__)
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
-    selected_module = "ccg_config.training" if scope == "bc" else "grpo.config"
+    selected_module = "ccg_config.training" if scope == "bc" else "ccg_config.grpo"
     config = SimpleNamespace(output_dir=tmp_path, tensorboard=SimpleNamespace(enabled=False))
     if scope == "bc":
         monkeypatch.setattr(training_config_module, "load_run_config", lambda _path: config)

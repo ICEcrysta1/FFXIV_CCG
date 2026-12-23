@@ -33,9 +33,8 @@ def test_history_pca_uses_actual_normalized_input_encoder_output(
 ):
     """用真实编码器核对 post-role 输入，不在分析或测试中复制 RMS 公式。"""
     from ccg_config.policy import ModelConfig
+    from ccg_fixtures.model import make_batch, make_data_spec
     from ccg_models.input_encoder import CausalInputEncoder
-
-    from tests._model_fixtures import make_batch, make_data_spec
 
     torch.manual_seed(81)
     encoder = CausalInputEncoder(

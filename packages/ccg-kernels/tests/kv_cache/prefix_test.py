@@ -6,13 +6,12 @@ import pytest
 import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
-from ccg_models.model import CausalPolicyModel
-
-from tests._model_fixtures import (
+from ccg_fixtures.model import (
     make_kv_batch,
     make_kv_model,
     make_state_groups,
 )
+from ccg_models.model import CausalPolicyModel
 
 
 def _make_model_pair(

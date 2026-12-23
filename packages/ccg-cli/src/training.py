@@ -48,7 +48,7 @@ def run(args: argparse.Namespace) -> None:
         output_dir=args.output_dir,
         max_epochs=args.epochs,
         batch_size=args.batch_size,
-        learning_rate=args.lr,
+        learning_rate=args.learning_rate,
         device_name=resolve_policy_device(args.device),
         resume_path=args.resume,
         force_resume_data_mismatch=args.force_resume_data_mismatch,

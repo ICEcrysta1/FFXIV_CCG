@@ -13,14 +13,15 @@ FFXIV_CCG/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_cli 包入口
 │   │   ├── __main__.py                               python3 -m ccg_cli 入口，调用 menu.main
-│   │   ├── menu.py                                   解析 --action 和公共参数，扫描和选择 checkpoint、确认续训并分发命令，训练期间直接使用 ccg_tensorboard 的监控上下文
+│   │   ├── menu.py                                   解析 --action 和训练选项，扫描和选择 checkpoint、确认续训，在进程内分发命令并管理 BC 和 GRPO 的 TensorBoard 监控
 │   │   ├── annotate.py                               发现批量输入，调用 ccg_fflogs_action_quality 预检并调度缺失或过期的标注，报告进度、失败和退出状态
 │   │   ├── convert.py                                解析输入路径和模型配置，调用 ccg_fflogs_convert 按训练配额或指定文件编译缓存
 │   │   ├── download.py                               校验 single、batch、encounters 参数，展示副本列表，管理认证、请求中断和连接释放，调用下载包的业务接口
 │   │   ├── export.py                                 一次解析导出配置，编排 ONNX 环境检查、图导出、双场景验收与发布审计。所有子命令共用 checkpoint 解析规则
+│   │   ├── grpo.py                                   处理 GRPO 参数覆盖，从已有缓存中选择真实场景，使用 BC 或 GRPO 权重启动后训练
 │   │   ├── replay.py                                 按交互选择的 checkpoint 或 --action replay 子参数调用 ccg_models_replay，编排多场景回放、历史消融和 PT/ORT 轨迹对比，输出 Markdown 或 parity JSON
 │   │   └── training.py                               应用 BC 参数覆盖，选择训练和验证数据，启动训练或续训
-│   └── tests/                                        菜单、续训确认、TensorBoard 启停、Bash 入口、下载、标注、转换、ONNX 导出和回放命令测试
+│   └── tests/                                        菜单、BC 训练和续训、GRPO 后训练、TensorBoard 启停、Bash 入口、下载、标注、转换、ONNX 导出和回放命令测试
 ├── packages/ccg-fflogs-action-quality/               FFLogs 离线动作质量标注包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-action-quality 的包配置，setuptools 将 ccg_fflogs_action_quality 映射到 src/ 并打包 Node 运行时的 .cjs 文件
 │   ├── src/                                          按职业和副本选择分析模块，在原始 JSON 中加入 analysis，保存到 annotated 对应层级

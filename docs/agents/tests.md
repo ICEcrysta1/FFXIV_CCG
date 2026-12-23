@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件集中记录 `packages/` 下的命令行、共享配置、契约、训练数据、模型输入、FFLogs 下载、标注、转换、模型分析、ONNX 导出、回放、TensorBoard 服务、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
+本文件记录 `packages/` 下各包的测试、`packages/ccg-fixtures/` 提供的跨包测试夹具、根目录的回归测试、pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
 
 ## 目录与覆盖职责
 
@@ -15,6 +15,7 @@ FFXIV_CCG/
 │   │   ├── convert_test.py                           转换命令的输入路径与选项、默认训练配额、并发上限和空编译结果处理
 │   │   ├── download_test.py                          下载命令帮助、参数校验与分发、认证和中断后的客户端回收
 │   │   ├── export_test.py                            ONNX 导图参数、checkpoint 转发、批量回放、双场景验收与发布状态及退出码
+│   │   ├── grpo_test.py                              后训练命令的场景配额、参数覆盖和起始 checkpoint 转发
 │   │   ├── replay_test.py                            回放命令的历史消融、多场景报告隔离及 PT/ORT 一致性参数
 │   │   └── training_test.py                          BC 与续训命令帮助、配置覆盖、数据配额和设备参数
 │   ├── ccg-config/tests/                             共享配置测试
@@ -22,6 +23,7 @@ FFXIV_CCG/
 │   │   ├── fflogs_convert_test.py                    职业配置、GCD 探针与移动阈值
 │   │   ├── fflogs_download_test.py                   下载目标、单战斗 Zone、M12s 上下场和验证集比例
 │   │   ├── game_test.py                              黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
+│   │   ├── grpo_test.py                              GRPO 配置、共享训练文件上限、采样温度与时长校验
 │   │   ├── normalization_test.py                     归一化共享尺度的 YAML 默认值与 FP32 正规数范围
 │   │   ├── onnx_test.py                              导出与回放验收环境变量、部署路径、动作预算和精度容差
 │   │   ├── optimizer_test.py                         Muon 动量与 Newton-Schulz 迭代次数边界
@@ -152,6 +154,18 @@ FFXIV_CCG/
 │   │   ├── lib_test.rs                              通过 #[path] 加载核心 tests/engine/rules_test.rs 验证机工回放
 │   │   └── jobs_machinist.json                      机工回放基线
 │   ├── ccg-fight-engine-python/src/packet.rs        私有编码单测，覆盖整数位宽、IEEE 浮点及可变容器不复用
+│   ├── ccg-fixtures/                                 跨包测试夹具，作为 uv 开发依赖安装
+│   │   ├── pyproject.toml                            将 ccg_fixtures 映射到 src/，声明测试夹具依赖
+│   │   └── src/
+│   │       ├── __init__.py                           夹具包入口
+│   │       ├── action_quality.py                     标注命令和标注包共用的原始报告、桥接配置及 Node 进程模拟与清理
+│   │       ├── grpo.py                               GRPO 决策、输入契约和微型策略模型
+│   │       ├── model.py                              微型因果模型、输入契约、批次和权重
+│   │       ├── onnx_export.py                        导出、回放和模型分析共用的真实 checkpoint 路径、契约检查、小模型与部署配置构造
+│   │       ├── replay_baseline.py                    采集引擎输出、转换与回放的非状态输入基线，拒绝覆盖已有文件
+│   │       ├── scene.py                              场景窗口与历史上下文构造、历史向量取值和原生扩展可用性检查
+│   │       ├── scene_cache.py                        转换与回放测试共用的场景缓存、最小样本和分片
+│   │       └── training_cache.py                     跨包共用的战斗样本、训练数据集和缓存
 │   ├── ccg-kernels/tests/                            算子、精度与设备执行测试
 │   │   ├── attention/
 │   │   │   ├── attention_masks_test.py               非法 token 长度校验
@@ -275,25 +289,19 @@ FFXIV_CCG/
 │       │   ├── epochs_test.py                        样本加权、梯度监控和训练与验证指标
 │       │   ├── loss_test.py                          动作质量和价值偏好损失组合
 │       │   └── trainer_test.py                       训练与续训编排、调度、监控清理和 PPG 评估
+│       ├── grpo/
+│       │   ├── checkpoint_test.py                    输入词表与模型变体、CPU 快照与磁盘回滚、FP32 主权重、优化器和调度器恢复
+│       │   ├── rollout_test.py                       采样决策的 CPU 副本可供训练前向使用
+│       │   ├── storage_test.py                       轨迹持久化与流式读取、输入契约、死亡边界、窗口元数据和动作顺序
+│       │   ├── trainer_test.py                       热启动输出目录、独立优化器、回放会话与监控资源回收
+│       │   └── update_test.py                        变长决策合批、策略损失与梯度、KL、样本加权和监控
 │       ├── diagnostics_test.py                       显存、耗时与批次诊断
 │       └── metrics_test.py                           设备端累积、集中读取和计算图释放
-├── tests/                                            测试目录，按源代码模块拆分，并包含根目录公共工具回归测试
-│   ├── grpo/                                         独立 GRPO 后训练测试
-│   │   ├── test_grpo.py                              GRPO 配置、策略损失集成、变长 batch、CLI 和优化器更新
-│   │   └── test_optimizer.py                         GRPO 优化器的磁盘与 CPU 快照回滚、FP32 主权重、双优化器状态和调度恢复测试
-│   ├── __init__.py                                   测试包入口，显式声明 `tests` 为可导入包
-│   ├── _action_quality_fixtures.py                   标注命令和标注包共用的原始报告、桥接配置及 Node 进程模拟与清理夹具
-│   ├── _model_fixtures.py                            微型因果模型、输入契约、批次和权重夹具
-│   ├── _onnx_export_fixtures.py                      导出、回放和模型分析测试共用的真实 checkpoint 路径和契约检查、小模型 checkpoint 与部署 profile 构造
-│   ├── _replay_baseline.py                           采集引擎输出、转换与回放的非状态输入基线，拒绝覆盖已有文件
-│   ├── _scene_cache_fixtures.py                      转换与回放测试共用的场景缓存、最小样本和分片
-│   ├── _training_cache_fixtures.py                   跨包共用的战斗样本、训练数据集和缓存夹具
-│   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
-│   ├── setup_test.py                                 验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
-│   ├── test_common_boundaries.py                     共享模块、模型与算子依赖方向，PyTorch 和 Triton 导入边界
-│   └── test_main.py                                  根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现
 ├── conftest.py                                       pytest 公共引导、独立临时目录、默认职业与模型变体，以及黑魔 cs_backend 与 cs_skill_book 共享夹具
-└── pytest.ini                                        配置根目录和各 uv 工作区成员的测试发现路径与缓存目录，将仓库根目录加入导入路径，采用 importlib 区分不同目录中的同名测试模块
+├── main_test.py                                      根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
+├── pyproject_test.py                                 检查共享模块、模型和算子的依赖方向及 PyTorch 和 Triton 的导入边界
+├── pytest.ini                                        指定根目录测试文件、各包测试目录及缓存目录，采用 importlib 区分同名测试模块
+└── setup_test.py                                     验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
 ```

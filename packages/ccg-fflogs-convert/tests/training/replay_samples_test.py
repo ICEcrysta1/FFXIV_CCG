@@ -7,8 +7,7 @@ from collections import deque
 import pytest
 from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
-
-from tests.helpers import (
+from ccg_fixtures.scene import (
     build_test_scene_context,
     forced_movement_window_token,
     history_vector_value,

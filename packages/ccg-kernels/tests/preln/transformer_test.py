@@ -4,14 +4,13 @@
 import pytest
 import torch
 from ccg_config.policy import TRANSFORMER_ACTIVATIONS
+from ccg_fixtures.model import (
+    attach_rope,
+)
 from ccg_kernels.attnres.attention_residual import FullAttentionResidual
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
 from ccg_kernels.pytorch.backend import checkpoint
 from torch import nn
-
-from tests._model_fixtures import (
-    attach_rope,
-)
 
 
 @pytest.mark.parametrize("activation", TRANSFORMER_ACTIVATIONS)

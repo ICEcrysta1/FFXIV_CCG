@@ -9,13 +9,12 @@ from ccg_contracts.action_space import ActionSpace
 from ccg_data.cache.compiled_cache import CompiledCacheReader
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_kernels.pytorch.backend import torch
-
-from tests._training_cache_fixtures import (
+from ccg_fixtures.training_cache import (
     make_dataset,
     make_demo_pt,
     make_illegal_action_pt,
 )
+from ccg_kernels.pytorch.backend import torch
 
 
 def test_training_dataset_accepts_single_and_multi_sample_pt_with_same_contract(tmp_path):

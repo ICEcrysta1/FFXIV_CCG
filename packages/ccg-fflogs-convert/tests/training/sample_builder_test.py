@@ -8,16 +8,15 @@ import pytest
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_fflogs_convert.source.reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
-from ccg_kernels.pytorch.backend import torch
-from ccg_runtime.data.file_inventory import FileInventory
-
-from tests._training_cache_fixtures import make_causal_source, make_sample_builder
-from tests.helpers import (
+from ccg_fixtures.scene import (
     build_test_scene_context,
     forced_movement_window_token,
     raid_buff_window_token,
     targetable_window_token,
 )
+from ccg_fixtures.training_cache import make_causal_source, make_sample_builder
+from ccg_kernels.pytorch.backend import torch
+from ccg_runtime.data.file_inventory import FileInventory
 
 
 def _batch_source():
@@ -284,8 +283,7 @@ def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(
     from ccg_data.collator import TrainingCollator
     from ccg_data.dataset import TrainingDataset
     from ccg_data.encoding.normalizer import Normalizer
-
-    from tests._training_cache_fixtures import write_test_compiled_cache
+    from ccg_fixtures.training_cache import write_test_compiled_cache
 
     payload = _batch_source()
     for sample in payload["samples"]:

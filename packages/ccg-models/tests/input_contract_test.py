@@ -17,17 +17,16 @@ from ccg_contracts.schema import (
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_fixtures.model import (
+    make_data_spec,
+    make_input_contract,
+    make_state_groups,
+)
 from ccg_models.input_contract import (
     INPUT_CONTRACT_VERSION,
     TOKEN_ENCODING_CONTRACT,
     ModelInputContract,
     residual_composition_contract,
-)
-
-from tests._model_fixtures import (
-    make_data_spec,
-    make_input_contract,
-    make_state_groups,
 )
 
 

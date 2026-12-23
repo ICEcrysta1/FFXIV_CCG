@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ccg_cli import menu, training
+from ccg_cli import grpo, menu, training
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.checkpoint import (
     UNKNOWN_MAX_FILES,
@@ -68,7 +68,7 @@ def test_resume_confirm_passes_force_and_reaps_monitor_on_training_error(monkeyp
 @pytest.mark.parametrize("action, scope", [("train", "bc"), ("grpo", "grpo")])
 def test_training_menu_uses_tensorboard_with_selected_scope(monkeypatch, monitor, action, scope):
     monkeypatch.setattr(training, "run", lambda args: monitor.append("train"))
-    monkeypatch.setattr(menu, "run_module", lambda module, *args: monitor.append(module) or 0)
+    monkeypatch.setattr(grpo, "run", lambda **_kwargs: monitor.append("grpo"))
     assert menu.invoke_tool(action) == 0
     assert monitor == [("start", scope), action, ("stop", scope)]
 
@@ -94,11 +94,14 @@ def test_noninteractive_resume_never_reads_stdin(monkeypatch, monitor, tmp_path)
     assert calls[0].force_resume_data_mismatch
 
 
-@pytest.mark.parametrize("action, message", [("grpo", "工具执行失败，Python 退出码：2"),
+@pytest.mark.parametrize("action, message", [("grpo", "后训练失败"),
                                             ("export", "ONNX 图已导出，但 PT/ORT parity 门禁未通过")])
 def test_tool_failure_returns_one_and_reports_error(monkeypatch, capsys, action, message, monitor):
     monkeypatch.setattr(menu, "run_export", lambda *_args, **_kwargs: 2)
-    monkeypatch.setattr(menu, "run_module", lambda *_args: 2)
+    def fail_grpo(**_kwargs):
+        raise RuntimeError("后训练失败")
+
+    monkeypatch.setattr(grpo, "run", fail_grpo)
     assert menu.main(["--action", action]) == 1
     assert f"执行失败：{message}" in capsys.readouterr().err
 
@@ -150,7 +153,7 @@ def test_linux_shell_entrypoints_syntax_help_and_permissions(tmp_path):
         assert result.returncode == 0, result.stderr
         assert ("./setup.sh [--help]" if name == "setup.sh" else "--action") in result.stdout
 
-    for command in (["replay", "--precision", "float32"], ["export", "graph", "--precision", "bf16"]):
+    for command in (["replay", "--precision", "float32"], ["export", "graph", "--precision", "bf16"], ["grpo"]):
         result = subprocess.run(
             [str(tmp_path / "ffxiv_ccg.sh"), "--action", *command, "--help"],
             capture_output=True, text=True, check=True,

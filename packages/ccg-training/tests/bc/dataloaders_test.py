@@ -4,11 +4,10 @@ import ccg_training.bc.dataloaders as dataloaders_module
 import pytest
 from ccg_config.action_quality import ActionQualityLossConfig
 from ccg_config.training import RunConfig, ValuePreferenceConfig
-from ccg_kernels.pytorch.backend import torch
-
-from tests._model_fixtures import (
+from ccg_fixtures.model import (
     make_training_dataset,
 )
+from ccg_kernels.pytorch.backend import torch
 
 
 @pytest.mark.parametrize("quality_enabled", [False, True])

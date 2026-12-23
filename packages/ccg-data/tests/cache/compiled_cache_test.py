@@ -26,18 +26,17 @@ from ccg_data.cache.compiled_cache import (
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_data.sampler import build_batch_sampler
-from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load
-from ccg_runtime.data.json_io import atomic_write_json
-from ccg_runtime.data.layout import map_dataset_output_path
-
-from tests import _scene_cache_fixtures as fixtures
-from tests._model_fixtures import (
+from ccg_fixtures import scene_cache as fixtures
+from ccg_fixtures.model import (
     make_data_spec,
     make_input_contract,
     make_state_groups,
 )
-from tests._training_cache_fixtures import make_dataset, make_demo_pt
+from ccg_fixtures.training_cache import make_dataset, make_demo_pt
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_runtime.data.json_io import atomic_write_json
+from ccg_runtime.data.layout import map_dataset_output_path
 
 scene_cache = fixtures.scene_cache
 

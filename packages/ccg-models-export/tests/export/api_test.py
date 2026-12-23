@@ -9,6 +9,12 @@ from pathlib import Path
 
 import pytest
 from ccg_config.onnx import OnnxExportConfig, minimum_empty_action_budget
+from ccg_fixtures.onnx_export import (
+    CHECKPOINT_PATH,
+    _load_current_checkpoint,
+    _write_small_checkpoint,
+    _write_small_profile,
+)
 from ccg_kernels.onnx.tensors import run_ort_tensors
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import TOKEN_ENCODING_CONTRACT
@@ -44,13 +50,6 @@ from ccg_models_replay.backends import (
     PyTorchPolicyBackend,
 )
 from ccg_runtime.onnx.session import create_ort_session
-
-from tests._onnx_export_fixtures import (
-    CHECKPOINT_PATH,
-    _load_current_checkpoint,
-    _write_small_checkpoint,
-    _write_small_profile,
-)
 
 
 def test_failed_export_keeps_previous_valid_directory(tmp_path, monkeypatch):

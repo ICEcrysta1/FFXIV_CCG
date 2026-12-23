@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from ccg_fixtures.onnx_export import CHECKPOINT_PATH, _load_current_checkpoint
 from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.contracts.capacity import CapacityContract
 from ccg_models_export.contracts.deployment_profile import DeploymentProfile
@@ -11,8 +12,6 @@ from ccg_models_export.runtime.validation import (
     padding_matrix,
     validate_pytorch_matrix,
 )
-
-from tests._onnx_export_fixtures import CHECKPOINT_PATH, _load_current_checkpoint
 
 
 @pytest.mark.skipif(not CHECKPOINT_PATH.is_file(), reason="real checkpoint artifact is absent")

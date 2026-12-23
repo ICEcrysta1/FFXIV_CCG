@@ -1,4 +1,4 @@
-"""独立 GRPO 后训练配置。"""
+"""GRPO 后训练配置及其解析。"""
 
 from __future__ import annotations
 
@@ -6,20 +6,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ccg_config.optimizer import OptimizerConfig, parse_optimizer_settings
-from ccg_config.policy import (
-    PolicyRunConfig,
-    load_policy_config,
-    parse_policy_run_settings,
-)
-from ccg_config.tensorboard import TensorBoardConfig
+from .optimizer import OptimizerConfig, parse_optimizer_settings
+from .policy import PolicyRunConfig, load_policy_config, parse_policy_run_settings
+from .tensorboard import TensorBoardConfig
 
 
 @dataclass(frozen=True)
 class GrpoConfig:
     """控制 GRPO rollout、损失和优化参数。"""
 
-    # 每个场景先完成 16 条无梯度自回归轨迹，再统一计算优势并更新策略。
     group_size: int = 16
     prompt_batch_size: int = 1
     max_iterations: int = 10
@@ -138,7 +133,6 @@ def load_grpo_run_config(path: Path) -> tuple[PolicyRunConfig, GrpoConfig]:
     path = Path(path).resolve()
     raw = load_policy_config(path, description="GRPO config")
     training, settings = parse_policy_run_settings(raw, config_path=path)
-    grpo = raw.get("grpo")
-    if grpo is None:
-        grpo = training.get("grpo")
-    return PolicyRunConfig(**settings), GrpoConfig.from_mapping(grpo, policy_config=raw)
+    if "grpo" in training:
+        raise ValueError("training.grpo is removed, use the top-level grpo section")
+    return PolicyRunConfig(**settings), GrpoConfig.from_mapping(raw.get("grpo"), policy_config=raw)

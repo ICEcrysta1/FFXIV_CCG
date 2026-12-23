@@ -235,7 +235,7 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
         "time_offset": 0.0, "request_time_offset": 0.0, "action_key": "fire_iii",
         "raw_event_index": 1, "quality_labels": labels,
     }
-    from tests.helpers import build_test_scene_context, targetable_window_token
+    from ccg_fixtures.scene import build_test_scene_context, targetable_window_token
 
     fight = {
         "fight_id": "quality_pt", "job_tag": "black_mage", "duration": 10.0,

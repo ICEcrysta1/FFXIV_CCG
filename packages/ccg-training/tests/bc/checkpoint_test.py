@@ -16,15 +16,14 @@ from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.schema import TrainingSchema
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_fixtures.model import (
+    make_state_groups,
+)
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import ModelInputContract
 from ccg_training.bc import trainer
 from ccg_training.bc.checkpoint import _save_checkpoint, _validate_resume_checkpoint
-
-from tests._model_fixtures import (
-    make_state_groups,
-)
 
 
 @pytest.fixture

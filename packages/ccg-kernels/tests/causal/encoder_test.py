@@ -5,6 +5,10 @@ from copy import deepcopy
 
 import pytest
 from ccg_config.policy import ModelConfig
+from ccg_fixtures.model import (
+    make_batch,
+    make_data_spec,
+)
 from ccg_kernels.attention import (
     attention_variants as attention_variants_module,
 )
@@ -19,11 +23,6 @@ from ccg_kernels.normalization.qk import normalize_qk
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer, finish_layer
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
-
-from tests._model_fixtures import (
-    make_batch,
-    make_data_spec,
-)
 
 
 def _layer(*, norm_first=True, activation="swiglu", kv_heads=1, dropout=0.0):

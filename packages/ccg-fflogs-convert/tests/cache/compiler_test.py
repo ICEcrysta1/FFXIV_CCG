@@ -22,13 +22,12 @@ from ccg_fflogs_convert.cache.compiler import (
     prepare_training_and_validation_caches,
 )
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
+from ccg_fixtures import scene_cache as fixtures
+from ccg_fixtures.scene import build_test_scene_context, targetable_window_token
+from ccg_fixtures.scene_cache import _cache_with_inactive_vocab
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_runtime.data.json_io import atomic_write_json
-
-from tests import _scene_cache_fixtures as fixtures
-from tests._scene_cache_fixtures import _cache_with_inactive_vocab
-from tests.helpers import build_test_scene_context, targetable_window_token
 
 scene_cache = fixtures.scene_cache
 
@@ -699,11 +698,10 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     import math
     from copy import deepcopy
 
+    from ccg_fixtures.scene import forced_movement_window_token
     from ccg_kernels.pytorch.backend import torch
     from ccg_models_replay.context import SceneTemplateProvider
     from ccg_runtime.scene.state import SceneStateLookup, rewrite_scene_player_state
-
-    from tests.helpers import forced_movement_window_token
 
     scene = build_test_scene_context(
         targetable_tokens=[targetable_window_token(0, 610, targetable=True, segment_kind="combat_final")],

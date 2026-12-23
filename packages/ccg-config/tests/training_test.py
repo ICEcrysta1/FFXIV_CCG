@@ -9,12 +9,11 @@ from unittest.mock import Mock
 import ccg_config.training as config_module
 import pytest
 import yaml
+from ccg_config.grpo import load_grpo_run_config
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig
 from ccg_config.project import load_yaml_mapping
 from ccg_config.training import RunConfig, load_run_config
-
-from grpo.config import GrpoConfig, load_grpo_run_config
 
 
 def _write_config(tmp_path: Path, payload: object) -> Path:
@@ -194,7 +193,12 @@ def test_bc_optimizer_rejects_invalid_parameters_in_yaml_and_direct_construction
 def test_bc_optimizer_does_not_change_grpo_configuration(tmp_path):
     payload = {
         "training": {"learning_rate": 2e-4, "weight_decay": 0.02},
-        "grpo": {"learning_rate": 3e-6, "weight_decay": 0.0},
+        "grpo": {
+            "optimizer": {"name": "muon", "momentum": 0.8},
+            "learning_rate": 3e-6,
+            "weight_decay": 0.0,
+            "warmup_steps": 6,
+        },
     }
     path = _write_config(tmp_path, payload)
     previous_run, previous_grpo = load_grpo_run_config(path)
@@ -206,8 +210,10 @@ def test_bc_optimizer_does_not_change_grpo_configuration(tmp_path):
     assert load_run_config(path).optimizer.name == "muon"
     assert load_run_config(path).fp32_gradients is True
     assert load_grpo_run_config(path) == (previous_run, previous_grpo)
+    assert previous_grpo.optimizer == OptimizerConfig(name="muon", momentum=0.8)
     assert previous_grpo.learning_rate == 3e-6
     assert previous_grpo.weight_decay == 0.0
+    assert previous_grpo.warmup_steps == 6
 
 
 @pytest.mark.parametrize("bc_name,grpo_name", [("muon", "adamw"), ("adamw", "muon")])
@@ -252,20 +258,6 @@ def test_central_optimizer_stages_choose_algorithms_independently(tmp_path, bc_n
     assert (grpo.learning_rate, grpo.weight_decay, grpo.warmup_steps) == (3e-6, 0.03, 2)
     assert bc.batch_size == 8
     assert grpo.group_size == 4
-
-
-def test_legacy_grpo_optimizer_and_nested_grpo_remain_supported(tmp_path):
-    values = {
-        "optimizer": {"name": "muon", "momentum": 0.8},
-        "learning_rate": 3e-6,
-        "weight_decay": 0.02,
-        "warmup_steps": 6,
-    }
-    _, loaded = load_grpo_run_config(_write_config(tmp_path, {"training": {"grpo": values}}))
-
-    assert loaded == GrpoConfig.from_mapping(values)
-    assert loaded.optimizer == OptimizerConfig(name="muon", momentum=0.8)
-    assert (loaded.learning_rate, loaded.weight_decay, loaded.warmup_steps) == (3e-6, 0.02, 6)
 
 
 def test_stage_defaults_and_missing_central_stage_preserve_legacy_behavior(tmp_path):

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from ccg_config.policy import ModelConfig
+from ccg_fixtures.onnx_export import _write_small_checkpoint, _write_small_profile
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import (
     INPUT_CONTRACT_VERSION,
@@ -26,8 +27,6 @@ from ccg_models_export.contracts.deployment_contract import (
     DeploymentManifest,
 )
 from ccg_models_export.export.checkpoint import load_policy, load_policy_contracts
-
-from tests._onnx_export_fixtures import _write_small_checkpoint, _write_small_profile
 
 
 @pytest.fixture(scope="module")

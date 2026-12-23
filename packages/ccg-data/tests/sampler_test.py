@@ -9,14 +9,13 @@ from ccg_data.sampler import (
     WeightedShardBatchSampler,
     build_batch_sampler,
 )
-from ccg_kernels.pytorch.precision import load_tensor_dtypes
-from ccg_training.bc.dataloaders import build_dataloaders
-
-from tests._training_cache_fixtures import (
+from ccg_fixtures.training_cache import (
     enabled_black_mage_config,
     make_demo_pt,
     write_test_compiled_cache,
 )
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_training.bc.dataloaders import build_dataloaders
 
 
 def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path, monkeypatch):
@@ -34,7 +33,7 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path,
     precision = load_tensor_dtypes()
     cache_dir = tmp_path / "cache"
     for source_path in (first_pt, second_pt):
-        from tests._training_cache_fixtures import _TEST_TRAINING_PAYLOADS
+        from ccg_fixtures.training_cache import _TEST_TRAINING_PAYLOADS
 
         write_test_compiled_cache(
             source_path,

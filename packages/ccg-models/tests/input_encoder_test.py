@@ -7,6 +7,11 @@ import copy
 import pytest
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_fixtures.model import (
+    make_batch,
+    make_data_spec,
+    make_encoder_spec,
+)
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
 from ccg_models import input_encoder
@@ -19,12 +24,6 @@ from ccg_models.input_encoder import (
 )
 from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
-
-from tests._model_fixtures import (
-    make_batch,
-    make_data_spec,
-    make_encoder_spec,
-)
 
 
 def _model(*, full_attention_residuals=False, context_capacity=12):

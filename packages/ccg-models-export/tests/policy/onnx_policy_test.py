@@ -9,6 +9,7 @@ from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.schema import StateFeatureLayout
+from ccg_fixtures.model import make_state_groups
 from ccg_kernels.attention.attention_variants import run_head_attention
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.model import CausalPolicyModel
@@ -19,8 +20,6 @@ from ccg_models_export.runtime.validation import (
     _assert_padding_keys_blocked,
     validate_pytorch_matrix,
 )
-
-from tests._model_fixtures import make_state_groups
 
 TENSOR_INPUT_KEYS = (
     "scene_vectors",

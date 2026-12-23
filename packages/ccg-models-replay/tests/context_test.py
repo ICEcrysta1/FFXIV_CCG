@@ -903,9 +903,8 @@ def test_live_unknown_recovery_preserves_absolute_mp_and_checks_current_time():
 def test_live_scene_eta_is_shared_by_both_build_entries_and_preserves_other_tokens():
     from copy import deepcopy
 
+    from ccg_fixtures.scene import build_test_scene_context, targetable_window_token
     from ccg_runtime.scene.state import SceneStateLookup
-
-    from tests.helpers import build_test_scene_context, targetable_window_token
     builder, canonical = _live_builder_fixture()
     scene = build_test_scene_context(targetable_tokens=[
         targetable_window_token(10, 20, targetable=False, segment_kind="downtime"),
@@ -963,11 +962,10 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
     """保留旧基线，迁移技能状态两列后继续逐项验收其余非状态输入。"""
     from copy import deepcopy
 
+    from ccg_fixtures.replay_baseline import capture_cases
+    from ccg_fixtures.scene import require_inprocess_backend
     from ccg_kernels.pytorch.backend import torch
     from ccg_runtime.data.json_io import read_json
-
-    from tests._replay_baseline import capture_cases
-    from tests.helpers import require_inprocess_backend
 
     require_inprocess_backend()
     baseline_path = Path(__file__).with_name("state_refactor_non_state_baseline.json.br")
