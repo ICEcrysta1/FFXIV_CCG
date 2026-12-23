@@ -8,19 +8,19 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
+from ccg_config.policy import ModelConfig
+from ccg_config.precision import SUPPORTED_PRECISIONS
+from ccg_config.repetition import parse_repetition_config
 
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec, ModelInputContract, SkillVocab
 from common.policy.data.contracts.context_fields import (
     MODEL_INPUT_FIELDS,
     tensor_dimensions,
 )
 from common.policy.data.contracts.input_contract import residual_composition_contract
-from common.policy.model.repetition import parse_repetition_config
 
 from ..io.artifact_io import file_sha256
 from ..runtime.precision import (
-    SUPPORTED_PRECISIONS,
     onnx_torch_dtype,
     precision_onnx_dtype,
     validate_deployment_logit_softcap,

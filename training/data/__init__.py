@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .collator import TrainingCollator
 from .dataset import TrainingDataset
-from .oversampling import build_sample_weights, load_sequence_oversampler
+from .oversampling import build_sample_weights
 from .sampler import ShardBatchSampler, WeightedShardBatchSampler
 
 __all__ = [
@@ -13,5 +13,4 @@ __all__ = [
     "TrainingDataset",
     "WeightedShardBatchSampler",
     "build_sample_weights",
-    "load_sequence_oversampler",
 ]

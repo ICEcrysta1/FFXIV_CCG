@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,16 +14,23 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from ccg_config.policy import validate_policy_model_variant
+from ccg_config.policy_actions import load_policy_actions
+from ccg_config.precision import (
+    checkpoint_parameter_dtype,
+    load_precision_config,
+    model_dtype,
+)
+from ccg_config.project import (
+    load_project_config,
+    resolve_env_path,
+    resolve_project_job_tag,
+)
+from ccg_config.repetition import repetition_config_from_checkpoint
 from ccg_runtime.scene_source import find_prepared_scene_source
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from common.configuration.environment import (
-    resolve_project_job_tag,
-    resolve_project_path,
-)
-from common.game.config import PROJECT_ROOT, load_project_config
-from common.policy.config import validate_policy_model_variant
 from common.policy.data import (
     ActionSpace,
     DataSpec,
@@ -32,20 +38,15 @@ from common.policy.data import (
     Normalizer,
     SkillVocab,
 )
-from common.policy.data.contracts.policy_actions import load_policy_actions
 from common.policy.data.encoding.context_encoding import ContextEncoder
-from common.policy.model import (
-    CausalPolicyModel,
-    repetition_config_from_checkpoint,
-)
+from common.policy.model import CausalPolicyModel
 from common.policy.model.layers.input_encoder import (
     ROLE_DEAD,
     ROLE_SCENE,
     ROLE_SKILL,
     ROLE_STATE,
 )
-from common.pytorch.precision import load_precision_config
-from common.pytorch.runtime import autocast_context, model_dtype, move_batch
+from common.pytorch.runtime import autocast_context, move_batch
 from common.pytorch.serialization import safe_torch_load
 from training import TrainingCollator, TrainingDataset
 
@@ -80,10 +81,7 @@ def skill_name_by_vocab_id(context: AnalysisContext) -> dict[int, str]:
     if len(context.dataset) == 0:
         raise ValueError("dataset is empty, cannot resolve skill labels")
 
-    configured_job_tag = resolve_project_job_tag(
-        project_root=PROJECT_ROOT,
-    )
-    project_config = load_project_config(job_tag=configured_job_tag)
+    project_config = load_project_config()
     if project_config.job.key != context.data_spec.job_tag:
         raise ValueError(
             f"loaded config job {project_config.job.key!r} != analysis job "
@@ -267,18 +265,11 @@ def load_model_analysis_context(
     input_contract = ModelInputContract.from_checkpoint(checkpoint)
     input_contract.assert_matches_data_spec(data_spec)
     parameter_dtype = model_dtype(precision)
-    if "training_parameter_precision" in checkpoint:
-        parameter_precision = checkpoint["training_parameter_precision"]
-        if not isinstance(parameter_precision, str):
-            raise ValueError("checkpoint training_parameter_precision must be a supported precision string")
-        try:
-            saved_parameter_dtype = model_dtype(parameter_precision)
-        except ValueError as exc:
-            raise ValueError(f"unsupported checkpoint training_parameter_precision: {parameter_precision!r}") from exc
-        # YAML 改变计算精度时保留原转换行为，包括历史 FP32 损失地形分析。
-        if checkpoint.get("training_precision", precision) == precision:
-            parameter_dtype = saved_parameter_dtype
-    job_tag = resolve_project_job_tag(project_root=PROJECT_ROOT)
+    saved_parameter_dtype = checkpoint_parameter_dtype(checkpoint)
+    # 分析沿用训练计算精度时才恢复保存的参数精度。
+    if saved_parameter_dtype is not None and checkpoint.get("training_precision", precision) == precision:
+        parameter_dtype = saved_parameter_dtype
+    job_tag = resolve_project_job_tag()
     if job_tag != data_spec.job_tag:
         raise ValueError(
             f"configured job_tag {job_tag!r} does not match checkpoint job_tag {data_spec.job_tag!r}"
@@ -477,9 +468,9 @@ def _resolve_analysis_source(
     skill_vocab: SkillVocab,
 ) -> Path:
     """显式参数优先，其次分析专用环境变量，最后选择已有缓存。"""
-    raw = explicit or os.environ.get(MODEL_ANALYSIS_SCENE_JSON_ENV, "").strip()
-    if raw:
-        return resolve_project_path(raw, project_root=PROJECT_ROOT)
+    path = resolve_env_path(MODEL_ANALYSIS_SCENE_JSON_ENV, explicit=explicit)
+    if path is not None:
+        return path
     return find_prepared_scene_source(
         raw_root, cache_dir=cache_dir, job_tag=job_tag,
         cache_shard_size=cache_shard_size,

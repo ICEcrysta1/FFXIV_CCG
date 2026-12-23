@@ -6,9 +6,10 @@ from collections.abc import Mapping
 from contextlib import nullcontext
 
 import torch
+from ccg_config.policy import ModelConfig
+from ccg_config.repetition import RepetitionConfig
 from torch import nn
 
-from ..config import ModelConfig
 from ..data.contracts.input_contract import (
     HYPER_CONNECTION_CONFIG_FIELDS,
     ModelInputContract,
@@ -22,7 +23,7 @@ from .layers.attention_residual import FullAttentionResidual
 from .layers.input_encoder import CausalInputEncoder
 from .layers.residual_mix import HyperConnections
 from .layers.transformer import TraceableTransformerEncoderLayer
-from .repetition import RepetitionConfig, apply_repetition_penalty
+from .repetition import apply_repetition_penalty
 
 
 class CausalPolicyModel(nn.Module):

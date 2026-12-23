@@ -3,26 +3,20 @@
 from pathlib import Path
 
 import pytest
+from ccg_config.tensorboard import TensorBoardConfig
 
 from common.training import tensorboard
-from grpo.config import load_grpo_config
+from grpo.config import load_grpo_run_config
 from training.config import load_run_config
-
-
-def test_tensorboard_config_rejects_invalid_values():
-    with pytest.raises(TypeError, match="enabled must be a boolean"):
-        tensorboard.TensorBoardConfig.from_mapping({"enabled": "yes"})
-    with pytest.raises(ValueError, match="log_every_steps must be >= 1"):
-        tensorboard.TensorBoardConfig.from_mapping({"log_every_steps": 0})
 
 
 def test_bc_and_grpo_yaml_tensorboard_settings():
     manifest = Path("config/models/black_mage/artzip/config.yaml")
 
     bc = load_run_config(manifest).tensorboard
-    grpo = load_grpo_config(manifest).tensorboard
+    _, grpo = load_grpo_run_config(manifest)
 
-    assert bc == grpo
+    assert bc == grpo.tensorboard
     assert bc.enabled is True
     assert bc.log_every_steps == 50
     assert bc.flush_secs == 30
@@ -38,10 +32,12 @@ def test_grpo_tensorboard_does_not_inherit_bc_switch(monkeypatch, tmp_path):
     monkeypatch.setattr(grpo_config, "load_policy_config", lambda *_args, **_kwargs: raw)
     manifest = tmp_path / "config.yaml"
 
-    assert load_grpo_config(manifest).tensorboard.enabled is False
+    _, grpo = load_grpo_run_config(manifest)
+    assert grpo.tensorboard.enabled is False
     raw["grpo"]["tensorboard"] = {"enabled": True}
     raw["training"]["tensorboard"]["enabled"] = False
-    assert load_grpo_config(manifest).tensorboard.enabled is True
+    _, grpo = load_grpo_run_config(manifest)
+    assert grpo.tensorboard.enabled is True
 
 
 def test_disabled_writer_does_not_import_optional_dependency(monkeypatch, tmp_path):
@@ -52,7 +48,7 @@ def test_disabled_writer_does_not_import_optional_dependency(monkeypatch, tmp_pa
     )
 
     assert tensorboard.create_tensorboard_writer(
-        tensorboard.TensorBoardConfig(),
+        TensorBoardConfig(),
         tmp_path,
         run_name="bc",
     ) is None
@@ -73,7 +69,7 @@ def test_writer_uses_distinct_run_directories(monkeypatch, tmp_path):
             self.closed = True
 
     monkeypatch.setattr(tensorboard, "_resolve_summary_writer", lambda: FakeSummaryWriter)
-    config = tensorboard.TensorBoardConfig(enabled=True, flush_secs=17)
+    config = TensorBoardConfig(enabled=True, flush_secs=17)
 
     output_dir = tmp_path / "artifacts" / "checkpoints" / "black_mage" / "artzip_bc"
     first = tensorboard.create_tensorboard_writer(
@@ -109,7 +105,7 @@ def test_enabled_writer_reports_missing_tensorboard_dependency(monkeypatch, tmp_
 
     with pytest.raises(RuntimeError, match="dependency is missing"):
         tensorboard.create_tensorboard_writer(
-            tensorboard.TensorBoardConfig(enabled=True),
+            TensorBoardConfig(enabled=True),
             tmp_path,
             run_name="bc",
             model_variant="artzip",

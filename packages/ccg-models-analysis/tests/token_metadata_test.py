@@ -53,7 +53,8 @@ def test_model_analysis_metadata_and_black_mage_fallbacks(
 
 def test_compact_causal_analysis_preserves_gathered_skill_ids_and_absolute_state_labels(monkeypatch, tmp_path):
     """职业标签取未归一化的绝对状态，历史图使用正式编码器还原的技能身份。"""
-    from common.policy.config import ModelConfig
+    from ccg_config.policy import ModelConfig
+
     from common.policy.data.encoding.context_encoding import ContextEncoder
     from common.policy.model import CausalPolicyModel
     from tests.training._common_fixtures import make_dataset, make_demo_pt

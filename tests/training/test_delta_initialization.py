@@ -2,9 +2,9 @@
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
 from torch import nn
 
-from common.policy.config import ModelConfig
 from common.policy.data.contracts.spec import DataSpec
 from common.policy.model.layers import input_encoder
 from common.policy.model.model import CausalPolicyModel

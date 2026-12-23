@@ -2,7 +2,10 @@
 name = "ccg-models-export"
 version = "0.2.0"
 requires-python = ">=3.12"
-dependencies = ["numpy>=1.24", "torch"]
+dependencies = ["ccg-config", "numpy>=1.24", "torch"]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
 
 [build-system]
 requires = ["setuptools>=64"]

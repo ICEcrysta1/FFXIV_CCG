@@ -7,9 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_cli import menu, replay
+from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_models_replay.replay import ReplayResult
-
-from common.policy.replay import AutoregressiveReplayConfig
 
 
 def test_cli_history_ablation(monkeypatch, tmp_path):

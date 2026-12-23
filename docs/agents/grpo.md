@@ -12,7 +12,7 @@ FFXIV_CCG/
     ├── __init__.py                                   GRPO 配置导出入口
     ├── __main__.py                                   `python3 -m grpo` 模块入口
     ├── checkpoint.py                                 GRPO checkpoint 保存、CPU 参数与优化器快照、贪心保护回滚；保持原断点格式和恢复边界
-    ├── config.py                                     GRPO 参数定义、校验与 YAML 配置读取
+    ├── config.py                                     load_grpo_run_config 从一份策略清单构造共享的 PolicyRunConfig 与独立的 GrpoConfig
     ├── constants.py                                  GRPO 优势归一化与对数概率计算使用的固定数值容差
     ├── grpo.py                                       GRPO 后训练命令行编排，只读选择已编译场景，读取 checkpoint 与 GRPO 专属配置
     ├── rollout.py                                    复用 ccg_models_replay 的轨迹采样和随机种子，记录选中动作、旧策略对数概率、CPU 决策张量与 PPG

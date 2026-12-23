@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
 
-from common.policy.config import ModelConfig
 from common.policy.model import CausalPolicyModel
-from common.policy.model.layers.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE, ROLE_DEAD
+from common.policy.model.layers.input_encoder import (
+    ROLE_DEAD,
+    ROLE_SCENE,
+    ROLE_SKILL,
+    ROLE_STATE,
+)
 from tests.training._causal_fixtures import make_batch, make_data_spec
 
 

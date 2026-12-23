@@ -7,16 +7,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import torch
+from ccg_config.precision import PRECISION_BF16, SUPPORTED_PRECISIONS, model_dtype
 
 from ..contracts.contract import OUTPUT_NAMES, TENSOR_INPUT_NAMES, make_inputs
 from ..io.artifact_io import file_sha256, normalize_torch_reports
-from ..runtime.precision import (
-    PRECISION_BF16,
-    PRECISION_FLOAT16,
-    PRECISION_FLOAT32,
-    precision_initializer_dtype_name,
-    precision_onnx_data_type,
-)
+from ..runtime.precision import precision_onnx_data_type
 from .context import ExportArtifacts, ExportContracts
 
 
@@ -182,50 +177,27 @@ def model_alignment(
     pt_parameter_count = sum(parameter.numel() for parameter in parameters)
     pt_state_bytes = sum(value.numel() * value.element_size() for value in state_tensors)
     float_types = {
-        tensor_proto.FLOAT: (
-            precision_initializer_dtype_name(PRECISION_FLOAT32),
-            torch.float32,
-        ),
-        tensor_proto.FLOAT16: (
-            precision_initializer_dtype_name(PRECISION_FLOAT16),
-            torch.float16,
-        ),
-        tensor_proto.DOUBLE: ("float64", torch.float64),
-        tensor_proto.BFLOAT16: (
-            precision_initializer_dtype_name(PRECISION_BF16),
-            torch.bfloat16,
-        ),
+        precision_onnx_data_type(name, tensor_proto): model_dtype(name)
+        for name in SUPPORTED_PRECISIONS
     }
-    float_sizes = {
-        data_type: torch.empty((), dtype=torch_dtype).element_size()
-        for data_type, (_type_name, torch_dtype) in float_types.items()
-    }
+    float_types[tensor_proto.DOUBLE] = torch.float64
     float_initializers = [
         initializer
         for initializer in model_proto.graph.initializer
         if initializer.data_type in float_types
     ]
-    onnx_float_initializer_count = sum(
-        math.prod(int(dimension) for dimension in initializer.dims)
-        for initializer in float_initializers
-    )
+    counts = dict.fromkeys(float_types, 0)
+    for initializer in float_initializers:
+        counts[initializer.data_type] += math.prod(int(dimension) for dimension in initializer.dims)
+    onnx_float_initializer_count = sum(counts.values())
     onnx_float_initializer_bytes = sum(
-        math.prod(int(dimension) for dimension in initializer.dims)
-        * float_sizes[initializer.data_type]
-        for initializer in float_initializers
+        count * float_types[data_type].itemsize for data_type, count in counts.items()
     )
     dtype_counts = {
-        type_name: sum(
-            math.prod(int(dimension) for dimension in initializer.dims)
-            for initializer in float_initializers
-            if initializer.data_type == data_type
-        )
-        for data_type, (type_name, _torch_dtype) in float_types.items()
+        str(float_types[data_type]).removeprefix("torch."): count for data_type, count in counts.items()
     }
     expected_data_type = precision_onnx_data_type(precision, tensor_proto)
-    expected_initializer_count = dtype_counts[
-        precision_initializer_dtype_name(precision)
-    ]
+    expected_initializer_count = counts[expected_data_type]
     other_float_initializer_count = (
         onnx_float_initializer_count - expected_initializer_count
     )

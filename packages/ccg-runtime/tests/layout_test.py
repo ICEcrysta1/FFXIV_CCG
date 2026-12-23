@@ -2,14 +2,14 @@
 
 import pytest
 from ccg_cli.convert import _resolve_input_files
-
-from common.data.layout import (
+from ccg_runtime.layout import (
     PERCENTILE_BUCKETS,
     find_dataset_json_files,
     map_dataset_output_path,
     percentile_bucket,
     percentile_directory,
 )
+
 from common.policy.data.cache.compiled_cache import cache_path_for_source
 from common.policy.data.cache.source_selection import select_training_raw_path_groups
 

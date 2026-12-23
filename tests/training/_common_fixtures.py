@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ccg_config.game import ActionKind, SkillBook
+from ccg_config.policy import ModelConfig
+from ccg_config.project import load_project_config
 from ccg_fflogs_convert.cache.cache_writer import write_compiled_cache_stream
 from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
@@ -12,10 +15,6 @@ from ccg_fflogs_convert.training.training import build_training_samples
 from ccg_runtime.file_inventory import FileInventory
 from ccg_runtime.inprocess_backend import InProcessEngine
 
-from common.game.config import load_project_config
-from common.game.models import ActionKind
-from common.game.skills import SkillBook
-from common.policy.config import ModelConfig
 from common.policy.data import ActionSpace, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (
     build_cache_signature,
@@ -40,7 +39,7 @@ def _build_training_samples(fight_payload: dict[str, object]) -> dict[str, objec
 
 
 def make_dataset(source_paths: list[Path], **kwargs) -> TrainingDataset:
-    from common.pytorch.precision import load_precision_config
+    from ccg_config.precision import load_precision_config
 
     precision = load_precision_config()
     kwargs.setdefault("int_dtype", precision.resolve_int_dtype())
@@ -63,7 +62,7 @@ def enabled_black_mage_config(tmp_path: Path) -> Path:
     import yaml
 
     source = Path("config/models/black_mage/artzip/config.yaml")
-    from common.policy.config import load_policy_config
+    from ccg_config.policy import load_policy_config
 
     payload = load_policy_config(source)
     payload["oversampling"]["enabled"] = True

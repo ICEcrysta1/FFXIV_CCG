@@ -1,22 +1,23 @@
-"""策略配置清单的动作质量和独立优化器子配置加载测试。"""
+"""策略清单、模型参数和运行路径解析测试。"""
 
-import os
 from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 import yaml
-
-from common.configuration.environment import load_root_dotenv
-from common.policy.config import (
+from ccg_config import policy, project
+from ccg_config.policy import (
     ModelConfig,
     load_model_config,
     load_policy_config,
+    resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
     resolve_policy_device,
+    resolve_policy_grpo_dir,
     resolve_policy_model_config_path,
-    resolve_policy_model_job_tag,
+    resolve_policy_model_identity,
 )
+from ccg_config.project import PROJECT_ROOT, load_yaml_mapping
 
 _REMOVED_RESIDUAL_MIX_FIELDS = (
     "residual_mix_r_start", "residual_mix_r_end",
@@ -24,8 +25,14 @@ _REMOVED_RESIDUAL_MIX_FIELDS = (
 )
 
 
+def _round_trip(tmp_path: Path, config: ModelConfig) -> ModelConfig:
+    path = tmp_path / "model.yaml"
+    path.write_text(yaml.safe_dump(asdict(config)), encoding="utf-8")
+    return ModelConfig.from_mapping(load_yaml_mapping(path))
+
+
 def test_artzip_manifest_loads_action_quality_weights():
-    root = Path(__file__).resolve().parents[1]
+    root = PROJECT_ROOT
     config = load_policy_config(root / "config/models/black_mage/artzip/config.yaml")
 
     assert config["action_quality"] == {
@@ -124,7 +131,7 @@ def test_optimizer_reference_rejects_non_mapping_file(tmp_path):
 def test_qk_norm_scale_defaults_and_artzip_architecture():
     assert ModelConfig().qk_norm_scale == 1.2
     assert ModelConfig.from_mapping({}).qk_norm_scale == 1.2
-    root = Path(__file__).resolve().parents[1]
+    root = PROJECT_ROOT
     config = load_model_config(root / "config/models/black_mage/artzip/model.yaml")
     assert config.qk_norm_scale == 1.2
     assert config.logit_softcap == 15.0
@@ -135,11 +142,11 @@ def test_qk_norm_scale_defaults_and_artzip_architecture():
 
 
 @pytest.mark.parametrize("value", [0.25, 1, 1.2, 2.5, "1.75"])
-def test_qk_norm_scale_mapping_and_yaml_round_trip(value):
+def test_qk_norm_scale_mapping_and_yaml_round_trip(value, tmp_path):
     config = ModelConfig.from_mapping({"qk_norm_scale": value})
     assert config.qk_norm_scale == float(value)
     assert isinstance(config.qk_norm_scale, float)
-    restored = ModelConfig.from_mapping(yaml.safe_load(yaml.safe_dump(asdict(config))))
+    restored = _round_trip(tmp_path, config)
     assert restored == config
 
 
@@ -185,22 +192,22 @@ def test_removed_residual_mix_fields_are_rejected_from_yaml(
         load_model_config(config_path)
 
 
-def test_hyper_connection_and_swiglu_config_round_trip():
+def test_hyper_connection_and_swiglu_config_round_trip(tmp_path):
     values = {"hc_mult": 4, "hc_sinkhorn_iters": 12, "hc_eps": 1e-5, "swiglu_limit": 8.0}
     config = ModelConfig.from_mapping(values)
     assert all(getattr(config, field) == value for field, value in values.items())
     assert ModelConfig(**values) == config
-    assert ModelConfig.from_mapping(yaml.safe_load(yaml.safe_dump(asdict(config)))) == config
+    assert _round_trip(tmp_path, config) == config
 
 
 @pytest.mark.parametrize("value", [1, 15.0, 30.0, "7.5", 1e-30, 1e38])
 @pytest.mark.parametrize("field", ["logit_softcap"])
-def test_positive_fp32_model_parameters_normalize_and_round_trip(value, field):
+def test_positive_fp32_model_parameters_normalize_and_round_trip(value, field, tmp_path):
     config = ModelConfig.from_mapping({field: value})
     assert getattr(config, field) == float(value)
     assert isinstance(getattr(config, field), float)
     assert ModelConfig(**{field: value}) == config
-    assert ModelConfig.from_mapping(yaml.safe_load(yaml.safe_dump(asdict(config)))) == config
+    assert _round_trip(tmp_path, config) == config
 
 
 @pytest.mark.parametrize("value", [True, False, 0, -1, float("nan"), float("inf"),
@@ -221,11 +228,11 @@ def test_training_model_defaults_use_root_env_and_model_output_dir(monkeypatch):
     monkeypatch.setenv("TRAINING_MODEL_CHECKPOINT", "best.pt")
     monkeypatch.setenv("FFXIV_JOB_TAG", "black_mage")
     config_path = resolve_policy_model_config_path()
-    checkpoint_path = resolve_policy_checkpoint_path(config_path)
+    checkpoint_path = resolve_policy_checkpoint_path()
 
     assert config_path.name == "config.yaml"
     assert config_path.parent.name == "artzip"
-    assert resolve_policy_model_job_tag(config_path) == "black_mage"
+    assert resolve_policy_model_identity(config_path) == ("black_mage", "artzip")
     assert checkpoint_path.parent.name == "artzip_bc"
     assert checkpoint_path.name == "best.pt"
 
@@ -236,17 +243,126 @@ def test_training_device_comes_from_root_env(monkeypatch):
     assert resolve_policy_device() == "cpu"
 
 
-def test_load_root_dotenv_uses_python_dotenv_parser(monkeypatch, tmp_path: Path):
-    quoted_key = "CODEX_TEST_DOTENV_QUOTED"
-    exported_key = "CODEX_TEST_DOTENV_EXPORTED"
-    monkeypatch.delenv(quoted_key, raising=False)
-    monkeypatch.delenv(exported_key, raising=False)
-    (tmp_path / ".env").write_text(
-        f'{quoted_key}="hello world"\n'
-        f'export {exported_key}=exported\n',
-        encoding="utf-8",
-    )
+def test_model_capacity_uses_one_token_budget():
+    config = ModelConfig()
+    assert config.context_capacity == 1024
+    assert config.history_reset_keep == 8
+    assert not hasattr(config, "max_history_actions")
+    assert not hasattr(config, "scene_capacity")
+    assert not hasattr(config, "history_capacity")
+    assert ModelConfig.from_mapping(asdict(config)) == config
 
-    assert load_root_dotenv(tmp_path) == tmp_path / ".env"
-    assert os.environ[quoted_key] == "hello world"
-    assert os.environ[exported_key] == "exported"
+
+def test_policy_config_resolvers_select_job_and_variant_from_env_and_cover_path_branches(monkeypatch, tmp_path):
+    config_path = tmp_path / "config.yaml"
+    payload = {"raw_data_dir": "data", "output_dir": "artifacts/checkpoints"}
+    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+
+    assert resolve_policy_model_config_path(config_path) == config_path.resolve()
+
+    monkeypatch.setenv(project.PROJECT_JOB_TAG_ENV, "black_mage")
+    monkeypatch.setenv(project.PROJECT_MODEL_VARIANT_ENV, "artzip")
+    selected_config = resolve_policy_model_config_path()
+    assert selected_config == (PROJECT_ROOT / "config/models/black_mage/artzip/config.yaml").resolve()
+    with pytest.raises(FileNotFoundError, match="not found"):
+        resolve_policy_model_config_path(tmp_path / "missing.yaml")
+
+    black_mage_config = selected_config
+    assert resolve_policy_model_identity(black_mage_config) == ("black_mage", "artzip")
+
+    with pytest.raises(ValueError, match="must live under"):
+        resolve_policy_model_identity(tmp_path / "config.yaml")
+    with pytest.raises(ValueError, match="cannot derive"):
+        resolve_policy_model_identity(
+            PROJECT_ROOT / "config/models/config.yaml"
+        )
+    monkeypatch.setenv(project.PROJECT_JOB_TAG_ENV, "machinist")
+    with pytest.raises(ValueError, match="does not match"):
+        resolve_policy_model_identity(black_mage_config)
+
+    assert resolve_policy_device(" CPU ") == "cpu"
+    with pytest.raises(ValueError, match="must be cuda or cpu"):
+        resolve_policy_device("metal")
+
+    monkeypatch.setenv(policy.POLICY_CACHE_ROOT_ENV, str(tmp_path))
+    assert resolve_policy_cache_dir("black_mage") == tmp_path / "black_mage" / ".cache"
+
+    output_dir = tmp_path / "checkpoints"
+    absolute_checkpoint = tmp_path / "absolute.pt"
+    assert resolve_policy_checkpoint_path(
+        output_dir,
+        str(absolute_checkpoint),
+    ) == absolute_checkpoint
+    relative_checkpoint = resolve_policy_checkpoint_path(
+        output_dir,
+        "model.pt",
+    )
+    assert relative_checkpoint == output_dir / "model.pt"
+
+
+def test_resolve_policy_checkpoint_path_env_override_and_default(monkeypatch, tmp_path):
+    """默认回退 `best.pt`；显式 env 覆盖仍生效，且显式参数优先于 env。"""
+    output_dir = tmp_path / "checkpoints"
+
+    monkeypatch.delenv(policy.POLICY_MODEL_CHECKPOINT_ENV, raising=False)
+    assert resolve_policy_checkpoint_path(output_dir) == output_dir / "best.pt"
+
+    monkeypatch.setenv(policy.POLICY_MODEL_CHECKPOINT_ENV, "final.pt")
+    assert resolve_policy_checkpoint_path(output_dir) == output_dir / "final.pt"
+    assert resolve_policy_checkpoint_path(
+        output_dir,
+        "explicit.pt",
+    ) == output_dir / "explicit.pt"
+
+
+def test_policy_config_resolver_requires_model_variant(monkeypatch):
+    """未指定模型变体时不得回退到目录扫描。"""
+    monkeypatch.setattr(policy, "load_root_dotenv", lambda: None)
+    monkeypatch.setattr(project, "load_root_dotenv", lambda: None)
+    monkeypatch.setenv(project.PROJECT_JOB_TAG_ENV, "black_mage")
+    monkeypatch.delenv(project.PROJECT_MODEL_VARIANT_ENV, raising=False)
+
+    with pytest.raises(
+        ValueError,
+        match="missing FFXIV_MODEL_VARIANT",
+    ):
+        resolve_policy_model_config_path()
+
+
+@pytest.mark.parametrize("invalid_variant", [".", "..", "nested/artzip", "C:/artzip"])
+def test_policy_config_resolver_rejects_variant_path(monkeypatch, invalid_variant):
+    """模型变体只能是职业目录下的单级目录名。"""
+    monkeypatch.setenv(project.PROJECT_JOB_TAG_ENV, "black_mage")
+    monkeypatch.setenv(project.PROJECT_MODEL_VARIANT_ENV, invalid_variant)
+
+    with pytest.raises(ValueError, match="single model variant directory name"):
+        resolve_policy_model_config_path()
+
+
+def test_training_cache_dir_is_scoped_by_job(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRAINING_CACHE_ROOT", str(tmp_path))
+
+    assert resolve_policy_cache_dir("black_mage") == tmp_path / "black_mage" / ".cache"
+
+
+def test_grpo_directory_follows_env_cache_root_and_job(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRAINING_CACHE_ROOT", str(tmp_path / "data" / "human" / "job"))
+
+    assert resolve_policy_grpo_dir("black_mage") == (
+        tmp_path / "data" / "human" / "job" / "black_mage" / "grpo"
+    ).resolve()
+
+
+@pytest.mark.parametrize("field,value", [("history_reset_keep", True), ("history_reset_keep", 8.5),
+                                       ("history_reset_keep", "8"), ("history_reset_keep", 0),
+                                       ("history_capacity", 7), ("time_delta_scale", 270)])
+def test_model_context_config_is_strict(field, value):
+    with pytest.raises(ValueError, match="model"):
+        ModelConfig.from_mapping({field: value})
+
+
+def test_model_context_defaults_and_no_history_boundary():
+    assert ModelConfig().history_reset_keep == 8
+    assert ModelConfig().context_capacity == 1024
+    with pytest.raises(ValueError, match="context_capacity"):
+        ModelConfig(context_capacity=16)

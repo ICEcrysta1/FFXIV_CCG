@@ -4,19 +4,14 @@ import logging
 import math
 from pathlib import Path
 
-from ccg_runtime.file_inventory import FileInventory
-from ccg_runtime.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, read_json
-
-from common.configuration.environment import (
+from ccg_config.policy import load_policy_config
+from ccg_config.project import (
     resolve_project_job_tag,
     resolve_project_path,
 )
-from common.data.layout import find_source_stage, percentile_directory
-from common.policy.config import (
-    PROJECT_ROOT,
-    load_policy_config,
-    resolve_policy_model_config_path,
-)
+from ccg_runtime.file_inventory import FileInventory
+from ccg_runtime.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, read_json
+from ccg_runtime.layout import find_source_stage, percentile_directory
 
 from ..api.client import FFLogsV2Client
 from ..config.batch import load_validation_ratio
@@ -38,10 +33,7 @@ logger = logging.getLogger(__name__)
 def resolve_batch_target(alias: str) -> tuple[int, Path]:
     """按副本代号和当前模型定位战斗与下载目录。"""
     target = resolve_download_encounter(alias)
-    model_path = resolve_policy_model_config_path()
-    configured_source = resolve_project_path(
-        load_policy_config(model_path)["raw_data_dir"], project_root=PROJECT_ROOT,
-    )
+    configured_source = resolve_project_path(load_policy_config()["raw_data_dir"])
     stage = find_source_stage(configured_source)
     if stage is None:
         raise ValueError(f"模型输入目录不属于 raw/annotated 阶段：{configured_source}")
@@ -61,7 +53,7 @@ def download_batch(
     if output.parent.name != "raw" or output.name == "VAL":
         raise ValueError("--output 必须指向 raw/<副本> 目录")
     if spec_name is None:
-        job_tag = resolve_project_job_tag(project_root=PROJECT_ROOT)
+        job_tag = resolve_project_job_tag()
         spec_name = "".join(part.capitalize() for part in job_tag.split("_"))
     quotas = _allocate_percentile_quotas(count)
     validation_count = math.ceil(count * load_validation_ratio())

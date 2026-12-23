@@ -9,10 +9,10 @@ from copy import deepcopy
 from itertools import batched
 
 import torch
+from ccg_config.optimizer import OptimizerConfig
 from torch import nn
 
 from .master_weights import LOW_PRECISION_DTYPES, FP32MasterOptimizer
-from .optimizer_config import OptimizerConfig
 
 logger = logging.getLogger(__name__)
 

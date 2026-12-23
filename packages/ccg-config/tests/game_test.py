@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import fields
-from pathlib import Path
 
 import pytest
+from ccg_config.game import SkillDefinition
+from ccg_config.project import PROJECT_ROOT, load_project_config, load_yaml_mapping
 
-from common.game.config import load_project_config
-from common.game.models import SkillDefinition
-from common.configuration.yaml import load_yaml_mapping
-
-
-CONFIG_PATH = Path(__file__).resolve().parents[1] / "config/skills/black_mage.yaml"
+CONFIG_PATH = PROJECT_ROOT / "config/skills/black_mage.yaml"
 
 
 def test_black_mage_skills_explicitly_declare_the_same_supported_fields():

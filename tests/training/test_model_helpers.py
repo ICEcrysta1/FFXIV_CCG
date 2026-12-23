@@ -12,34 +12,33 @@ from types import SimpleNamespace
 import pytest
 import torch
 import yaml
+from ccg_config.policy import ModelConfig
+from ccg_config.precision import model_dtype
+from ccg_config.repetition import (
+    RepetitionConfig,
+    repetition_config_from_checkpoint,
+)
+from ccg_config.tensorboard import TensorBoardConfig
 from torch import nn
 
-import common.configuration.environment as project_config_module
 import training.config as config_module
 import training.loop as training_module
 import training.loop.checkpoint as checkpoint_module
 import training.loop.dataloaders as dataloaders_module
 import training.loop.training_loop as training_loop_impl
-from common.policy import config as policy_config_module
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
 from common.policy.data.cache import source_selection as cache_paths_module
 from common.policy.data.schema import SceneWindowSchema, TrainingSchema
-from common.policy.model import RepetitionConfig, build_causal_attention_mask
+from common.policy.model import build_causal_attention_mask
 from common.policy.model.attention.position_encoding import RotaryPositionEncoding
 from common.policy.model.execution.trace import trace_encoder
 from common.policy.model.layers.activation import activation_hidden
 from common.policy.model.layers.attention_residual import FullAttentionResidual
 from common.policy.model.layers.input_encoder import CausalInputEncoder
 from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
-from common.policy.model.repetition import (
-    apply_repetition_penalty,
-    parse_repetition_config,
-    repetition_config_from_checkpoint,
-)
-from common.pytorch.runtime import autocast_context, model_dtype, move_batch
+from common.policy.model.repetition import apply_repetition_penalty
+from common.pytorch.runtime import autocast_context, move_batch
 from common.pytorch.serialization import safe_torch_load
-from common.training.tensorboard import TensorBoardConfig
 from tests.training._causal_fixtures import (
     make_batch,
     make_checkpoint,
@@ -63,16 +62,6 @@ def _write_config(tmp_path: Path, payload: object) -> Path:
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
     return path
-
-
-def test_model_capacity_uses_one_token_budget():
-    config = ModelConfig()
-    assert config.context_capacity == 1024
-    assert config.history_reset_keep == 8
-    assert not hasattr(config, "max_history_actions")
-    assert not hasattr(config, "scene_capacity")
-    assert not hasattr(config, "history_capacity")
-    assert ModelConfig.from_mapping(asdict(config)) == config
 
 
 @pytest.mark.parametrize("seed", (0, 42, -7))
@@ -298,117 +287,9 @@ def test_load_run_config_parses_full_attention_residuals_string_aliases(
     assert config.model.full_attention_residuals is expected
 
 
-def test_policy_config_resolvers_select_job_and_variant_from_env_and_cover_path_branches(monkeypatch, tmp_path):
-    config_path = _write_config(
-        tmp_path,
-        {"raw_data_dir": "data", "output_dir": "artifacts/checkpoints"},
-    )
-
-    assert policy_config_module.resolve_policy_model_config_path(config_path) == config_path.resolve()
-
-    monkeypatch.setenv(policy_config_module.PROJECT_JOB_TAG_ENV, "black_mage")
-    monkeypatch.setenv(policy_config_module.PROJECT_MODEL_VARIANT_ENV, "artzip")
-    selected_config = policy_config_module.resolve_policy_model_config_path()
-    assert selected_config == (
-        policy_config_module.PROJECT_ROOT
-        / "config/models/black_mage/artzip/config.yaml"
-    ).resolve()
-    with pytest.raises(FileNotFoundError, match="not found"):
-        policy_config_module.resolve_policy_model_config_path(tmp_path / "missing.yaml")
-
-    black_mage_config = selected_config
-    assert policy_config_module.resolve_policy_model_job_tag(black_mage_config) == "black_mage"
-    assert policy_config_module.resolve_policy_model_variant(black_mage_config) == "artzip"
-
-    with pytest.raises(ValueError, match="must live under"):
-        policy_config_module.resolve_policy_model_job_tag(tmp_path / "config.yaml")
-    with pytest.raises(ValueError, match="cannot derive"):
-        policy_config_module.resolve_policy_model_job_tag(
-            policy_config_module.PROJECT_ROOT / "config/models/config.yaml"
-        )
-    monkeypatch.setenv(policy_config_module.PROJECT_JOB_TAG_ENV, "machinist")
-    with pytest.raises(ValueError, match="does not match"):
-        policy_config_module.resolve_policy_model_job_tag(black_mage_config)
-
-    assert policy_config_module.resolve_policy_device(" CPU ") == "cpu"
-    with pytest.raises(ValueError, match="must be cuda or cpu"):
-        policy_config_module.resolve_policy_device("metal")
-
-    monkeypatch.setenv(policy_config_module.POLICY_CACHE_ROOT_ENV, str(tmp_path))
-    assert policy_config_module.resolve_policy_cache_dir("black_mage") == tmp_path / "black_mage" / ".cache"
-
-    absolute_checkpoint = tmp_path / "absolute.pt"
-    assert policy_config_module.resolve_policy_checkpoint_path(
-        black_mage_config,
-        str(absolute_checkpoint),
-    ) == absolute_checkpoint
-    relative_checkpoint = policy_config_module.resolve_policy_checkpoint_path(
-        black_mage_config,
-        "model.pt",
-    )
-    assert relative_checkpoint.name == "model.pt"
-
-
-def test_resolve_policy_checkpoint_path_env_override_and_default(monkeypatch, tmp_path):
-    """默认回退 `best.pt`；显式 env 覆盖仍生效，且显式参数优先于 env。"""
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        yaml.safe_dump({"output_dir": "artifacts/checkpoints/run"}),
-        encoding="utf-8",
-    )
-
-    monkeypatch.delenv(policy_config_module.POLICY_MODEL_CHECKPOINT_ENV, raising=False)
-    assert policy_config_module.resolve_policy_checkpoint_path(config_path).name == "best.pt"
-
-    monkeypatch.setenv(policy_config_module.POLICY_MODEL_CHECKPOINT_ENV, "final.pt")
-    assert policy_config_module.resolve_policy_checkpoint_path(config_path).name == "final.pt"
-    assert policy_config_module.resolve_policy_checkpoint_path(
-        config_path,
-        "explicit.pt",
-    ).name == "explicit.pt"
-
-
-@pytest.mark.parametrize("resolver_name", ["resolve_project_job_tag", "resolve_project_model_variant"])
-def test_project_resolvers_reject_explicit_blank_instead_of_falling_back(
-    monkeypatch,
-    tmp_path,
-    resolver_name,
-):
-    monkeypatch.setenv("FFXIV_JOB_TAG", "black_mage")
-    monkeypatch.setenv("FFXIV_MODEL_VARIANT", "artzip")
-
-    resolver = getattr(project_config_module, resolver_name)
-    with pytest.raises(ValueError, match="missing"):
-        resolver(project_root=tmp_path, explicit="  ")
-
-
-def test_policy_config_resolver_requires_model_variant(monkeypatch):
-    """未指定模型变体时不得回退到目录扫描。"""
-    monkeypatch.setattr(policy_config_module, "load_root_dotenv", lambda _root: None)
-    monkeypatch.setattr(project_config_module, "load_root_dotenv", lambda _root: None)
-    monkeypatch.setenv(policy_config_module.PROJECT_JOB_TAG_ENV, "black_mage")
-    monkeypatch.delenv(policy_config_module.PROJECT_MODEL_VARIANT_ENV, raising=False)
-
-    with pytest.raises(
-        ValueError,
-        match="missing FFXIV_MODEL_VARIANT",
-    ):
-        policy_config_module.resolve_policy_model_config_path()
-
-
-@pytest.mark.parametrize("invalid_variant", [".", "..", "nested/artzip", "C:/artzip"])
-def test_policy_config_resolver_rejects_variant_path(monkeypatch, invalid_variant):
-    """模型变体只能是职业目录下的单级目录名。"""
-    monkeypatch.setenv(policy_config_module.PROJECT_JOB_TAG_ENV, "black_mage")
-    monkeypatch.setenv(policy_config_module.PROJECT_MODEL_VARIANT_ENV, invalid_variant)
-
-    with pytest.raises(ValueError, match="single model variant directory name"):
-        policy_config_module.resolve_policy_model_config_path()
-
-
 def test_load_run_config_parses_ppg_settings(tmp_path, monkeypatch):
     monkeypatch.delenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, raising=False)
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda _root: None)
+    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
     config = config_module.load_run_config(
         _write_config(
             tmp_path,
@@ -423,7 +304,7 @@ def test_load_run_config_parses_ppg_settings(tmp_path, monkeypatch):
 
 
 def test_load_run_config_reads_val_ppg_kv_cache_from_dotenv(tmp_path, monkeypatch):
-    monkeypatch.setattr(config_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
     monkeypatch.delenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, raising=False)
     (tmp_path / ".env").write_text(
         f"{config_module.VAL_PPG_USE_KV_CACHE_ENV}=true\n", encoding="utf-8", newline="\n"
@@ -439,14 +320,14 @@ def test_load_run_config_reads_val_ppg_kv_cache_from_dotenv(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("value", ["TRUE", "yes", "1", "false", "No", "0"])
 def test_load_run_config_parses_val_ppg_kv_cache_env(tmp_path, monkeypatch, value):
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda _root: None)
+    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
     monkeypatch.setenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, value)
     config = config_module.load_run_config(_write_config(tmp_path, {}))
     assert config.ppg.use_kv_cache is (value.lower() in {"true", "yes", "1"})
 
 
 def test_load_run_config_rejects_invalid_val_ppg_kv_cache_env(tmp_path, monkeypatch):
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda _root: None)
+    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
     monkeypatch.setenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, "maybe")
     with pytest.raises(ValueError, match=config_module.VAL_PPG_USE_KV_CACHE_ENV):
         config_module.load_run_config(_write_config(tmp_path, {}))
@@ -481,21 +362,6 @@ def test_data_spec_from_dict_and_mismatch_error():
     other = DataSpec.from_dict({**payload, "state_dim": 8})
     with pytest.raises(ValueError, match=r"training data spec mismatch: state_dim: 7 != 8"):
         spec.assert_compatible_with(other)
-
-
-@pytest.mark.parametrize(
-    ("raw", "message", "error_type"),
-    [
-        ("invalid", "must be a mapping", TypeError),
-        ({"mode": "other"}, "mode must be none", ValueError),
-        ({"skills": "fire_iv"}, "skills must be a list", TypeError),
-        ({"penalty": -1}, "penalty must be >= 0", ValueError),
-        ({"mode": "whitelist", "skills": []}, "skills must not be empty", ValueError),
-    ],
-)
-def test_repetition_config_rejects_invalid_values(raw, message, error_type):
-    with pytest.raises(error_type, match=message):
-        parse_repetition_config(raw)
 
 
 def test_repetition_config_checkpoint_and_disabled_mask_paths():
@@ -1320,7 +1186,6 @@ def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
     collators = []
 
     monkeypatch.setattr(dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: dataset)
-    monkeypatch.setattr(dataloaders_module, "load_sequence_oversampler", lambda *_args: None)
     monkeypatch.setattr(dataloaders_module, "build_sample_weights", lambda *_args: None)
     monkeypatch.setattr(dataloaders_module, "_load_skill_values", lambda _job: {"a": 1.0, "b": 2.0})
 
@@ -1375,7 +1240,6 @@ def test_build_dataloaders_rejects_empty_inputs_and_missing_skill_values(tmp_pat
 
     dataset = _fake_training_dataset(actions=("a", "missing"))
     monkeypatch.setattr(dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: dataset)
-    monkeypatch.setattr(dataloaders_module, "load_sequence_oversampler", lambda *_args: None)
     monkeypatch.setattr(dataloaders_module, "build_sample_weights", lambda *_args: None)
     monkeypatch.setattr(dataloaders_module, "_load_skill_values", lambda _job: {"a": 1.0})
 
@@ -1458,7 +1322,7 @@ def test_run_training_rejects_device_and_data_contract_errors(tmp_path, monkeypa
         "build_dataloaders",
         lambda *_args, **_kwargs: ([0], [0], unknown_dataset, unknown_dataset),
     )
-    monkeypatch.setattr(training_loop_impl, "resolve_registered_job_tags", lambda _root: ("black_mage",))
+    monkeypatch.setattr(training_loop_impl, "resolve_registered_job_tags", lambda: ("black_mage",))
     with pytest.raises(ValueError, match="has no registered combat state-machine route"):
         training_module.run_training(
             replace(config, job_tag=None),
@@ -1639,7 +1503,7 @@ def test_run_training_orchestrates_checkpoint_saving(
 
     monkeypatch.setattr(training_loop_impl, "build_dataloaders", fake_build_dataloaders)
     monkeypatch.setattr(training_loop_impl, "resolve_policy_cache_dir", lambda job: tmp_path / "cache")
-    monkeypatch.setattr(training_loop_impl, "resolve_registered_job_tags", lambda _root: ("black_mage",))
+    monkeypatch.setattr(training_loop_impl, "resolve_registered_job_tags", lambda: ("black_mage",))
     monkeypatch.setattr(training_loop_impl, "CausalPolicyModel", FakeModel)
     monkeypatch.setattr(training_loop_impl, "train_epoch", fake_train_epoch)
     monkeypatch.setattr(training_loop_impl, "validate", fake_validate)
@@ -1941,7 +1805,7 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_validation_ra
     monkeypatch.setattr(training_loop_impl, "train_epoch", lambda *_args, **_kwargs: metrics)
     monkeypatch.setattr(training_loop_impl, "validate", lambda *_args, **_kwargs: metrics)
     monkeypatch.setattr(training_loop_impl, "resolve_policy_cache_dir", lambda _job: tmp_path / "cache")
-    monkeypatch.setattr(training_loop_impl, "resolve_registered_job_tags", lambda _root: ("black_mage",))
+    monkeypatch.setattr(training_loop_impl, "resolve_registered_job_tags", lambda: ("black_mage",))
     monkeypatch.setattr(training_loop_impl, "CausalPolicyModel", FakeModel)
     monkeypatch.setattr(training_loop_impl, "_save_checkpoint", lambda *_args, **_kwargs: None)
 

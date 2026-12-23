@@ -12,6 +12,9 @@ from pathlib import Path
 def capture_cases():
     """只用两个小型固定轨迹，经过真实桥接、raw bank 和正式 live 编码器。"""
     import torch
+    from ccg_config.game import SkillBook
+    from ccg_config.policy import ModelConfig
+    from ccg_config.project import load_project_config
     from ccg_fflogs_convert.scene.scene_builders import (
         build_target_count_window_token as target_count_window_token,
     )
@@ -24,9 +27,6 @@ def capture_cases():
     )
     from ccg_runtime.inprocess_backend import InProcessEngine
 
-    from common.game.config import load_project_config
-    from common.game.skills import SkillBook
-    from common.policy.config import ModelConfig
     from common.policy.data import Normalizer, SkillVocab
     from tests.helpers import (
         build_test_scene_context,

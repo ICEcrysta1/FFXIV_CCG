@@ -2,8 +2,7 @@
 
 import pytest
 from ccg_fflogs_download.contracts.rankings import _historical_report_from_rank
-
-from common.data.layout import percentile_bucket
+from ccg_runtime.layout import percentile_bucket
 
 
 @pytest.mark.parametrize("value,bucket", [

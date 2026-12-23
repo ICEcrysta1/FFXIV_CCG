@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.optimizer import OptimizerConfig
+from ccg_config.policy import ModelConfig
 
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
 from common.policy.data.schema import TrainingSchema
 from common.pytorch.serialization import safe_torch_load
-from common.training.optimizer_config import OptimizerConfig
 from tests.training._causal_fixtures import make_state_groups
 from training.config import RunConfig
 from training.loop.checkpoint import _save_checkpoint, _validate_resume_checkpoint

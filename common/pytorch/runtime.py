@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from contextlib import nullcontext
 
 import torch
+from ccg_config.precision import model_dtype
 
 
 def move_batch(
@@ -23,21 +24,11 @@ def move_batch(
     }
 
 
-def model_dtype(precision: str) -> torch.dtype:
-    """把项目精度配置转换为模型参数和 autocast 使用的 dtype。"""
-    if precision == "float32":
-        return torch.float32
-    if precision == "float16":
-        return torch.float16
-    if precision == "bf16":
-        return torch.bfloat16
-    raise ValueError(f"unsupported precision: {precision!r}")
-
-
 def autocast_context(device: torch.device, precision: str):
     """按统一精度配置创建前向 autocast 上下文。"""
-    if precision == "float32":
+    dtype = model_dtype(precision)
+    if dtype == torch.float32:
         return nullcontext()
-    if precision in {"float16", "bf16"} and device.type != "cuda":
+    if device.type != "cuda":
         raise ValueError(f"precision {precision} requires a CUDA device")
-    return torch.autocast(device_type=device.type, dtype=model_dtype(precision))
+    return torch.autocast(device_type=device.type, dtype=dtype)

@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件集中记录 `packages/` 下的命令行、FFLogs 下载、标注、转换、模型分析、ONNX 导出、回放、TensorBoard 服务、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
+本文件集中记录 `packages/` 下的命令行、共享配置、FFLogs 下载、标注、转换、模型分析、ONNX 导出、回放、TensorBoard 服务、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
 
 ## 目录与覆盖职责
 
@@ -16,6 +16,15 @@ FFXIV_CCG/
 │   │   ├── download_test.py                          下载命令帮助、参数校验与分发、认证和中断后的客户端回收
 │   │   ├── export_test.py                            ONNX 导图参数、checkpoint 转发、批量回放、双场景验收与发布状态及退出码
 │   │   └── replay_test.py                            回放命令的历史消融、多场景报告隔离及 PT/ORT 一致性参数
+│   ├── ccg-config/tests/                             共享配置测试
+│   │   ├── game_test.py                              黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
+│   │   ├── normalization_test.py                     归一化共享尺度的 YAML 默认值与 FP32 正规数范围
+│   │   ├── optimizer_test.py                         Muon 动量与 Newton-Schulz 迭代次数边界
+│   │   ├── policy_test.py                            策略清单合并、模型参数校验、职业与变体选择、设备、checkpoint、缓存和 GRPO 路径解析
+│   │   ├── precision_test.py                         缓存数值与算子索引的独立 dtype 配置及非法索引类型拒绝
+│   │   ├── project_test.py                           YAML 空文档与 null 归一化、非映射类型拒绝、根目录 .env 解析及显式空值校验
+│   │   ├── repetition_test.py                        重复动作惩罚模式、技能列表与惩罚值校验
+│   │   └── tensorboard_test.py                       TensorBoard 开关、日志与诊断间隔、采样数量限制校验
 │   ├── ccg-fflogs-action-quality/tests/              离线标注的 Python 和 Node 测试，与包内 src/ 的目录和模块对应
 │   │   ├── runtime/
 │   │   │   ├── extract/
@@ -174,13 +183,12 @@ FFXIV_CCG/
 │   │   ├── file_inventory_test.py                     持久校验复用、依赖变化、索引损坏回退和增量校验
 │   │   ├── inprocess_backend_test.py                  动作校验、读条覆盖、原生观测、批量回放包隔离、多线程共享引擎和队列生命周期
 │   │   ├── json_io_test.py                            JSON 文件原子写入、Brotli 压缩读取和无效输入处理
+│   │   ├── layout_test.py                            数据阶段路径映射、验证集目录、百分位区间校验和按副本与区间分组
 │   │   ├── scene_source_test.py                       场景优先级、无效缓存回退、只读复用和读取器淘汰后同名分片的替换
 │   │   └── scene_state_test.py                        场景事实流端点、分段时间、特征键重排、原始时间精度和非法时间拒绝
 │   └── ccg-tensorboard/tests/
 │       └── server_test.py                            BC 与 GRPO 阶段选择、事件目录匹配、后台就绪检查、管道关闭和托管进程回收
 ├── tests/                                            测试目录，按源代码模块拆分，并包含根目录公共工具回归测试
-│   ├── data/
-│   │   └── layout_test.py                            数据阶段路径映射、验证集目录、百分位区间校验和按副本与区间分组
 │   ├── grpo/                                         独立 GRPO 后训练测试
 │   │   ├── test_grpo.py                              GRPO 配置、优势/loss、变长 batch、CLI 和优化器更新测试
 │   │   └── test_optimizer.py                         GRPO 优化器的磁盘与 CPU 快照回滚、FP32 主权重、双优化器状态和调度恢复测试
@@ -215,7 +223,7 @@ FFXIV_CCG/
 │   │   ├── test_runtime_debug.py                     训练运行时诊断测试，覆盖 RuntimeDebugRecorder 的 batch 上下文写入、Attention/FFN 阶段记录与事件聚合
 │   │   ├── test_state_features.py                    有序状态布局、唯一读取/拼接、二值表、错序与坏原料拒绝回归
 │   │   ├── test_swiglu.py                            SwiGLU 三投影门控公式、CUDA 合并投影、非对齐宽度的 dropout 掩码和融合反向、重算梯度、参数预算、GELU/ReLU 兼容性、激活配置 checkpoint 往返、主干激活与独立输入投影、旧融合布局拒绝测试
-│   │   ├── test_tensorboard.py                       TensorBoard 配置校验、BC/GRPO 独立开关、SummaryWriter 运行目录、可选依赖提示和标量过滤
+│   │   ├── test_tensorboard.py                       BC 和 GRPO 的 TensorBoard 独立开关、SummaryWriter 运行目录、可选依赖提示和标量过滤
 │   │   ├── test_tensorboard_graph.py                 CPU FP32/CUDA BF16 真实模型结构图、重复惩罚和 RNG/参数/模式/KV/诊断状态恢复测试
 │   │   ├── test_tensorboard_monitor.py               真实面板事件、Projector 行映射、有限有界分布、确定性 PR reservoir 和禁用路径测试
 │   │   ├── test_train_cli.py                         训练 CLI 直接执行入口和 `--resume` 参数转发测试
@@ -225,12 +233,9 @@ FFXIV_CCG/
 │   ├── _onnx_export_fixtures.py                      导出、回放和模型分析测试共用的真实 checkpoint 路径和契约检查、小模型 checkpoint 与部署 profile 构造
 │   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
 │   ├── setup_test.py                                 验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
-│   ├── test_black_mage_skill_config.py               黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
-│   ├── test_common_boundaries.py                     检查 common 对 ccg_cli、ccg_tensorboard、training 和 grpo 的导入边界，验证基础组件与共享训练配置冷启动时不隐式加载 PyTorch
+│   ├── test_common_boundaries.py                     检查共享组件的导入边界，验证 ccg_config 和公共基础组件冷启动时不隐式加载 PyTorch
 │   ├── test_main.py                                  根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
-│   ├── test_policy_config.py                         策略清单权重合并、相对路径解析、旧清单兼容及根目录 .env 加载、模型默认值、输出目录和设备选择
-│   ├── test_torch_serialization.py                   根目录公共 PyTorch 安全文件读取测试，覆盖恶意 pickle 拒绝和旧 checkpoint Path 元数据兼容
-│   └── test_yaml_config.py                           根目录公共 YAML mapping loader 测试，覆盖空文档/`null` 归一化和 falsey 非 mapping 顶层值校验
+│   └── test_torch_serialization.py                   根目录公共 PyTorch 安全文件读取测试，覆盖恶意 pickle 拒绝和旧 checkpoint Path 元数据兼容
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现
 ├── conftest.py                                       pytest 公共引导、独立临时目录、默认职业与模型变体，以及黑魔 cs_backend 与 cs_skill_book 共享夹具

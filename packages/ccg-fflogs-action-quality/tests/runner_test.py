@@ -9,14 +9,14 @@ from pathlib import Path
 from threading import Event
 
 import pytest
+from ccg_config.game import SkillBook
+from ccg_config.project import load_project_config
 from ccg_fflogs_action_quality import config, runner
 from ccg_fflogs_action_quality.node_pool import NodePool
 from ccg_fflogs_convert.extraction.extraction import _get_ability_id
 from ccg_fflogs_convert.pipeline import convert_report_payload
 from ccg_runtime.json_io import atomic_write_json, read_json
 
-from common.game.config import load_project_config
-from common.game.skills import SkillBook
 from tests import _action_quality_fixtures as fixtures
 
 raw_file = fixtures.raw_file

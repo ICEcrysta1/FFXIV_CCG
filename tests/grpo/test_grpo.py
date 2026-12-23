@@ -10,12 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.policy import PolicyRunConfig
+from ccg_config.repetition import RepetitionConfig
 
-from common.policy.config import resolve_policy_grpo_dir
 from common.policy.data import ActionSpace, DataSpec
-from common.policy.model import repetition as repetition_module
 from grpo.checkpoint import _save_grpo_checkpoint
-from grpo.config import GrpoConfig, GrpoRunConfig, load_grpo_config
+from grpo.config import GrpoConfig, load_grpo_run_config
 from grpo.rollout import _detach_batch_to_cpu
 from grpo.storage import GRPO_ROLLOUT_FORMAT, GrpoDecision, GrpoRolloutStore
 from grpo.trainer import run_grpo_training
@@ -66,7 +66,7 @@ def test_grpo_import_does_not_require_pretraining_package():
 
 
 def test_grpo_checkpoint_save_rejects_missing_model_variant(tmp_path):
-    config = GrpoRunConfig(
+    config = PolicyRunConfig(
         raw_data_dir=tmp_path,
         output_dir=tmp_path,
         job_tag=None,
@@ -331,9 +331,9 @@ def test_grpo_config_rejects_nonpositive_time_horizon():
 def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
     from dataclasses import replace
 
+    from ccg_config.policy import ModelConfig
     from ccg_models_replay.backends import PyTorchPolicyBackend
 
-    from common.policy.config import ModelConfig
     from common.policy.data import ModelInputContract
     from common.policy.model import CausalPolicyModel
     from common.pytorch.serialization import safe_torch_load
@@ -345,7 +345,7 @@ def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
                              skill_vocab_entries=((152, 1), (3577, 2), (900001, 3), (0, 4)))
     model_config = ModelConfig(d_model=8, n_layers=1, n_heads=2, num_kv_heads=1,
                                ff_dim=16, context_capacity=10, history_reset_keep=4, dropout=0.0)
-    config = GrpoRunConfig(raw_data_dir=tmp_path / "raw", output_dir=tmp_path,
+    config = PolicyRunConfig(raw_data_dir=tmp_path / "raw", output_dir=tmp_path,
                            job_tag="black_mage", model_variant="artzip", model=model_config)
     model = CausalPolicyModel(spec, model_config, vocab_size=5)
     optimizer = torch.optim.AdamW(model.parameters())
@@ -368,7 +368,7 @@ def _run_grpo_with_backend(
     monkeypatch,
     tmp_path,
     *,
-    config: GrpoRunConfig,
+    config: PolicyRunConfig,
     checkpoint_path: Path,
     checkpoint_payload,
     run_output_dir: Path | None = None,
@@ -475,7 +475,7 @@ def _run_grpo_with_backend(
 
 @pytest.mark.parametrize("finish_failure", [False, True])
 def test_grpo_run_monitors_rollouts_and_closes_writer_after_finish(monkeypatch, tmp_path, finish_failure):
-    config = GrpoRunConfig(
+    config = PolicyRunConfig(
         raw_data_dir=tmp_path / "raw",
         output_dir=tmp_path / "output",
         job_tag="black_mage",
@@ -552,7 +552,7 @@ def test_grpo_tensorboard_root_uses_model_output_when_run_output_is_overridden(
     monkeypatch,
     tmp_path,
 ):
-    config = GrpoRunConfig(
+    config = PolicyRunConfig(
         raw_data_dir=tmp_path / "raw",
         output_dir=tmp_path / "artifacts" / "checkpoints" / "black_mage" / "artzip_bc",
         job_tag="black_mage",
@@ -577,7 +577,7 @@ def test_grpo_hotstart_output_dir_derives_from_config_not_checkpoint_location(
     tmp_path,
 ):
     """GRPO checkpoint 热启动按模型 YAML 的 output_dir 派生新 run 目录。"""
-    config = GrpoRunConfig(
+    config = PolicyRunConfig(
         raw_data_dir=tmp_path / "raw",
         output_dir=tmp_path / "artifacts" / "checkpoints" / "bc_run",
         job_tag="black_mage",
@@ -611,7 +611,7 @@ def test_grpo_hotstart_output_dir_never_nests_repeated_hotstart_suffixes(
     tmp_path,
 ):
     """重复热启动只在同一基础目录上追加从 `_001` 起的编号，不出现 `_hotstart_hotstart`。"""
-    config = GrpoRunConfig(
+    config = PolicyRunConfig(
         raw_data_dir=tmp_path / "raw",
         output_dir=tmp_path / "artifacts" / "checkpoints" / "bc_run",
         job_tag="black_mage",
@@ -638,8 +638,6 @@ def test_load_grpo_run_config_reads_shared_training_max_files(tmp_path):
     """GRPO 与 BC 共用模型 YAML 的 training.max_files，校验规则也一致。"""
     import yaml
 
-    from grpo.config import load_grpo_run_config
-
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
         yaml.safe_dump(
@@ -652,7 +650,8 @@ def test_load_grpo_run_config_reads_shared_training_max_files(tmp_path):
         ),
         encoding="utf-8",
     )
-    assert load_grpo_run_config(config_path).max_files == 1280
+    run_config, _ = load_grpo_run_config(config_path)
+    assert run_config.max_files == 1280
 
     config_path.write_text(
         yaml.safe_dump({"training": {"max_files": 0}}),
@@ -684,7 +683,7 @@ def test_grpo_defaults_use_sixteen_samples_and_scene_time_horizon():
 
 def test_grpo_temperature_default_is_higher_and_increases_entropy():
     assert GrpoConfig().temperature == pytest.approx(1.3)
-    config = load_grpo_config(Path("config/models/black_mage/artzip/config.yaml"))
+    _, config = load_grpo_run_config(Path("config/models/black_mage/artzip/config.yaml"))
     assert config.group_size == 16
     assert config.max_duration_seconds == pytest.approx(1200.0)
     assert config.temperature == pytest.approx(1.3)
@@ -718,7 +717,7 @@ def test_grpo_training_closes_replay_session_on_outer_failure(monkeypatch, tmp_p
     captured = {}
     _run_grpo_with_backend(
         monkeypatch, tmp_path,
-        config=GrpoRunConfig(
+        config=PolicyRunConfig(
             raw_data_dir=tmp_path / "raw", output_dir=tmp_path / "output", job_tag="black_mage",
         ),
         checkpoint_path=tmp_path / "checkpoint.pt",
@@ -732,15 +731,13 @@ def test_grpo_training_closes_replay_session_on_outer_failure(monkeypatch, tmp_p
 @pytest.fixture
 def grpo_cli(monkeypatch, tmp_path):
     cli = importlib.import_module("grpo.grpo")
-    config = GrpoRunConfig(raw_data_dir=tmp_path / "raw-default", output_dir=tmp_path / "bc", job_tag=None)
+    config = PolicyRunConfig(raw_data_dir=tmp_path / "raw-default", output_dir=tmp_path / "bc", job_tag=None)
     calls = {}
     monkeypatch.setattr(cli, "resolve_policy_model_config_path", lambda value: tmp_path / "config.yaml")
-    monkeypatch.setattr(cli, "load_grpo_run_config", lambda path: config)
-    monkeypatch.setattr(cli, "load_grpo_config", lambda path: GrpoConfig())
-    monkeypatch.setattr(cli, "resolve_policy_model_job_tag", lambda path: "black_mage")
-    monkeypatch.setattr(cli, "resolve_policy_model_variant", lambda path: "artzip")
+    monkeypatch.setattr(cli, "load_grpo_run_config", lambda path: (config, GrpoConfig()))
+    monkeypatch.setattr(cli, "resolve_policy_model_identity", lambda path: ("black_mage", "artzip"))
     monkeypatch.setattr(cli, "resolve_policy_device", lambda value: "cpu")
-    monkeypatch.setattr(cli, "resolve_policy_checkpoint_path", lambda path: tmp_path / "best.pt")
+    monkeypatch.setattr(cli, "resolve_policy_checkpoint_path", lambda output_dir: output_dir / "best.pt")
     monkeypatch.setattr(
         cli, "_load_grpo_scenes",
         lambda config, max_files: calls.update(scene_config=config, max_files=max_files)
@@ -772,7 +769,7 @@ def test_grpo_cli_forwards_max_files_and_overrides(monkeypatch, capsys, tmp_path
     assert calls["scene_config"].job_tag == "black_mage"
     assert calls["kwargs"]["grpo"].group_size == 5
     assert calls["kwargs"]["grpo"].max_iterations == 2
-    assert calls["kwargs"]["checkpoint_path"] == tmp_path / "best.pt"
+    assert calls["kwargs"]["checkpoint_path"] == input_config.output_dir / "best.pt"
     assert calls["kwargs"]["output_dir"] == output_dir
     assert calls["kwargs"]["tensorboard_output_dir"] == input_config.output_dir
     assert calls["kwargs"]["device_name"] == "cpu"
@@ -784,7 +781,9 @@ def test_grpo_cli_reuses_training_max_files_when_cli_is_absent(monkeypatch, caps
     from dataclasses import replace
 
     cli, input_config, calls = grpo_cli
-    monkeypatch.setattr(cli, "load_grpo_run_config", lambda path: replace(input_config, max_files=1280))
+    monkeypatch.setattr(
+        cli, "load_grpo_run_config", lambda path: (replace(input_config, max_files=1280), GrpoConfig())
+    )
     monkeypatch.setattr(sys, "argv", ["grpo.py", "--config", str(tmp_path / "config.yaml"), "--device", "cpu"])
 
     cli.main()
@@ -800,14 +799,6 @@ def test_grpo_cli_rejects_non_positive_max_files(monkeypatch, tmp_path, grpo_cli
 
     with pytest.raises(ValueError, match="--max-files must be >= 1"):
         cli.main()
-
-
-def test_grpo_directory_follows_env_cache_root_and_job(monkeypatch, tmp_path):
-    monkeypatch.setenv("TRAINING_CACHE_ROOT", str(tmp_path / "data" / "human" / "job"))
-
-    assert resolve_policy_grpo_dir("black_mage") == (
-        tmp_path / "data" / "human" / "job" / "black_mage" / "grpo"
-    ).resolve()
 
 
 def test_grpo_rollout_store_persists_and_streams_cpu_decisions(tmp_path):
@@ -876,7 +867,7 @@ def test_grpo_update_weights_metrics_by_decisions_and_defers_host_reads(monkeypa
     monkeypatch.setattr(torch.Tensor, "item", reject_metric_scalar_read)
     metrics = _update_policy(
         policy, optimizer, None, store, grpo=config,
-        repetition=repetition_module.RepetitionConfig("blacklist", ("fire_iii",), 1.0),
+        repetition=RepetitionConfig("blacklist", ("fire_iii",), 1.0),
         device=torch.device("cpu"), precision="float32",
     )
     assert metrics.pop("optimizer_updates") == 4.0

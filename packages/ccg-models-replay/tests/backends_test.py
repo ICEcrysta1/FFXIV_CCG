@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
+from ccg_config.precision import model_dtype
+from ccg_config.repetition import RepetitionConfig
 from ccg_models_replay import backends
 from ccg_models_replay import replay as replay_module
 from ccg_models_replay.backends import (
@@ -16,12 +19,10 @@ from ccg_models_replay.backends import (
 )
 from ccg_models_replay.replay import AutoregressiveReplaySession
 
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec, SkillVocab
 from common.policy.data.encoding.context_encoding import ContextEncoder
-from common.policy.model import CausalPolicyModel, RepetitionConfig
+from common.policy.model import CausalPolicyModel
 from common.policy.model import repetition as repetition_module
-from common.pytorch.runtime import model_dtype
 from tests.training._causal_fixtures import make_data_spec
 from tests.training._common_fixtures import make_dataset, make_demo_pt
 from training import TrainingCollator
@@ -121,10 +122,10 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
     """真实模型、回放会话和 batcher 使用训练时词表，当前 YAML 改变不影响行身份。"""
     from dataclasses import asdict
 
+    from ccg_config.project import load_project_config
     from ccg_models_replay.context import LiveBatchBuilder
 
     from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
-    from common.game.config import load_project_config
     from common.policy.data import ActionSpace, ModelInputContract, Normalizer
     from common.policy.data.contracts import skill_vocab as vocab_module
     from common.policy.data.schema import (

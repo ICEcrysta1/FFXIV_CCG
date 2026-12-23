@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-import yaml
 import pytest
+import yaml
+from ccg_config.project import load_yaml_mapping
 
-from training import ShardBatchSampler, WeightedShardBatchSampler, build_sample_weights, load_sequence_oversampler
 from tests.training._common_fixtures import enabled_black_mage_config
+from training import (
+    ShardBatchSampler,
+    WeightedShardBatchSampler,
+    build_sample_weights,
+)
+from training.config import load_run_config
+from training.data.oversampling import SequenceOversampler
 
 
 def test_shard_batch_sampler_keeps_batches_local_and_shuffles_each_epoch():
@@ -68,14 +75,14 @@ def test_oversampling_rejects_empty_action_in_sequence(tmp_path, action):
     )
 
     with pytest.raises(ValueError, match="action pattern must not be empty"):
-        load_sequence_oversampler(config_path)
+        load_run_config(config_path)
 
 
 def test_black_mage_oversampling_strengthens_entire_matched_sequence(tmp_path):
     config_path = enabled_black_mage_config(tmp_path)
-    oversampler = load_sequence_oversampler(config_path)
+    oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
-    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    config = load_yaml_mapping(config_path)
     configured_weights = {
         tuple(rule["sequence"]): int(rule["weight"])
         for rule in config["oversampling"]["rules"]
@@ -108,7 +115,7 @@ def test_oversampling_matches_cast_time_mode_for_entire_sequence(tmp_path):
         "      weight: 3\n",
         encoding="utf-8",
     )
-    oversampler = load_sequence_oversampler(config_path)
+    oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
 
     assert oversampler.build_source_weights(
@@ -129,7 +136,7 @@ def test_oversampling_ignores_actions_for_match_but_includes_them_in_weighted_sp
         "      weight: 4\n",
         encoding="utf-8",
     )
-    oversampler = load_sequence_oversampler(config_path)
+    oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
 
     samples = _oversampling_samples(
@@ -156,7 +163,7 @@ def test_oversampling_uses_highest_weight_for_overlapping_sequences(tmp_path):
         "      weight: 5\n",
         encoding="utf-8",
     )
-    oversampler = load_sequence_oversampler(config_path)
+    oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
 
     assert oversampler.build_source_weights(
@@ -173,7 +180,7 @@ def test_oversampling_does_not_match_across_pt_sources(tmp_path):
         "      weight: 4\n",
         encoding="utf-8",
     )
-    oversampler = load_sequence_oversampler(config_path)
+    oversampler = SequenceOversampler(load_run_config(config_path).oversampling)
     assert oversampler is not None
     dataset = _OversamplingDataset(
         _oversampling_samples([("a", 0.0), ("b", 0.0)]),

@@ -9,15 +9,19 @@ import pytest
 
 
 @pytest.mark.parametrize("module", [
-    "common.configuration.environment",
-    "common.configuration.yaml",
+    "ccg_config.normalization",
+    "ccg_config.policy",
+    "ccg_config.policy_actions",
+    "ccg_config.repetition",
+    "ccg_config.replay",
+    "ccg_config.tensorboard",
     "common.context.scene",
-    "common.game.config",
-    "common.game.skills",
-    "common.pytorch.precision",
+    "ccg_config.project",
+    "ccg_config.game",
+    "ccg_config.precision",
     "common.pytorch.serialization",
     "common.training",
-    "common.training.optimizer_config",
+    "ccg_config.optimizer",
     "common.training.tensorboard",
 ])
 def test_foundation_imports_do_not_load_training_or_torch(module):

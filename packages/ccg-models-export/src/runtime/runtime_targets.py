@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from ccg_config.precision import PRECISION_BF16
+
 from .ort_runtime import ORT_PROVIDER_CUDA
-from .precision import PRECISION_BF16
 
 
 def runtime_targets(

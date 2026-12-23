@@ -86,16 +86,16 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
     output_dir = tmp_path / "main-output"
     output_dir.mkdir(parents=True)
     monkeypatch.setattr(analysis_main, "resolve_policy_model_config_path", lambda _path: tmp_path / "config.yaml")
-    monkeypatch.setattr(analysis_main, "resolve_policy_checkpoint_path", lambda _path: tmp_path / "best.pt")
+    monkeypatch.setattr(analysis_main, "resolve_policy_checkpoint_path", lambda output_dir: output_dir / "best.pt")
     monkeypatch.setattr(analysis_main, "load_run_config", lambda _path: SimpleNamespace(
         raw_data_dir=tmp_path,
+        output_dir=tmp_path,
         model=SimpleNamespace(context_capacity=1024),
         compiled_cache_shard_size=512,
         compiled_cache_max_shards=8,
         precision="float32",
     ))
-    monkeypatch.setattr(analysis_main, "resolve_policy_model_job_tag", lambda _path: "black_mage")
-    monkeypatch.setattr(analysis_main, "resolve_policy_model_variant", lambda _path: "artzip")
+    monkeypatch.setattr(analysis_main, "resolve_policy_model_identity", lambda _path: ("black_mage", "artzip"))
     monkeypatch.setattr(analysis_main, "resolve_policy_cache_dir", lambda _job: tmp_path / ".cache")
     runtime_calls = []
     monkeypatch.setattr(

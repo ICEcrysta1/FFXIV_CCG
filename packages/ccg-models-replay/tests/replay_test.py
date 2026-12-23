@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.repetition import RepetitionConfig
+from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_models_replay import replay as replay_module
 from ccg_models_replay.replay import (
     AutoregressiveReplay,
@@ -22,8 +24,6 @@ from ccg_runtime.inprocess_backend import InProcessEngine
 from ccg_runtime.scene_state import SceneFactScheduler
 
 from common.policy.data import SkillVocab
-from common.policy.model import RepetitionConfig
-from common.policy.replay import AutoregressiveReplayConfig
 
 _FAKE_GCD_SKILL = SimpleNamespace(key="fire", kind=SimpleNamespace(value="gcd"))
 _FAKE_OGCD_SKILL = SimpleNamespace(key="ogcd_wait", kind=SimpleNamespace(value="ogcd"))
@@ -34,9 +34,9 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
     """真实会话、场景同步和预读首个技能贯通，不需要训练或模型推理。"""
     from dataclasses import asdict
 
+    from ccg_config.policy import ModelConfig
     from ccg_models_replay.backends import PyTorchPolicyBackend
 
-    from common.policy.config import ModelConfig
     from common.policy.data import DataSpec, ModelInputContract
     from common.policy.model import CausalPolicyModel
     from tests.training._common_fixtures import make_dataset, make_demo_pt

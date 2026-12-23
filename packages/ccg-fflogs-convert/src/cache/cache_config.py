@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from common.configuration.yaml import load_yaml_mapping
-from common.context.schema import SCHEMA_CONFIG_PATH
-from common.game.config import PROJECT_ROOT, load_project_config
-from common.game.models import SkillDefinition
-from common.policy.data.contracts.policy_actions import load_policy_actions
+from ccg_config.game import SkillDefinition
+from ccg_config.policy_actions import load_policy_actions
+from ccg_config.project import (
+    SCHEMA_CONFIG_PATH,
+    load_project_config,
+    load_yaml_mapping,
+)
 
 from ..config.config import (
     load_action_quality_skill_policy,
@@ -46,7 +48,7 @@ def build_conversion_config_dependencies(
         # 控制动作的声明顺序参与词表行号分配，必须保留为有序列表。
         "policy_actions": [
             {key: value for key, value in asdict(action).items() if key != "name"}
-            for action in load_policy_actions(PROJECT_ROOT / "config" / "policy_actions.yaml")
+            for action in load_policy_actions()
         ],
         "conversion_options": {
             "source": source, "encounter": encounter,

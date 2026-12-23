@@ -8,14 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.optimizer import OptimizerConfig
+from ccg_config.policy import ModelConfig, PolicyRunConfig
 from torch import nn
 
 import grpo.trainer as trainer_module
-from common.policy.config import ModelConfig
 from common.training.optimizer import build_optimizer
-from common.training.optimizer_config import OptimizerConfig
 from grpo.checkpoint import _restore_grpo_rollback_state, _snapshot_optimizer_state
-from grpo.config import GrpoConfig, GrpoRunConfig
+from grpo.config import GrpoConfig
 
 
 class _TinyPolicy(nn.Module):
@@ -37,7 +37,7 @@ class _TinyPolicy(nn.Module):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_grpo_training_builds_its_own_optimizer_and_closes_engine(tmp_path, monkeypatch, name, dtype):
     """正式入口使用 GRPO 参数建真实优化器，setup 中止时仍关闭共享引擎。"""
-    config = GrpoRunConfig(
+    config = PolicyRunConfig(
         raw_data_dir=tmp_path,
         output_dir=tmp_path / "output",
         job_tag="black_mage",

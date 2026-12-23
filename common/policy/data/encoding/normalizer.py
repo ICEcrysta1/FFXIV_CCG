@@ -7,14 +7,16 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from common.pytorch.dependencies import import_torch
-
-from .normalization import (
+from ccg_config import project
+from ccg_config.normalization import (
     FIELD_UNITS,
     NormalizerConfig,
-    _fp32_limits,
     load_normalizer_config,
 )
+from ccg_config.policy_actions import load_policy_actions
+from ccg_config.precision import FP32_MAX, FP32_MIN_NORMAL
+
+from common.pytorch.dependencies import import_torch
 
 # 4：字段单位统一声明，分别保存相对时间与绝对时长尺度，并冻结技能状态的注册充能上限。
 NORMALIZER_CONTRACT_VERSION = 4
@@ -53,11 +55,10 @@ class Normalizer:
 
     def register_resource_limits(self, resource_limits: dict[str, float]) -> None:
         """注册职业量谱上限，供 state/skill 两条输入链路共同使用。"""
-        fp32 = _fp32_limits()
         normalized_limits: dict[str, float] = {}
         for key, raw_value in resource_limits.items():
             value = float(raw_value)
-            if not fp32.tiny <= value <= fp32.max:
+            if not FP32_MIN_NORMAL <= value <= FP32_MAX:
                 raise ValueError(
                     f"resource {key!r}: normalization max must be within the FP32 normal positive range, got {raw_value!r}"
                 )
@@ -77,12 +78,7 @@ class Normalizer:
         if self._configured_job_tag == normalized_job_tag:
             return
 
-        from common.game.config import load_project_config
-
-        from ..contracts.policy_actions import load_policy_actions
-
-        project_config = load_project_config(job_tag=normalized_job_tag)
-        fp32 = _fp32_limits()
+        project_config = project.load_project_config(job_tag=normalized_job_tag)
         status_limits = {
             f"{source}.{status_key}": float(status.max_stacks)
             for source, statuses in (
@@ -91,7 +87,7 @@ class Normalizer:
             )
             for status_key, status in statuses.items()
         }
-        if any(not fp32.tiny <= value <= fp32.max for value in status_limits.values()):
+        if any(not FP32_MIN_NORMAL <= value <= FP32_MAX for value in status_limits.values()):
             raise ValueError("status max_stacks must be within the FP32 normal positive range")
 
         self._resource_time_fields = project_config.job.resource_time_fields
@@ -102,7 +98,7 @@ class Normalizer:
             if skill.enabled
         }
         self._skill_charge_limits.update({action.key: 1.0 for action in load_policy_actions()})
-        if any(not 1 <= value <= fp32.max or not value.is_integer()
+        if any(not 1 <= value <= FP32_MAX or not value.is_integer()
                for value in self._skill_charge_limits.values()):
             raise ValueError("skill charges must be positive integers within the FP32 normal range")
         self.register_resource_limits(project_config.job.resource_limits)
@@ -349,12 +345,11 @@ def _contract_limits(contract: Mapping[str, object], key: str) -> dict[str, floa
     payload = contract.get(key)
     if not isinstance(payload, Mapping):
         raise TypeError(f"normalizer contract {key} must be a mapping")
-    fp32 = _fp32_limits()
     limits: dict[str, float] = {}
     for raw_name, raw_value in payload.items():
         name = str(raw_name)
         value = float(raw_value)
-        if not name or not fp32.tiny <= value <= fp32.max:
+        if not name or not FP32_MIN_NORMAL <= value <= FP32_MAX:
             raise ValueError(
                 f"normalizer contract {key} contains invalid FP32 limit: {raw_name!r}={raw_value!r}"
             )

@@ -9,6 +9,7 @@ from time import perf_counter
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from ccg_config.precision import model_dtype
 from ccg_runtime.json_io import atomic_write_json
 from matplotlib.colors import Normalize
 from torch import nn
@@ -21,7 +22,6 @@ from common.policy.model.execution.causal_encoder import (
     run_causal_layer,
 )
 from common.policy.model.repetition import build_repetition_penalty_mask
-from common.pytorch.runtime import model_dtype
 
 from ..common import (
     SUPTITLE_FONTSIZE,

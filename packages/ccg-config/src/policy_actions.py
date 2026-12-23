@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from common.configuration.yaml import load_yaml_mapping
+from .project import PROJECT_ROOT, load_yaml_mapping
 
 
 @dataclass(frozen=True)
@@ -24,11 +24,7 @@ class PolicyActionDefinition:
 
 def load_policy_actions(path: Path | None = None) -> tuple[PolicyActionDefinition, ...]:
     """读取并严格校验 policy_actions.yaml。"""
-    config_path = (
-        Path(path).resolve()
-        if path is not None
-        else Path(__file__).resolve().parents[4] / "config" / "policy_actions.yaml"
-    )
+    config_path = path or PROJECT_ROOT / "config" / "policy_actions.yaml"
     payload = load_yaml_mapping(config_path, description="policy action config")
     raw_actions = payload.get("policy_actions")
     if not isinstance(raw_actions, Mapping):
@@ -48,11 +44,7 @@ def load_policy_actions(path: Path | None = None) -> tuple[PolicyActionDefinitio
             raise ValueError(f"duplicate policy action raw_id: {raw_id}")
         raw_ids.add(raw_id)
 
-        kind = _require_text(
-            raw_definition,
-            "kind",
-            action_key=key,
-        )
+        kind = _require_text(raw_definition, "kind", action_key=key)
         if kind not in {"gcd", "ogcd"}:
             raise ValueError(
                 f"unsupported policy action kind for {key}: {kind}"

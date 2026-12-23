@@ -4,9 +4,9 @@ from copy import deepcopy
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
 from torch.nn import functional as F
 
-from common.policy.config import ModelConfig
 from common.policy.model import CausalPolicyModel
 from common.policy.model.execution import causal_encoder
 from common.policy.model.layers import residual_mix

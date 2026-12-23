@@ -6,13 +6,11 @@ import os
 import signal
 import sys
 
+from ccg_config.project import load_root_dotenv
 from ccg_fflogs_download.api.client import FFLogsV2Client
 from ccg_fflogs_download.config.validation import validate_integer
 from ccg_fflogs_download.download.batch import download_batch, resolve_batch_target
 from ccg_fflogs_download.download.single import download_single
-
-from common.configuration.environment import load_root_dotenv
-from common.game.config import PROJECT_ROOT
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +55,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         except (TypeError, ValueError) as error:
             parser.error(str(error))
 
-    load_root_dotenv(PROJECT_ROOT)
+    load_root_dotenv()
     client_id = os.environ.get("FFLOGS_V2_CLIENT_ID")
     client_secret = os.environ.get("FFLOGS_V2_CLIENT_SECRET")
     if not client_id or not client_secret:

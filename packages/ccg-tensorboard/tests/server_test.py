@@ -18,7 +18,7 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
 ):
     from types import SimpleNamespace
 
-    from common.policy import config as policy_config
+    from ccg_config import policy as policy_config
 
     model_root = tmp_path / "config" / "models"
     model_config = model_root / "black_mage" / "artzip" / "config.yaml"
@@ -33,9 +33,8 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
     monkeypatch.delenv("FFXIV_JOB_TAG", raising=False)
     monkeypatch.delenv("FFXIV_MODEL_VARIANT", raising=False)
     monkeypatch.delenv("TENSORBOARD_PORT", raising=False)
-    monkeypatch.setattr(policy_config, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(policy_config, "POLICY_MODEL_ROOT", model_root)
-    monkeypatch.setattr(tensorboard_server, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(
         training_config_module,
         "load_run_config",
@@ -92,25 +91,14 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
     assert tensorboard_server.start(**options) == 0
     assert len(started) == 1
 
-    monkeypatch.setattr(
-        grpo_config_module,
-        "load_grpo_run_config",
-        lambda _path: SimpleNamespace(output_dir=expected_root.parent / "artzip_bc"),
-    )
-    monkeypatch.setattr(
-        grpo_config_module,
-        "load_grpo_config",
-        lambda _path: SimpleNamespace(tensorboard=SimpleNamespace(enabled=False)),
-    )
+    run_config = SimpleNamespace(output_dir=expected_root.parent / "artzip_bc")
+    grpo = SimpleNamespace(tensorboard=SimpleNamespace(enabled=False))
+    monkeypatch.setattr(grpo_config_module, "load_grpo_run_config", lambda _path: (run_config, grpo))
     options["scope"] = "grpo"
     assert tensorboard_server.start(**options) == 0
     assert len(started) == 1
 
-    monkeypatch.setattr(
-        grpo_config_module,
-        "load_grpo_config",
-        lambda _path: SimpleNamespace(tensorboard=SimpleNamespace(enabled=True)),
-    )
+    grpo.tensorboard.enabled = True
     assert tensorboard_server.start(**options) == 0
     assert len(started) == 2
     assert opened[-1] == "http://127.0.0.1:6017"
@@ -143,8 +131,7 @@ def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope
     if scope == "bc":
         monkeypatch.setattr(training_config_module, "load_run_config", lambda _path: config)
     else:
-        monkeypatch.setattr(grpo_config_module, "load_grpo_run_config", lambda _path: config)
-        monkeypatch.setattr(grpo_config_module, "load_grpo_config", lambda _path: config)
+        monkeypatch.setattr(grpo_config_module, "load_grpo_run_config", lambda _path: (config, config))
     monkeypatch.setattr(server, "resolve_tensorboard_port", lambda **_kwargs: 6017)
     monkeypatch.setattr(server, "resolve_policy_model_config_path", lambda _path: tmp_path / "config.yaml")
 
@@ -153,7 +140,7 @@ def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope
 
 
 def test_background_server_waits_for_readiness(monkeypatch, tmp_path):
-    monkeypatch.setattr(tensorboard_server, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(
         tensorboard_server, "_check_existing_service", lambda _port, _log_dir: False
     )
@@ -254,7 +241,7 @@ def test_ready_check_uses_tensorboard_plugins_route(monkeypatch):
 
 
 def test_background_server_reports_early_exit(monkeypatch, tmp_path):
-    monkeypatch.setattr(tensorboard_server, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(
         tensorboard_server, "_check_existing_service", lambda _port, _log_dir: False
     )

@@ -10,6 +10,13 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import torch
+from ccg_config.policy import (
+    PolicyRunConfig,
+    resolve_policy_cache_dir,
+    resolve_policy_grpo_dir,
+    validate_policy_model_variant,
+)
+from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_models_replay.backends import PyTorchPolicyBackend
 from ccg_models_replay.parallel import ParallelRollouts
 from ccg_models_replay.replay import (
@@ -17,13 +24,7 @@ from ccg_models_replay.replay import (
     ReplayCacheStore,
 )
 
-from common.policy.config import (
-    resolve_policy_cache_dir,
-    resolve_policy_grpo_dir,
-    validate_policy_model_variant,
-)
 from common.policy.data import ActionSpace
-from common.policy.replay import AutoregressiveReplayConfig
 from common.training.optimizer import build_optimizer
 from common.training.tensorboard import (
     close_tensorboard_writer,
@@ -37,7 +38,7 @@ from .checkpoint import (
     _save_grpo_checkpoint,
     _snapshot_optimizer_state,
 )
-from .config import GrpoConfig, GrpoRunConfig
+from .config import GrpoConfig
 from .rollout import _ppg_from_result, _run_scene_rollout
 from .storage import GrpoRolloutStore, StoredGrpoTrajectory
 from .update import (
@@ -65,7 +66,7 @@ def _unique_grpo_output_path(base_path: Path, suffix: str) -> Path:
 
 
 def run_grpo_training(
-    config: GrpoRunConfig,
+    config: PolicyRunConfig,
     *,
     grpo: GrpoConfig,
     checkpoint_path: Path,

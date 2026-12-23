@@ -290,8 +290,7 @@ def test_download_batch_uses_configured_validation_ratio(monkeypatch, tmp_path):
     ("FRU", 1079), ("65", 1079),
 ])
 def test_named_batch_resolves_encounter_and_output_directory(monkeypatch, tmp_path, alias, encounter_id):
-    monkeypatch.setattr(batch, "resolve_policy_model_config_path", lambda: tmp_path / "config.yaml")
-    monkeypatch.setattr(batch, "load_policy_config", lambda _path: {
+    monkeypatch.setattr(batch, "load_policy_config", lambda: {
         "raw_data_dir": str(tmp_path / "annotated"),
     })
     assert batch.resolve_batch_target(alias) == (encounter_id, tmp_path / "raw/FRU")

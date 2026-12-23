@@ -163,7 +163,7 @@ def _target_count_facts(scene_context: dict[str, object]):
 
 
 def _state_rewrite_context(previous_time=9.0, request_time=12.0):
-    from common.context.schema import load_schema_config
+    from ccg_config.project import load_schema_config
     fields = load_schema_config()["state_vector_fields"]["player_state"]
     keys = [f"{prefix}.{field}" for prefix in ("previous_action_after", "request_state") for field in fields]
     vector = [0.0] * len(keys)

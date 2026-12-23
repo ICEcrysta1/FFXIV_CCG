@@ -7,12 +7,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 import torch
+from ccg_config.precision import PRECISION_BF16, model_dtype
+from ccg_config.repetition import repetition_config_from_checkpoint
 
 from common.policy.data import DataSpec, ModelInputContract
-from common.policy.model import (
-    CausalPolicyModel,
-    repetition_config_from_checkpoint,
-)
+from common.policy.model import CausalPolicyModel
 from common.pytorch.serialization import safe_torch_load
 
 from ..contracts.contract import CapacityContract
@@ -20,11 +19,7 @@ from ..contracts.deployment_contract import DeploymentContract
 from ..contracts.deployment_profile import DeploymentProfile
 from ..io.artifact_io import file_sha256
 from ..policy.policy import OnnxPolicy
-from ..runtime.precision import (
-    PRECISION_BF16,
-    precision_torch_dtype,
-    validate_deployment_logit_softcap,
-)
+from ..runtime.precision import validate_deployment_logit_softcap
 from .context import ExportContracts
 
 
@@ -38,7 +33,7 @@ def load_policy(
     if not isinstance(checkpoint, Mapping):
         raise ValueError("checkpoint must be a mapping")  # noqa: TRY004
     model_config = CausalPolicyModel.checkpoint_model_config(dict(checkpoint))
-    dtype = _precision_dtype(precision)
+    dtype = model_dtype(precision)
     validate_deployment_logit_softcap(model_config.logit_softcap, precision=precision)
     data_spec_payload = checkpoint.get("data_spec")
     state_dict = checkpoint.get("model_state_dict")
@@ -153,7 +148,3 @@ def _required_text(payload: Mapping[str, object], key: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"checkpoint missing {key}")
     return value.strip()
-
-
-def _precision_dtype(precision: str) -> torch.dtype:
-    return precision_torch_dtype(precision)

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.precision import load_precision_config
 from ccg_runtime.json_io import atomic_write_json
 from ccg_runtime.scene_source import find_prepared_scene_source
 
@@ -25,7 +26,6 @@ from common.policy.data.schema import (
     StateFeatureGroup,
     TrainingSchema,
 )
-from common.pytorch.precision import load_precision_config
 from common.pytorch.serialization import safe_torch_load
 
 
@@ -313,10 +313,9 @@ def test_default_replay_uses_saved_contract_without_recompiling(
 ):
     from dataclasses import asdict
 
+    from ccg_config.policy import ModelConfig
     from ccg_models_replay import config as config_module
     from ccg_models_replay import replay as replay_module
-
-    from common.policy.config import ModelConfig
 
     root, cache_dir, create = scene_cache
     normalizer = Normalizer()
@@ -350,7 +349,7 @@ def test_default_replay_uses_saved_contract_without_recompiling(
                      "model_input_contract": contract.to_dict()},
     }), encoding="utf-8", newline="\n")
 
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda _root: None)
+    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "")
     monkeypatch.setenv("FFXIV_JOB_TAG", "black_mage")
     monkeypatch.setenv("FFXIV_MODEL_VARIANT", "artzip")
@@ -642,9 +641,8 @@ def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(sc
 
 
 def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(scene_cache, tmp_path, monkeypatch):
+    from ccg_config.project import load_yaml_mapping
     from ccg_fflogs_convert.cache import cache_compile
-
-    from common.configuration.yaml import load_yaml_mapping
 
     _, cache_dir, create = scene_cache
     source = create("FRU/90-100/rebuild.json.br")

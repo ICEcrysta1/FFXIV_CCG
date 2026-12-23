@@ -9,25 +9,12 @@
 ```text
 FFXIV_CCG/
 └── common/                                           跨顶层共享组件，按职责分包；模块内部 helper 留在所属顶层模块
-    ├── configuration/                                配置基础设施，不依赖游戏领域或 PyTorch
-    │   ├── __init__.py                               轻量包入口，不隐式导入其他组件
-    │   ├── environment.py                            项目路径、python-dotenv、职业/模型变体、并发数与 TensorBoard 端口解析
-    │   └── yaml.py                                   UTF-8 YAML mapping 加载与顶层类型校验
     ├── context/                                      引擎输出、转换与模型输入共用的上下文契约
     │   ├── __init__.py                               轻量包入口
     │   ├── contracts.py                              从共享 YAML 装配 scene、滑步与桥接版本常量
     │   ├── output.py                                 canonical 输出 schema、状态向量分组和有序元数据
     │   ├── scene.py                                  scene_context 窗口字段模板与稳定空壳
-    │   ├── schema.py                                 config/schema.yaml 的唯一加载器与进程内缓存
     │   └── window.py                                 scene 窗口 feature key 索引缓存与必填字段校验
-    ├── data/                                         跨下载、标注、转换和模型缓存复用的数据目录约定
-    │   ├── __init__.py                               轻量包入口
-    │   └── layout.py                                 下载、标注、转换和训练共用的源阶段定位、副本与百分位目录、Brotli JSON 发现和输出路径映射
-    ├── game/                                         跨顶层复用的游戏静态配置、定义与索引，不承载运行时战斗状态
-    │   ├── __init__.py                               轻量包入口
-    │   ├── config.py                                 系统/职业 YAML 配置装配、资源与状态/技能契约校验
-    │   ├── models.py                                 静态技能、状态数据类与动作类型
-    │   └── skills.py                                 按 key/game_id 查询技能，保留声明顺序和启用过滤
     ├── policy/                                       跨预训练、GRPO、回放和 ONNX 共用的策略模型、输入契约与数据组件
     │   ├── data/                                     按输入契约、编码和缓存分类的策略数据组件
     │   │   ├── contracts/                            固定动作词表、输入字段和 checkpoint 输入契约
@@ -35,14 +22,12 @@ FFXIV_CCG/
     │   │   │   ├── action_space.py                   启用技能与 policy 动作的固定输出顺序、词表行映射和 GCD 类型元数据
     │   │   │   ├── context_fields.py                 上下文字段的阶段、dtype、逻辑轴/shape、padding 与 cache/raw 命名映射；数据读取、合批、编码及 ONNX 共用
     │   │   │   ├── input_contract.py                 checkpoint 输入契约、独立 token 编码描述、schema 与归一化规则的序列化/恢复
-    │   │   │   ├── policy_actions.py                 独立 policy 控制动作配置加载器
     │   │   │   ├── skill_vocab.py                    正式技能与 policy 动作组成的模型技能词表
     │   │   │   └── spec.py                           从保存的 StateFeatureLayout 推导并核验基础/合并宽度和动作规格
     │   │   ├── encoding/                             模型外共享输入编码、归一化与历史窗口
     │   │   │   ├── __init__.py                       轻量包入口
     │   │   │   ├── context_encoding.py               模型外共享 FP32 编码：窗口 gather、绝对状态、时间重锚与有符号 DELTA、场景裁剪差分；缩放统一委托 normalizer
     │   │   │   ├── history_window.py                 完整历史游标到分段窗口长度的纯函数；场景、状态／动作和死亡事件共享预算，超限保留最近 K 条动作后重新累积
-    │   │   │   ├── normalization.py                  归一化配置数据类、FP32 有效尺度范围与 YAML 加载
     │   │   │   ├── normalizer.py                     字段归一化规则与统一 FP32 截断/除法入口；保存相对时间与绝对时长尺度、职业单位及独立技能状态的注册充能上限
     │   │   │   └── state_features.py                 canonical 状态的唯一 reader 与编码后唯一拼接器；拒绝错序、非有限值和非二值可用性
     │   │   ├── cache/                                compiled cache 读取与转换、训练共享的数据来源选择
@@ -77,14 +62,11 @@ FFXIV_CCG/
     │   │   ├── __init__.py                           策略模型组件导出入口
     │   │   ├── model.py                              固定动作因果策略模型，trace 通过 collect_attention 控制注意力采集，独立无 bias 动作头、FP32 softcap 与 checkpoint 架构校验，输入技能 embedding 和输出头分别训练
     │   │   └── repetition.py                         连续重复动作软惩罚策略
-    │   ├── __init__.py                               策略共享层入口，不隐式导入可选依赖
-    │   ├── config.py                                 策略模型配置与模型/设备/checkpoint/cache 路径解析；按 `.env` 的 `FFXIV_JOB_TAG` + `FFXIV_MODEL_VARIANT` 解析 config.yaml，并合并 model/training/optimizer/grpo/action_quality 子配置，不依赖 training
-    │   └── replay.py                                 回放配置数据类；不包含回放执行实现
-    ├── pytorch/                                      PyTorch 依赖、精度、运行时和安全序列化工具
+    │   └── __init__.py                               策略共享层入口，不隐式导入可选依赖
+    ├── pytorch/                                      PyTorch 依赖、运行时和安全序列化工具
     │   ├── __init__.py                               轻量包入口，不提前导入 PyTorch
     │   ├── dependencies.py                           PyTorch 延迟导入与缺失依赖错误
-    │   ├── precision.py                              统一 tensor 精度 YAML、别名与 dtype 解析
-    │   ├── runtime.py                                batch 搬运、模型 dtype 与 autocast 上下文
+    │   ├── runtime.py                                batch 搬运与 autocast 上下文
     │   └── serialization.py                          weights_only 安全读取、checkpoint 元数据按需读取、Path 类型允许列表与保存前路径字符串化
     ├── training/                                     跨 BC 与 GRPO 共用的优化器、训练指标与监控组件
     │   ├── __init__.py                               轻量包入口，不隐式加载计算或监控依赖
@@ -92,8 +74,7 @@ FFXIV_CCG/
     │   ├── metrics.py                                设备端指标累积与集中 CPU 读取
     │   ├── muon_cuda.py                              CUDA Muon 动量更新与方向打包、权重衰减与参数写回的 Triton 融合核
     │   ├── optimizer.py                              BC/GRPO 共用的 AdamW 或主干 Muon + 辅助 AdamW 装配、CUDA 同形矩阵分批更新、参数分组、调度与状态保存恢复
-    │   ├── optimizer_config.py                       BC/GRPO 独立优化器配置解析，集中读取 optimizer.yaml 的方法与超参数并拒绝重复配置
-    │   ├── tensorboard.py                            BC 与 GRPO 共用的监控配置与可选 SummaryWriter，按模型变体共享 `<variant>_tensorboard` 事件根目录并写入有限数值标量；配置读取不加载 PyTorch 或模型诊断
+    │   ├── tensorboard.py                            BC 与 GRPO 共用的可选 SummaryWriter，创建运行目录并写入有限数值标量
     │   ├── tensorboard_labels.py                     BC/GRPO 共用的中文展示标签；按实际参数路径动态生成层号，保留原始参数路径与动作标识，不修改训练指标键
     │   └── tensorboard_monitor.py                    BC/GRPO 模型诊断：真实输入结构图、确定性有界权重/梯度分布、输入技能/独立输出头 Projector、配置 Text/HParams 和 BC 验证混淆矩阵/PR 曲线
     └── __init__.py                                   共享层入口，不隐式导入可选依赖
@@ -168,6 +149,22 @@ FFXIV_CCG/
 │   └── Training/                                     旧训练代码与配置
 ├── packages/
 │   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择、下载、标注、转换、模型分析、ONNX 导出、回放和 TensorBoard 启停
+│   ├── ccg-config/                                   uv 工作区成员，统一读取 Python 端的 YAML 和根目录 .env，装配游戏与策略配置
+│   │   ├── pyproject.toml                            将 ccg_config 映射到 src/，声明 python-dotenv、PyYAML 和可选的 PyTorch 依赖
+│   │   ├── src/
+│   │   │   ├── __init__.py                           轻量包入口
+│   │   │   ├── game.py                               系统、职业、状态和技能数据类，职业契约校验与 SkillBook 技能索引
+│   │   │   ├── normalization.py                      字段归一化配置加载与 FP32 有效尺度校验
+│   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
+│   │   │   ├── oversampling.py                       职业模型的过采样动作模式、忽略动作和序列权重解析
+│   │   │   ├── policy.py                             按职业和模型变体合并策略清单，校验 ModelConfig 与 BC 和 GRPO 共用的 PolicyRunConfig，解析设备、checkpoint 与缓存路径
+│   │   │   ├── policy_actions.py                     独立 policy 控制动作定义与校验
+│   │   │   ├── precision.py                          模型与缓存张量精度、别名和 FP32 边界，按需解析 PyTorch dtype 与 checkpoint 参数精度
+│   │   │   ├── project.py                            统一读取 YAML 映射和根目录 .env，解析项目路径、并发数与端口，装配系统和职业配置，缓存 schema 与决策时序
+│   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
+│   │   │   ├── replay.py                             自回归回放配置数据类
+│   │   │   └── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
+│   │   └── tests/                                    游戏配置、策略清单和 YAML 读取测试
 │   ├── ccg-fflogs-action-quality/                    uv 工作区成员，负责 FFLogs 离线动作质量标注、增量预检和 Node 分析线程池管理
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
 │   ├── ccg-fflogs-download/                          uv 工作区成员，负责 FFLogs API 查询、报告解析和单场及批量下载
@@ -178,7 +175,7 @@ FFXIV_CCG/
 │   ├── ccg-models-analysis/                          uv 工作区成员，负责模型分析、缓存补编译与分析图输出
 │   ├── ccg-models-export/                            uv 工作区成员，负责 ONNX 导出、部署契约、ORT 运行时验证与发布状态校验
 │   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证
-│   ├── ccg-runtime/                                  uv 工作区成员，提供进程内状态机适配、场景处理、文件索引及 JSON 读写
+│   ├── ccg-runtime/                                  uv 工作区成员，提供进程内状态机适配、场景处理、数据目录映射、文件索引及 JSON 读写
 │   └── ccg-tensorboard/                              uv 工作区成员，负责 BC 和 GRPO 的 TensorBoard 服务、就绪检查和进程回收
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交

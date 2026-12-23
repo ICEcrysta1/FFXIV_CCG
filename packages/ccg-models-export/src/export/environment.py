@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import torch
+from ccg_config.precision import PRECISION_BF16, PRECISION_FLOAT16
 
 from ..runtime.ort_runtime import ORT_PROVIDER_CUDA, resolve_ort_providers
-from ..runtime.precision import PRECISION_BF16, PRECISION_FLOAT16
 
 
 def validate_export_environment(

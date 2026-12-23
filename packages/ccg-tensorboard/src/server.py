@@ -16,18 +16,17 @@ import webbrowser
 from contextlib import contextmanager
 from pathlib import Path
 
-from ccg_runtime.json_io import atomic_write_json
-
-from common.configuration.environment import (
+from ccg_config import project
+from ccg_config.policy import (
+    resolve_policy_model_config_path,
+    resolve_policy_model_identity,
+)
+from ccg_config.project import (
     resolve_project_path,
     resolve_tensorboard_port,
 )
-from common.policy.config import (
-    PROJECT_ROOT,
-    resolve_policy_model_config_path,
-    resolve_policy_model_variant,
-)
-from common.training.tensorboard import resolve_tensorboard_root
+from ccg_config.tensorboard import resolve_tensorboard_root
+from ccg_runtime.json_io import atomic_write_json
 
 
 def _is_ready(port: int) -> bool:
@@ -101,7 +100,7 @@ def _stop(process: subprocess.Popen) -> None:
 
 def _run_owned_worker(port: int, log_dir: Path) -> int:
     """训练入口正常关闭或意外退出都会关闭管道，监控进程负责回收网页服务。"""
-    child = subprocess.Popen(_command(port, log_dir), cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL)
+    child = subprocess.Popen(_command(port, log_dir), cwd=project.PROJECT_ROOT, stdin=subprocess.DEVNULL)
     try:
         while child.poll() is None:
             if select.select([sys.stdin], [], [], 0.25)[0]:
@@ -131,7 +130,7 @@ def _start_background(*, port: int, log_dir: Path, owned: bool = False) -> subpr
         with os.fdopen(descriptor, "w", encoding="utf-8") as log_file:
             process = subprocess.Popen(
                 command,
-                cwd=PROJECT_ROOT,
+                cwd=project.PROJECT_ROOT,
                 stdin=subprocess.PIPE if owned else subprocess.DEVNULL,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
@@ -173,26 +172,26 @@ def _settings(
     if_enabled: bool = False,
     scope: str = "bc",
 ) -> tuple[int, Path] | None:
-    port = resolve_tensorboard_port(project_root=PROJECT_ROOT)
+    port = resolve_tensorboard_port()
     config_path = resolve_policy_model_config_path(config)
     if scope == "bc":
         from training.config import load_run_config
 
         run_config = load_run_config(config_path)
+        settings = run_config.tensorboard
     else:
-        from grpo.config import load_grpo_config, load_grpo_run_config
+        from grpo.config import load_grpo_run_config
 
-        run_config = load_grpo_run_config(config_path)
-    if if_enabled:
-        settings = run_config.tensorboard if scope == "bc" else load_grpo_config(config_path).tensorboard
-        if not settings.enabled:
-            print(f"当前模型未启用 {scope.upper()} TensorBoard，跳过 Web 监控。", flush=True)
-            return None
+        run_config, grpo = load_grpo_run_config(config_path)
+        settings = grpo.tensorboard
+    if if_enabled and not settings.enabled:
+        print(f"当前模型未启用 {scope.upper()} TensorBoard，跳过 Web 监控。", flush=True)
+        return None
 
     log_dir = (
-        resolve_project_path(logdir, project_root=PROJECT_ROOT)
+        resolve_project_path(logdir)
         if logdir is not None
-        else resolve_tensorboard_root(run_config.output_dir, resolve_policy_model_variant(config_path))
+        else resolve_tensorboard_root(run_config.output_dir, resolve_policy_model_identity(config_path)[1])
     )
     log_dir.mkdir(parents=True, exist_ok=True)
     print(f"TensorBoard 网页 http://127.0.0.1:{port}", flush=True)
@@ -214,7 +213,7 @@ def start(
         return 0
     port, log_dir = settings
     if not background:
-        return subprocess.call(_command(port, log_dir), cwd=PROJECT_ROOT)
+        return subprocess.call(_command(port, log_dir), cwd=project.PROJECT_ROOT)
     _start_background(port=port, log_dir=log_dir)
     if open_browser:
         webbrowser.open(f"http://127.0.0.1:{port}")

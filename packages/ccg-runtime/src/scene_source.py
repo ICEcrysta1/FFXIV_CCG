@@ -4,14 +4,15 @@ import logging
 import pickle
 from pathlib import Path
 
-from common.data.layout import PERCENTILE_BUCKETS, find_dataset_json_files
+from ccg_config.precision import load_precision_config
+from ccg_runtime.layout import PERCENTILE_BUCKETS, find_dataset_json_files
+
 from common.policy.data import ActionSpace, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (
     CompiledShardCache,
     build_cache_signature,
     load_compiled_cache_for_source,
 )
-from common.pytorch.precision import load_precision_config
 
 logger = logging.getLogger(__name__)
 

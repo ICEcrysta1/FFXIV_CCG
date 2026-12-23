@@ -1,18 +1,22 @@
 """读侧绝对状态、时间重锚和场景差分的共同数据边界。"""
 
-from tests.training._causal_fixtures import make_state_groups
-
 from dataclasses import asdict
 
 import pytest
 import torch
+from ccg_config.normalization import NormalizerConfig
 
-from common.policy.config import ModelConfig
 from common.policy.data.encoding.context_encoding import ContextEncoder, raw_state_delta
-from common.policy.data.encoding.history_window import fit_history_suffix_length, history_window_length
-from common.policy.data.encoding.normalization import NormalizerConfig
-from common.policy.data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION, Normalizer
+from common.policy.data.encoding.history_window import (
+    fit_history_suffix_length,
+    history_window_length,
+)
+from common.policy.data.encoding.normalizer import (
+    NORMALIZER_CONTRACT_VERSION,
+    Normalizer,
+)
 from common.policy.data.schema import SceneWindowSchema, TrainingSchema
+from tests.training._causal_fixtures import make_state_groups
 
 
 def _encoder(normalizer_config=None):
@@ -596,21 +600,6 @@ def test_cpu_raw_entry_rejects_unknown_or_nonfinite_request_anchor(bad, has_hist
         batch[f"{prefix}_state_abs_values"][index] = float(bad)
     with pytest.raises(ValueError, match="anchor request time must be known and finite"):
         _encoder().encode(batch)
-
-
-@pytest.mark.parametrize("field,value", [("history_reset_keep", True), ("history_reset_keep", 8.5),
-                                       ("history_reset_keep", "8"), ("history_reset_keep", 0),
-                                       ("history_capacity", 7), ("time_delta_scale", 270)])
-def test_model_context_config_is_strict(field, value):
-    with pytest.raises(ValueError, match="model"):
-        ModelConfig.from_mapping({field: value})
-
-
-def test_model_context_defaults_and_no_history_boundary():
-    assert ModelConfig().history_reset_keep == 8
-    assert ModelConfig().context_capacity == 1024
-    with pytest.raises(ValueError, match="context_capacity"):
-        ModelConfig(context_capacity=16)
 
 
 @pytest.mark.parametrize("compact", [False, True])

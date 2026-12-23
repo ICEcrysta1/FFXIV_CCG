@@ -5,8 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from common.configuration.yaml import load_yaml_mapping
-from common.game.config import PROJECT_ROOT
+from ccg_config.project import PROJECT_ROOT, load_yaml_mapping
 
 CONFIG_PATH = PROJECT_ROOT / "config" / "fflogs_scraper" / "encounters.yaml"
 

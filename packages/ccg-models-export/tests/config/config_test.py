@@ -18,13 +18,12 @@ def test_checkpoint_outside_artifacts_requires_explicit_package(tmp_path):
 
 
 def test_export_config_reads_shared_and_export_env(monkeypatch, tmp_path):
-    monkeypatch.setattr(export_config_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
     checkpoint_dir = tmp_path / "artifacts" / "checkpoints" / "black_mage" / "artzip_bc"
     checkpoint_dir.mkdir(parents=True)
     checkpoint = checkpoint_dir / "best.pt"
     checkpoint.write_bytes(b"checkpoint")
     profile = tmp_path / "profile.json"
-    monkeypatch.setattr(export_config_module, "resolve_policy_model_config_path", lambda: tmp_path / "model.yaml")
     monkeypatch.setenv("TRAINING_MODEL_CHECKPOINT", str(checkpoint))
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_CHECKPOINT", str(tmp_path / "replay-only.pt"))
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_ORT_PROVIDER", "CPUExecutionProvider")
@@ -50,7 +49,7 @@ def test_export_config_reads_shared_and_export_env(monkeypatch, tmp_path):
 
 def test_export_config_ignores_legacy_onnx_package_env(monkeypatch, tmp_path):
     """AUTOREGRESSIVE_REPLAY_ONNX_PACKAGE 已不再读取，不能让旧值劫持部署包目录。"""
-    monkeypatch.setattr(export_config_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
     checkpoint_root = tmp_path / "artifacts" / "checkpoints" / "black_mage" / "artzip_bc"
     checkpoint_root.mkdir(parents=True)
     checkpoint = checkpoint_root / "best.pt"
@@ -94,7 +93,7 @@ def test_parity_config_reads_dedicated_env(monkeypatch, tmp_path):
 def test_parity_config_derives_default_empty_action_budget(monkeypatch):
     monkeypatch.setattr(
         "ccg_models_export.config.config.load_root_dotenv",
-        lambda _root: None,
+        lambda: None,
     )
     for name in (
         "ONNX_PARITY_EMPTY_MAX_STEPS",

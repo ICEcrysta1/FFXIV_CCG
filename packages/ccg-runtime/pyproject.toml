@@ -2,7 +2,10 @@
 name = "ccg-runtime"
 version = "0.2.0"
 requires-python = ">=3.12"
-dependencies = ["brotli>=1.1", "fight-engine-native"]
+dependencies = ["ccg-config", "brotli>=1.1", "fight-engine-native"]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
 
 [build-system]
 requires = ["setuptools>=64"]

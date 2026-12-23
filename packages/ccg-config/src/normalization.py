@@ -5,12 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from common.configuration.yaml import load_yaml_mapping
-from common.pytorch.dependencies import import_torch
+from .precision import FP32_MAX, FP32_MIN_NORMAL
+from .project import PROJECT_ROOT, load_yaml_mapping
 
-DEFAULT_CONFIG_PATH = (
-    Path(__file__).resolve().parents[4] / "config" / "policy" / "normalizer.yaml"
-)
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "policy" / "normalizer.yaml"
 
 # 固定字段的单位由此声明；职业资源和 Buff 层数使用各自注册的单位与上限。
 # 名称中碰巧包含 seconds/ready/timer 的其他字段不会自动获得对应语义。
@@ -44,12 +42,6 @@ FIELD_UNITS = {
 }
 
 
-def _fp32_limits():
-    """直接读取计算 dtype 的范围，避免手写 IEEE 浮点边界。"""
-    torch = import_torch()
-    return torch.finfo(torch.float32)
-
-
 @dataclass(frozen=True)
 class NormalizerConfig:
     """策略输入的公共数值尺度；职业资源和层数上限由职业 YAML 提供。"""
@@ -61,7 +53,6 @@ class NormalizerConfig:
     current_potency_max: float = 2000.0
 
     def __post_init__(self) -> None:
-        fp32 = _fp32_limits()
         for name in self.__dataclass_fields__:
             raw = getattr(self, name)
             if isinstance(raw, bool):
@@ -70,7 +61,7 @@ class NormalizerConfig:
                 value = float(raw)
             except (TypeError, ValueError, OverflowError) as exc:
                 raise ValueError(f"normalizer.{name} must be a finite positive number") from exc
-            if not fp32.tiny <= value <= fp32.max:
+            if not FP32_MIN_NORMAL <= value <= FP32_MAX:
                 raise ValueError(f"normalizer.{name} must be within the FP32 normal positive range")
             object.__setattr__(self, name, value)
 

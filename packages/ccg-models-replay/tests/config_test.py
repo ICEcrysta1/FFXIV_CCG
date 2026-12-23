@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
-from ccg_models_replay import config as replay_config_module
-from ccg_models_replay.config import load_replay_config
-from ccg_runtime.json_io import atomic_write_json
-
-from common.policy.config import (
+from ccg_config.policy import (
     load_model_config,
     load_policy_config,
     resolve_policy_model_config_path,
 )
+from ccg_models_replay import config as replay_config_module
+from ccg_models_replay.config import load_replay_config
+from ccg_runtime.json_io import atomic_write_json
+
 from common.policy.data import ActionSpace, DataSpec
 
 
@@ -72,7 +71,7 @@ def test_replay_config_loads_dotenv_before_resolving_backend(monkeypatch, tmp_pa
     ):
         monkeypatch.delenv(name, raising=False)
 
-    def load_test_dotenv(_root):
+    def load_test_dotenv():
         monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_BACKEND", "onnxruntime")
         monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", str(scene))
         monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_MODE", "empty")
@@ -144,12 +143,9 @@ def test_replay_capacity_follows_checkpoint_without_default_history_limit(prepar
 
 
 def test_replay_does_not_parse_unused_local_model_config(monkeypatch, prepare_replay_files):
-    from common.policy import config as policy_config_module
-
     path = replay_config_module.resolve_policy_model_config_path()
     local = replay_config_module.load_policy_config(path)
     local["model"] = {"context_capacity": 1, "n_heads": 0}
-    monkeypatch.setattr(policy_config_module, "load_policy_config", lambda _path: local)
     monkeypatch.setattr(replay_config_module, "load_policy_config", lambda _path: local)
 
     config = load_replay_config()
@@ -245,10 +241,8 @@ def test_replay_config_routes_onnx_job_from_manifest(monkeypatch, tmp_path):
 
 def test_replay_config_derives_onnx_package_from_explicit_checkpoint(monkeypatch, tmp_path):
     """显式选择 checkpoint 时 ORT 回放必须按该 checkpoint 推导部署包。"""
-    from ccg_models_export.config import config as export_config_module
 
-    monkeypatch.setattr(replay_config_module, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(export_config_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
     checkpoint_dir = tmp_path / "artifacts" / "checkpoints" / "black_mage" / "artzip_hotstart"
     checkpoint_dir.mkdir(parents=True)
     checkpoint = checkpoint_dir / "epoch_003.pt"
@@ -337,14 +331,23 @@ def test_replay_config_rejects_invalid_onnx_routing(
         load_replay_config(onnx_package=package)
 
 
-def test_replay_top_p_parser_defaults_to_no_filter(monkeypatch):
-    monkeypatch.delenv("AUTOREGRESSIVE_REPLAY_TOP_P", raising=False)
+def test_replay_defaults_and_explicit_overrides(monkeypatch, prepare_replay_files):
+    monkeypatch.setenv("FFXIV_MODEL_VARIANT", "artzip")
+    for field in ("TOP_P", "INITIAL_TIME", "BASE_GCD"):
+        monkeypatch.delenv(f"AUTOREGRESSIVE_REPLAY_{field}", raising=False)
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_INITIAL_ACTION", "  ")
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_USE_KV_CACHE", "on")
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_TEMPERATURE", "0.8")
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_SAMPLE", "1")
 
-    assert replay_config_module._probability_float(
-        None,
-        replay_config_module.AUTOREGRESSIVE_REPLAY_TOP_P_ENV,
-        1.0,
-    ) == 1.0
+    config = load_replay_config(use_kv_cache=False, temperature=0, scene_sample_index=0)
+    assert config.top_p == 1.0
+    assert config.initial_time_seconds is None
+    assert config.base_gcd is None
+    assert config.initial_action is None
+    assert config.use_kv_cache is False
+    assert config.temperature == 0.0
+    assert config.scene_sample_index == 0
 
 
 def test_replay_config_rejects_invalid_modes_and_limits(monkeypatch, prepare_replay_files):
@@ -366,7 +369,7 @@ def test_replay_config_rejects_invalid_modes_and_limits(monkeypatch, prepare_rep
 
     monkeypatch.delenv("AUTOREGRESSIVE_REPLAY_MAX_STEPS")
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_TEMPERATURE", "-0.1")
-    with pytest.raises(ValueError, match="TEMPERATURE must be >= 0"):
+    with pytest.raises(ValueError, match="TEMPERATURE must be finite and >= 0"):
         load_replay_config()
 
     monkeypatch.delenv("AUTOREGRESSIVE_REPLAY_TEMPERATURE")
@@ -378,12 +381,12 @@ def test_replay_config_rejects_invalid_modes_and_limits(monkeypatch, prepare_rep
     with pytest.raises(ValueError, match="TOP_P must be > 0 and <= 1"):
         load_replay_config()
 
-    assert replay_config_module._resolve_checkpoint(Path("model.yaml"), checkpoint) == checkpoint
-    assert replay_config_module._optional_text("  ") is None
-    assert replay_config_module._optional_text(3) == "3"
-    assert replay_config_module._optional_float(None) is None
-    assert replay_config_module._optional_positive_float(None) is None
+    assert replay_config_module._resolve_checkpoint(checkpoint.parent, checkpoint) == checkpoint
+    monkeypatch.delenv("AUTOREGRESSIVE_REPLAY_TOP_P")
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_INITIAL_TIME", "1")
     with pytest.raises(ValueError, match="INITIAL_TIME"):
-        replay_config_module._optional_float("1")
+        load_replay_config()
+    monkeypatch.delenv("AUTOREGRESSIVE_REPLAY_INITIAL_TIME")
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_BASE_GCD", "0")
     with pytest.raises(ValueError, match="BASE_GCD"):
-        replay_config_module._optional_positive_float("0")
+        load_replay_config()

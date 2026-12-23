@@ -9,11 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.repetition import RepetitionConfig
+from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_models_replay import parity as parity_module
-from ccg_models_replay.config import AutoregressiveReplayConfig
 
 from common.policy.data import ActionSpace, DataSpec, SkillVocab
-from common.policy.model import RepetitionConfig
 
 
 @pytest.mark.parametrize(

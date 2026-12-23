@@ -11,10 +11,9 @@ from dataclasses import replace
 from threading import Event
 
 import pytest
+from ccg_config.project import PROJECT_ROOT
 from ccg_fflogs_action_quality import node_pool
 from ccg_fflogs_action_quality.config import BridgeConfig
-
-from common.policy.config import PROJECT_ROOT
 
 FAKE_NODE = r'''
 import json

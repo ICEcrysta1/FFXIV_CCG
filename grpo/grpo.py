@@ -15,19 +15,18 @@ if __package__ in {None, ""}:
         sys.path.insert(0, str(project_root))
 
 
-from common.configuration.environment import resolve_project_path
-from common.policy.config import (
-    PROJECT_ROOT,
+from ccg_config.policy import (
     resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
     resolve_policy_device,
     resolve_policy_model_config_path,
-    resolve_policy_model_job_tag,
-    resolve_policy_model_variant,
+    resolve_policy_model_identity,
 )
+from ccg_config.precision import load_precision_config
+from ccg_config.project import resolve_project_path
+
 from common.policy.data.cache.prepared_sources import select_prepared_training_sources
-from common.pytorch.precision import load_precision_config
-from grpo.config import load_grpo_config, load_grpo_run_config
+from grpo.config import load_grpo_run_config
 from grpo.trainer import run_grpo_training
 
 logger = logging.getLogger(__name__)
@@ -108,8 +107,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
     config_path = resolve_policy_model_config_path(args.config)
-    config = load_grpo_run_config(config_path)
-    grpo_config = load_grpo_config(config_path)
+    config, grpo_config = load_grpo_run_config(config_path)
     if args.max_files is not None and args.max_files < 1:
         raise ValueError("--max-files must be >= 1")
     # --max-files 优先于 YAML；省略时复用 training.max_files，与 BC 共用同一字段。
@@ -119,28 +117,23 @@ def main() -> None:
         "全部有效文件" if max_files is None else max_files,
         "--max-files" if args.max_files is not None else "training.max_files",
     )
-    # 与 BC 入口一致：把最终生效的上限写回配置，checkpoint 的 run_config 才能记录
-    # 本次真实使用的场景规模，而不是 YAML 里的原值。
-    config = replace(config, max_files=max_files)
+    job_tag, model_variant = resolve_policy_model_identity(config_path)
+    # 输入 checkpoint 和 TensorBoard 使用原始 BC 目录，不受 GRPO 输出目录覆盖。
     tensorboard_output_dir = config.output_dir
-    output_dir = (
-        resolve_project_path(args.output_dir, project_root=PROJECT_ROOT)
-        if args.output_dir is not None
-        else None
+    checkpoint_path = (
+        resolve_project_path(args.checkpoint)
+        if args.checkpoint is not None
+        else resolve_policy_checkpoint_path(config.output_dir)
     )
+    output_dir = resolve_project_path(args.output_dir) if args.output_dir is not None else None
     config = replace(
         config,
-        job_tag=resolve_policy_model_job_tag(config_path),
-        model_variant=resolve_policy_model_variant(config_path),
-        **(
-            {"raw_data_dir": resolve_project_path(args.raw_data_dir, project_root=PROJECT_ROOT)}
-            if args.raw_data_dir is not None
-            else {}
-        ),
-        **(
-            {"output_dir": output_dir}
-            if output_dir is not None
-            else {}
+        job_tag=job_tag,
+        model_variant=model_variant,
+        max_files=max_files,
+        output_dir=output_dir if output_dir is not None else config.output_dir,
+        raw_data_dir=(
+            resolve_project_path(args.raw_data_dir) if args.raw_data_dir is not None else config.raw_data_dir
         ),
     )
     grpo = replace(
@@ -181,11 +174,6 @@ def main() -> None:
         ),
     )
 
-    checkpoint_path = (
-        resolve_project_path(args.checkpoint, project_root=PROJECT_ROOT)
-        if args.checkpoint is not None
-        else resolve_policy_checkpoint_path(config_path)
-    )
     raw_paths = _load_grpo_scenes(config, max_files)
     if not raw_paths:
         raise FileNotFoundError("--max-files selected no valid real training scenes")

@@ -5,13 +5,14 @@
 
 from __future__ import annotations
 
+from ccg_config.project import load_schema_config
+
 from .contracts import (
     FORCED_MOVEMENT_CONTEXT_KEY,
     RAID_BUFF_WINDOW_CONTEXT_KEY,
     TARGET_COUNT_WINDOW_CONTEXT_KEY,
     TARGETABLE_WINDOW_CONTEXT_KEY,
 )
-from .schema import load_schema_config
 
 _schema = load_schema_config()
 _scene = _schema["scene_context"]

@@ -5,13 +5,18 @@ from __future__ import annotations
 from dataclasses import asdict
 
 import torch
+from ccg_config.normalization import NormalizerConfig
+from ccg_config.policy import ModelConfig
 
-from common.policy.config import ModelConfig
-from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
-from common.policy.data.encoding.normalization import NormalizerConfig
-from common.policy.data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION
-from common.policy.data.schema import SceneWindowSchema, StateFeatureGroup, TrainingSchema, TRAINING_SAMPLE_SCHEMA_VERSION
 from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
+from common.policy.data import DataSpec, ModelInputContract, Normalizer, SkillVocab
+from common.policy.data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION
+from common.policy.data.schema import (
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+    SceneWindowSchema,
+    StateFeatureGroup,
+    TrainingSchema,
+)
 
 
 def make_data_spec(**overrides) -> DataSpec:

@@ -12,7 +12,6 @@ if TYPE_CHECKING:
     from training.config import RunConfig
     from training.loop.checkpoint import CheckpointCandidate
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
 MENU_ENTRIES = (
     ("fflogs", "FFLogs 数据下载"),
     ("annotate", "XIVanalysis 数据标记"),
@@ -49,18 +48,18 @@ def show_menu() -> str:
 
 
 def interactive_checkpoint(*, resumable_only: bool) -> tuple[CheckpointCandidate | None, RunConfig]:
-    from common.policy.config import (
+    from ccg_config.policy import (
         resolve_policy_model_config_path,
-        resolve_policy_model_job_tag,
-        resolve_policy_model_variant,
+        resolve_policy_model_identity,
     )
+
     from training.config import load_run_config
     from training.loop.checkpoint import collect_checkpoint_candidates
 
     config_path = resolve_policy_model_config_path()
     config = load_run_config(config_path)
-    print(f"\n当前配置：FFXIV_JOB_TAG={resolve_policy_model_job_tag(config_path)}，"
-          f"FFXIV_MODEL_VARIANT={resolve_policy_model_variant(config_path)}")
+    job_tag, model_variant = resolve_policy_model_identity(config_path)
+    print(f"\n当前配置：FFXIV_JOB_TAG={job_tag}，FFXIV_MODEL_VARIANT={model_variant}")
     print(f"模型配置：{config_path}\nBC checkpoint 目录：{config.output_dir}")
     print(f"训练数据上限为 {config.max_files}，验证数据份数为 {config.validation_files}（来自模型 YAML）")
 
@@ -109,13 +108,12 @@ def select_checkpoint(candidates: list[CheckpointCandidate]) -> CheckpointCandid
 
 
 def configured_checkpoint(requested: Path | None) -> Path:
-    from common.policy.config import (
-        resolve_policy_checkpoint_path,
-        resolve_policy_model_config_path,
-    )
+    from ccg_config.policy import resolve_policy_checkpoint_path
+    from ccg_config.project import resolve_project_path
+
     from common.pytorch.serialization import read_checkpoint_metadata
 
-    path = (PROJECT_ROOT / requested).resolve() if requested else resolve_policy_checkpoint_path(resolve_policy_model_config_path())
+    path = resolve_project_path(requested) if requested else resolve_policy_checkpoint_path()
     if not path.is_file():
         raise ValueError(f"checkpoint 不存在：{path}")
     if read_checkpoint_metadata(path).get("grpo_checkpoint"):
@@ -140,6 +138,8 @@ class OperationCancelled(Exception):
 
 
 def run_module(module: str, *arguments: str) -> int:
+    from ccg_config.project import PROJECT_ROOT
+
     return subprocess.run([sys.executable, "-m", module, *arguments], cwd=PROJECT_ROOT, check=False).returncode
 
 
@@ -283,7 +283,7 @@ def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
     parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action analysis", description="生成模型科研分析 PNG", epilog=CHECKPOINT_HELP)
     parser.add_argument("--model-config", type=Path, default=None, help="模型 YAML，默认读取根目录 .env")
     parser.add_argument("--raw-json", type=Path, default=None, help="参考 JSON，优先读取 MODEL_ANALYSIS_SCENE_JSON，否则选择已有有效缓存（优先 90-100）")
-    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "artifacts/model_analysis")
+    parser.add_argument("--output", type=Path, default=Path("artifacts/model_analysis"))
     parser.add_argument("--max-samples", type=int, default=256, help="用于分析的样本数，<=0 表示整份 compiled cache")
     parser.add_argument("--max-tokens", type=int, default=20000, help="每层最多保留的有效 token 数")
     parser.add_argument("--batch-size", type=int, default=16)
@@ -326,7 +326,10 @@ def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     args = parser.parse_args(argv)
 
+    from ccg_config.project import resolve_project_path
     from ccg_models_analysis.analysis import generate_analysis
+
+    args.output = resolve_project_path(args.output)
 
     for path in generate_analysis(checkpoint=checkpoint, **vars(args)):
         print(path)

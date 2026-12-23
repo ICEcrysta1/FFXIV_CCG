@@ -4,10 +4,10 @@ from threading import get_ident
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
 from ccg_models_replay import parallel
 from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
 
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec, SkillVocab
 from common.policy.data.encoding.context_encoding import ContextEncoder
 from common.policy.model import CausalPolicyModel

@@ -6,6 +6,13 @@ import argparse
 import logging
 from pathlib import Path
 
+from ccg_config.policy import (
+    resolve_policy_cache_dir,
+    resolve_policy_model_config_path,
+    resolve_policy_model_identity,
+)
+from ccg_config.precision import load_precision_config
+from ccg_config.project import resolve_env_int
 from ccg_fflogs_convert.cache.cache_compile import (
     precompile_raw_training_caches,
     prepare_training_and_validation_caches,
@@ -13,17 +20,9 @@ from ccg_fflogs_convert.cache.cache_compile import (
 from ccg_fflogs_convert.config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_runtime.inprocess_backend import MAX_QUEUE_CAPACITY
 from ccg_runtime.json_io import is_json_file
+from ccg_runtime.layout import find_dataset_json_files
 
-from common.configuration.environment import resolve_positive_worker_count
-from common.data.layout import find_dataset_json_files
-from common.game.config import PROJECT_ROOT
-from common.policy.config import (
-    resolve_policy_cache_dir,
-    resolve_policy_model_config_path,
-    resolve_policy_model_job_tag,
-)
 from common.policy.data import Normalizer
-from common.pytorch.precision import load_precision_config
 from training.config import load_run_config
 
 logger = logging.getLogger(__name__)
@@ -41,7 +40,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     downtime_gap = DEFAULT_DOWNTIME_GAP_SECONDS if args.downtime_gap is None else args.downtime_gap
     model_config_path = resolve_policy_model_config_path()
     run_config = load_run_config(model_config_path)
-    configured_job_tag = resolve_policy_model_job_tag(model_config_path)
+    configured_job_tag, _ = resolve_policy_model_identity(model_config_path)
     resolved_job_tag = configured_job_tag if args.job_tag is None else args.job_tag.strip()
     if configured_job_tag != resolved_job_tag:
         raise ValueError(
@@ -60,9 +59,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         else int(args.shard_size)
     )
     workers = (
-        resolve_positive_worker_count(
-            project_root=PROJECT_ROOT, env_name="CONVERT_FFLOGS_WORKERS",
-        )
+        resolve_env_int("CONVERT_FFLOGS_WORKERS", default=1)
         if args.workers is None else int(args.workers)
     )
     if not 1 <= workers <= MAX_QUEUE_CAPACITY:

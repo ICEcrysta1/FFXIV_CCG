@@ -6,15 +6,14 @@ import gc
 from pathlib import Path
 
 import torch
-from ccg_runtime.json_io import atomic_write_json
-
-from common.policy.config import (
+from ccg_config.policy import (
     resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
     resolve_policy_model_config_path,
-    resolve_policy_model_job_tag,
-    resolve_policy_model_variant,
+    resolve_policy_model_identity,
 )
+from ccg_runtime.json_io import atomic_write_json
+
 from training.config import load_run_config
 
 from .common import (
@@ -51,12 +50,12 @@ def generate_analysis(
     """生成分析图和元数据，按输出顺序返回文件路径。"""
     configure_matplotlib()
     model_config_path = resolve_policy_model_config_path(model_config)
-    checkpoint_path = checkpoint or resolve_policy_checkpoint_path(model_config_path)
     run_config = load_run_config(model_config_path)
-    job_tag = resolve_policy_model_job_tag(model_config_path)
+    checkpoint_path = checkpoint or resolve_policy_checkpoint_path(run_config.output_dir)
+    job_tag, model_variant = resolve_policy_model_identity(model_config_path)
     runtime = load_model_analysis_context(
         checkpoint_path=checkpoint_path,
-        model_variant=resolve_policy_model_variant(model_config_path),
+        model_variant=model_variant,
         source_path=raw_json,
         raw_root=run_config.raw_data_dir,
         cache_dir=resolve_policy_cache_dir(job_tag),

@@ -2,9 +2,10 @@
 name = "ccg-tensorboard"
 version = "0.2.0"
 requires-python = ">=3.12"
-dependencies = ["ccg-runtime", "tensorboard>=2.14"]
+dependencies = ["ccg-config", "ccg-runtime", "tensorboard>=2.14"]
 
 [tool.uv.sources]
+ccg-config = { workspace = true }
 ccg-runtime = { workspace = true }
 
 [build-system]

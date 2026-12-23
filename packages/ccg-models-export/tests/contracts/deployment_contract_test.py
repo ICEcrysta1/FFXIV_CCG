@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
 from ccg_models_export.contracts.contract import (
     TENSOR_INPUT_NAMES,
     CapacityContract,
@@ -22,7 +23,6 @@ from ccg_models_export.contracts.deployment_contract import (
 )
 from ccg_models_export.export.checkpoint import load_policy, load_policy_contracts
 
-from common.policy.config import ModelConfig
 from common.policy.data.contracts.input_contract import (
     INPUT_CONTRACT_VERSION,
     TOKEN_ENCODING_CONTRACT,

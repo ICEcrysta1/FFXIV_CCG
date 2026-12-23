@@ -8,9 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import torch
+from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_models_replay.replay import AutoregressiveReplay, AutoregressiveReplaySession
-
-from common.policy.replay import AutoregressiveReplayConfig
 
 from .constants import LOG_PROB_EPSILON
 from .storage import GrpoDecision

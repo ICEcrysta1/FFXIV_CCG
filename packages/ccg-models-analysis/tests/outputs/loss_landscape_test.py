@@ -9,10 +9,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from ccg_config.precision import model_dtype
 from ccg_models_analysis.outputs import loss_landscape as loss_output
 from torch import nn
-
-from common.pytorch.runtime import model_dtype
 
 
 def test_loss_landscape_directions_are_filter_normalized_and_orthogonal():
@@ -174,7 +173,8 @@ def test_loss_landscape_rejects_invalid_options(kwargs, message):
 
 @pytest.mark.parametrize("full_attention_residuals", [False, True])
 def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residuals):
-    from common.policy.model import RepetitionConfig
+    from ccg_config.repetition import RepetitionConfig
+
     from tests.training.test_kv_cache import _make_batch, _make_model
 
     torch.manual_seed(19)

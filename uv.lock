@@ -17,6 +17,7 @@ conflicts = [[
 [manifest]
 members = [
     "ccg-cli",
+    "ccg-config",
     "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
@@ -77,6 +78,7 @@ name = "ccg-cli"
 version = "0.2.0"
 source = { editable = "packages/ccg-cli" }
 dependencies = [
+    { name = "ccg-config" },
     { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
@@ -89,6 +91,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
@@ -100,27 +103,55 @@ requires-dist = [
 ]
 
 [[package]]
+name = "ccg-config"
+version = "0.2.0"
+source = { editable = "packages/ccg-config" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+torch = [
+    { name = "torch" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "pyyaml", specifier = ">=6.0" },
+    { name = "torch", marker = "extra == 'torch'", index = "https://download.pytorch.org/whl/cu132" },
+]
+provides-extras = ["torch"]
+
+[[package]]
 name = "ccg-fflogs-action-quality"
 version = "0.2.0"
 source = { editable = "packages/ccg-fflogs-action-quality" }
 dependencies = [
+    { name = "ccg-config" },
     { name = "ccg-runtime" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "ccg-runtime", editable = "packages/ccg-runtime" }]
+requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+]
 
 [[package]]
 name = "ccg-fflogs-convert"
 version = "0.2.0"
 source = { editable = "packages/ccg-fflogs-convert" }
 dependencies = [
+    { name = "ccg-config" },
     { name = "ccg-runtime" },
     { name = "numpy" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "numpy", specifier = ">=1.24" },
 ]
@@ -130,12 +161,14 @@ name = "ccg-fflogs-download"
 version = "0.2.0"
 source = { editable = "packages/ccg-fflogs-download" }
 dependencies = [
+    { name = "ccg-config" },
     { name = "ccg-runtime" },
     { name = "curl-cffi" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "curl-cffi", specifier = ">=0.7" },
 ]
@@ -145,6 +178,7 @@ name = "ccg-models-analysis"
 version = "0.2.0"
 source = { editable = "packages/ccg-models-analysis" }
 dependencies = [
+    { name = "ccg-config" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-runtime" },
     { name = "matplotlib" },
@@ -154,6 +188,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "matplotlib", specifier = ">=3.7" },
@@ -166,12 +201,14 @@ name = "ccg-models-export"
 version = "0.2.0"
 source = { editable = "packages/ccg-models-export" }
 dependencies = [
+    { name = "ccg-config" },
     { name = "numpy" },
     { name = "torch" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "torch", index = "https://download.pytorch.org/whl/cu132" },
 ]
@@ -181,6 +218,7 @@ name = "ccg-models-replay"
 version = "0.2.0"
 source = { editable = "packages/ccg-models-replay" }
 dependencies = [
+    { name = "ccg-config" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-models-export" },
     { name = "ccg-runtime" },
@@ -189,6 +227,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
@@ -201,12 +240,14 @@ version = "0.2.0"
 source = { editable = "packages/ccg-runtime" }
 dependencies = [
     { name = "brotli" },
+    { name = "ccg-config" },
     { name = "fight-engine-native" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "brotli", specifier = ">=1.1" },
+    { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
 ]
 
@@ -215,12 +256,14 @@ name = "ccg-tensorboard"
 version = "0.2.0"
 source = { editable = "packages/ccg-tensorboard" }
 dependencies = [
+    { name = "ccg-config" },
     { name = "ccg-runtime" },
     { name = "tensorboard" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "tensorboard", specifier = ">=2.14" },
 ]
@@ -453,6 +496,7 @@ source = { virtual = "." }
 default-groups = ["dev", "onnx-gpu"]
 dependencies = [
     { name = "ccg-cli" },
+    { name = "ccg-config" },
     { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
@@ -464,8 +508,6 @@ dependencies = [
     { name = "fight-engine-native" },
     { name = "matplotlib" },
     { name = "numpy" },
-    { name = "python-dotenv" },
-    { name = "pyyaml" },
     { name = "tensorboard" },
     { name = "torch" },
 ]
@@ -496,6 +538,7 @@ onnx-gpu = [
 [package.metadata]
 requires-dist = [
     { name = "ccg-cli", editable = "packages/ccg-cli" },
+    { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
@@ -507,8 +550,6 @@ requires-dist = [
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },
-    { name = "python-dotenv", specifier = ">=1.0" },
-    { name = "pyyaml", specifier = ">=6.0" },
     { name = "tensorboard", specifier = ">=2.14" },
     { name = "torch", specifier = "==2.12.0+cu132", index = "https://download.pytorch.org/whl/cu132" },
 ]

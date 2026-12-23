@@ -8,7 +8,6 @@ from .data import (
     TrainingDataset,
     WeightedShardBatchSampler,
     build_sample_weights,
-    load_sequence_oversampler,
 )
 
 __all__ = [
@@ -17,5 +16,4 @@ __all__ = [
     "TrainingDataset",
     "WeightedShardBatchSampler",
     "build_sample_weights",
-    "load_sequence_oversampler",
 ]

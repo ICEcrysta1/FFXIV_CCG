@@ -7,8 +7,9 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from ccg_config.policy import ModelConfig
+from ccg_config.precision import model_dtype
 
-from common.policy.config import ModelConfig, resolve_policy_cache_dir
 from common.policy.data import DataSpec, SkillVocab
 from common.policy.data.cache.source_selection import select_training_raw_paths
 from common.policy.model import (
@@ -16,7 +17,7 @@ from common.policy.model import (
     build_causal_attention_mask,
 )
 from common.policy.model.layers.input_encoder import build_position_ids
-from common.pytorch.runtime import autocast_context, model_dtype, move_batch
+from common.pytorch.runtime import autocast_context, move_batch
 from tests.training._causal_fixtures import make_batch, make_data_spec
 from tests.training._common_fixtures import make_dataset as _make_dataset
 from tests.training._common_fixtures import make_demo_pt as _make_demo_pt
@@ -828,9 +829,3 @@ def test_job_model_config_loads_bounded_compiled_cache(tmp_path):
 
     assert config.compiled_cache_shard_size == 128
     assert config.compiled_cache_max_shards == 3
-
-
-def test_training_cache_dir_is_scoped_by_job(monkeypatch, tmp_path):
-    monkeypatch.setenv("TRAINING_CACHE_ROOT", str(tmp_path))
-
-    assert resolve_policy_cache_dir("black_mage") == tmp_path / "black_mage" / ".cache"

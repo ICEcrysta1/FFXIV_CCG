@@ -10,9 +10,10 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import torch
+from ccg_config.policy import resolve_policy_cache_dir
+from ccg_config.precision import load_precision_config, model_dtype
+from ccg_config.project import resolve_registered_job_tags
 
-from common.configuration.environment import resolve_registered_job_tags
-from common.policy.config import PROJECT_ROOT, resolve_policy_cache_dir
 from common.policy.data import DataSpec, ModelInputContract
 from common.policy.data.encoding.context_encoding import ContextEncoder
 from common.policy.model import CausalPolicyModel
@@ -20,8 +21,7 @@ from common.policy.model.execution.causal_encoder import (
     capture_training_graph,
     run_causal_encoder,
 )
-from common.pytorch.precision import load_precision_config
-from common.pytorch.runtime import autocast_context, model_dtype
+from common.pytorch.runtime import autocast_context
 from common.training.optimizer import build_optimizer
 from common.training.tensorboard import (
     close_tensorboard_writer,
@@ -105,7 +105,7 @@ def run_training(
     data_spec = DataSpec.from_dataset(train_dataset)
     if config.job_tag is not None and config.job_tag != data_spec.job_tag:
         raise ValueError(f"config job_tag {config.job_tag!r} != cache job_tag {data_spec.job_tag!r}")
-    if data_spec.job_tag not in resolve_registered_job_tags(PROJECT_ROOT):
+    if data_spec.job_tag not in resolve_registered_job_tags():
         raise ValueError(
             f"cache job_tag {data_spec.job_tag!r} has no registered combat state-machine route"
         )

@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ccg_config import policy_actions
+from ccg_config import project as project_config
+from ccg_config.project import load_yaml_mapping
 from ccg_fflogs_convert.cache import cache_config
 from ccg_fflogs_convert.config import config as convert_config
 
-from common.configuration.yaml import load_yaml_mapping
-from common.game import config as project_config
 from common.policy.data.cache.compiled_cache import changed_config_dependencies
 
 
@@ -34,7 +35,7 @@ def config_root(tmp_path, monkeypatch):
         target.write_bytes((project_config.PROJECT_ROOT / "config" / name).read_bytes())
     monkeypatch.setattr(project_config, "PROJECT_ROOT", root)
     monkeypatch.setattr(project_config, "DEFAULT_CONFIG_PATH", root / "config/default.yaml")
-    monkeypatch.setattr(cache_config, "PROJECT_ROOT", root)
+    monkeypatch.setattr(policy_actions, "PROJECT_ROOT", root)
     monkeypatch.setattr(cache_config, "SCHEMA_CONFIG_PATH", root / "config/schema.yaml")
     monkeypatch.setattr(convert_config, "CONVERT_DEFAULT_CONFIG_PATH", root / "config/convert_fflogs/default.yaml")
     monkeypatch.setattr(convert_config, "CONVERT_JOB_CONFIG_DIR", root / "config/convert_fflogs/jobs")
@@ -206,9 +207,10 @@ def test_policy_action_order_requires_rebuild(config_root):
 
 def test_normalizer_and_precision_are_checked_by_existing_cache_signature(config_root):
     """精度和归一化仍由正式签名校验，配置快照不重复保存第二份。"""
+    from ccg_config.precision import load_precision_config
+
     from common.policy.data.cache.compiled_cache import build_cache_signature
     from common.policy.data.encoding.normalizer import Normalizer
-    from common.pytorch.precision import load_precision_config
 
     saved = dependencies()
     source = config_root / "source.json.br"

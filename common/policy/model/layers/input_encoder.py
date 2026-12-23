@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import torch
+from ccg_config.policy import ModelConfig
 from torch import nn
 
-from ...config import ModelConfig
 from ...data.contracts.context_fields import MODEL_INPUT_FIELDS, tensor_dimensions
 from ...data.contracts.input_contract import TOKEN_ENCODING_CONTRACT
 from ...data.contracts.spec import DataSpec

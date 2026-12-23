@@ -7,22 +7,22 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
 from ccg_fflogs_convert.cache import cache_compile
 from ccg_models_replay.batch_replay import run_replays
 from ccg_models_replay.parallel import ParallelRollouts
 from ccg_runtime.inprocess_backend import InProcessEngine
 from ccg_runtime.json_io import atomic_write_json
 
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec, SkillVocab
 
 
 def test_grpo_sampling_is_independent_of_worker_count(dataset, tmp_path):
+    from ccg_config.repetition import RepetitionConfig
+    from ccg_config.replay import AutoregressiveReplayConfig
     from ccg_models_replay.replay import AutoregressiveReplaySession, ReplayCacheStore
 
     from common.policy.data import ModelInputContract
-    from common.policy.model.repetition import RepetitionConfig
-    from common.policy.replay import AutoregressiveReplayConfig
     from grpo.rollout import _run_scene_rollout
 
     spec = DataSpec.from_dataset(dataset)

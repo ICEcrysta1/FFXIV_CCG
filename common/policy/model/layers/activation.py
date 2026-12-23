@@ -6,8 +6,7 @@ from collections.abc import Callable
 
 import torch
 import torch.nn.functional as F
-
-from ...config import TRANSFORMER_ACTIVATIONS
+from ccg_config.policy import TRANSFORMER_ACTIVATIONS
 
 # SwiGLU 是唯一带门控的取值，其余取值都是点到点激活。
 GATED_ACTIVATION = "swiglu"

@@ -7,16 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
+from ccg_config.repetition import RepetitionConfig
+from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_fflogs_convert.cache import cache_compile
-from ccg_models_replay import config as replay_config_module
 from ccg_models_replay import parallel
 from ccg_runtime.inprocess_backend import InProcessEngine
 from ccg_runtime.json_io import atomic_write_json
 
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec, ModelInputContract, SkillVocab
-from common.policy.model.repetition import RepetitionConfig
-from common.policy.replay import AutoregressiveReplayConfig
 from tests.training._causal_fixtures import make_data_spec, make_input_contract
 from tests.training._common_fixtures import make_dataset, make_demo_pt
 
@@ -26,7 +25,7 @@ def _isolate_replay_dotenv(monkeypatch):
     """单元测试不读取开发机根目录 `.env`，需要的变量由用例显式提供。"""
     monkeypatch.delenv("AUTOREGRESSIVE_REPLAY_BACKEND", raising=False)
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_WORKERS", "1")
-    monkeypatch.setattr(replay_config_module, "load_root_dotenv", lambda _root: None)
+    monkeypatch.setattr("ccg_config.project.load_dotenv", lambda *args, **kwargs: False)
 
 
 @pytest.fixture

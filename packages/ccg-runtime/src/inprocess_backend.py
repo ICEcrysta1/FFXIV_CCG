@@ -7,8 +7,9 @@ import pickle
 import threading
 from typing import Any, Self
 
+from ccg_config.project import PROJECT_ROOT
+
 from common.context.contracts import SIDECAR_CONTRACT_VERSION
-from common.game.config import PROJECT_ROOT
 
 from .state_machine_types import (
     ActionSubmissionResult,

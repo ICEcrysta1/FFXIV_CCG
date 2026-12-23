@@ -4,11 +4,11 @@ from copy import deepcopy
 
 import pytest
 import torch
+from ccg_config.optimizer import OptimizerConfig
 from torch import nn
 
 from common.training.master_weights import FP32MasterOptimizer
 from common.training.optimizer import _MuonAdamW, _parameter_groups, build_optimizer
-from common.training.optimizer_config import OptimizerConfig
 
 
 class _TinyModel(nn.Module):

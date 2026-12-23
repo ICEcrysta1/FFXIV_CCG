@@ -6,11 +6,10 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ccg_config.game import SkillBook
+from ccg_config.project import load_project_config
 from ccg_runtime.inprocess_backend import InProcessEngine
 from ccg_runtime.json_io import JSON_BROTLI_SUFFIX, read_json
-
-from common.game.config import load_project_config
-from common.game.skills import SkillBook
 
 from ..config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
 from ..pipeline import convert_report_to_training_payload

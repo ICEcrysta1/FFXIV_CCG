@@ -4,7 +4,7 @@ import logging
 from collections import deque
 from collections.abc import Iterator
 
-from common.data.layout import PERCENTILE_BUCKETS
+from ccg_runtime.layout import PERCENTILE_BUCKETS
 
 from ..api.client import FFLogsV2Client
 from ..config.validation import validate_integer

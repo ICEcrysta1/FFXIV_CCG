@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_config.policy import ModelConfig
+from ccg_config.repetition import RepetitionConfig
 from ccg_models_export.contracts.contract import CapacityContract
 from ccg_models_export.policy.policy import OnnxPolicy
 from ccg_models_export.runtime.validation import (
@@ -13,13 +15,9 @@ from ccg_models_export.runtime.validation import (
     validate_pytorch_matrix,
 )
 
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec
 from common.policy.data.schema import StateFeatureLayout
-from common.policy.model import (
-    CausalPolicyModel,
-    RepetitionConfig,
-)
+from common.policy.model import CausalPolicyModel
 from common.policy.model.attention.attention_variants import run_head_attention
 from tests.training._causal_fixtures import make_state_groups
 

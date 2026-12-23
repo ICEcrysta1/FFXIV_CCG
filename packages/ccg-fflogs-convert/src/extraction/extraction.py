@@ -6,8 +6,9 @@ import math
 import statistics
 from collections import Counter
 
+from ccg_config.game import ActionKind
+
 from common.context.contracts import SCENE_EPSILON, SLIDECAST_WINDOW_SECONDS
-from common.game.models import ActionKind
 
 from ..config.config import GcdDetectionConfig
 from ..config.constants import (

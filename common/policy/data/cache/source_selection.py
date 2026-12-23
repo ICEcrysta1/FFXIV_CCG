@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from common.data.layout import (
+from ccg_runtime.layout import (
     DATASET_STAGES,
     PERCENTILE_BUCKETS,
     find_dataset_json_files,

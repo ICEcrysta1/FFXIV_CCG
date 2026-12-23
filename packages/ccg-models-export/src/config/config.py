@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
-import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from common.configuration.environment import load_root_dotenv, resolve_project_path
-from common.policy.config import (
-    PROJECT_ROOT,
-    resolve_policy_checkpoint_path,
-    resolve_policy_model_config_path,
+from ccg_config import project
+from ccg_config.policy import resolve_policy_checkpoint_path
+from ccg_config.precision import PRECISION_BF16, normalize_model_precision
+from ccg_config.project import (
+    load_root_dotenv,
+    optional_text,
+    resolve_env_bool,
+    resolve_env_float,
+    resolve_env_int,
+    resolve_env_path,
+    resolve_project_path,
 )
 
 from ..release.policy import (
@@ -19,7 +24,6 @@ from ..release.policy import (
     minimum_empty_action_budget,
 )
 from ..runtime.ort_runtime import ORT_PROVIDER_CUDA
-from ..runtime.precision import PRECISION_BF16, SUPPORTED_PRECISIONS
 
 AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV = "AUTOREGRESSIVE_REPLAY_ORT_PROVIDER"
 
@@ -75,80 +79,68 @@ def load_export_config(
     overwrite: bool | None = None,
 ) -> OnnxExportConfig:
     """合并 CLI 临时覆盖和根目录 `.env`；CLI 始终优先。"""
-    load_root_dotenv(PROJECT_ROOT)
+    load_root_dotenv()
     checkpoint_path = (
-        resolve_project_path(checkpoint, project_root=PROJECT_ROOT)
+        resolve_project_path(checkpoint)
         if checkpoint is not None
-        else resolve_policy_checkpoint_path(resolve_policy_model_config_path()).resolve()
+        else resolve_policy_checkpoint_path().resolve()
     )
-    resolved_precision = (
-        precision or os.environ.get(ONNX_EXPORT_PRECISION_ENV, PRECISION_BF16)
-    ).strip().lower()
-    if resolved_precision not in SUPPORTED_PRECISIONS:
-        raise ValueError(
-            f"{ONNX_EXPORT_PRECISION_ENV} must be one of "
-            f"{', '.join(SUPPORTED_PRECISIONS)}, got {resolved_precision!r}"
-        )
-    resolved_opset = _positive_int(
-        opset,
-        ONNX_EXPORT_OPSET_ENV,
-        18,
+    resolved_precision = normalize_model_precision(
+        precision if precision is not None else os.environ.get(ONNX_EXPORT_PRECISION_ENV, PRECISION_BF16),
+        field_name=ONNX_EXPORT_PRECISION_ENV,
     )
-    resolved_provider = (
-        ort_provider
-        or os.environ.get(AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV, ORT_PROVIDER_CUDA)
-    ).strip()
-    if not resolved_provider:
-        raise ValueError(f"{AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV} must not be empty")
-
     package_dir = resolve_onnx_package_path(explicit=output_dir, checkpoint_path=checkpoint_path)
     if package_dir.is_file() or package_dir.suffix.lower() == ".onnx":
         raise ValueError(f"--output-dir requires a deployment directory: {package_dir}")
     return OnnxExportConfig(
         checkpoint_path=checkpoint_path,
         output_dir=package_dir,
-        deployment_profile_path=_optional_project_path(
-            deployment_profile,
+        deployment_profile_path=resolve_env_path(
             ONNX_EXPORT_DEPLOYMENT_PROFILE_ENV,
+            explicit=deployment_profile,
         ),
-        opset=resolved_opset,
+        opset=resolve_env_int(ONNX_EXPORT_OPSET_ENV, explicit=opset, default=18),
         precision=resolved_precision,
-        ort_provider=resolved_provider,
+        ort_provider=resolve_ort_provider(ort_provider),
         validation_devices=_validation_devices(validation_devices),
-        overwrite=_boolean(overwrite, ONNX_EXPORT_OVERWRITE_ENV, False),
+        overwrite=resolve_env_bool(ONNX_EXPORT_OVERWRITE_ENV, explicit=overwrite, default=False),
     )
 
 
 def load_parity_config() -> OnnxParityConfig:
     """读取正式空场景与实战 parity 门禁参数。"""
-    load_root_dotenv(PROJECT_ROOT)
-    empty_max_gcds = _positive_int(
-        None,
-        ONNX_PARITY_EMPTY_MAX_GCDS_ENV,
-        RELEASE_EMPTY_MIN_GCDS,
+    load_root_dotenv()
+    empty_max_gcds = resolve_env_int(
+        ONNX_PARITY_EMPTY_MAX_GCDS_ENV, default=RELEASE_EMPTY_MIN_GCDS,
     )
     return OnnxParityConfig(
-        empty_max_steps=_positive_int(
-            None,
+        empty_max_steps=resolve_env_int(
             ONNX_PARITY_EMPTY_MAX_STEPS_ENV,
-            minimum_empty_action_budget(empty_max_gcds),
+            default=minimum_empty_action_budget(empty_max_gcds),
         ),
         empty_max_gcds=empty_max_gcds,
-        empty_report_path=_env_project_path(
+        empty_report_path=resolve_env_path(
             ONNX_PARITY_EMPTY_REPORT_ENV,
-            "artifacts/onnx_parity_bf16_empty_128gcd.json",
+            default="artifacts/onnx_parity_bf16_empty_128gcd.json",
         ),
-        scene_max_steps=_positive_int(
-            None,
-            ONNX_PARITY_SCENE_MAX_STEPS_ENV,
-            100,
-        ),
-        scene_report_path=_env_project_path(
+        scene_max_steps=resolve_env_int(ONNX_PARITY_SCENE_MAX_STEPS_ENV, default=100),
+        scene_report_path=resolve_env_path(
             ONNX_PARITY_SCENE_REPORT_ENV,
-            "artifacts/onnx_parity_bf16_scene_100.json",
+            default="artifacts/onnx_parity_bf16_scene_100.json",
         ),
-        tolerance=_optional_nonnegative_float(ONNX_PARITY_TOLERANCE_ENV),
+        tolerance=resolve_env_float(ONNX_PARITY_TOLERANCE_ENV, nonnegative=True),
     )
+
+
+def resolve_ort_provider(explicit: str | None) -> str:
+    """导出和回放使用相同的执行提供程序与默认值。"""
+    raw = explicit if explicit is not None else os.environ.get(
+        AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV, ORT_PROVIDER_CUDA
+    )
+    provider = raw.strip()
+    if not provider:
+        raise ValueError(f"{AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV} must not be empty")
+    return provider
 
 
 def resolve_onnx_package_path(
@@ -162,15 +154,15 @@ def resolve_onnx_package_path(
     checkpoint 后部署包必须跟随该 checkpoint，避免选错模型时写错或覆盖旧部署包。
     """
     if explicit:
-        raw = _optional_text(explicit)
+        raw = optional_text(explicit)
         if not raw:
             raise ValueError("ONNX deployment package path must not be blank")
-        return resolve_project_path(raw, project_root=PROJECT_ROOT)
+        return resolve_project_path(raw)
     if checkpoint_path is None:
         raise ValueError(
             "ONNX deployment package path requires an explicit path or a checkpoint"
         )
-    return derive_onnx_output_dir(checkpoint_path, project_root=PROJECT_ROOT)
+    return derive_onnx_output_dir(checkpoint_path, project_root=project.PROJECT_ROOT)
 
 
 def derive_onnx_output_dir(checkpoint_path: Path, *, project_root: Path) -> Path:
@@ -193,18 +185,6 @@ def derive_onnx_output_dir(checkpoint_path: Path, *, project_root: Path) -> Path
     return (Path(project_root) / "artifacts" / "exports" / relative_parent).resolve()
 
 
-def _optional_project_path(explicit: Path | None, env_name: str) -> Path | None:
-    raw = explicit or _optional_text(os.environ.get(env_name))
-    if not raw:
-        return None
-    return resolve_project_path(raw, project_root=PROJECT_ROOT)
-
-
-def _env_project_path(env_name: str, default: str) -> Path:
-    raw = _optional_text(os.environ.get(env_name)) or default
-    return resolve_project_path(raw, project_root=PROJECT_ROOT)
-
-
 def _validation_devices(
     explicit: str | tuple[str, ...] | None,
 ) -> tuple[str, ...]:
@@ -224,48 +204,3 @@ def _validation_devices(
             f"cpu,cuda, got {raw!r}"
         )
     return values
-
-
-def _positive_int(explicit: int | None, env_name: str, default: int) -> int:
-    raw = explicit if explicit is not None else os.environ.get(env_name, str(default))
-    try:
-        value = int(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{env_name} must be an integer, got {raw!r}") from exc
-    if value < 1:
-        raise ValueError(f"{env_name} must be >= 1, got {value}")
-    return value
-
-
-def _boolean(explicit: bool | None, env_name: str, default: bool) -> bool:
-    if explicit is not None:
-        return bool(explicit)
-    raw = _optional_text(os.environ.get(env_name))
-    if raw is None:
-        return default
-    normalized = raw.lower()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"{env_name} must be true or false, got {raw!r}")
-
-
-def _optional_nonnegative_float(env_name: str) -> float | None:
-    raw = _optional_text(os.environ.get(env_name))
-    if raw is None:
-        return None
-    try:
-        value = float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{env_name} must be a number, got {raw!r}") from exc
-    if not math.isfinite(value) or value < 0:
-        raise ValueError(f"{env_name} must be finite and >= 0, got {value}")
-    return value
-
-
-def _optional_text(value: object) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None

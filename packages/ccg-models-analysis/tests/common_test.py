@@ -20,7 +20,7 @@ from common.pytorch.serialization import safe_torch_load
 
 
 def test_analysis_scene_uses_independent_env_and_cli_override(monkeypatch, tmp_path):
-    monkeypatch.setattr(analysis_common, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
     monkeypatch.setenv("MODEL_ANALYSIS_SCENE_JSON", "analysis.json.br")
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "replay.json.br")
     kwargs = {"raw_root": tmp_path, "cache_dir": tmp_path / ".cache",

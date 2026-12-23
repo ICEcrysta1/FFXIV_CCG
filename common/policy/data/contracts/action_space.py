@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from common.game.config import load_project_config
-from common.game.models import ActionKind
+from ccg_config.game import ActionKind
+from ccg_config.policy_actions import load_policy_actions
+from ccg_config.project import load_project_config
 
-from .policy_actions import load_policy_actions
 from .skill_vocab import SkillVocab
 
 if TYPE_CHECKING:

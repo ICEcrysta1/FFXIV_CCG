@@ -8,10 +8,12 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ccg_config.precision import PRECISION_BF16
+
 from ..contracts.deployment_contract import DeploymentManifest
 from ..io.artifact_io import file_sha256, json_payload_sha256, write_json_atomic
 from ..runtime.ort_runtime import ORT_PROVIDER_CUDA
-from ..runtime.precision import PRECISION_BF16, parity_max_abs_tolerance
+from ..runtime.precision import parity_max_abs_tolerance
 from ..runtime.runtime_targets import runtime_targets
 from .policy import validate_release_scenario_request
 

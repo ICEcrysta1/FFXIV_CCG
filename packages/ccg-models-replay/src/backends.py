@@ -11,6 +11,18 @@ from time import perf_counter
 from typing import Protocol
 
 import torch
+from ccg_config.policy import ModelConfig
+from ccg_config.precision import (
+    PRECISION_BF16,
+    PRECISION_FLOAT16,
+    checkpoint_parameter_dtype,
+    model_dtype,
+)
+from ccg_config.repetition import (
+    RepetitionConfig,
+    parse_repetition_config,
+    repetition_config_from_checkpoint,
+)
 from ccg_models_export.contracts.contract import TENSOR_INPUT_NAMES
 from ccg_models_export.contracts.deployment_contract import DeploymentManifest
 from ccg_models_export.release.release import (
@@ -21,23 +33,13 @@ from ccg_models_export.runtime.ort_runtime import (
     ORT_PROVIDER_CUDA,
     create_ort_session,
 )
-from ccg_models_export.runtime.precision import (
-    PRECISION_BF16,
-    PRECISION_FLOAT16,
-    onnx_torch_dtype,
-)
+from ccg_models_export.runtime.precision import onnx_torch_dtype
 from ccg_models_export.runtime.tensor_runtime import run_ort_tensors
 
-from common.policy.config import ModelConfig
 from common.policy.data import DataSpec, ModelInputContract, SkillVocab
 from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
-from common.policy.model import (
-    CausalPolicyModel,
-    RepetitionConfig,
-    parse_repetition_config,
-    repetition_config_from_checkpoint,
-)
-from common.pytorch.runtime import autocast_context, model_dtype
+from common.policy.model import CausalPolicyModel
+from common.pytorch.runtime import autocast_context
 from common.pytorch.serialization import safe_torch_load
 
 _CPU_DEVICE = torch.device("cpu")
@@ -174,18 +176,11 @@ class PyTorchPolicyBackend(_MeasuredBackend):
         checkpoint_precision = str(checkpoint.get("training_precision", "float32"))
         requested_precision = checkpoint_precision if precision is None else precision
         parameter_dtype = model_dtype(requested_precision)
-        # 默认回放恢复训练时的参数与计算精度；显式精度仍表示部署目标的权重量化。
-        if "training_parameter_precision" in checkpoint:
-            parameter_precision = checkpoint["training_parameter_precision"]
-            if not isinstance(parameter_precision, str):
-                raise ValueError("checkpoint training_parameter_precision must be a supported precision string")
-            try:
-                saved_parameter_dtype = model_dtype(parameter_precision)
-            except ValueError as exc:
-                raise ValueError(f"unsupported checkpoint training_parameter_precision: {parameter_precision!r}") from exc
-            if precision is None:
-                parameter_dtype = saved_parameter_dtype
-        if requested_precision in {"bf16", "float16"} and self.input_device.type != "cuda":
+        saved_parameter_dtype = checkpoint_parameter_dtype(checkpoint)
+        # 显式指定回放精度时，权重也按部署目标转换。
+        if saved_parameter_dtype is not None and precision is None:
+            parameter_dtype = saved_parameter_dtype
+        if requested_precision in {PRECISION_BF16, PRECISION_FLOAT16} and self.input_device.type != "cuda":
             raise ValueError(
                 f"PyTorch replay precision {requested_precision} requires CUDA; "
                 "the deployment reference is not silently promoted to float32"

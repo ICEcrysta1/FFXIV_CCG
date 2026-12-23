@@ -68,7 +68,7 @@ def test_export_accepts_exact_scene_and_saved_history_reset_budget(tmp_path, con
 
 @pytest.mark.parametrize("full_attention_residuals", [False, True])
 def test_load_policy_preserves_saved_readout_and_qk_scale_without_project_yaml(tmp_path, monkeypatch, full_attention_residuals):
-    import common.game.config as config_module
+    import ccg_config.project as config_module
 
     checkpoint = tmp_path / "checkpoint.pt"
     _write_small_checkpoint(

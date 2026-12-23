@@ -2,12 +2,12 @@
 
 import pytest
 import yaml
+from ccg_config.project import load_yaml_mapping
 from ccg_fflogs_convert.config.config import (
     load_convert_fflogs_config,
     load_convert_fflogs_job_config,
 )
 
-from common.configuration.environment import resolve_positive_worker_count
 from tests.helpers import DEFAULT_BASE_GCD
 
 
@@ -31,22 +31,6 @@ def test_legacy_convert_worker_config_is_rejected(tmp_path):
     )
     with pytest.raises(ValueError, match="CONVERT_FFLOGS_WORKERS"):
         load_convert_fflogs_config(path)
-
-
-@pytest.mark.parametrize("value", ["0", "-2", "1.5", "many", ""])
-def test_convert_worker_env_rejects_invalid_values(tmp_path, monkeypatch, value):
-    monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", value)
-    with pytest.raises(ValueError, match="CONVERT_FFLOGS_WORKERS"):
-        resolve_positive_worker_count(
-            project_root=tmp_path, env_name="CONVERT_FFLOGS_WORKERS",
-        )
-
-
-def test_convert_worker_env_falls_back_to_serial(tmp_path, monkeypatch):
-    monkeypatch.delenv("CONVERT_FFLOGS_WORKERS", raising=False)
-    assert resolve_positive_worker_count(
-        project_root=tmp_path, env_name="CONVERT_FFLOGS_WORKERS",
-    ) == 1
 
 
 def test_convert_fflogs_job_config_loads_black_mage_probe_skill():
@@ -106,7 +90,7 @@ gcd_detection:
 def test_movement_detection_rejects_invalid_parameters(tmp_path, field, value):
     from ccg_fflogs_convert.config.config import CONVERT_DEFAULT_CONFIG_PATH
 
-    payload = yaml.safe_load(CONVERT_DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    payload = load_yaml_mapping(CONVERT_DEFAULT_CONFIG_PATH)
     payload["convert_fflogs"]["movement_detection"][field] = value
     path = tmp_path / "default.yaml"
     path.write_text(yaml.safe_dump(payload), encoding="utf-8", newline="\n")
@@ -118,7 +102,7 @@ def test_movement_detection_rejects_removed_expansion_parameter(tmp_path):
     """无效的旧参数必须报错，禁止静默接受并污染缓存签名。"""
     from ccg_fflogs_convert.config.config import CONVERT_DEFAULT_CONFIG_PATH
 
-    payload = yaml.safe_load(CONVERT_DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    payload = load_yaml_mapping(CONVERT_DEFAULT_CONFIG_PATH)
     payload["convert_fflogs"]["movement_detection"]["maximum_expansion_per_side_seconds"] = 0.5
     path = tmp_path / "default.yaml"
     path.write_text(yaml.safe_dump(payload), encoding="utf-8", newline="\n")

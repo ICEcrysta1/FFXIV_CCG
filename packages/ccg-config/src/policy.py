@@ -5,20 +5,22 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from common.configuration.environment import (
+from .precision import FP32_MAX, FP32_MIN_NORMAL, normalize_model_precision
+from .project import (
     PROJECT_JOB_TAG_ENV,
     PROJECT_MODEL_VARIANT_ENV,
+    PROJECT_ROOT,
     load_root_dotenv,
+    load_yaml_mapping,
+    parse_strict_bool,
     resolve_project_job_tag,
     resolve_project_model_variant,
     resolve_project_path,
 )
-from common.configuration.yaml import load_yaml_mapping
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 POLICY_MODEL_ROOT = PROJECT_ROOT / "config" / "models"
 POLICY_MODEL_CHECKPOINT_ENV = "TRAINING_MODEL_CHECKPOINT"
 POLICY_DEVICE_ENV = "TRAINING_DEVICE"
@@ -35,28 +37,6 @@ _DATA_DERIVED_KEYS = {
     "skill_feat_dim",
     "num_scene_types",
 }
-_TRUE_BOOLEAN_STRINGS = {"true", "yes", "1"}
-_FALSE_BOOLEAN_STRINGS = {"false", "no", "0"}
-
-
-def _parse_strict_bool(value: object, *, field_name: str) -> bool:
-    """解析架构开关，拒绝 bool() 对字符串的静默转换。"""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        if value == 1:
-            return True
-        if value == 0:
-            return False
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in _TRUE_BOOLEAN_STRINGS:
-            return True
-        if normalized in _FALSE_BOOLEAN_STRINGS:
-            return False
-    raise ValueError(
-        f"{field_name} must be a boolean (true/yes/1 or false/no/0), got {value!r}"
-    )
 
 
 def _parse_qk_norm_scale(value: object) -> float:
@@ -83,16 +63,9 @@ def _parse_positive_fp32(value: object, *, field_name: str) -> float:
         number = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(message) from exc
-    # 排除上溢、下溢及 GPU 可能冲零的非规格化尺度。
-    minimum, maximum = float.fromhex("0x1p-126"), float.fromhex("0x1.fffffep+127")
-    if not math.isfinite(number) or not minimum <= number <= maximum:
+    if not FP32_MIN_NORMAL <= number <= FP32_MAX:
         raise ValueError(message)
     return number
-
-
-def _parse_logit_softcap(value: object) -> float:
-    """解析输出分数的正有限 softcap，禁止布尔值隐式变成数值。"""
-    return _parse_positive_fp32(value, field_name="model.logit_softcap")
 
 
 def _parse_history_integer(value: object, *, field_name: str) -> int:
@@ -145,10 +118,9 @@ class ModelConfig:
         if self.rope_theta <= 1.0:
             raise ValueError("model.rope_theta must be greater than 1")
         object.__setattr__(self, "qk_norm_scale", _parse_qk_norm_scale(self.qk_norm_scale))
-        object.__setattr__(self, "logit_softcap", _parse_logit_softcap(self.logit_softcap))
         if not self.transformer_norm_first:
             raise ValueError("model requires transformer_norm_first=true")
-        for name in ("swiglu_limit", "hc_eps"):
+        for name in ("logit_softcap", "swiglu_limit", "hc_eps"):
             object.__setattr__(
                 self, name,
                 _parse_positive_fp32(getattr(self, name), field_name=f"model.{name}"),
@@ -199,56 +171,95 @@ class ModelConfig:
                 "model config must not declare cache-derived dimensions: "
                 + ", ".join(derived_keys)
             )
-        return cls(
-            d_model=int(values.get("d_model", cls.d_model)),
-            n_layers=int(values.get("n_layers", cls.n_layers)),
-            n_heads=int(values.get("n_heads", cls.n_heads)),
-            num_kv_heads=int(values.get("num_kv_heads", cls.num_kv_heads)),
-            ff_dim=int(values.get("ff_dim", cls.ff_dim)),
-            transformer_norm_first=_parse_strict_bool(
-                values.get("transformer_norm_first", cls.transformer_norm_first),
-                field_name="model.transformer_norm_first",
-            ),
-            transformer_activation=str(
-                values.get("transformer_activation", cls.transformer_activation)
-            ).strip().lower(),
-            swiglu_limit=_parse_positive_fp32(
-                values.get("swiglu_limit", cls.swiglu_limit), field_name="model.swiglu_limit",
-            ),
-            full_attention_residuals=_parse_strict_bool(
-                values.get("full_attention_residuals", cls.full_attention_residuals),
-                field_name="model.full_attention_residuals",
-            ),
-            hc_mult=_parse_history_integer(
-                values.get("hc_mult", cls.hc_mult), field_name="model.hc_mult",
-            ),
-            hc_sinkhorn_iters=_parse_history_integer(
-                values.get("hc_sinkhorn_iters", cls.hc_sinkhorn_iters),
-                field_name="model.hc_sinkhorn_iters",
-            ),
-            hc_eps=_parse_positive_fp32(
-                values.get("hc_eps", cls.hc_eps), field_name="model.hc_eps",
-            ),
-            dropout=float(values.get("dropout", cls.dropout)),
-            rope_theta=float(values.get("rope_theta", cls.rope_theta)),
-            qk_norm_scale=_parse_qk_norm_scale(values.get("qk_norm_scale", cls.qk_norm_scale)),
-            logit_softcap=_parse_logit_softcap(values.get("logit_softcap", cls.logit_softcap)),
-            context_capacity=_parse_history_integer(
-                values.get("context_capacity", cls.context_capacity),
-                field_name="model.context_capacity",
-            ),
-            history_reset_keep=_parse_history_integer(
-                values.get("history_reset_keep", cls.history_reset_keep),
-                field_name="model.history_reset_keep",
-            ),
-        )
+        options = {key: value for key, value in values.items() if key in cls.__dataclass_fields__}
+        for key in ("d_model", "n_layers", "n_heads", "num_kv_heads", "ff_dim"):
+            if key in options:
+                options[key] = int(options[key])
+        for key in ("dropout", "rope_theta"):
+            if key in options:
+                options[key] = float(options[key])
+        for key in ("transformer_norm_first", "full_attention_residuals"):
+            if key in options:
+                options[key] = parse_strict_bool(options[key], field_name=f"model.{key}")
+        if "transformer_activation" in options:
+            options["transformer_activation"] = str(options["transformer_activation"]).strip().lower()
+        return cls(**options)
 
 
 def load_model_config(path: Path) -> ModelConfig:
     """读取只包含策略模型架构部分的项目 YAML。"""
     raw = load_policy_config(path)
-    model_raw = raw.get("model", {}) or {}
-    return ModelConfig.from_mapping(model_raw)
+    return ModelConfig.from_mapping(raw.get("model"))
+
+
+@dataclass(frozen=True)
+class PolicyRunConfig:
+    """BC 与 GRPO 共用的运行参数。"""
+
+    raw_data_dir: Path
+    output_dir: Path
+    job_tag: str | None
+    max_files: int | None = None
+    model_variant: str | None = None
+    seed: int = 42
+    precision: str = "float32"
+    compiled_cache_shard_size: int = 512
+    compiled_cache_max_shards: int = 8
+    model: ModelConfig = field(default_factory=ModelConfig)
+    config_path: Path | None = None
+
+
+def resolve_policy_output_dir(raw: Mapping[str, object]) -> Path:
+    """从已读取的策略配置定位 BC 的 checkpoint 目录。"""
+    return resolve_project_path(raw.get("output_dir", "artifacts/checkpoints"))
+
+
+def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, int]:
+    """训练与回放共用分片大小和内存缓存上限。"""
+    if "compiled_cache_workers" in training:
+        raise ValueError("training.compiled_cache_workers is removed; set CONVERT_FFLOGS_WORKERS in .env")
+    shard_size = int(training.get("compiled_cache_shard_size", PolicyRunConfig.compiled_cache_shard_size))
+    max_shards = int(training.get("compiled_cache_max_shards", PolicyRunConfig.compiled_cache_max_shards))
+    if shard_size < 1:
+        raise ValueError("training.compiled_cache_shard_size must be >= 1")
+    if max_shards < 1:
+        raise ValueError("training.compiled_cache_max_shards must be >= 1")
+    return shard_size, max_shards
+
+
+def parse_policy_run_settings(
+    raw: Mapping[str, object],
+    *,
+    config_path: Path,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """校验共享配置，返回 training 节和构造运行配置所需的公共参数。"""
+    model = raw.get("model")
+    training = raw.get("training")
+    if training is None:
+        training = {}
+    if not isinstance(training, dict) or (model is not None and not isinstance(model, Mapping)):
+        raise TypeError("model and training config sections must be mappings")
+    shard_size, max_shards = parse_compiled_cache_settings(training)
+    max_files = training.get("max_files")
+    if max_files is not None:
+        if isinstance(max_files, bool) or not isinstance(max_files, int):
+            raise ValueError(f"training.max_files must be a positive integer or null, got {max_files!r}")
+        if max_files < 1:
+            raise ValueError(f"training.max_files must be >= 1 or null, got {max_files!r}")
+    return training, {
+        "raw_data_dir": resolve_project_path(raw.get("raw_data_dir", "")),
+        "output_dir": resolve_policy_output_dir(raw),
+        "job_tag": None if raw.get("job_tag") is None else str(raw["job_tag"]),
+        "max_files": max_files,
+        "seed": int(training.get("seed", PolicyRunConfig.seed)),
+        "precision": normalize_model_precision(
+            raw.get("precision", training.get("precision", PolicyRunConfig.precision))
+        ),
+        "compiled_cache_shard_size": shard_size,
+        "compiled_cache_max_shards": max_shards,
+        "model": ModelConfig.from_mapping(model),
+        "config_path": config_path,
+    }
 
 
 def _merge_policy_config(
@@ -267,17 +278,12 @@ def _merge_policy_config(
 
 
 def load_policy_config(
-    path: Path,
+    path: Path | None = None,
     *,
     description: str = "policy model config",
 ) -> dict[str, object]:
-    """加载兼容旧单文件与新拆分 manifest 的策略配置。
-
-    `config.yaml` 可以声明 `model_config`、`training_config`、`optimizer_config`、
-    `grpo_config` 和 `action_quality_config` 相对路径；各子文件仍可独立传入，便于
-    调试和测试。返回值统一为旧调用方使用的合并视图。
-    """
-    resolved_path = Path(path).resolve()
+    """按清单顺序合并策略配置，子文件路径相对于声明它的 YAML。"""
+    resolved_path = resolve_policy_model_config_path() if path is None else Path(path).resolve()
     raw = load_yaml_mapping(resolved_path, description=description)
     references = (
         "model_config",
@@ -286,14 +292,7 @@ def load_policy_config(
         "grpo_config",
         "action_quality_config",
     )
-    if not any(key in raw for key in references):
-        return dict(raw)
-
-    merged: dict[str, object] = {
-        key: value
-        for key, value in raw.items()
-        if key not in set(references)
-    }
+    merged = {key: value for key, value in raw.items() if key not in references}
     for reference_key in references:
         reference = raw.get(reference_key)
         if reference is None:
@@ -309,11 +308,10 @@ def load_policy_config(
 def resolve_policy_model_config_path(explicit_path: Path | None = None) -> Path:
     """按 ``.env`` 的职业标签和模型变体解析策略模型 YAML。"""
     if explicit_path is not None:
-        path = resolve_project_path(explicit_path, project_root=PROJECT_ROOT)
+        path = resolve_project_path(explicit_path)
     else:
-        load_root_dotenv(PROJECT_ROOT)
-        job_tag = resolve_project_job_tag(project_root=PROJECT_ROOT)
-        variant = resolve_project_model_variant(project_root=PROJECT_ROOT)
+        job_tag = resolve_project_job_tag()
+        variant = resolve_project_model_variant()
         path = POLICY_MODEL_ROOT / job_tag / variant / "config.yaml"
         if not path.is_file():
             job_root = POLICY_MODEL_ROOT / job_tag
@@ -332,17 +330,7 @@ def resolve_policy_model_config_path(explicit_path: Path | None = None) -> Path:
     return path
 
 
-def resolve_policy_model_job_tag(config_path: Path) -> str:
-    """从策略模型 YAML 路径解析并校验职业标签。"""
-    return _resolve_policy_model_identity(config_path)[0]
-
-
-def resolve_policy_model_variant(config_path: Path) -> str:
-    """从策略模型 YAML 路径解析并校验模型变体。"""
-    return _resolve_policy_model_identity(config_path)[1]
-
-
-def _resolve_policy_model_identity(config_path: Path) -> tuple[str, str]:
+def resolve_policy_model_identity(config_path: Path) -> tuple[str, str]:
     """从策略模型路径解析并校验职业与模型变体。"""
     models_root = POLICY_MODEL_ROOT.resolve()
     resolved_path = Path(config_path).resolve()
@@ -364,13 +352,13 @@ def _resolve_policy_model_identity(config_path: Path) -> tuple[str, str]:
         )
     path_job_tag = relative_path.parts[0]
     path_variant = relative_path.parts[1]
-    job_tag = resolve_project_job_tag(project_root=PROJECT_ROOT)
+    job_tag = resolve_project_job_tag()
     if job_tag != path_job_tag:
         raise ValueError(
             f"{PROJECT_JOB_TAG_ENV}={job_tag!r} does not match policy model path job "
             f"{path_job_tag!r}: {resolved_path}"
         )
-    variant = resolve_project_model_variant(project_root=PROJECT_ROOT)
+    variant = resolve_project_model_variant()
     if variant != path_variant:
         raise ValueError(
             f"{PROJECT_MODEL_VARIANT_ENV}={variant!r} does not match policy model path "
@@ -402,7 +390,7 @@ def validate_policy_model_variant(
 
 def resolve_policy_device(explicit_device: str | None = None) -> str:
     """解析策略运行设备。"""
-    load_root_dotenv(PROJECT_ROOT)
+    load_root_dotenv()
     device = (explicit_device or os.environ.get(POLICY_DEVICE_ENV, "cuda")).strip().lower()
     if device not in {"cuda", "cpu"}:
         raise ValueError(f"{POLICY_DEVICE_ENV} must be cuda or cpu, got {device!r}")
@@ -411,9 +399,9 @@ def resolve_policy_device(explicit_device: str | None = None) -> str:
 
 def resolve_policy_cache_dir(job_tag: str) -> Path:
     """解析按职业隔离的策略输入缓存目录。"""
-    load_root_dotenv(PROJECT_ROOT)
+    load_root_dotenv()
     raw_root = os.environ.get(POLICY_CACHE_ROOT_ENV, "data/human/job")
-    return resolve_project_path(raw_root, project_root=PROJECT_ROOT) / str(job_tag) / ".cache"
+    return resolve_project_path(raw_root) / str(job_tag) / ".cache"
 
 
 def resolve_policy_grpo_dir(job_tag: str) -> Path:
@@ -422,11 +410,11 @@ def resolve_policy_grpo_dir(job_tag: str) -> Path:
 
 
 def resolve_policy_checkpoint_path(
-    model_config_path: Path,
+    output_dir: Path | None = None,
     explicit_name: str | None = None,
 ) -> Path:
-    """按策略模型 YAML 的输出目录解析初始化 checkpoint。"""
-    load_root_dotenv(PROJECT_ROOT)
+    """按 BC 输出目录定位 checkpoint，未传目录时读取当前策略配置。"""
+    load_root_dotenv()
     checkpoint_name = explicit_name or os.environ.get(
         POLICY_MODEL_CHECKPOINT_ENV,
         "best.pt",
@@ -434,9 +422,6 @@ def resolve_policy_checkpoint_path(
     checkpoint_path = Path(checkpoint_name)
     if checkpoint_path.is_absolute():
         return checkpoint_path
-    raw = load_policy_config(model_config_path)
-    output_dir = resolve_project_path(
-        raw.get("output_dir", "artifacts/checkpoints"),
-        project_root=PROJECT_ROOT,
-    )
+    if output_dir is None:
+        output_dir = resolve_policy_output_dir(load_policy_config())
     return output_dir / checkpoint_path

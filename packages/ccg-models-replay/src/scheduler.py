@@ -2,39 +2,11 @@
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
-from functools import lru_cache
-
+from ccg_config.project import decision_timing
 from ccg_runtime.scene_state import SceneFactScheduler
-
-from common.configuration.yaml import load_yaml_mapping
-from common.game.config import DEFAULT_CONFIG_PATH
 
 DECISION_TIME_EPSILON = 1e-6
 OGCD_WAIT_ACTION_KEY = "ogcd_wait"
-
-
-@dataclass(frozen=True)
-class DecisionTiming:
-    post_gcd_delay_seconds: float
-    gcd_request_lead_seconds: float
-    ogcd_interval_seconds: float
-
-
-@lru_cache(maxsize=1)
-def decision_timing() -> DecisionTiming:
-    """调用方时序只读取 YAML；状态机不模拟动画锁。"""
-    config = load_yaml_mapping(DEFAULT_CONFIG_PATH)
-    values = config["decision_timing"]
-    timing = DecisionTiming(**{key: float(values[key]) for key in DecisionTiming.__dataclass_fields__})
-    if any(not math.isfinite(value) or value < 0 for value in vars(timing).values()):
-        raise ValueError("decision_timing values must be finite and nonnegative")
-    if timing.ogcd_interval_seconds <= 0:
-        raise ValueError("ogcd_interval_seconds must be positive")
-    if timing.gcd_request_lead_seconds > float(config["engine_timing"]["action_queue_window_seconds"]):
-        raise ValueError("gcd_request_lead_seconds exceeds action queue window")
-    return timing
 
 
 def gcd_request_delay(state) -> float:

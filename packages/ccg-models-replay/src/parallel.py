@@ -7,20 +7,17 @@ from itertools import islice
 from threading import Condition
 
 import torch
+from ccg_config.project import load_root_dotenv, resolve_env_int
 from ccg_runtime.inprocess_backend import InProcessEngine
 
-from common.configuration.environment import resolve_positive_worker_count
-from common.policy.config import PROJECT_ROOT
 from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
 from common.pytorch.runtime import autocast_context
 
 
 def replay_worker_count() -> int:
     """机器并发参数统一从根目录 .env 读取。"""
-    return resolve_positive_worker_count(
-        project_root=PROJECT_ROOT,
-        env_name="AUTOREGRESSIVE_REPLAY_WORKERS",
-    )
+    load_root_dotenv()
+    return resolve_env_int("AUTOREGRESSIVE_REPLAY_WORKERS", default=1)
 
 
 def collate_live_batches(samples):

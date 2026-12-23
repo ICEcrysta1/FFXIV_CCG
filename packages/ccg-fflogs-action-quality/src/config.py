@@ -8,18 +8,16 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from common.configuration.environment import (
+from ccg_config import project
+from ccg_config.policy import load_policy_config
+from ccg_config.project import (
     load_root_dotenv,
-    resolve_positive_worker_count,
+    load_yaml_mapping,
+    resolve_env_int,
+    resolve_env_path,
     resolve_project_path,
 )
-from common.configuration.yaml import load_yaml_mapping
-from common.data.layout import find_source_stage
-from common.policy.config import (
-    PROJECT_ROOT,
-    load_policy_config,
-    resolve_policy_model_config_path,
-)
+from ccg_runtime.layout import find_source_stage
 
 RUNTIME = Path(__file__).parent / "runtime" / "pool.cjs"
 
@@ -69,34 +67,26 @@ def annotation_worker_count(config: BridgeConfig, task_count: int) -> int:
 
 def load_bridge_config() -> BridgeConfig:
     """分析器路径和超时由 YAML 管理，机器并发数从 .env 读取。"""
-    load_root_dotenv(PROJECT_ROOT)
-    raw = load_yaml_mapping(PROJECT_ROOT / "config/action_quality.yaml")["bridge"]
+    load_root_dotenv()
+    raw = load_yaml_mapping(project.PROJECT_ROOT / "config/action_quality.yaml")["bridge"]
     if "max_workers" in raw:
         raise ValueError("bridge.max_workers is removed; set ACTION_QUALITY_WORKERS in .env")
-    analyzer = resolve_project_path(raw["analyzer_root"], project_root=PROJECT_ROOT)
-    modules = resolve_project_path(
-        os.environ.get("ACTION_QUALITY_NODE_MODULES") or analyzer / "node_modules",
-        project_root=PROJECT_ROOT,
-    )
+    analyzer = resolve_project_path(raw["analyzer_root"])
+    modules = resolve_env_path("ACTION_QUALITY_NODE_MODULES") or analyzer / "node_modules"
     timeout = float(raw["timeout_seconds"])
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("bridge.timeout_seconds must be positive and finite")
-    max_workers = resolve_positive_worker_count(
-        project_root=PROJECT_ROOT, env_name="ACTION_QUALITY_WORKERS",
-    )
-    memory_value = os.environ.get("ACTION_QUALITY_MEMORY_MB", "2048").strip()
-    if not memory_value.isdecimal() or int(memory_value) < 1:
-        raise ValueError("ACTION_QUALITY_MEMORY_MB must be a positive integer")
+    max_workers = resolve_env_int("ACTION_QUALITY_WORKERS", default=1)
+    memory_mb = resolve_env_int("ACTION_QUALITY_MEMORY_MB", default=2048)
     configured_node = os.environ.get("ACTION_QUALITY_NODE")
-    local_node = PROJECT_ROOT / ".node" / "runtime" / "bin" / "node"
+    local_node = project.PROJECT_ROOT / ".node" / "runtime" / "bin" / "node"
     node = configured_node if configured_node and configured_node != "node" else str(local_node)
-    return BridgeConfig(analyzer, modules, node, timeout, max_workers, int(memory_value), _analyzer_commit(analyzer))
+    return BridgeConfig(analyzer, modules, node, timeout, max_workers, memory_mb, _analyzer_commit(analyzer))
 
 
 def default_raw_root() -> Path:
     """从模型输入阶段定位同级 raw，避免重复评估 annotated 文件。"""
-    config = load_policy_config(resolve_policy_model_config_path())
-    source = resolve_project_path(config["raw_data_dir"], project_root=PROJECT_ROOT)
+    source = resolve_project_path(load_policy_config()["raw_data_dir"])
     stage = find_source_stage(source)
     if stage is None or stage.name == "raw":
         return source

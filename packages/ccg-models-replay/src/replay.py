@@ -11,6 +11,10 @@ from threading import RLock
 from typing import Self
 
 import torch
+from ccg_config.game import SkillBook
+from ccg_config.precision import load_precision_config
+from ccg_config.project import decision_timing, load_project_config
+from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_fflogs_convert.cache.cache_compile import precompile_raw_training_caches
 from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
 from ccg_runtime.file_inventory import FileInventory
@@ -18,8 +22,6 @@ from ccg_runtime.inprocess_backend import InProcessEngine
 from ccg_runtime.json_io import read_json
 from ccg_runtime.state_machine_types import ObservationResult
 
-from common.game.config import load_project_config
-from common.game.skills import SkillBook
 from common.policy.data import ActionSpace, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (
     CompiledCacheReader,
@@ -27,7 +29,6 @@ from common.policy.data.cache.compiled_cache import (
     cache_path_for_source,
 )
 from common.policy.model.repetition import apply_repetition_penalty
-from common.pytorch.precision import load_precision_config
 
 from .backends import (
     OrtPolicyBackend,
@@ -35,13 +36,11 @@ from .backends import (
     PyTorchPolicyBackend,
     validate_backend_vocab,
 )
-from .config import AutoregressiveReplayConfig
 from .context import LiveBatchBuilder, SceneTemplateProvider, observe_live_context
 from .scheduler import (
     DECISION_TIME_EPSILON,
     OGCD_WAIT_ACTION_KEY,
     DecisionScheduler,
-    decision_timing,
     is_gcd_decision,
 )
 

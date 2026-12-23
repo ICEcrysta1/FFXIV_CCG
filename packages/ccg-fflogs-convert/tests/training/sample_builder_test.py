@@ -376,6 +376,7 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
 ):
     """低精度缓存也必须保留技能数值差异，并能直接进入正式上下文编码。"""
     import torch
+    from ccg_config.normalization import NormalizerConfig
     from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
     from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
@@ -383,7 +384,6 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
     from common.policy.data import Normalizer, SkillVocab
     from common.policy.data.contracts.context_fields import ENCODING_BANK_FIELDS
     from common.policy.data.encoding.context_encoding import ContextEncoder
-    from common.policy.data.encoding.normalization import NormalizerConfig
     from training.data.collator import TrainingCollator
 
     payload = _batch_source()

@@ -8,6 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from ccg_config.game import SkillBook
+from ccg_config.project import load_project_config
 from ccg_fflogs_convert.cache import cache_compile
 from ccg_fflogs_convert.cache.cache_compile import precompile_raw_training_caches
 from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
@@ -23,8 +25,6 @@ from ccg_fflogs_convert.pipeline import convert_report_payload
 from ccg_fflogs_convert.training.quality_supervision import source_ranking
 from ccg_fflogs_convert.training.training import build_training_samples
 
-from common.game.config import load_project_config
-from common.game.skills import SkillBook
 from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.encoding.normalizer import Normalizer
 from training import TrainingDataset

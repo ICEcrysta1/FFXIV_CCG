@@ -53,7 +53,7 @@ FFXIV_CCG/
 │   │   │   ├── cache_load.py                         raw JSON 对应 compiled cache 的签名校验与加载，以及转换预检索引；索引绑定源文件、manifest、分片和正式配置契约，只读取最终 cache，不触发 raw 转换；支持由 replay session 注入共享 shard cache
 │   │   │   ├── cache_writer.py                       将 history bank、样本引用和列式 PT 分片暂存于缓存目录，源文件身份复核后发布分片及清单
 │   │   │   └── process_compile.py                    管理转换进程池与有界请求通道。父进程管理引擎队列并直接转发原生帧包，子进程负责解析、编码和写缓存
-│   │   ├── config/                                   转换配置子包：YAML 与根目录 `.env` 加载、GCD 参数校验和共享常量
+│   │   ├── config/                                   转换配置子包，复用 ccg_config.project 读取 YAML 和根目录 `.env`，校验 GCD 参数并提供共享常量
 │   │   │   ├── __init__.py                           转换配置子包入口
 │   │   │   ├── config.py                             读取 config/convert_fflogs/ 下的配置，校验 GCD、移动窗口和职业动作质量参数
 │   │   │   └── constants.py                          共享常量与时间精度工具
@@ -99,7 +99,7 @@ FFXIV_CCG/
 │   │   │   ├── __init__.py                           契约子包入口
 │   │   │   ├── events.py                             嵌套技能适配、友好关系与事件完整性标记
 │   │   │   ├── models.py                             FightInfo 和 ReportMeta 元数据容器
-│   │   │   ├── rankings.py                           历史击杀记录、匿名筛选与 ranking 元数据契约，百分位分档复用 common.data.layout
+│   │   │   ├── rankings.py                           历史击杀记录、匿名筛选与 ranking 元数据契约，百分位分档复用 ccg_runtime.layout
 │   │   │   └── report.py                             V2 报告适配、真实 fight ID 选择和训练索引包装
 │   │   ├── download/                                 批量和单报告下载
 │   │   │   ├── __init__.py                           下载子包入口
@@ -167,7 +167,7 @@ FFXIV_CCG/
 │   │   ├── runtime/                                  ORT provider、精度、Tensor I/O 和矩阵验收
 │   │   │   ├── __init__.py                           运行时子包入口
 │   │   │   ├── ort_runtime.py                        ORT provider 与 session 策略
-│   │   │   ├── precision.py                          PyTorch、ORT、TensorProto、manifest dtype 和数值门槛规格
+│   │   │   ├── precision.py                          复用 ccg_config.precision 的模型精度，映射 ORT 与 TensorProto 类型并定义一致性门槛
 │   │   │   ├── runtime_targets.py                    按导出时的 ORT 版本生成 Python 和 .NET 部署目标
 │   │   │   ├── tensor_runtime.py                     PyTorch/ORT 共用的 Tensor 执行与 BF16 golden 编码
 │   │   │   └── validation.py                         动态长度与固定容量的 CPU/CUDA/ORT padding 矩阵验收
@@ -198,11 +198,12 @@ FFXIV_CCG/
 │   │   ├── file_inventory.py                         下载、标注与转换共用的持久校验索引；未变化文件只检查元数据，业务契约由所属流程校验，索引损坏自动重建
 │   │   ├── inprocess_backend.py                      Rust 原生多队列适配器。InProcessEngine 共享规则，InProcessBackend 持有队列句柄，replay_policy_sequence 统一处理本地与跨进程的批量请求和帧包解码
 │   │   ├── json_io.py                                下载、离线标注与转换共用的 `.json.br` 识别、Brotli 解压和原子写入，也负责分析元数据等普通 JSON 的原子写入
+│   │   ├── layout.py                                 下载、标注、转换和训练共用的数据阶段定位、副本与百分位目录、Brotli JSON 发现和输出路径映射
 │   │   ├── numeric.py                                转换与回放共用的嵌套数值映射展开，字段过滤由调用方指定
 │   │   ├── scene_source.py                           分析与回放共用的参考场景选择，只读校验已有 compiled PT，按百分位从 90-100 优先选择
 │   │   ├── scene_state.py                            将场景窗口转换为按时间排序的事件，实时同步和批量回放共用缓存的事件与起始状态，按冻结时间合成状态字段
 │   │   └── state_machine_types.py                    进程内状态机的不可变返回类型，外部事件回执统一生成历史标记
-│   └── tests/                                        原生引擎适配、文件索引、JSON 读写和场景测试
+│   └── tests/                                        原生引擎适配、文件索引、JSON 读写、数据目录映射和场景测试
 ├── packages/ccg-tensorboard/                         BC 与 GRPO 共用的 TensorBoard 服务
 │   ├── pyproject.toml                                uv 工作区成员 ccg-tensorboard 的包配置，setuptools 将 ccg_tensorboard 映射到 src/
 │   ├── src/

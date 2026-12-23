@@ -6,8 +6,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from common.configuration.yaml import load_yaml_mapping
-from common.game.config import PROJECT_ROOT
+from ccg_config.project import PROJECT_ROOT, load_yaml_mapping
 
 CONVERT_CONFIG_ROOT = PROJECT_ROOT / "config" / "convert_fflogs"
 CONVERT_DEFAULT_CONFIG_PATH = CONVERT_CONFIG_ROOT / "default.yaml"

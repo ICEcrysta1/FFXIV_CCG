@@ -46,7 +46,7 @@ def test_module_help_runs_without_credentials():
     (["encounters", "-z", "39"], "encounters", {"zone": 39}),
 ])
 def test_cli_dispatch_preserves_arguments(monkeypatch, arguments, command, expected):
-    monkeypatch.setattr(cli, "load_root_dotenv", lambda _root: None)
+    monkeypatch.setattr(cli, "load_root_dotenv", lambda: None)
     monkeypatch.setenv("FFLOGS_V2_CLIENT_ID", "test-id")
     monkeypatch.setenv("FFLOGS_V2_CLIENT_SECRET", "test-secret")
     closed = []
@@ -93,7 +93,7 @@ def test_cli_dispatch_preserves_arguments(monkeypatch, arguments, command, expec
 
 def test_cli_closes_http_session_when_download_fails(monkeypatch):
     arguments = ["batch", "-e", "98", "--output", "raw/FRU"]
-    monkeypatch.setattr(cli, "load_root_dotenv", lambda _root: None)
+    monkeypatch.setattr(cli, "load_root_dotenv", lambda: None)
     monkeypatch.setenv("FFLOGS_V2_CLIENT_ID", "test-id")
     monkeypatch.setenv("FFLOGS_V2_CLIENT_SECRET", "test-secret")
     closed = []
@@ -115,7 +115,7 @@ def test_cli_closes_http_session_when_download_fails(monkeypatch):
 
 def test_batch_interrupt_cancels_both_region_clients(monkeypatch):
     arguments = ["batch", "-e", "1079", "--output", "raw/FRU"]
-    monkeypatch.setattr(cli, "load_root_dotenv", lambda _root: None)
+    monkeypatch.setattr(cli, "load_root_dotenv", lambda: None)
     monkeypatch.setenv("FFLOGS_V2_CLIENT_ID", "test-id")
     monkeypatch.setenv("FFLOGS_V2_CLIENT_SECRET", "test-secret")
     cancelled = []
@@ -145,7 +145,7 @@ def test_batch_interrupt_cancels_both_region_clients(monkeypatch):
 ])
 def test_batch_invalid_limits_fail_before_authentication(monkeypatch, option, value):
     arguments = ["batch", "-e", "1079", "--output", "raw/FRU", option, value]
-    def unexpected_auth(_root):
+    def unexpected_auth():
         pytest.fail("无效参数不应读取凭证或请求 API")
     monkeypatch.setattr(cli, "load_root_dotenv", unexpected_auth)
     with pytest.raises(SystemExit) as error:
@@ -162,7 +162,7 @@ def test_batch_invalid_limits_fail_before_authentication(monkeypatch, option, va
     ["single", "--report", "ABC123", "--output", "file.json.br", "--output-dir", "raw"],
 ])
 def test_invalid_target_fails_before_authentication(monkeypatch, arguments):
-    monkeypatch.setattr(cli, "load_root_dotenv", lambda _root: pytest.fail("无效目标不应读取凭证"))
+    monkeypatch.setattr(cli, "load_root_dotenv", lambda: pytest.fail("无效目标不应读取凭证"))
     with pytest.raises(SystemExit) as error:
         menu.run_download(arguments)
     assert error.value.code == 2
