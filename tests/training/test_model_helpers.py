@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 import yaml
+from ccg_fflogs_convert import cache as cache_module
+from ccg_fflogs_convert.cache import cache_compile as cache_compile_module
 from torch import nn
 
 import common.configuration.environment as project_config_module
@@ -40,8 +42,6 @@ from common.policy.model.repetition import (
 from common.pytorch.runtime import autocast_context, model_dtype, move_batch
 from common.pytorch.serialization import safe_torch_load
 from common.training.tensorboard import TensorBoardConfig
-from scripts.convert_fflogs import cache as cache_module
-from scripts.convert_fflogs.cache import cache_compile as cache_compile_module
 from tests.training._causal_fixtures import (
     make_batch,
     make_checkpoint,

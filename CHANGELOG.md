@@ -23,6 +23,7 @@
 
 ### Changed
 
+- 菜单和命令分发迁到 `packages/ccg-cli`，FFLogs 转换逻辑迁到 `packages/ccg-fflogs-convert`。两个包共用根目录的 uv 工作区。保留 `./ffxiv_ccg.sh` 和原有 Python 模块命令，`./ffxiv_ccg.sh --action convert --help` 可查看转换参数。
 - 状态机核心、黑魔、机工和 Python 绑定迁到 `packages/` 下的四个平级目录，共用根目录的 Cargo 工作区和 `Cargo.lock`。Rust 包名和 Python 导入名保持不变，已有环境运行 `uv sync --locked` 即可切换到新路径。
 - Python 依赖改由 uv 管理。`setup.sh` 按 `uv.lock` 同步项目环境，默认安装开发工具和 GPU 版 ONNX Runtime。PyTorch 和 ONNX 相关依赖的版本由 uv 锁定，BF16 导出保留设备和执行提供程序检查，部署包记录实际导出版本。
 - 四路 mHC 的首层和读流融合支持不同主干宽度，投影反向可处理不足一个分块的尾列。变长注意力根据设备能力选择执行路径，非对齐头宽补零后仍按原始维度缩放。CUDA Muon 对同形矩阵分批更新，限制深层模型的临时显存占用。

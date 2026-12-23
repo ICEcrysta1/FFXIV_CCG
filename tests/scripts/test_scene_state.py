@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import pytest
+from ccg_fflogs_convert.scene.scene_context import (
+    build_raid_buff_window_token,
+    build_target_count_window_token,
+    build_targetable_window_token,
+)
 
 from scripts.common.scene_state import (
     BOSS_TARGETABLE_CHANGED,
@@ -10,11 +15,6 @@ from scripts.common.scene_state import (
     TARGET_COUNT_CHANGED,
     SceneFactScheduler,
     SceneStateLookup,
-)
-from scripts.convert_fflogs.scene.scene_context import (
-    build_raid_buff_window_token,
-    build_target_count_window_token,
-    build_targetable_window_token,
 )
 from tests.helpers import build_test_scene_context
 

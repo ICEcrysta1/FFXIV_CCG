@@ -116,7 +116,7 @@ FFXIV_CCG/
 │   ├── exports/                                      导出文件（ONNX/TorchScript 等部署格式）
 │   └── model_analysis/                               科研模型分析 PNG 与 metadata 输出
 ├── config/                                           模拟器 YAML 配置目录，存放项目级、系统级和职业级静态定义
-│   ├── convert_fflogs/                               FFLogs 转换专用配置目录，集中维护转换脚本默认职业与按职业拆分的日志解释规则
+│   ├── convert_fflogs/                               ccg-fflogs-convert 使用的转换配置，包含全局检测参数、职业日志解释和评估标签准入规则
 │   │   ├── action_quality/                           各职业评估标签进入训练目标的准入配置；不按模型变体拆分
 │   │   │   ├── black_mage.yaml                       黑魔建议、循环码和事件原因开关，仅允许可精确关联成功施法的建议进入 PT
 │   │   │   └── machinist.yaml                        机工建议和通用事件原因开关，当前全部关闭技能负标签
@@ -159,7 +159,7 @@ FFXIV_CCG/
 │   │   ├── training.md                               BC 预训练数据管线与训练循环
 │   │   └── index.md                                  类索引，按任务定位相关文档
 │   ├── fflogs-timestamp-semantics-2026-09-14.md      FFLogs raw JSON 时间戳真实语义实测：begincast=读条开始+实际读条时长、cast=服务器提前结算、damage=落地按技能固定偏移、DoT 3s 节拍与 prepull 裁剪无负时间戳；转换层正常硬读条直接取 begincast，瞬发取 cast，仅开怪首个预读按配置 0.5s 滑步窗口恢复请求，随后统一归零
-│   └── 命令行使用说明.md                               各命令入口与完整参数说明：统一入口、FFLogs 下载、数据标记、独立转换、训练、GRPO、ONNX 导出、模型分析和自回归回放
+│   └── 命令行使用说明.md                               统一菜单及 FFLogs 下载、标记、转换、训练、GRPO、ONNX 导出、模型分析和自回归回放的命令参数
 ├── old/                                              旧实现归档区，保留历史状态机、训练代码、数据和文档，不作为新代码入口
 │   ├── data/                                         旧训练数据、战斗记录和回放样本
 │   ├── docs/                                         旧文档目录，包含人工循环等参考资料
@@ -167,6 +167,8 @@ FFXIV_CCG/
 │   ├── Tools/                                        旧工具脚本和辅助程序
 │   └── Training/                                     旧训练代码与配置
 ├── packages/
+│   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择和转换参数解析
+│   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
 │   ├── ccg-fight-engine/                             Rust 状态机核心和共享基线测试工具
 │   ├── ccg-fight-engine-black-mage/                  黑魔职业库与黑魔回放基线
 │   ├── ccg-fight-engine-machinist/                   机工职业库与机工回放基线
@@ -189,12 +191,12 @@ FFXIV_CCG/
 ├── deny.toml                                         cargo-deny 的依赖安全公告、许可证、版本与来源检查规则
 ├── package-lock.json                                 离线动作质量桥接的 DOM 依赖锁文件，Node 依赖统一安装在项目根目录
 ├── package.json                                      离线动作质量桥接的独立 DOM 依赖声明（jsdom），Node 依赖统一安装在项目根目录
-├── pyproject.toml                                    Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具和互斥的 ONNX Runtime 依赖组
+├── pyproject.toml                                    uv 工作区成员 ccg-cli、ccg-fflogs-convert 及 Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具和互斥的 ONNX Runtime 依赖组
 ├── README.md                                         项目命令说明文件
 ├── rust-toolchain.toml                               固定 Rust 1.100.1 工具链及 rustfmt、Clippy 组件
 ├── rustfmt.toml                                      工作区 Rust 代码格式设置
 ├── THIRD_PARTY_NOTICES.md                            第三方组件来源、使用范围及原始版权和许可文本
-└── uv.lock                                           uv 生成的 Python 依赖锁文件
+└── uv.lock                                           uv 工作区共用的 Python 依赖锁文件
 ```
 
 ## 上下文与缓存契约

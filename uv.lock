@@ -14,6 +14,13 @@ conflicts = [[
     { package = "ffxiv-ccg", group = "onnx-gpu" },
 ]]
 
+[manifest]
+members = [
+    "ccg-cli",
+    "ccg-fflogs-convert",
+    "ffxiv-ccg",
+]
+
 [[package]]
 name = "absl-py"
 version = "2.5.1"
@@ -57,6 +64,28 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d3/93/14cf0b1216f43df5609f5b272050b0abd219e0b54ea80b47cef9867b45e7/brotli-1.2.0-cp314-cp314-musllinux_1_2_ppc64le.whl", hash = "sha256:fc1530af5c3c275b8524f2e24841cbe2599d74462455e9bae5109e9ff42e9361", size = 1593455, upload-time = "2025-11-05T18:38:51.624Z" },
     { url = "https://files.pythonhosted.org/packages/b3/73/3183c9e41ca755713bdf2cc1d0810df742c09484e2e1ddd693bee53877c1/brotli-1.2.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:d2d085ded05278d1c7f65560aae97b3160aeb2ea2c0b3e26204856beccb60888", size = 1488164, upload-time = "2025-11-05T18:38:53.079Z" },
 ]
+
+[[package]]
+name = "ccg-cli"
+version = "0.2.0"
+source = { editable = "packages/ccg-cli" }
+dependencies = [
+    { name = "ccg-fflogs-convert" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" }]
+
+[[package]]
+name = "ccg-fflogs-convert"
+version = "0.2.0"
+source = { editable = "packages/ccg-fflogs-convert" }
+dependencies = [
+    { name = "numpy" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "numpy", specifier = ">=1.24" }]
 
 [[package]]
 name = "certifi"
@@ -286,6 +315,8 @@ source = { virtual = "." }
 default-groups = ["dev", "onnx-gpu"]
 dependencies = [
     { name = "brotli" },
+    { name = "ccg-cli" },
+    { name = "ccg-fflogs-convert" },
     { name = "curl-cffi" },
     { name = "fight-engine-native" },
     { name = "matplotlib" },
@@ -322,6 +353,8 @@ onnx-gpu = [
 [package.metadata]
 requires-dist = [
     { name = "brotli", specifier = ">=1.1" },
+    { name = "ccg-cli", editable = "packages/ccg-cli" },
+    { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "curl-cffi", specifier = ">=0.7" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
     { name = "matplotlib", specifier = ">=3.7" },

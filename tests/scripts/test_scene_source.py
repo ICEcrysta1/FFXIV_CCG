@@ -164,9 +164,13 @@ def test_readonly_cache_consumers_do_not_load_conversion_yaml(scene_cache, monke
     """转换 YAML 缺失或损坏时，已有缓存仍可供训练、VAL 和回放读取。"""
     import builtins
 
-    from common.policy.data.cache.prepared_sources import select_prepared_training_sources, select_prepared_validation_sources
-    from scripts.convert_fflogs.cache.cache_load import load_raw_compiled_cache
-    from scripts.convert_fflogs.config import CONVERT_DEFAULT_CONFIG_PATH
+    from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
+    from ccg_fflogs_convert.config import CONVERT_DEFAULT_CONFIG_PATH
+
+    from common.policy.data.cache.prepared_sources import (
+        select_prepared_training_sources,
+        select_prepared_validation_sources,
+    )
     from training import TrainingDataset
 
     root, cache_dir, create = scene_cache
@@ -377,11 +381,14 @@ def test_default_replay_uses_saved_contract_without_recompiling(
 
 @pytest.mark.parametrize("drift", ["enabled", "kind"])
 def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(scene_cache, monkeypatch, drift):
+    from ccg_fflogs_convert.cache import cache_compile
+
+    from common.policy.data.cache.prepared_sources import (
+        select_prepared_training_sources,
+    )
     from scripts.autoregressive_replay.replay import ReplayCacheStore
-    from scripts.convert_fflogs.cache import cache_compile
-    from common.policy.data.cache.prepared_sources import select_prepared_training_sources
-    from training.loop.dataloaders import _build_dataset
     from training import TrainingDataset
+    from training.loop.dataloaders import _build_dataset
 
     root, cache_dir, create = scene_cache
     source = create("FRU/90-100/saved.json.br")
@@ -442,8 +449,9 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
 @pytest.mark.parametrize("existing_cache", [False, True])
 @pytest.mark.parametrize("drift", ["enabled", "kind"])
 def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cache, monkeypatch, existing_cache, drift):
+    from ccg_fflogs_convert.cache import cache_compile
+
     from scripts.autoregressive_replay.replay import ReplayCacheStore
-    from scripts.convert_fflogs.cache import cache_compile
 
     _, cache_dir, create = scene_cache
     source = create("FRU/90-100/saved.json.br", invalid=None if existing_cache else "missing")
@@ -523,8 +531,12 @@ def test_model_cache_reuses_complete_vocab_without_current_yaml(scene_cache, mon
 
 
 def test_model_cache_rejects_inactive_row_drift_before_recompiling(scene_cache, monkeypatch):
-    from common.policy.data.cache.compiled_cache import CompiledShardCache, load_compiled_cache
-    from scripts.convert_fflogs.cache import cache_compile
+    from ccg_fflogs_convert.cache import cache_compile
+
+    from common.policy.data.cache.compiled_cache import (
+        CompiledShardCache,
+        load_compiled_cache,
+    )
 
     source, cache_dir, saved_vocab = _cache_with_inactive_vocab(scene_cache)
     path = cache_path_for_source(cache_dir, source)
@@ -573,8 +585,9 @@ def test_compiled_cache_compares_caller_config_map_without_reading_yaml(scene_ca
 
 
 def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(scene_cache, monkeypatch):
+    from ccg_fflogs_convert.cache import cache_compile
+
     from common.policy.data.cache.source_selection import RawTrainingPathGroup
-    from scripts.convert_fflogs.cache import cache_compile
 
     root, cache_dir, create = scene_cache
     stale = create("FRU/90-100/stale.json.br")
@@ -596,8 +609,9 @@ def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(sc
 
 
 def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(scene_cache, tmp_path, monkeypatch):
+    from ccg_fflogs_convert.cache import cache_compile
+
     from common.configuration.yaml import load_yaml_mapping
-    from scripts.convert_fflogs.cache import cache_compile
 
     _, cache_dir, create = scene_cache
     source = create("FRU/90-100/rebuild.json.br")
@@ -634,7 +648,7 @@ def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(
 
 def test_conversion_inventory_only_reloads_changed_and_new_caches(scene_cache, monkeypatch):
     """预检复用真实 PT 的校验结果，变更 raw/manifest/分片后恢复正式校验。"""
-    from scripts.convert_fflogs.cache import cache_compile, cache_load
+    from ccg_fflogs_convert.cache import cache_compile, cache_load
 
     _, cache_dir, create = scene_cache
     sources = [create(f"FRU/90-100/{name}.json.br") for name in ("a", "b", "c", "d")]

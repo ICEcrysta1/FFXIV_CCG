@@ -438,11 +438,11 @@ def test_initial_ppg_state_cannot_silently_fall_back_to_local_gcd(missing_state,
 
 def test_real_validation_runs_to_end_with_a_small_history_window():
     """真实队列保留四条记录也必须跑完整场，最终 PPG 与完整记录相同。"""
-    from scripts.common.inprocess_backend import InProcessEngine
     from scripts.autoregressive_replay.scheduler import gcd_request_delay
-    from tests.scripts.conftest import _require_inprocess_backend
+    from scripts.common.inprocess_backend import InProcessEngine
+    from tests.helpers import require_inprocess_backend
 
-    _require_inprocess_backend()
+    require_inprocess_backend()
     results = []
     with InProcessEngine("machinist", capacity=2) as engine:
         for history_limit in (None, 4):

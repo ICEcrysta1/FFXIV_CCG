@@ -7,12 +7,12 @@ import pickle
 import pytest
 
 from scripts.common.inprocess_backend import InProcessEngine
-from tests.scripts.conftest import _require_inprocess_backend
+from tests.helpers import require_inprocess_backend
 
 
 @pytest.fixture(autouse=True)
 def require_bridge():
-    _require_inprocess_backend()
+    require_inprocess_backend()
 
 
 @pytest.mark.parametrize("job,actions", [

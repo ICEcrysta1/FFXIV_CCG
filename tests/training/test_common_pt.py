@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 
 from common.policy.data import ActionSpace, CompiledCacheReader, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (
@@ -16,7 +17,6 @@ from common.policy.data.cache.compiled_cache import (
 from common.policy.data.cache.prepared_sources import select_prepared_validation_sources
 from common.pytorch.precision import load_precision_config
 from common.pytorch.serialization import safe_torch_load
-from scripts.convert_fflogs.utils import build_skill_book, load_job_project_config
 from tests.training._causal_fixtures import (
     make_data_spec,
     make_input_contract,

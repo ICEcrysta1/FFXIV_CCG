@@ -52,7 +52,7 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 ./ffxiv_ccg.sh
 ```
 
-仅同步 Python 依赖时运行 `uv sync --locked`。修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
+在仓库根目录运行 `uv sync --locked` 可同步 Python 依赖，并安装工作区中的统一入口 `ccg-cli` 和转换库 `ccg-fflogs-convert`。修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
 
 Windows 的 `.venv` 和 `.node` 不能搬入 Linux 复用，需要在 Linux 重新运行 `./setup.sh`。
 

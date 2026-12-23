@@ -81,7 +81,7 @@ removedebuff, absorbed, begincast, combatantinfo, tether, death, headmarker, dis
 
 ## 6. 对转换层的含义
 
-`scripts/convert_fflogs` 的 request time 判定顺序：
+`packages/ccg-fflogs-convert/src/extraction/` 按以下顺序判定 request time。
 
 1. 有可按 duration 闭环配对的 `begincast` → `request = begincast`。这是日志直接记录的
    读条开始/按键时刻，不再为了让状态机效果事件贴合 `cast` 而反推几十毫秒偏移。

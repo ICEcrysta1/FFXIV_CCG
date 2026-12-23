@@ -1,12 +1,13 @@
 """冷缓存、历史消融和 ONNX 验收的共享引擎集成回归。"""
 
-from dataclasses import replace
 import json
+from dataclasses import replace
 from threading import Barrier, get_ident
 from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_fflogs_convert.cache import cache_compile
 
 from common.policy.data import DataSpec, ModelInputContract, SkillVocab
 from common.policy.model.repetition import RepetitionConfig
@@ -15,7 +16,6 @@ from scripts.autoregressive_replay import parallel, parity
 from scripts.autoregressive_replay.batch_replay import run_replays
 from scripts.common.inprocess_backend import InProcessEngine
 from scripts.common.json_io import atomic_write_json
-from scripts.convert_fflogs.cache import cache_compile
 from tests.training._common_fixtures import make_dataset, make_demo_pt
 
 

@@ -690,7 +690,7 @@ def test_model_analysis_cache_compilation_uses_inprocess_batch_api(monkeypatch, 
     def compile(paths, **kwargs):
         calls.append((paths, kwargs))
         return paths
-    monkeypatch.setattr("scripts.convert_fflogs.cache.precompile_raw_training_caches", compile)
+    monkeypatch.setattr("ccg_fflogs_convert.cache.precompile_raw_training_caches", compile)
     source = tmp_path / "source.json"
     cache_compilation.compile_raw_training_caches(
         source_paths=[source], cache_dir=tmp_path / "cache", cache_shard_size=768, job_tag="black_mage",

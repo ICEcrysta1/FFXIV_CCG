@@ -2,13 +2,43 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件集中记录 `packages/ccg-fight-engine*/` 各包的 Rust 测试、`tests/` 下的 Python 与 Node 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
+本文件集中记录 `packages/` 下的命令行、日志转换和 Rust 状态机测试、`tests/` 下的 Python 与 Node 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
 
 ## 目录与覆盖职责
 
 ```text
 FFXIV_CCG/
 ├── packages/
+│   ├── ccg-cli/tests/
+│   │   ├── menu_test.py                              菜单分发、checkpoint 选择、交互续训确认、监控回收和 Bash 入口帮助
+│   │   └── convert_test.py                           转换命令的输入路径与选项、默认训练配额、并发上限和空编译结果处理
+│   ├── ccg-fflogs-convert/tests/                     FFLogs 转换测试，按包内 src/ 的目录和模块名组织 *_test.py
+│   │   ├── cache/
+│   │   │   ├── cache_compile_test.py                 训练与验证配额、缓存签名及复用、共享引擎和串并行编译一致性
+│   │   │   ├── cache_config_test.py                  转换配置依赖的增删、字段顺序及无关配置排除
+│   │   │   ├── cache_load_test.py                    比对非状态字段，可独立执行以采集基线，拒绝覆盖已有文件
+│   │   │   ├── process_compile_test.py               编译子进程与父进程共享引擎的请求通道、异常传递和资源回收
+│   │   │   └── state_refactor_non_state_baseline.json.br  重构前 canonical/raw/model 非状态字段及来源提交、源码哈希
+│   │   ├── config/
+│   │   │   └── config_test.py                        职业路由和参数优先级、GCD 探针、移动阈值与并发环境变量
+│   │   ├── extraction/
+│   │   │   ├── action_quality_test.py                评估标签准入、原始事件精确匹配和 PT 监督字段
+│   │   │   ├── downtime_test.py                      按全队施法推导停手窗口，区分玩家死亡与副本停手
+│   │   │   ├── extraction_test.py                    技能和药品提取、读条请求时刻还原、加速排除及 GCD 校准
+│   │   │   ├── fight_payload_test.py                 全场时间归零、场景装配、死亡、普通复活与 LB3 复活识别
+│   │   │   ├── movement_curve_test.py                贝塞尔速度曲线的非负性和峰值边界
+│   │   │   └── movement_test.py                      二维速度、阈值交点、按 GCD 合并窗口、读条扣除和最短时长
+│   │   ├── scene/
+│   │   │   ├── scene_builders_test.py                团辅窗口合并和多目标命中窗口标记
+│   │   │   └── scene_context_test.py                 绝对时间场景、运行时标记同步与停手边界动作
+│   │   ├── source/
+│   │   │   ├── raw_source_test.py                    Brotli 日志读取、完整历史保留和共享引擎队列释放
+│   │   │   └── source_reader_test.py                 历史增量复制与借用、仅读取历史长度的行为
+│   │   ├── training/
+│   │   │   ├── history_bank_test.py                  冻结历史前缀复用、三通道增量游标、回放等价和样本修改隔离
+│   │   │   ├── sample_builder_test.py                死亡标记、变长场景、跨分片批量编码与列损坏校验
+│   │   │   └── training_test.py                      动作排队、策略等待、死亡重置、动作前上下文和标签泄漏检测
+│   │   └── pipeline_test.py                          转换时保留完整战斗与长停手区间，依据真实施法时长标注移动
 │   ├── ccg-fight-engine/tests/                      核心集成测试，目录与 src/ 对应，JSON 基线与读取它的测试同目录
 │   │   ├── mod.rs                                   Cargo 的 lib_test 入口，只声明模块和重导出
 │   │   ├── lib_test.rs                              从包清单目录定位仓库根目录，逐字段比较基线
@@ -58,8 +88,6 @@ FFXIV_CCG/
 │   │   └── jobs_machinist.json                      机工回放基线
 │   └── ccg-fight-engine-python/src/packet.rs        私有编码单测，覆盖整数位宽、IEEE 浮点及可变容器不复用
 ├── tests/                                            测试目录，按源代码模块拆分，并包含根目录公共工具回归测试
-│   ├── fixtures/                                     固定提交采集的回归基线
-│   │   └── state_refactor_non_state_baseline.json.br  重构前 canonical/raw/model 非状态字段及来源提交、源码哈希
 │   ├── grpo/                                         独立 GRPO 后训练测试
 │   │   ├── test_grpo.py                              GRPO 配置、优势/loss、变长 batch、CLI 和优化器更新测试
 │   │   └── test_optimizer.py                         GRPO 优化器的磁盘与 CPU 快照回滚、FP32 主权重、双优化器状态和调度恢复测试
@@ -76,23 +104,8 @@ FFXIV_CCG/
 │   │   │   ├── test_replay.py                        回放核心逻辑测试，覆盖预测模式、解码、KV-cache 开关、历史消融、事件时间线、无合法动作推进、共享 session/cache 生命周期和 Markdown/CLI 输出
 │   │   │   ├── test_scheduler.py                     共享 `DecisionScheduler` 的绝对时间推进、scene 边界同步、读条/GCD/oGCD 调度与无法动作时间调度测试
 │   │   │   └── test_shared_entrypoints.py            冷缓存并行补编译与回放共用单引擎、显式资源归属、16 队列自检、历史消融及多场景 CLI/验收报告隔离测试
-│   │   ├── convert_fflogs/                           FFLogs 转换测试子目录
-│   │   │   ├── __init__.py                           子包入口
-│   │   │   ├── _non_state_baseline.py                从指定源码提交采集固定非状态 canonical/raw/model 证据；拒绝覆盖冻结基线
-│   │   │   ├── test_action_quality_labels.py         评估标签准入、精确原始事件关联及 PT 落盘测试
-│   │   │   ├── test_cache.py                         raw JSON → compiled cache 测试，覆盖 raw 只读、cache 写入、worker 和训练读取
-│   │   │   ├── test_cache_config.py                  缓存公共配置比较与转换 YAML 依赖回归，覆盖依赖增删、重要字段及顺序变化、注释不变性和无关配置排除
-│   │   │   ├── test_config.py                        FFLogs 转换配置测试，覆盖统一 `FFXIV_JOB_TAG`、职业级探针技能和显式参数优先级
-│   │   │   ├── test_convert.py                       FFLogs 转换脚本测试，覆盖动作提取、begincast.duration 基础 GCD 校准、整场战斗保留、多目标辅助标记、场景上下文装配和训练样本构建链路
-│   │   │   ├── test_inprocess_backend.py                    InProcessBackend 动作校验、读条覆盖、无子进程调用和 Python 原生观测类型测试
-│   │   │   ├── test_history_deduplication.py         冻结历史前缀复用、完整 bank、公开观测和样本修改隔离及存储规模回归
-│   │   │   ├── test_incremental_history.py           增量游标与三通道一致性、批量回放和逐步回放逐值等价及列式分片批量编码、变长场景与列损坏回归
-│   │   │   ├── test_movement.py                      连续速度移动窗口回归，覆盖长观测间隔、二维速度、贝塞尔交点、GCD 合并、实际读条与瞬发保留、最短长度和正式转换场景平移
-│   │   │   ├── test_process_compile.py               Python 编译进程与共享状态机请求通道、错误语义、借用引擎隔离及进程/队列/管道回收回归
-│   │   │   ├── test_timestamp_normalization.py       FFLogs 请求时间恢复与全局归零测试，覆盖硬读条 0.5s 提前结算、瞬发原时刻、场景同步平移、取消读条配对拒绝和小范围动作顺序稳定化
-│   │   │   ├── test_training_builder_basic.py        raw 转换训练样本基础时序与回放测试，覆盖 GCD 覆盖、首拍预读、ogcd_wait 注入、施法时间戳和冷却回放
-│   │   │   ├── test_training_builder_label.py        raw 转换训练样本 label 测试，覆盖动作前上下文、直接合法性校验和 label leak 断言
-│   │   │   └── test_training_builder_scene.py        raw 转换训练样本 scene 测试，覆盖绝对时间场景上下文、运行时标记和停手边界
+│   │   ├── common/
+│   │   │   └── inprocess_backend_test.py             InProcessBackend 动作校验、读条覆盖、无子进程调用和 Python 原生观测类型测试
 │   │   ├── fflogs_scraper/                           FFLogs 下载工具包的职责测试
 │   │   │   ├── __init__.py                           测试子包入口
 │   │   │   ├── conftest.py                           共用报告、玩家、宠物和敌人实例元数据
@@ -113,7 +126,6 @@ FFXIV_CCG/
 │   │   │   └── test_tensor_runtime.py                ORT Tensor I/O 职责级测试，覆盖 CPU I/O Binding、bool NumPy 回退、非 bool DLPack 路径和 CUDA BF16 golden NPZ 字节确定性
 │   │   ├── __init__.py                               子包入口
 │   │   ├── action_quality_runtime.test.cjs           Node 职业路由、实例事件匹配、消息序列化与机工量谱循环引用边界测试
-│   │   ├── conftest.py                               scripts 测试公共 fixture：cs_backend（Rust 原生扩展未安装时跳过）与 cs_skill_book，转换与自回归回放测试共用
 │   │   ├── test_action_quality.py                    离线标注 raw 保留、目录映射、失败保护、.env 和职业权重隔离测试
 │   │   ├── test_action_quality_pool.py               常驻 Node 客户端与线程池的并发、复用、异常、取消和资源回收测试
 │   │   ├── test_context_packet.py                    原生批量回放包、可变容器隔离、并发编码及重置回归
@@ -122,7 +134,6 @@ FFXIV_CCG/
 │   │   ├── test_file_inventory.py                    持久校验复用、依赖变化、索引损坏回退和 2000 份已有文件中只校验 200 份变化与 200 份新增的测试
 │   │   ├── test_inprocess_engine.py                  16 个 Python 线程共用引擎、6 个转换任务完整历史等价，以及容量、失败重置和关闭隔离测试
 │   │   ├── test_model_analysis.py                    科研模型分析工具的独立 token 元数据、显式决策位置、职业标签、固定动作/DataSpec 对齐、PCA、hidden/attention/state/skill PNG 输出和 CLI metadata 测试
-│   │   ├── test_resume_menu.py                       Linux 菜单分发与交互续训在验证份数变化或旧 checkpoint 缺字段时的确认测试
 │   │   ├── test_scene_source.py                      参考场景选择测试：高百分位优先、无效缓存回退及训练/VAL/回放脱离转换配置的只读复用
 │   │   ├── test_scene_state.py                       scene 事实流端点、状态各段自身时间、feature key 重排、原始时间精度和非法时间拒绝回归
 │   │   └── test_setup.py                             验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
@@ -163,15 +174,15 @@ FFXIV_CCG/
 │   │   ├── test_train_cli.py                         训练 CLI 直接执行入口和 `--resume` 参数转发测试
 │   │   └── test_training_optimizations.py            因果层、紧凑输入、多种头宽下的变长注意力与 CUDA 图重放等价性、重复惩罚缓存、padding、指标累积和 checkpoint/梯度等价性测试
 │   ├── __init__.py                                   测试包入口，显式声明 `tests` 为可导入包
-│   ├── conftest.py                                   pytest 公共引导与共享夹具，保证项目根目录可稳定导入、隔离 Windows 临时目录权限并提供默认黑魔/机工状态机
-│   ├── helpers.py                                    测试辅助函数模块，集中封装自动推进、向量取值、复用正式 scene token 构造器的场景上下文构造、canonical 输出断言和 YAML 写入
+│   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
 │   ├── test_black_mage_skill_config.py               黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
 │   ├── test_common_boundaries.py                     冷启动验证基础组件与共享训练配置不隐式加载脚本、训练或 PyTorch，并约束 common 不反向导入业务入口
 │   ├── test_main.py                                  根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
 │   ├── test_policy_config.py                         策略配置清单测试，覆盖动作质量权重合并、相对路径解析与旧清单兼容
 │   ├── test_torch_serialization.py                   根目录公共 PyTorch 安全文件读取测试，覆盖恶意 pickle 拒绝和旧 checkpoint Path 元数据兼容
 │   └── test_yaml_config.py                           根目录公共 YAML mapping loader 测试，覆盖空文档/`null` 归一化和 falsey 非 mapping 顶层值校验
-├── .pytest_cache/                                    pytest 默认缓存目录，属于测试副产物
+├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现
-└── pytest.ini                                        pytest 配置文件，指定测试目录和缓存目录
+├── conftest.py                                       pytest 公共引导、独立临时目录、默认职业与模型变体，以及黑魔 cs_backend 与 cs_skill_book 共享夹具
+└── pytest.ini                                        配置 pytest 对根目录 tests/、ccg-cli 和 ccg-fflogs-convert 包内测试的发现路径与缓存目录
 ```

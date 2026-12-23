@@ -4,6 +4,8 @@ version = "0.2.0"
 requires-python = ">=3.12"
 dependencies = [
     "brotli>=1.1",
+    "ccg-cli",
+    "ccg-fflogs-convert",
     "curl-cffi>=0.7",
     "fight-engine-native",
     "matplotlib>=3.7",
@@ -25,7 +27,12 @@ environments = ["sys_platform == 'linux'"]
 default-groups = ["dev", "onnx-gpu"]
 conflicts = [[{ group = "onnx-cpu" }, { group = "onnx-gpu" }]]
 
+[tool.uv.workspace]
+members = ["packages/ccg-cli", "packages/ccg-fflogs-convert"]
+
 [tool.uv.sources]
+ccg-cli = { workspace = true }
+ccg-fflogs-convert = { workspace = true }
 fight-engine-native = { path = "packages/ccg-fight-engine-python" }
 torch = { index = "pytorch-cu132" }
 

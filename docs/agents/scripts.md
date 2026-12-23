@@ -8,7 +8,57 @@
 
 ```text
 FFXIV_CCG/
-├── scripts/                                          辅助脚本目录，负责 FFLogs 抓取、原始日志转换、训练样本导出、模型回放分析和独立 ONNX 导出
+├── packages/ccg-cli/                                 统一命令行入口与交互菜单
+│   ├── pyproject.toml                                uv 工作区成员 ccg-cli 依赖 ccg-fflogs-convert，setuptools 将 ccg_cli 映射到 src/
+│   ├── src/
+│   │   ├── __init__.py                               ccg_cli 包入口
+│   │   ├── __main__.py                               python3 -m ccg_cli 入口，调用 menu.main
+│   │   ├── menu.py                                   解析菜单编号、--action 和转换参数，选择 checkpoint、确认续训并分发命令
+│   │   └── convert.py                                解析输入路径和模型配置，调用 ccg_fflogs_convert 按训练配额或指定文件编译缓存
+│   └── tests/                                        菜单、续训确认、Bash 入口和转换命令测试
+├── packages/ccg-fflogs-convert/                      FFLogs 日志转换与训练缓存编译包
+│   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-convert 的包配置，setuptools 将 ccg_fflogs_convert 映射到 src/
+│   ├── src/                                          提取动作、构建场景上下文、驱动状态机回放并编译最终训练 cache
+│   │   ├── cache/                                    compiled cache 子包：编译编排、加载与 shard 写入；路径选择位于共用数据层
+│   │   │   ├── __init__.py                           compiled cache 门面，转发 raw 路径选择、缓存编译和缓存加载入口，不承载具体实现
+│   │   │   ├── cache_compile.py                      raw JSON → compiled cache 的编译编排，训练副本/区间与 VAL 副本同批处理，各组先复用有效 PT、再从组内补编译，最后统一报告缺额；单路直接执行，多路通过有界 Python 进程共享父进程的多队列引擎，进程数不超过可用 CPU、在途任务不超过用户并发上限；编译固定保留完整状态机历史与完整 history bank，每个样本只保存历史引用
+│   │   │   ├── cache_config.py                       转换缓存配置依赖声明，收集实际移动/GCD、标签准入、状态机、当前职业、schema 和转换选项 map；训练窗口与本机并发不参与
+│   │   │   ├── cache_load.py                         raw JSON 对应 compiled cache 的签名校验与加载，以及转换预检索引；索引绑定源文件、manifest、分片和正式配置契约，只读取最终 cache，不触发 raw 转换；支持由 replay session 注入共享 shard cache
+│   │   │   ├── cache_writer.py                       最终 compiled cache 清单与列式 PT 分片写入器，只写 `.cache`，不写 raw 或中间训练格式；PT 内保存配置依赖 map 供转换阶段判断重建；manifest 持有 source 级 history bank 与稳定 `history_bank_id`，shard 样本只写 `history_end` / `history_length`
+│   │   │   └── process_compile.py                    转换专用 spawn 进程池与有界请求通道：子进程解析、编码、写缓存，父进程独立服务线程操作共享状态机队列；仅传请求和增量观测包，子进程 Torch 内部线程固定为 1，异常及退出时回收队列、管道和进程
+│   │   ├── config/                                   转换配置子包：YAML 与根目录 `.env` 加载、GCD 参数校验和共享常量
+│   │   │   ├── __init__.py                           转换配置门面，导出 `config/convert_fflogs/` 与根目录 `.env` 加载入口
+│   │   │   ├── config.py                             FFLogs 转换配置加载模块，负责读取 `config/convert_fflogs/`、校验 GCD 与坐标移动窗口参数、解析根目录 `.env` 的 `FFXIV_JOB_TAG` 和职业路由
+│   │   │   └── constants.py                          共享常量与时间精度工具
+│   │   ├── extraction/                               日志提取子包：动作与请求时刻提取、停手窗口检测和战斗载荷装帧
+│   │   │   ├── __init__.py                           日志提取与战斗载荷装帧门面
+│   │   │   ├── action_quality.py                     按原始事件索引将准入的评估建议关联到目标动作，拒绝身份、技能和时间错配
+│   │   │   ├── downtime.py                           按本场全队玩家对敌方的施法事件推导 Boss 停手窗口；左界取最后 `cast`，右界取恢复段最早请求（优先配对 `begincast`，无有效配对时取 `cast`），不依赖伤害落地
+│   │   │   ├── extraction.py                         FFLogs 事件提取、请求时刻解析、动作移动标注与 GCD 检测；硬读条请求取配对的 `begincast`，读条时长优先使用 `begincast.duration` 并结合技能表基础 GCD 校准，样本不足时回退间隔检测；无 begincast 的瞬发取 `cast`，首个硬读条按 schema 滑步窗口处理，读条来源与顺序校正量均保留供审计
+│   │   │   ├── fight_payload.py                      战斗载荷装配：以最早请求为 0 同步平移动作与场景事实、保留 request/cast/effect 审计字段，并把 AoE 命中事件交给 scene builder 推导双目标辅助标记；不承载状态机目标倍率逻辑
+│   │   │   ├── movement.py                           从玩家来源和目标坐标的贝塞尔连续速度曲线按阈值截取窗口；按实测 1 GCD 间隔合并，扣真实读条，再剔除短于 GCD 减滑步时间的片段
+│   │   │   └── movement_curve.py                     转换模块内部的三次贝塞尔连续速度曲线与水平阈值交点；控制点限制相邻速度范围，避免负值与额外峰值
+│   │   ├── scene/                                    scene window 子包：窗口构造、输入规范化与绝对时间查询
+│   │   │   ├── __init__.py                           scene window 子包入口，重导出 scene build/query 的正式入口
+│   │   │   ├── scene_builders.py                     scene window 构造、输入规范化和 token 生成；从实际双目标命中事件生成仅含 `target_count >= 2` 的辅助标记，按 2s 观测超时切段并在最后事件后保留 1.5s，不生成单目标/停机填充 token
+│   │   │   ├── scene_context.py                      scene context 公共导出 facade，汇总 builders 与 queries 的正式入口，包含多目标辅助标记 builder/token
+│   │   │   └── scene_queries.py                      绝对时间 scene window 查询：完整 scene_context 视图、人工排查 anchor 与停手总时长；移动与停手标量由 `scripts/common/scene_state.py` 承担
+│   │   ├── source/                                   raw source 子包：raw JSON 只读解析与内存训练源读取
+│   │   │   ├── __init__.py                           raw source 门面，导出 raw JSON 转换与内存训练源读取器
+│   │   │   ├── raw_source.py                         raw JSON 只读解析入口，从批次共享引擎创建完整历史队列，成功或失败均释放队列；独立调用也使用同一转换路径，结果在内存中交给 cache 编译
+│   │   │   ├── source_helpers.py                     raw source 的技能特征、数值 kind 校验及独立真实执行指标读取
+│   │   │   └── source_reader.py                      读取内存 training source，生成 schema、冻结模型状态与效果历史增量；批量校验当前状态并按分片读取，执行指标独立读取，scene 从完整 fight_scene_context 取得
+│   │   ├── training/                                 训练样本子包：决策回放、样本编码与历史 bank 构建
+│   │   │   ├── __init__.py                           训练样本门面，导出决策回放、样本编码与历史 bank 入口
+│   │   │   ├── history_bank.py                       完整历史 bank：校验技能、状态和执行统计前缀及增量游标，保存稳定逐行引用且不受模型读取窗口影响
+│   │   │   ├── quality_supervision.py                compiled PT 编译时校验历史排名百分位与目录区间
+│   │   │   ├── sample_builder.py                     把内存 training source 编码为最终 compiled cache 样本；历史只写完整 bank 的 end/length 引用，动作质量标签只存等级代码 1/2/3；编译侧按分片批量编码当前状态、固定动作监督与 scene，样本行互不重叠
+│   │   │   └── training.py                           训练样本装配：公开接口逐步回放，编译侧借用 Rust 批量回放与增量冻结历史；按场景改写 player 向量并生成原有标签，严格沿日志请求时间、不补推进或重试，label leak 以真实效果历史前缀对齐断言
+│   │   ├── __init__.py                               包导出层，暴露 raw JSON 转换和最终 compiled cache 入口
+│   │   ├── pipeline.py                               报告→训练两级转换流水线；报告阶段从日志解析请求/读条，结合技能表与职业配置检测基础 GCD，再把整场时间线归一到最早请求为 0，训练阶段以 0 初始化后端并导出训练样本
+│   │   └── utils.py                                  转换使用的静态职业配置与技能索引
+│   └── tests/                                        与 src/ 对应的 pytest 测试和非状态字段回归基线
+├── scripts/                                          FFLogs 抓取、离线标注、模型回放分析、独立 ONNX 导出和公共辅助工具
 │   ├── action_quality/                               离线动作质量桥接，自动选择职业/副本模块，原始 JSON 加 analysis 后保存到 annotated 对应层级
 │   │   ├── runtime/                                  Node 无界面分析运行层，不修改上游代码
 │   │   │   ├── extract/                              通用与职业专属结构化证据提取器
@@ -57,46 +107,8 @@ FFXIV_CCG/
 │   │   ├── scene_source.py                           分析与回放共用的参考场景选择，只读校验已有 compiled PT，按百分位从 90-100 优先选择
 │   │   ├── scene_state.py                            共享 raw FP32 场景执行视图、同刻事实批次和纯 ETA/停机剩余合成；两段使用各自冻结时间，不回写移动/scene token
 │   │   └── state_machine_types.py                    进程内 Rust 状态机 API 的不可变返回类型：时间线位置、动作提交/校验、外部事实、policy 决策和观测结果
-│   ├── convert_fflogs/                               FFLogs 原始 JSON 转换包，负责提取动作、构建场景上下文、驱动状态机回放并直接编译最终训练 cache
-│   │   ├── cache/                                    compiled cache 子包：编译编排、加载与 shard 写入；路径选择位于共用数据层
-│   │   │   ├── __init__.py                           compiled cache 门面，转发 raw 路径选择、缓存编译和缓存加载入口，不承载具体实现
-│   │   │   ├── cache_compile.py                      raw JSON → compiled cache 的编译编排，训练副本/区间与 VAL 副本同批处理，各组先复用有效 PT、再从组内补编译，最后统一报告缺额；单路直接执行，多路通过有界 Python 进程共享父进程的多队列引擎，进程数不超过可用 CPU、在途任务不超过用户并发上限；编译固定保留完整状态机历史与完整 history bank，每个样本只保存历史引用
-│   │   │   ├── cache_config.py                       转换缓存配置依赖声明，收集实际移动/GCD、标签准入、状态机、当前职业、schema 和转换选项 map；训练窗口与本机并发不参与
-│   │   │   ├── cache_load.py                         raw JSON 对应 compiled cache 的签名校验与加载，以及转换预检索引；索引绑定源文件、manifest、分片和正式配置契约，只读取最终 cache，不触发 raw 转换；支持由 replay session 注入共享 shard cache
-│   │   │   ├── cache_writer.py                       最终 compiled cache 清单与列式 PT 分片写入器，只写 `.cache`，不写 raw 或中间训练格式；PT 内保存配置依赖 map 供转换阶段判断重建；manifest 持有 source 级 history bank 与稳定 `history_bank_id`，shard 样本只写 `history_end` / `history_length`
-│   │   │   └── process_compile.py                    转换专用 spawn 进程池与有界请求通道：子进程解析、编码、写缓存，父进程独立服务线程操作共享状态机队列；仅传请求和增量观测包，子进程 Torch 内部线程固定为 1，异常及退出时回收队列、管道和进程
-│   │   ├── config/                                   转换配置子包：YAML 与根目录 `.env` 加载、GCD 参数校验和共享常量
-│   │   │   ├── __init__.py                           转换配置门面，导出 `config/convert_fflogs/` 与根目录 `.env` 加载入口
-│   │   │   ├── config.py                             FFLogs 转换配置加载模块，负责读取 `config/convert_fflogs/`、校验 GCD 与坐标移动窗口参数、解析根目录 `.env` 的 `FFXIV_JOB_TAG` 和职业路由
-│   │   │   └── constants.py                          共享常量与时间精度工具
-│   │   ├── extraction/                               日志提取子包：动作与请求时刻提取、停手窗口检测和战斗载荷装帧
-│   │   │   ├── __init__.py                           日志提取与战斗载荷装帧门面
-│   │   │   ├── action_quality.py                     按原始事件索引将准入的评估建议关联到目标动作，拒绝身份、技能和时间错配
-│   │   │   ├── downtime.py                           按本场全队玩家对敌方的施法事件推导 Boss 停手窗口；左界取最后 `cast`，右界取恢复段最早请求（优先配对 `begincast`，无有效配对时取 `cast`），不依赖伤害落地
-│   │   │   ├── extraction.py                         FFLogs 事件提取、请求时刻解析、动作移动标注与 GCD 检测；硬读条请求取配对的 `begincast`，读条时长优先使用 `begincast.duration` 并结合技能表基础 GCD 校准，样本不足时回退间隔检测；无 begincast 的瞬发取 `cast`，首个硬读条按 schema 滑步窗口处理，读条来源与顺序校正量均保留供审计
-│   │   │   ├── fight_payload.py                      战斗载荷装配：以最早请求为 0 同步平移动作与场景事实、保留 request/cast/effect 审计字段，并把 AoE 命中事件交给 scene builder 推导双目标辅助标记；不承载状态机目标倍率逻辑
-│   │   │   ├── movement.py                           从玩家来源和目标坐标的贝塞尔连续速度曲线按阈值截取窗口；按实测 1 GCD 间隔合并，扣真实读条，再剔除短于 GCD 减滑步时间的片段
-│   │   │   └── movement_curve.py                     转换模块内部的三次贝塞尔连续速度曲线与水平阈值交点；控制点限制相邻速度范围，避免负值与额外峰值
-│   │   ├── scene/                                    scene window 子包：窗口构造、输入规范化与绝对时间查询
-│   │   │   ├── __init__.py                           scene window 子包入口，重导出 scene build/query 的正式入口
-│   │   │   ├── scene_builders.py                     scene window 构造、输入规范化和 token 生成；从实际双目标命中事件生成仅含 `target_count >= 2` 的辅助标记，按 2s 观测超时切段并在最后事件后保留 1.5s，不生成单目标/停机填充 token
-│   │   │   ├── scene_context.py                      scene context 公共导出 facade，汇总 builders 与 queries 的正式入口，包含多目标辅助标记 builder/token
-│   │   │   └── scene_queries.py                      绝对时间 scene window 查询：完整 scene_context 视图、人工排查 anchor 与停手总时长；移动与停手标量由 `scripts/common/scene_state.py` 承担
-│   │   ├── source/                                   raw source 子包：raw JSON 只读解析与内存训练源读取
-│   │   │   ├── __init__.py                           raw source 门面，导出 raw JSON 转换与内存训练源读取器
-│   │   │   ├── raw_source.py                         raw JSON 只读解析入口，从批次共享引擎创建完整历史队列，成功或失败均释放队列；独立调用也使用同一转换路径，结果在内存中交给 cache 编译
-│   │   │   ├── source_helpers.py                     raw source 的技能特征、数值 kind 校验及独立真实执行指标读取
-│   │   │   └── source_reader.py                      读取内存 training source，生成 schema、冻结模型状态与效果历史增量；批量校验当前状态并按分片读取，执行指标独立读取，scene 从完整 fight_scene_context 取得
-│   │   ├── training/                                 训练样本子包：决策回放、样本编码与历史 bank 构建
-│   │   │   ├── __init__.py                           训练样本门面，导出决策回放、样本编码与历史 bank 入口
-│   │   │   ├── history_bank.py                       完整历史 bank：校验技能、状态和执行统计前缀及增量游标，保存稳定逐行引用且不受模型读取窗口影响
-│   │   │   ├── quality_supervision.py                compiled PT 编译时校验历史排名百分位与目录区间
-│   │   │   ├── sample_builder.py                     把内存 training source 编码为最终 compiled cache 样本；历史只写完整 bank 的 end/length 引用，动作质量标签只存等级代码 1/2/3；编译侧按分片批量编码当前状态、固定动作监督与 scene，样本行互不重叠；只属于脚本转换层
-│   │   │   └── training.py                           训练样本装配：公开接口逐步回放，编译侧借用 Rust 批量回放与增量冻结历史；按场景改写 player 向量并生成原有标签，严格沿日志请求时间、不补推进或重试，label leak 以真实效果历史前缀对齐断言
-│   │   ├── __init__.py                               包导出层，暴露 raw JSON 转换和最终 compiled cache 入口
-│   │   ├── cli.py                                    独立转换入口：支持显式输入或按 `training.max_files` 和 `training.validation_files` 同批选择模型配置目录中的 JSON 并写入职业 `.cache`；训练回放口径固定为 FFLogs `cast=动作生效时刻`
-│   │   ├── pipeline.py                               报告→训练两级转换流水线；报告阶段从日志解析请求/读条，结合技能表与职业配置检测基础 GCD，再把整场时间线归一到最早请求为 0，训练阶段以 0 初始化后端并导出训练样本
-│   │   └── utils.py                                  转换使用的静态职业配置与技能索引
+│   ├── convert_fflogs/
+│   │   └── cli.py                                    保留 python3 -m scripts.convert_fflogs.cli 命令，调用 ccg_cli.menu.run_conversion，未指定 --training-selection 时转换全部输入
 │   ├── fflogs_scraper/                               FFLogs 下载工具包，按 API、配置、格式契约、下载编排和文件 I/O 分层；保存整场报告和事件供离线分析与训练转换
 │   │   ├── api/                                      FFLogs V2 API 访问
 │   │   │   ├── __init__.py                           API 子包入口
@@ -188,11 +200,11 @@ FFXIV_CCG/
 │   │   ├── __main__.py                               `python3 -m scripts.onnx_export` 无参数导出入口
 │   │   ├── manifest.schema.json                      ONNX 部署 manifest 的 JSON Schema
 │   │   └── workflow.py                               根目录 Bash 菜单入口的 Python 工作流入口；empty/scene 验收共享模型与多队列引擎，普通 ONNX 回放复用批量入口
-│   ├── __init__.py                                   脚本目录包入口，便于测试和其他模块复用转换辅助函数
+│   ├── __init__.py                                   scripts 包入口
 │   ├── dataset_compression.py                        一次性迁移旧 raw/annotated 普通 JSON 到 `.json.br`；核对标注与原始战斗一致后移除旧 source SHA，默认保留原文件
-│   ├── ffxiv_ccg.py                                  项目专属 Python 菜单模块：统一菜单编号、命令行 action 名称与交互分发
+│   ├── ffxiv_ccg.py                                  保留 python3 -m scripts.ffxiv_ccg 命令，调用 ccg_cli.menu
 │   └── tensorboard_server.py                         仅加载所选 BC/GRPO 阶段配置后启动监控，使用根目录 `.env` 的模型选择与端口，支持后台就绪检查、训练入口退出时回收服务和打开本机 Web 视图
-├── ffxiv_ccg.sh                                      Bash 薄入口，调用 Python 九项工具菜单和 `--action` 分发
+├── ffxiv_ccg.sh                                      Bash 入口，定位项目环境并将交互菜单和 --action 命令交给 ccg_cli
 ├── main.py                                           命令行入口，提供 `validate`、`list-skills`、`list-actions`、`smoke` 等最小手动验证命令；`list-actions` 和 `smoke` 共用原生多队列接口，`--queues` 可并发运行多个独立自检
 └── setup.sh                                          Linux 环境准备入口，检查 Python 开发头文件，用 uv 同步 `.venv` 并重建 Rust release 扩展，安装本地 Node 与锁定依赖，输出 CUDA 和 ORT provider 信息，保留 `.env`
 ```

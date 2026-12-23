@@ -13,15 +13,15 @@ from threading import Barrier, Event, Thread, Timer
 from types import SimpleNamespace
 
 import pytest
-
-from scripts.action_quality import cli, config, runner
-from scripts.common.json_io import atomic_write_json, read_json
-from scripts.convert_fflogs import (
+from ccg_fflogs_convert import (
     build_skill_book,
     convert_report_payload,
     load_job_project_config,
 )
-from scripts.convert_fflogs.extraction.extraction import _get_ability_id
+from ccg_fflogs_convert.extraction.extraction import _get_ability_id
+
+from scripts.action_quality import cli, config, runner
+from scripts.common.json_io import atomic_write_json, read_json
 from training.config import load_run_config
 
 

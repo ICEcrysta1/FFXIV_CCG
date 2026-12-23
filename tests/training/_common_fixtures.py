@@ -4,32 +4,31 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from common.game.models import ActionKind
-from scripts.common.inprocess_backend import InProcessEngine
-from scripts.convert_fflogs import build_training_samples
-from scripts.convert_fflogs.cache.cache_writer import write_compiled_cache_stream
-from scripts.convert_fflogs.source.source_reader import TrainingSourceReader
-from scripts.convert_fflogs.training.history_bank import build_history_bank
-from scripts.convert_fflogs.training.sample_builder import TrainingSampleBuilder
-from scripts.convert_fflogs.utils import build_skill_book, load_job_project_config
-from common.policy.data import ActionSpace, Normalizer, SkillVocab
-from common.policy.config import ModelConfig
-from training import TrainingDataset
-from common.policy.data.cache.compiled_cache import build_cache_signature, cache_path_for_source
+from ccg_fflogs_convert import build_training_samples
+from ccg_fflogs_convert.cache.cache_writer import write_compiled_cache_stream
+from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
+from ccg_fflogs_convert.training.history_bank import build_history_bank
+from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
+from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 
+from common.game.models import ActionKind
+from common.policy.config import ModelConfig
+from common.policy.data import ActionSpace, Normalizer, SkillVocab
+from common.policy.data.cache.compiled_cache import (
+    build_cache_signature,
+    cache_path_for_source,
+)
+from scripts.common.inprocess_backend import InProcessEngine
+from training import TrainingDataset
 
 _TEST_TRAINING_PAYLOADS: dict[Path, dict[str, object]] = {}
 
 
 def _build_training_samples(fight_payload: dict[str, object]) -> dict[str, object]:
-    """经进程内 Rust 状态机后端构建训练样本。
+    """经进程内 Rust 状态机后端构建训练样本，未构建原生扩展时跳过。"""
+    from tests.helpers import require_inprocess_backend
 
-    原生扩展未构建时跳过依赖它的测试（与 tests/scripts/conftest.py
-    的 cs_backend fixture 使用同一守卫）。
-    """
-    from tests.scripts.conftest import _require_inprocess_backend
-
-    _require_inprocess_backend()
+    require_inprocess_backend()
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as backend:
         return build_training_samples(
             backend,
@@ -81,9 +80,9 @@ def make_demo_pt(
     fight_id: str,
 ) -> Path:
     fight_duration = max(len(actions) * 3.5, 10.0)
-    from tests.scripts.conftest import _require_inprocess_backend
+    from tests.helpers import require_inprocess_backend
 
-    _require_inprocess_backend()
+    require_inprocess_backend()
     skill_book = build_skill_book(load_job_project_config("black_mage"))
     with InProcessEngine("black_mage") as engine, engine.create_backend(fight_remaining=fight_duration, max_history=None) as backend:
         fight_payload = make_demo_payload(backend, skill_book, actions, fight_id=fight_id)

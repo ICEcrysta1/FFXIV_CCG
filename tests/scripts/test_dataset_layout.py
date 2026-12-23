@@ -1,6 +1,7 @@
 """数据阶段目录映射与下载、转换共用布局的回归测试。"""
 
 import pytest
+from ccg_cli.convert import _resolve_input_files
 
 from common.data.layout import (
     PERCENTILE_BUCKETS,
@@ -11,7 +12,6 @@ from common.data.layout import (
 )
 from common.policy.data.cache.compiled_cache import cache_path_for_source
 from common.policy.data.cache.source_selection import select_training_raw_path_groups
-from scripts.convert_fflogs.cli import _resolve_input_files
 
 
 def test_download_and_annotation_preserve_every_bucket(tmp_path):

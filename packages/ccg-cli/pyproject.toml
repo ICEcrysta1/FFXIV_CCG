@@ -1,0 +1,15 @@
+[project]
+name = "ccg-cli"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = ["ccg-fflogs-convert"]
+
+[tool.uv.sources]
+ccg-fflogs-convert = { workspace = true }
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_cli = "src" }

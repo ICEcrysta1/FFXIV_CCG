@@ -1,22 +1,25 @@
 """统一多队列 Rust 引擎的并发、生命周期和转换接入回归。"""
 
-from concurrent.futures import ThreadPoolExecutor
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import ModuleType
 
 import pytest
+from ccg_fflogs_convert import build_training_samples
 
 from scripts.common import inprocess_backend as backend_module
-from scripts.common.inprocess_backend import InProcessEngine, MAX_QUEUE_CAPACITY
-from scripts.convert_fflogs import build_training_samples
-from tests.helpers import build_test_scene_context, targetable_window_token
-from tests.scripts.conftest import _require_inprocess_backend
+from scripts.common.inprocess_backend import MAX_QUEUE_CAPACITY, InProcessEngine
+from tests.helpers import (
+    build_test_scene_context,
+    require_inprocess_backend,
+    targetable_window_token,
+)
 
 
 @pytest.fixture
 def require_engine():
-    _require_inprocess_backend()
+    require_inprocess_backend()
 
 
 @pytest.mark.parametrize("job,action", [("black_mage", "blizzard_iii"), ("machinist", "heated_split_shot")])
