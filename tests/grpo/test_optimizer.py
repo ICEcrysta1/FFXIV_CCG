@@ -10,9 +10,9 @@ import pytest
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig, PolicyRunConfig
 from ccg_kernels.pytorch.backend import nn, torch
+from ccg_training.optimizer import build_optimizer
 
 import grpo.trainer as trainer_module
-from common.training.optimizer import build_optimizer
 from grpo.checkpoint import _restore_grpo_rollback_state, _snapshot_optimizer_state
 from grpo.config import GrpoConfig
 

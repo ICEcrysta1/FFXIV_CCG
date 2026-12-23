@@ -13,12 +13,13 @@ FFXIV_CCG/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_cli 包入口
 │   │   ├── __main__.py                               python3 -m ccg_cli 入口，调用 menu.main
-│   │   ├── menu.py                                   解析 --action 和公共参数，交互选择 checkpoint、确认续训并分发命令，训练期间直接使用 ccg_tensorboard 的监控上下文
+│   │   ├── menu.py                                   解析 --action 和公共参数，扫描和选择 checkpoint、确认续训并分发命令，训练期间直接使用 ccg_tensorboard 的监控上下文
 │   │   ├── annotate.py                               发现批量输入，调用 ccg_fflogs_action_quality 预检并调度缺失或过期的标注，报告进度、失败和退出状态
 │   │   ├── convert.py                                解析输入路径和模型配置，调用 ccg_fflogs_convert 按训练配额或指定文件编译缓存
 │   │   ├── download.py                               校验 single、batch、encounters 参数，展示副本列表，管理认证、请求中断和连接释放，调用下载包的业务接口
 │   │   ├── export.py                                 一次解析导出配置，编排 ONNX 环境检查、图导出、双场景验收与发布审计。所有子命令共用 checkpoint 解析规则
-│   │   └── replay.py                                 按交互选择的 checkpoint 或 --action replay 子参数调用 ccg_models_replay，编排多场景回放、历史消融和 PT/ORT 轨迹对比，输出 Markdown 或 parity JSON
+│   │   ├── replay.py                                 按交互选择的 checkpoint 或 --action replay 子参数调用 ccg_models_replay，编排多场景回放、历史消融和 PT/ORT 轨迹对比，输出 Markdown 或 parity JSON
+│   │   └── training.py                               应用 BC 参数覆盖，选择训练和验证数据，启动训练或续训
 │   └── tests/                                        菜单、续训确认、TensorBoard 启停、Bash 入口、下载、标注、转换、ONNX 导出和回放命令测试
 ├── packages/ccg-fflogs-action-quality/               FFLogs 离线动作质量标注包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-action-quality 的包配置，setuptools 将 ccg_fflogs_action_quality 映射到 src/ 并打包 Node 运行时的 .cjs 文件
@@ -176,7 +177,7 @@ FFXIV_CCG/
 │   │   ├── context.py                                从缓存恢复场景张量和场景事实，读取决策观测，按历史窗口对齐死亡标记并构建模型输入，支持从冻结快照重算历史消融
 │   │   ├── parallel.py                               有界多队列调度：工作线程并行推进 Rust，调用线程合批模型输入；按场景、动作和死亡事件各自的轴补齐变长 mask，处理批次 KV 生命周期、任务顺序与失败唤醒；PPG、GRPO、普通回放及 parity 共用；支持批次准备、独立验收记录器和单轨迹推理失败隔离
 │   │   ├── parity.py                                 共用 PT/ORT 模型和引擎，按部署契约校验正式验收的精度和容差。每条轨迹独立输出对齐报告，由调用线程串行登记发布证据
-│   │   ├── ppg.py                                    木桩和验证副本共用回放循环及合法动作选择。木桩按 GCD 数终止，副本按战斗时长终止并按副本平均，失败计零
+│   │   ├── ppg.py                                    评估验证副本与空场景 PPG，复用回放循环和合法动作选择
 │   │   ├── replay.py                                 管理状态机队列和回放会话。普通回放与 GRPO 共用动作采样，历史消融复用同一次决策观测
 │   │   └── scheduler.py                              直接调度引擎队列和场景事实，按绝对时间处理动作占用、场景边界和无合法动作时的下一事件
 │   └── tests/                                        回放配置、场景上下文、轨迹调度、历史消融、PPG 与 PT/ORT 一致性测试
@@ -201,10 +202,13 @@ FFXIV_CCG/
 │   │       ├── __init__.py                           场景工具包入口
 │   │       └── state.py                              按时间排列场景事件，实时同步与批量回放共用事件和起始状态，按冻结时间合成状态字段
 │   └── tests/                                        按 data、engine、onnx 和 scene 分类的运行工具测试
-├── packages/ccg-tensorboard/                         BC 与 GRPO 共用的 TensorBoard 服务
+├── packages/ccg-tensorboard/                         BC 与 GRPO 共用的事件写入、训练监控与 TensorBoard 服务
 │   ├── pyproject.toml                                uv 工作区成员 ccg-tensorboard 的包配置，setuptools 将 ccg_tensorboard 映射到 src/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_tensorboard 包入口
+│   │   ├── labels.py                                 映射中文指标标签与模型参数路径
+│   │   ├── monitor.py                                记录计算图、梯度分布、Embedding、验证混淆矩阵和 PR 曲线
+│   │   ├── writer.py                                 管理事件写入器、运行目录和标量日志
 │   │   └── server.py                                 按 BC 或 GRPO 配置启动 TensorBoard，检查事件目录和就绪状态。托管进程通过管道感知训练入口退出并回收服务
 │   └── tests/                                        服务配置、就绪检查和进程回收测试
 ├── ffxiv_ccg.sh                                      Bash 入口，定位项目环境并将交互菜单和 --action 命令交给 ccg_cli

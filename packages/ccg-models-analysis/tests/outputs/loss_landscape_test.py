@@ -174,7 +174,7 @@ def test_loss_landscape_rejects_invalid_options(kwargs, message):
 def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residuals):
     from ccg_config.repetition import RepetitionConfig
 
-    from tests.training._causal_fixtures import make_kv_batch, make_kv_model
+    from tests._model_fixtures import make_kv_batch, make_kv_model
 
     torch.manual_seed(19)
     model = make_kv_model(full_attention_residuals=full_attention_residuals)
@@ -217,7 +217,7 @@ def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residual
 
 
 def test_loss_landscape_restores_parameters_on_forward_failure(monkeypatch):
-    from tests.training._causal_fixtures import make_kv_batch, make_kv_model
+    from tests._model_fixtures import make_kv_batch, make_kv_model
 
     model = make_kv_model()
     batch = make_kv_batch(2)

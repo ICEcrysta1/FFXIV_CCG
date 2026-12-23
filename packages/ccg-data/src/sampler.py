@@ -82,3 +82,30 @@ class WeightedShardBatchSampler(ShardBatchSampler):
             seed=seed,
             shuffle=shuffle,
         )
+
+
+def build_batch_sampler(
+    dataset,
+    *,
+    batch_size: int,
+    seed: int,
+    shuffle: bool,
+    sample_weights: tuple[int, ...] | None = None,
+):
+    shard_indices = dataset.compiled_shard_indices()
+    if not shard_indices:
+        return None
+    if sample_weights is not None:
+        return WeightedShardBatchSampler(
+            shard_indices,
+            sample_weights,
+            batch_size=batch_size,
+            seed=seed,
+            shuffle=shuffle,
+        )
+    return ShardBatchSampler(
+        shard_indices,
+        batch_size=batch_size,
+        seed=seed,
+        shuffle=shuffle,
+    )

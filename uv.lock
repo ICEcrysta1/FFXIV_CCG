@@ -30,6 +30,7 @@ members = [
     "ccg-models-replay",
     "ccg-runtime",
     "ccg-tensorboard",
+    "ccg-training",
     "ffxiv-ccg",
 ]
 
@@ -88,11 +89,13 @@ dependencies = [
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
     { name = "ccg-kernels" },
+    { name = "ccg-models" },
     { name = "ccg-models-analysis" },
     { name = "ccg-models-export" },
     { name = "ccg-models-replay" },
     { name = "ccg-runtime" },
     { name = "ccg-tensorboard" },
+    { name = "ccg-training" },
 ]
 
 [package.metadata]
@@ -103,11 +106,13 @@ requires-dist = [
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },
+    { name = "ccg-models", editable = "packages/ccg-models" },
     { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },
     { name = "ccg-models-export", editable = "packages/ccg-models-export" },
     { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "ccg-tensorboard", editable = "packages/ccg-tensorboard" },
+    { name = "ccg-training", editable = "packages/ccg-training" },
 ]
 
 [[package]]
@@ -352,15 +357,44 @@ version = "0.2.0"
 source = { editable = "packages/ccg-tensorboard" }
 dependencies = [
     { name = "ccg-config" },
+    { name = "ccg-kernels" },
     { name = "ccg-runtime" },
+    { name = "matplotlib" },
     { name = "tensorboard" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-kernels", editable = "packages/ccg-kernels" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
+    { name = "matplotlib", specifier = ">=3.7" },
     { name = "tensorboard", specifier = ">=2.14" },
+]
+
+[[package]]
+name = "ccg-training"
+version = "0.2.0"
+source = { editable = "packages/ccg-training" }
+dependencies = [
+    { name = "ccg-config" },
+    { name = "ccg-contracts" },
+    { name = "ccg-data" },
+    { name = "ccg-kernels" },
+    { name = "ccg-models" },
+    { name = "ccg-models-replay" },
+    { name = "ccg-tensorboard" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ccg-config", editable = "packages/ccg-config" },
+    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
+    { name = "ccg-data", editable = "packages/ccg-data" },
+    { name = "ccg-kernels", editable = "packages/ccg-kernels" },
+    { name = "ccg-models", editable = "packages/ccg-models" },
+    { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
+    { name = "ccg-tensorboard", editable = "packages/ccg-tensorboard" },
 ]
 
 [[package]]
@@ -604,10 +638,9 @@ dependencies = [
     { name = "ccg-models-replay" },
     { name = "ccg-runtime" },
     { name = "ccg-tensorboard" },
+    { name = "ccg-training" },
     { name = "fight-engine-native" },
-    { name = "matplotlib" },
     { name = "numpy" },
-    { name = "tensorboard" },
 ]
 
 [package.dev-dependencies]
@@ -649,10 +682,9 @@ requires-dist = [
     { name = "ccg-models-replay", editable = "packages/ccg-models-replay" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "ccg-tensorboard", editable = "packages/ccg-tensorboard" },
+    { name = "ccg-training", editable = "packages/ccg-training" },
     { name = "fight-engine-native", directory = "packages/ccg-fight-engine-python" },
-    { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },
-    { name = "tensorboard", specifier = ">=2.14" },
 ]
 
 [package.metadata.requires-dev]

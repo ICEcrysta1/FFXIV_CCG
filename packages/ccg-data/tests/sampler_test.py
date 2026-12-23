@@ -4,15 +4,19 @@ from __future__ import annotations
 
 from ccg_config.training import RunConfig, load_run_config
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_data.sampler import ShardBatchSampler, WeightedShardBatchSampler
+from ccg_data.sampler import (
+    ShardBatchSampler,
+    WeightedShardBatchSampler,
+    build_batch_sampler,
+)
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_training.bc.dataloaders import build_dataloaders
 
-from tests.training._common_fixtures import (
+from tests._training_cache_fixtures import (
     enabled_black_mage_config,
     make_demo_pt,
     write_test_compiled_cache,
 )
-from training.loop import build_dataloaders
 
 
 def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path, monkeypatch):
@@ -30,7 +34,7 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path,
     precision = load_tensor_dtypes()
     cache_dir = tmp_path / "cache"
     for source_path in (first_pt, second_pt):
-        from tests.training._common_fixtures import _TEST_TRAINING_PAYLOADS
+        from tests._training_cache_fixtures import _TEST_TRAINING_PAYLOADS
 
         write_test_compiled_cache(
             source_path,
@@ -106,3 +110,19 @@ def test_weighted_shard_batch_sampler_preserves_seeded_epoch_order():
 
     assert list(sampler) == [[3, 2], [1, 1], [0, 1]]
     assert list(sampler) == [[2, 3], [0, 1], [1, 1]]
+
+
+def test_build_batch_sampler_selects_by_shards_and_weights():
+    class Dataset:
+        shards = ()
+
+        def compiled_shard_indices(self):
+            return self.shards
+
+    dataset = Dataset()
+    assert build_batch_sampler(dataset, batch_size=2, seed=1, shuffle=True) is None
+    dataset.shards = ((0, 1),)
+    plain = build_batch_sampler(dataset, batch_size=2, seed=1, shuffle=False)
+    weighted = build_batch_sampler(dataset, batch_size=2, seed=1, shuffle=True, sample_weights=(1, 2))
+    assert isinstance(plain, ShardBatchSampler)
+    assert isinstance(weighted, WeightedShardBatchSampler)

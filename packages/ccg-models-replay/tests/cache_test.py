@@ -221,8 +221,7 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
     )
     from ccg_data.dataset import TrainingDataset
     from ccg_fflogs_convert.cache import compiler
-
-    from training.loop.dataloaders import _build_dataset
+    from ccg_training.bc.dataloaders import _build_dataset
 
     root, cache_dir, create = scene_cache
     source = create("FRU/90-100/saved.json.br")

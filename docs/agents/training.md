@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-`training/` 负责 BC 数据加载、损失、训练循环与 checkpoint 生命周期。训练配置、数据集、输入编码、策略模型、优化器及监控组件见[公共](./common.md)。
+`packages/ccg-training/` 提供 BC 和 GRPO 共用的优化器装配与指标累积。`bc/` 负责行为克隆预训练和续训。
 
 BC 续训恢复 checkpoint 的学习率、优化器状态和 scheduler 步号，权重衰减使用当前训练配置的 `weight_decay`，使 `optimizer.yaml` 中的调整在续训时生效。
 
@@ -10,22 +10,26 @@ BC 续训恢复 checkpoint 的学习率、优化器状态和 scheduler 步号，
 
 ```text
 FFXIV_CCG/
-└── training/                                         BC 预训练入口、运行时诊断和训练循环
-    ├── loop/                                         数据加载、训练循环和 checkpoint 生命周期
-    │   ├── __init__.py                               预训练训练流程导出入口
-    │   ├── checkpoint.py                             checkpoint 保存、按元数据识别 BC 和 GRPO 候选、续训契约校验、最佳指标、scheduler/RNG 恢复和安全加载
-    │   ├── dataloaders.py                            按 BC 配置组装 ccg_data 的数据集、合批与采样组件，校验职业技能价值并构造训练和验证 DataLoader
-    │   ├── epochs.py                                 单轮训练与验证，负责批次编码、损失、梯度/参数更新及样本加权指标，保留训练诊断与 TensorBoard 批次监控
-    │   ├── loss.py                                   从 ccg-kernels 装配主损失和辅助损失，管理权重、开关与分项指标
-    │   ├── progress.py                               BC 训练/验证进度显示：累计指标表头与数值列、显存和批次，异步读取 CUDA 累计指标，按最近 5 秒估算速度与剩余时间，验证附加指标沿用同宽表格
-    │   └── training_loop.py                          由 ccg-models 构建模型和设置分层参数精度，管理优化器、调度器、续训、单模型串行 CUDA 预热、图捕获、评估与 checkpoint
-    ├── __init__.py                                   训练包入口
-    ├── runtime.py                                    batch、输入编码、Attention/FFN、反向和优化器阶段的显存/耗时诊断
-    └── train.py                                      行为克隆训练入口，只读选择已编译数据，调用 ccg_models_replay.ppg 评估验证场景与空场景 PPG。支持 `python3 training/train.py` 和 `python3 -m training.train`
+└── packages/ccg-training/                            训练组件与行为克隆流程
+    ├── pyproject.toml                                将 ccg_training 映射到 src/，声明工作区依赖
+    ├── src/
+    │   ├── __init__.py                               轻量包入口
+    │   ├── bc/
+    │   │   ├── __init__.py                           BC 包入口
+    │   │   ├── checkpoint.py                         校验续训条件，保存权重并恢复最佳指标、调度器与随机状态
+    │   │   ├── dataloaders.py                        只读选择 VAL 缓存，组装训练与验证数据集、采样器、合批器和 DataLoader
+    │   │   ├── epochs.py                             训练与验证单轮循环、批次编码、反向传播、优化器更新和样本加权指标
+    │   │   ├── loss.py                               组合主损失、动作质量权重与价值偏好辅助损失
+    │   │   ├── progress.py                           训练和验证进度、异步读取累计指标、显存、吞吐与剩余时间估算
+    │   │   └── trainer.py                            初始化模型和分层精度，安排编译预热、学习率调度、PPG 评估、监控和保存
+    │   ├── diagnostics.py                            记录批次、输入编码、注意力、FFN、反向传播和优化器各阶段的显存与耗时
+    │   ├── metrics.py                                在设备端加权累积指标，汇报时集中读取
+    │   └── optimizer.py                              按模型参数及共享关系划分 Muon 和 AdamW 参数组，调用算子包构建优化器
+    └── tests/                                        对应训练流程、运行诊断和指标的回归测试
 ```
 
 ## 相关入口
 
-- 模型变体配置、compiled cache 数据目录与输入契约见[公共](./common.md)。
-- cache 编译、PPG 评估、训练菜单与 TensorBoard 启动见[命令行与工具](./tools.md)。
+- 训练配置、数据集、算子和策略模型见[公共](./common.md)。
+- `./ffxiv_ccg.sh --action train` 与 `--action resume`、缓存转换、PPG 评估及 TensorBoard 监控见[命令行与工具](./tools.md)。
 - 后训练见[GRPO](./grpo.md)，回归覆盖见[tests](./tests.md)。

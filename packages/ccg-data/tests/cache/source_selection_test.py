@@ -201,3 +201,11 @@ def test_fru_small_quotas_span_buckets_and_larger_quotas_stay_balanced(tmp_path)
 def test_missing_dataset_directory_remains_empty(tmp_path):
     assert find_dataset_json_files(tmp_path / "missing") == []
     assert select_training_raw_path_groups(tmp_path / "missing") == ()
+
+
+def test_select_training_raw_paths_accepts_direct_file(tmp_path):
+    direct_raw = tmp_path / "direct.json.br"
+    direct_raw.touch()
+    assert cache_paths_module.select_training_raw_paths(tmp_path, max_files=1) == [direct_raw]
+    assert cache_paths_module.select_training_raw_paths(tmp_path) == [direct_raw]
+    assert cache_paths_module.select_training_raw_paths(tmp_path, max_files=0) == [direct_raw]

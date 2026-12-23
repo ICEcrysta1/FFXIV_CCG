@@ -1,5 +1,6 @@
 """SwiGLU 公式、参数预算与 GELU 兼容性回归。"""
 
+
 from copy import deepcopy
 
 import pytest
@@ -7,6 +8,7 @@ import torch
 from ccg_config.policy import TRANSFORMER_ACTIVATIONS, ModelConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
+from ccg_kernels.swiglu.activation import activation_hidden
 from ccg_models.input_encoder import CausalInputEncoder
 from ccg_models.model import CausalPolicyModel
 from torch.nn import functional as F
@@ -335,3 +337,21 @@ def test_independent_skill_and_state_embeddings_match_explicit_formula():
     torch.testing.assert_close(actual["skill"], skill_content, atol=0, rtol=0)
     torch.testing.assert_close(actual["state"], state_content, atol=0, rtol=0)
     assert not any("pair_fusion" in name for name, _ in encoder.named_parameters())
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+def test_swiglu_limit_clamps_up_both_sides_and_gate_only_above_in_fp32(dtype):
+    from ccg_kernels.pytorch.backend import F
+
+    gate = torch.tensor([-12., -2., 2., 12.], dtype=dtype, requires_grad=True)
+    up = torch.tensor([-12., 12., -12., 12.], dtype=dtype, requires_grad=True)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        actual = activation_hidden(F.silu, up, gate=gate, limit=3.0)
+    expected_gate = torch.tensor([-12., -2., 2., 3.])
+    expected = (F.silu(expected_gate) * torch.tensor([-3., 3., -3., 3.])).to(dtype)
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    actual.float().sum().backward()
+    assert torch.equal(up.grad, torch.zeros_like(up))
+    assert gate.grad[0] != 0 and gate.grad[-1] == 0
+    assert torch.isfinite(gate.grad).all()

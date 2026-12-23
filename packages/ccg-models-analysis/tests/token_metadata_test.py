@@ -59,7 +59,7 @@ def test_compact_causal_analysis_preserves_gathered_skill_ids_and_absolute_state
     from ccg_data.encoding.context_encoding import ContextEncoder
     from ccg_models.model import CausalPolicyModel
 
-    from tests.training._common_fixtures import make_dataset, make_demo_pt
+    from tests._training_cache_fixtures import make_dataset, make_demo_pt
 
     source = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "blizzard_iii"], fight_id="compact_analysis")
     dataset = make_dataset([source], max_history=4, history_reset_keep=2)

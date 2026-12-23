@@ -11,7 +11,7 @@ from ccg_kernels.mhc.residual_mix import HyperConnections
 from ccg_models.model import CausalPolicyModel
 from torch.nn import functional as F
 
-from tests.training._causal_fixtures import make_batch, make_data_spec
+from tests._model_fixtures import make_batch, make_data_spec
 
 
 def _model(**overrides):

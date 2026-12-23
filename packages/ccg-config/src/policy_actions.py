@@ -6,7 +6,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .project import PROJECT_ROOT, load_yaml_mapping
+from .game import SkillBook
+from .project import PROJECT_ROOT, load_project_config, load_yaml_mapping
 
 
 @dataclass(frozen=True)
@@ -91,3 +92,20 @@ def _require_int(
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"policy action {action_key}.{field} must be an integer")
     return value
+
+
+def load_skill_values(job_tag: str) -> dict[str, float]:
+    """读取职业与策略动作的价值定义，供动作空间完整性校验。"""
+    project_config = load_project_config(job_tag=job_tag)
+    skill_book = SkillBook.from_project_config(project_config)
+    values = {
+        skill.key: float(skill.value)
+        for skill in skill_book.enabled_skills()
+    }
+    for action in load_policy_actions():
+        if action.key in values:
+            raise ValueError(
+                f"policy action key conflicts with skill key: {action.key}"
+            )
+        values[action.key] = float(action.value)
+    return values

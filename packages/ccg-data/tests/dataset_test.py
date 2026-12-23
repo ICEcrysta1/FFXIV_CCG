@@ -11,7 +11,7 @@ from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
 
-from tests.training._common_fixtures import (
+from tests._training_cache_fixtures import (
     make_dataset,
     make_demo_pt,
     make_illegal_action_pt,

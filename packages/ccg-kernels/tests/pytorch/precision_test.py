@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_kernels.pytorch.precision import load_tensor_dtypes, model_dtype
 
 
 def test_precision_config_separates_value_and_operator_index_dtypes(tmp_path):
@@ -22,3 +22,11 @@ def test_precision_config_separates_value_and_operator_index_dtypes(tmp_path):
     )
     with pytest.raises(ValueError, match="index_dtype"):
         load_tensor_dtypes(config_path)
+
+
+def test_model_dtype_rejects_unknown_precision():
+    assert model_dtype("float32") is torch.float32
+    assert model_dtype("float16") is torch.float16
+    assert model_dtype("bf16") is torch.bfloat16
+    with pytest.raises(ValueError, match="unsupported precision"):
+        model_dtype("int8")

@@ -5,7 +5,7 @@ import torch
 from ccg_config.policy import ModelConfig
 from ccg_kernels.causal import encoder as causal
 
-from tests.training._causal_fixtures import make_data_spec
+from tests._model_fixtures import make_data_spec
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 计算图")

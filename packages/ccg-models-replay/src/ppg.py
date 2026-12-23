@@ -35,6 +35,15 @@ class PpgResult:
     normalized_ppg: float
 
 
+def evaluate_training_metrics(*, model, dataset, data_spec, vocab, config, device) -> dict[str, float]:
+    """依次评估真实验证场景和空场景，分别保留两组 PPG。"""
+    inputs = {
+        "model": model, "dataset": dataset, "data_spec": data_spec,
+        "vocab": vocab, "config": config, "device": device,
+    }
+    return {**evaluate_validation_ppg(**inputs), **evaluate_none_ppg(**inputs)}
+
+
 def evaluate_none_ppg(
     model,
     *,

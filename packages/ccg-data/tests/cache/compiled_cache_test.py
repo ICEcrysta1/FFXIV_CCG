@@ -25,19 +25,19 @@ from ccg_data.cache.compiled_cache import (
 )
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_data.sampler import build_batch_sampler
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.data.layout import map_dataset_output_path
 
 from tests import _scene_cache_fixtures as fixtures
-from tests.training._causal_fixtures import (
+from tests._model_fixtures import (
     make_data_spec,
     make_input_contract,
     make_state_groups,
 )
-from tests.training._common_fixtures import make_dataset, make_demo_pt
-from training.loop.dataloaders import _build_batch_sampler
+from tests._training_cache_fixtures import make_dataset, make_demo_pt
 
 scene_cache = fixtures.scene_cache
 
@@ -400,7 +400,7 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
     )
     assert len(dataset) == 0
     assert dataset.compiled_shard_indices() == ()
-    assert _build_batch_sampler(dataset, batch_size=2, seed=42, shuffle=False) is None
+    assert build_batch_sampler(dataset, batch_size=2, seed=42, shuffle=False) is None
 
 
 @pytest.mark.parametrize("legacy", [False, True])

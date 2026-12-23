@@ -3,29 +3,40 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import asdict
 
 import pytest
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig
-from ccg_config.repetition import RepetitionConfig
+from ccg_config.repetition import (
+    RepetitionConfig,
+)
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
 from ccg_kernels.attention.attention_masks import build_causal_attention_mask
+from ccg_kernels.causal.trace import trace_encoder
 from ccg_kernels.losses.primary import primary_loss
 from ccg_kernels.master_weights.optimizer import FP32MasterOptimizer
-from ccg_kernels.pytorch.backend import F, torch
+from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
+from ccg_kernels.pytorch.backend import F, nn, torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
 from ccg_kernels.pytorch.precision import model_dtype
+from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
 from ccg_models.repetition import apply_repetition_penalty
+from ccg_training.optimizer import build_optimizer
 
-from common.training.optimizer import build_optimizer
-from tests.training._causal_fixtures import make_batch, make_checkpoint, make_data_spec
-from tests.training._common_fixtures import make_dataset as _make_dataset
-from tests.training._common_fixtures import make_demo_pt as _make_demo_pt
-from training.loop.dataloaders import _load_skill_values
+from tests._model_fixtures import (
+    attach_rope,
+    make_batch,
+    make_checkpoint,
+    make_data_spec,
+    make_encoder_spec,
+)
+from tests._training_cache_fixtures import make_dataset as _make_dataset
+from tests._training_cache_fixtures import make_demo_pt as _make_demo_pt
 
 
 @pytest.mark.parametrize("num_kv_heads,full_attention_residuals,scale", [
@@ -408,14 +419,6 @@ def test_model_encode_with_attention_returns_per_head_weights():
     assert encoded["tokens"].shape[1] == 4
 
 
-def test_value_preference_loads_values_from_job_yaml():
-    values = _load_skill_values("machinist")
-
-    assert values["full_metal_field"] == pytest.approx(2.0)
-    assert values["heated_split_shot"] == pytest.approx(1.0)
-    assert values["ogcd_wait"] == pytest.approx(1.0)
-
-
 def _model(*, actions=(3, 1, 4), softcap=15.0, dtype=torch.float32, repetition=None):
     spec = make_data_spec(num_actions=len(actions), action_to_vocab_id=actions,
                           action_keys=tuple(f"action_{index}" for index in range(len(actions))),
@@ -616,3 +619,77 @@ def test_output_head_bf16_real_gradients_accumulate_master_and_continue_checkpoi
     torch.testing.assert_close(model.output_head.weight, restored.output_head.weight, atol=0, rtol=0)
     for left, right in zip(optimizer.state_dict()["master_weights"], restored_optimizer.state_dict()["master_weights"], strict=True):
         torch.testing.assert_close(left, right, atol=0, rtol=0)
+
+
+def test_model_and_trace_helpers_cover_error_and_norm_paths():
+    with pytest.raises(ValueError, match="divisible"):
+        ModelConfig(d_model=7, n_layers=1, n_heads=2, ff_dim=16)
+    with pytest.raises(TypeError, match="missing input_contract"):
+        ModelCheckpoint.from_mapping({})
+    checkpoint = make_checkpoint()
+    checkpoint["model_config"] = []
+    with pytest.raises(TypeError, match="missing model_config"):
+        ModelConfig.from_saved(checkpoint.get("model_config"))
+    for removed_key, raw_value in (
+        ("scorer_use_raw_projection", True),
+        ("scorer_use_raw_projection", False),
+        ("scorer_use_candidate_hidden", True),
+        ("scorer_use_candidate_hidden", False),
+        ("position_id_semantics", "candidate_block_shared"),
+        ("pair_embedding_dim", 192),
+    ):
+        checkpoint = make_checkpoint()
+        checkpoint["model_config"][removed_key] = raw_value
+        message = "model.pair_embedding_dim is removed" if removed_key == "pair_embedding_dim" else "removed model options"
+        with pytest.raises(ValueError, match=message):
+            ModelConfig.from_saved(checkpoint.get("model_config"))
+    restored_config = ModelConfig.from_saved(make_checkpoint()["model_config"])
+    assert restored_config.num_kv_heads == 1
+    assert "scorer_use_candidate_hidden" not in asdict(restored_config)
+
+    tokens = torch.zeros((1, 2, 4))
+
+    encoder = attach_rope(nn.TransformerEncoder(
+        TraceableTransformerEncoderLayer(
+            d_model=4,
+            nhead=2,
+            dim_feedforward=8,
+            dropout=0.0,
+            batch_first=True,
+        ),
+        1,
+        norm=nn.RMSNorm(4, eps=1e-5, elementwise_affine=False),
+    ).eval())
+    encoded = {
+        "tokens": tokens,
+
+        "valid": torch.cat((torch.ones((1, 1), dtype=torch.bool), torch.ones((1, 1), dtype=torch.bool)), dim=1),
+
+    }
+    trace = trace_encoder(encoder, encoded)
+    assert trace.hidden.shape == tokens.shape
+    assert len(trace.layer_hidden) == 1
+    assert len(trace.attentions) == 1
+    assert trace.attentions[0].shape[-2:] == (2, 2)
+
+
+def test_model_defaults_to_pre_norm_gelu_with_parameterless_rms():
+    from ccg_kernels.pytorch.backend import F
+    from ccg_models.model import CausalPolicyModel
+
+    model = CausalPolicyModel(
+        make_encoder_spec(),
+        ModelConfig(d_model=8, n_layers=2, n_heads=2, ff_dim=16),
+        vocab_size=4,
+    )
+
+    layer = model.encoder.layers[0]
+    assert layer.norm_first is True
+    assert layer.activation is F.gelu
+    for norm in (layer.norm1, layer.norm2, model.encoder.norm):
+        assert isinstance(norm, nn.RMSNorm)
+        assert norm.eps == 1e-5
+        assert norm.elementwise_affine is False
+        assert tuple(norm.parameters()) == ()
+    assert layer.activation_checkpoint_ffn is False
+    assert layer.activation_checkpoint_attention is False

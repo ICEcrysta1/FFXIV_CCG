@@ -221,12 +221,12 @@ def start(
 
 
 @contextmanager
-def training_monitor(scope: str):
+def training_monitor(scope: str, *, config: Path | None = None):
     """监控不可用时允许训练继续，退出时只回收本次启动的服务。"""
     worker = None
     try:
         try:
-            settings = _settings(scope=scope, if_enabled=True)
+            settings = _settings(scope=scope, config=config, if_enabled=True)
             if settings is not None:
                 port, log_dir = settings
                 worker = _start_background(port=port, log_dir=log_dir, owned=True)

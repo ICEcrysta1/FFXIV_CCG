@@ -8,7 +8,7 @@ from ccg_config.project import load_yaml_mapping
 from ccg_config.training import load_run_config
 from ccg_data.oversampling import SequenceOversampler, build_sample_weights
 
-from tests.training._common_fixtures import enabled_black_mage_config
+from tests._training_cache_fixtures import enabled_black_mage_config
 
 
 @pytest.mark.parametrize("action", ["", " "])

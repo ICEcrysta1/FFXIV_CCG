@@ -23,14 +23,13 @@ from ccg_models_replay.backends import PyTorchPolicyBackend
 from ccg_models_replay.cache import ReplayCacheStore
 from ccg_models_replay.parallel import ParallelRollouts
 from ccg_models_replay.replay import AutoregressiveReplaySession
-
-from common.training.optimizer import build_optimizer
-from common.training.tensorboard import (
+from ccg_tensorboard.monitor import TensorBoardMonitor
+from ccg_tensorboard.writer import (
     close_tensorboard_writer,
     create_tensorboard_writer,
     write_scalar_metrics,
 )
-from common.training.tensorboard_monitor import TensorBoardMonitor
+from ccg_training.optimizer import build_optimizer
 
 from .checkpoint import (
     _restore_grpo_rollback_state,

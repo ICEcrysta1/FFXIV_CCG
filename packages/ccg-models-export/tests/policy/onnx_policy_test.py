@@ -20,7 +20,7 @@ from ccg_models_export.runtime.validation import (
     validate_pytorch_matrix,
 )
 
-from tests.training._causal_fixtures import make_state_groups
+from tests._model_fixtures import make_state_groups
 
 TENSOR_INPUT_KEYS = (
     "scene_vectors",

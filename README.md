@@ -54,7 +54,7 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 
 在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。`ccg-config` 统一读取 YAML 和根目录 `.env`，提供共享的游戏、模型与训练配置。`ccg-contracts` 根据 `config/schema.yaml` 定义引擎输出和场景窗口字段，并维护训练样本、动作词表与模型输入规格。
 
-`ccg-data` 负责训练缓存、数据集、采样、合批与输入编码。`ccg-models` 负责组装策略模型、分配各层参数精度、校验输入契约和加载权重。
+`ccg-data` 负责训练缓存、数据集、采样、合批与输入编码。`ccg-models` 负责组装策略模型、分配各层参数精度、校验输入契约和加载权重。`ccg-training` 负责 BC 训练和续训，并与 GRPO 共用优化器装配和指标累积。`ccg-tensorboard` 负责训练事件写入和监控服务。
 
 统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、标注库 `ccg-fflogs-action-quality`、转换库 `ccg-fflogs-convert`、分析库 `ccg-models-analysis` 和回放库 `ccg-models-replay` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。训练、分析、回放和导出通过 `ccg-kernels` 共用 PyTorch、Triton 算子和 checkpoint 读取逻辑。
 

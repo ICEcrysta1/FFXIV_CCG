@@ -19,7 +19,7 @@ from ccg_models.input_encoder import (
 )
 from ccg_models_analysis.token_metadata import ROLE_CURRENT_STATE
 
-from tests.training._causal_fixtures import make_state_groups
+from tests._model_fixtures import make_state_groups
 
 
 @pytest.fixture

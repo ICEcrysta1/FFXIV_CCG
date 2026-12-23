@@ -37,9 +37,10 @@ import pytest
     "ccg_kernels",
     "ccg_kernels.pytorch.precision",
     "ccg_kernels.pytorch.serialization",
-    "common.training",
+    "ccg_training",
+    "ccg_training.bc",
     "ccg_config.optimizer",
-    "common.training.tensorboard",
+    "ccg_tensorboard.writer",
 ])
 def test_foundation_imports_do_not_load_training_or_torch(module):
     """非计算入口可独立使用，不隐式初始化命令行、监控、训练或 PyTorch。"""
@@ -50,7 +51,8 @@ import sys
 importlib.import_module(sys.argv[1])
 unexpected = sorted(
     name for name in sys.modules
-    if name.split('.')[0] in {'ccg_cli', 'ccg_tensorboard', 'training', 'grpo', 'torch'}
+    if name.split('.')[0] in {'ccg_cli', 'ccg_tensorboard', 'ccg_training', 'grpo', 'torch'}
+    and name.split('.')[0] != sys.argv[1].split('.')[0]
 )
 assert not unexpected, unexpected
 """
@@ -68,18 +70,19 @@ assert not unexpected, unexpected
 def test_shared_dependencies_and_torch_entry_points():
     """共享模块不能反向导入业务入口，PyTorch 和 Triton 由算子包统一加载。"""
     root = Path(__file__).resolve().parents[1]
-    shared = root / "common"
+    training = root / "packages/ccg-training/src"
     kernels = root / "packages/ccg-kernels/src"
     models = root / "packages/ccg-models/src"
-    applications = {"ccg_cli", "ccg_tensorboard", "training", "grpo"}
+    applications = {"ccg_cli", "ccg_tensorboard", "ccg_training", "grpo"}
     violations = []
-    sources = [shared, root / "training", root / "grpo", *(root / "packages").glob("ccg-*/src")]
+    sources = [root / "grpo", *(root / "packages").glob("ccg-*/src")]
     for path in sorted(file for source in sources for file in source.rglob("*.py")):
         forbidden = set() if path.is_relative_to(kernels) else {"torch", "triton"}
-        if path.is_relative_to(shared) or path.is_relative_to(kernels) or path.is_relative_to(models):
-            forbidden.update(applications)
+        forbidden.update({"common", "training"})
+        if path.is_relative_to(training):
+            forbidden.update({"ccg_cli", "grpo"})
         if path.is_relative_to(kernels) or path.is_relative_to(models):
-            forbidden.add("common")
+            forbidden.update(applications)
         if path.is_relative_to(kernels):
             forbidden.add("ccg_models")
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

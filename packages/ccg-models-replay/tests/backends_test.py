@@ -25,8 +25,8 @@ from ccg_models_replay.backends import (
 )
 from ccg_models_replay.replay import AutoregressiveReplaySession
 
-from tests.training._causal_fixtures import make_data_spec
-from tests.training._common_fixtures import make_dataset, make_demo_pt
+from tests._model_fixtures import make_data_spec
+from tests._training_cache_fixtures import make_dataset, make_demo_pt
 
 
 def test_replay_device_rejects_unavailable_cuda(monkeypatch):
@@ -489,7 +489,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
     from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
 
     from grpo.storage import GrpoDecision, GrpoRolloutStore
-    from tests.training._common_fixtures import _TEST_TRAINING_PAYLOADS
+    from tests._training_cache_fixtures import _TEST_TRAINING_PAYLOADS
 
     source = make_demo_pt(
         tmp_path,

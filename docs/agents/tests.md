@@ -15,7 +15,8 @@ FFXIV_CCG/
 │   │   ├── convert_test.py                           转换命令的输入路径与选项、默认训练配额、并发上限和空编译结果处理
 │   │   ├── download_test.py                          下载命令帮助、参数校验与分发、认证和中断后的客户端回收
 │   │   ├── export_test.py                            ONNX 导图参数、checkpoint 转发、批量回放、双场景验收与发布状态及退出码
-│   │   └── replay_test.py                            回放命令的历史消融、多场景报告隔离及 PT/ORT 一致性参数
+│   │   ├── replay_test.py                            回放命令的历史消融、多场景报告隔离及 PT/ORT 一致性参数
+│   │   └── training_test.py                          BC 与续训命令帮助、配置覆盖、数据配额和设备参数
 │   ├── ccg-config/tests/                             共享配置测试
 │   │   ├── action_quality_test.py                    分析器工作树与版本、桥接配置、环境变量和动作质量损失权重
 │   │   ├── fflogs_convert_test.py                    职业配置、GCD 探针与移动阈值
@@ -24,6 +25,7 @@ FFXIV_CCG/
 │   │   ├── normalization_test.py                     归一化共享尺度的 YAML 默认值与 FP32 正规数范围
 │   │   ├── onnx_test.py                              导出与回放验收环境变量、部署路径、动作预算和精度容差
 │   │   ├── optimizer_test.py                         Muon 动量与 Newton-Schulz 迭代次数边界
+│   │   ├── policy_actions_test.py                    职业技能和策略动作的价值读取
 │   │   ├── policy_test.py                            策略清单合并、模型参数与保存的残差字段校验、职业与变体选择、设备、checkpoint、缓存和 GRPO 路径解析
 │   │   ├── project_test.py                           YAML 空文档与 null 归一化、非映射类型拒绝、根目录 .env 解析及显式空值校验
 │   │   ├── repetition_test.py                        重复动作惩罚模式、技能列表与惩罚值校验
@@ -152,11 +154,15 @@ FFXIV_CCG/
 │   ├── ccg-fight-engine-python/src/packet.rs        私有编码单测，覆盖整数位宽、IEEE 浮点及可变容器不复用
 │   ├── ccg-kernels/tests/                            算子、精度与设备执行测试
 │   │   ├── attention/
+│   │   │   ├── attention_masks_test.py               非法 token 长度校验
 │   │   │   └── grouped_attention_test.py             MQA/GQA 投影、分组 SDPA、掩码、梯度和 trace
 │   │   ├── attnres/
 │   │   │   └── attention_residual_test.py            Full AttnRes 初始化和深度聚合梯度
+│   │   ├── causal/
+│   │   │   └── encoder_test.py                       因果层、紧凑输入、变长注意力与等价梯度
 │   │   ├── cuda_graph/
-│   │   │   └── training_test.py                      变长、尾批和权重更新后的 CUDA 图重放及回退
+│   │   │   ├── training_test.py                      变长、尾批和权重更新后的 CUDA 图重放及回退
+│   │   │   └── warmup_test.py                        预热成功或失败均保持随机状态、权重及梯度
 │   │   ├── kv_cache/
 │   │   │   └── prefix_test.py                        缓存追加、当前状态变化、上下文重建、残差与分组注意力、训练模式和参数稳定性
 │   │   ├── losses/
@@ -257,32 +263,31 @@ FFXIV_CCG/
 │   │   │   └── session_test.py                       执行提供程序选择、回退限制、TF32 配置及会话启动错误
 │   │   └── scene/                                    场景事实与状态调度测试
 │   │       └── state_test.py                         场景事实流端点、分段时间、特征键重排、原始时间精度和非法时间拒绝
-│   └── ccg-tensorboard/tests/
-│       └── server_test.py                            BC 与 GRPO 阶段选择、事件目录匹配、后台就绪检查、管道关闭和托管进程回收
+│   ├── ccg-tensorboard/tests/
+│   │   ├── labels_test.py                            动作标识、未知字段和任意层号的显示标签
+│   │   ├── monitor_test.py                           事件、计算图追踪、中文标签、投影和验证图表
+│   │   ├── writer_test.py                            事件目录、依赖加载、标量写入与关闭
+│   │   └── server_test.py                            进程生命周期、监控配置和浏览器启动
+│   └── ccg-training/tests/
+│       ├── bc/
+│       │   ├── checkpoint_test.py                    续训契约、优化器、数据配额、指标和随机状态恢复
+│       │   ├── dataloaders_test.py                   缓存装配、采样和职业动作价值校验
+│       │   ├── epochs_test.py                        样本加权、梯度监控和训练与验证指标
+│       │   ├── loss_test.py                          动作质量和价值偏好损失组合
+│       │   └── trainer_test.py                       训练与续训编排、调度、监控清理和 PPG 评估
+│       ├── diagnostics_test.py                       显存、耗时与批次诊断
+│       └── metrics_test.py                           设备端累积、集中读取和计算图释放
 ├── tests/                                            测试目录，按源代码模块拆分，并包含根目录公共工具回归测试
 │   ├── grpo/                                         独立 GRPO 后训练测试
 │   │   ├── test_grpo.py                              GRPO 配置、策略损失集成、变长 batch、CLI 和优化器更新
 │   │   └── test_optimizer.py                         GRPO 优化器的磁盘与 CPU 快照回滚、FP32 主权重、双优化器状态和调度恢复测试
-│   ├── training/                                     训练模块测试子目录
-│   │   ├── __init__.py                               子包入口
-│   │   ├── _causal_fixtures.py                       固定动作 DataSpec、新输入契约和因果 batch 的测试夹具、KV 缓存与分析共用的小型模型和样本
-│   │   ├── _common_fixtures.py                       训练公共层测试共享的 PT、compiled cache 和演示战斗构造辅助；训练样本经 Rust 状态机后端构建
-│   │   ├── test_bc_monitoring.py                     BC 区间样本加权、实际更新学习率、真实编码输入/输出复用和全验证集诊断接入测试
-│   │   ├── test_bc_optimizer_checkpoint.py           BC checkpoint 职业标识与优化器续训契约测试，拒绝优化器切换或 Muon 参数不匹配并兼容旧 AdamW
-│   │   ├── test_causal_data_contract.py              当前状态、固定动作、旧产物拒绝、完整 history bank 和窗口复用测试
-│   │   ├── test_losses.py                            主损失和价值损失的同步降权、可选辅助损失装配
-│   │   ├── test_model_helpers.py                     公共模型与训练流程边界测试，覆盖模型输入校验、因果 attention/FFN dropout、训练循环、DataLoader 分支、职业路由防护、价值辅助损失、checkpoint 落盘和断点续训
-│   │   ├── test_runtime_debug.py                     训练运行时诊断测试，覆盖 RuntimeDebugRecorder 的 batch 上下文写入、Attention/FFN 阶段记录与事件聚合
-│   │   ├── test_tensorboard.py                       BC 和 GRPO 的 TensorBoard 独立开关、SummaryWriter 运行目录、可选依赖提示和标量过滤
-│   │   ├── test_tensorboard_graph.py                 CPU FP32/CUDA BF16 真实模型结构图、重复惩罚和 RNG/参数/模式/KV/诊断状态恢复测试
-│   │   ├── test_tensorboard_monitor.py               真实面板事件、Projector 行映射、有限有界分布、确定性 PR reservoir 和禁用路径测试
-│   │   ├── test_train_cli.py                         训练 CLI 直接执行入口和 `--resume` 参数转发测试
-│   │   └── test_training_optimizations.py            因果层、紧凑输入、变长注意力、指标累积和 checkpoint 梯度等价性
 │   ├── __init__.py                                   测试包入口，显式声明 `tests` 为可导入包
 │   ├── _action_quality_fixtures.py                   标注命令和标注包共用的原始报告、桥接配置及 Node 进程模拟与清理夹具
+│   ├── _model_fixtures.py                            微型因果模型、输入契约、批次和权重夹具
 │   ├── _onnx_export_fixtures.py                      导出、回放和模型分析测试共用的真实 checkpoint 路径和契约检查、小模型 checkpoint 与部署 profile 构造
 │   ├── _replay_baseline.py                           采集引擎输出、转换与回放的非状态输入基线，拒绝覆盖已有文件
 │   ├── _scene_cache_fixtures.py                      转换与回放测试共用的场景缓存、最小样本和分片
+│   ├── _training_cache_fixtures.py                   跨包共用的战斗样本、训练数据集和缓存夹具
 │   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
 │   ├── setup_test.py                                 验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
 │   ├── test_common_boundaries.py                     共享模块、模型与算子依赖方向，PyTorch 和 Triton 导入边界

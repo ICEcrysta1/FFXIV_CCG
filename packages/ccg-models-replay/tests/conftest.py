@@ -18,8 +18,8 @@ from ccg_models_replay import parallel
 from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.engine.backend import InProcessEngine
 
-from tests.training._causal_fixtures import make_data_spec, make_input_contract
-from tests.training._common_fixtures import make_dataset, make_demo_pt
+from tests._model_fixtures import make_data_spec, make_input_contract
+from tests._training_cache_fixtures import make_dataset, make_demo_pt
 
 
 @pytest.fixture(autouse=True)

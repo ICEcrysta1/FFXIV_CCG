@@ -14,12 +14,12 @@ from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_models import repetition as repetition_module
 
-from tests.training._causal_fixtures import (
+from tests._model_fixtures import (
     make_batch,
     make_data_spec,
     make_input_contract,
 )
-from tests.training._common_fixtures import make_dataset, make_demo_pt
+from tests._training_cache_fixtures import make_dataset, make_demo_pt
 
 
 def test_compact_collator_deduplicates_copied_bank_by_explicit_id(tmp_path):
@@ -95,7 +95,7 @@ def test_training_collator_rejects_invalid_quality_supervision_on_cpu(
 def test_unweighted_dataloader_accepts_tagged_sample_without_percentile(
     tmp_path, collator_options,
 ):
-    from training.loop.loss import compose_training_loss
+    from ccg_training.bc.loss import compose_training_loss
 
     pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="legacy_tagged_quality")
     sample = make_dataset([pt_path])[0]

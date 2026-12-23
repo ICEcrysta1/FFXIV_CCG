@@ -24,7 +24,7 @@ from ccg_models.input_contract import (
     residual_composition_contract,
 )
 
-from tests.training._causal_fixtures import (
+from tests._model_fixtures import (
     make_data_spec,
     make_input_contract,
     make_state_groups,

@@ -7,8 +7,10 @@ import math
 import pickle
 from pathlib import Path
 
+from ccg_config.policy import PolicyRunConfig, resolve_policy_cache_dir
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_runtime.data.layout import find_source_stage
 
@@ -58,6 +60,24 @@ def _cached_candidates_for_group(
         if cached is not None and cached.num_samples > 0 and cached.job_tag == job_tag:
             cached_paths.append(source)
     return cached_paths
+
+
+def load_training_sources(config: PolicyRunConfig) -> list[Path]:
+    """只读选择已编译的训练文件；转换必须由独立入口先完成。"""
+    if config.job_tag is None:
+        raise ValueError("training job_tag is required for compiled cache loading")
+
+    precision = load_tensor_dtypes()
+    return select_prepared_training_sources(
+        config.raw_data_dir,
+        max_files=config.max_files,
+        job_tag=config.job_tag,
+        int_dtype=precision.int_dtype,
+        float_dtype=precision.float_dtype,
+        cache_dir=resolve_policy_cache_dir(config.job_tag),
+        shard_size=config.compiled_cache_shard_size,
+        max_shards=config.compiled_cache_max_shards,
+    )
 
 
 def select_prepared_training_sources(

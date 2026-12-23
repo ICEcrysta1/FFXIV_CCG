@@ -14,7 +14,7 @@ from ccg_models_export.contracts.capacity import (
     slice_dynamic_inputs,
 )
 
-from tests.training._causal_fixtures import (
+from tests._model_fixtures import (
     make_data_spec,
     make_input_contract,
 )

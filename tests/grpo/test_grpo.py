@@ -25,7 +25,7 @@ from grpo.update import (
     collate_grpo_decisions,
     compute_grpo_loss,
 )
-from tests.training._causal_fixtures import make_data_spec, make_input_contract
+from tests._model_fixtures import make_data_spec, make_input_contract
 
 
 class _ToyPolicy(torch.nn.Module):
@@ -48,7 +48,7 @@ def test_grpo_import_does_not_require_pretraining_package():
         "import builtins\n"
         "real_import = builtins.__import__\n"
         "def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):\n"
-        "    if level == 0 and (name == 'training' or name.startswith('training.')):\n"
+        "    if level == 0 and (name == 'ccg_training.bc' or name.startswith('ccg_training.bc.')):\n"
         "        raise AssertionError(f'unexpected GRPO import of {name}')\n"
         "    return real_import(name, globals, locals, fromlist, level)\n"
         "builtins.__import__ = guarded_import\n"
@@ -312,7 +312,7 @@ def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
     from ccg_models.model import CausalPolicyModel
     from ccg_models_replay.backends import PyTorchPolicyBackend
 
-    from tests.training._causal_fixtures import make_data_spec, make_input_contract
+    from tests._model_fixtures import make_data_spec, make_input_contract
 
     spec = make_data_spec(num_actions=3, action_keys=("fire_iii", "fire_iv", "ogcd_wait"),
                           action_to_vocab_id=(1, 2, 4), action_is_gcd=(True, True, False))
@@ -714,8 +714,8 @@ def grpo_cli(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "resolve_policy_device", lambda value: "cpu")
     monkeypatch.setattr(cli, "resolve_policy_checkpoint_path", lambda output_dir: output_dir / "best.pt")
     monkeypatch.setattr(
-        cli, "_load_grpo_scenes",
-        lambda config, max_files: calls.update(scene_config=config, max_files=max_files)
+        cli, "load_training_sources",
+        lambda config: calls.update(scene_config=config, max_files=config.max_files)
         or [tmp_path / "scene.json"],
     )
     monkeypatch.setattr(

@@ -16,38 +16,18 @@ if __package__ in {None, ""}:
 
 
 from ccg_config.policy import (
-    resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
     resolve_policy_device,
     resolve_policy_model_config_path,
     resolve_policy_model_identity,
 )
 from ccg_config.project import resolve_project_path
-from ccg_data.cache.prepared_sources import select_prepared_training_sources
-from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_data.cache.prepared_sources import load_training_sources
 
 from grpo.config import load_grpo_run_config
 from grpo.trainer import run_grpo_training
 
 logger = logging.getLogger(__name__)
-
-
-def _load_grpo_scenes(config, max_files: int | None) -> list[Path]:
-    """只读选择已有缓存的真实训练集场景。"""
-    if config.job_tag is None:
-        raise ValueError("GRPO job_tag is required for real training scenes")
-
-    precision = load_tensor_dtypes()
-    return select_prepared_training_sources(
-        config.raw_data_dir,
-        max_files=max_files,
-        job_tag=config.job_tag,
-        int_dtype=precision.int_dtype,
-        float_dtype=precision.float_dtype,
-        cache_dir=resolve_policy_cache_dir(config.job_tag),
-        shard_size=config.compiled_cache_shard_size,
-        max_shards=config.compiled_cache_max_shards,
-    )
 
 
 def _optional_override(value, current):
@@ -174,7 +154,7 @@ def main() -> None:
         ),
     )
 
-    raw_paths = _load_grpo_scenes(config, max_files)
+    raw_paths = load_training_sources(config)
     if not raw_paths:
         raise FileNotFoundError("--max-files selected no valid real training scenes")
 

@@ -10,7 +10,7 @@ from ccg_data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION, Normalizer
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 
-from tests.training._causal_fixtures import make_state_groups
+from tests._model_fixtures import make_state_groups
 
 
 def _encode_states(normalizer, feature_keys, rows):

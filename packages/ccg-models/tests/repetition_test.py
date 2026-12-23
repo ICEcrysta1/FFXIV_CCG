@@ -1,10 +1,15 @@
 """动作重复惩罚和掩码缓存。"""
 
+
 import pytest
-from ccg_config.repetition import RepetitionConfig
+from ccg_config.repetition import (
+    RepetitionConfig,
+    repetition_config_from_checkpoint,
+)
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import move_batch
 from ccg_models import repetition as repetition_module
+from ccg_models.repetition import apply_repetition_penalty
 
 
 @pytest.mark.parametrize("mode", ("whitelist", "blacklist"))
@@ -48,3 +53,32 @@ def test_repetition_cache_is_bounded_and_policy_changes_rebuild_mask():
     prepared["history_action_keys"] = [["b"]]
     refreshed = repetition_module.prepare_repetition_penalty(prepared, first)
     assert not refreshed["repetition_penalty_mask"].any()
+
+
+def test_repetition_config_checkpoint_and_disabled_mask_paths():
+    assert repetition_config_from_checkpoint({"run_config": []}) == RepetitionConfig()
+    assert repetition_config_from_checkpoint({}) == RepetitionConfig()
+
+    batch = {
+        "action_legal_mask": torch.ones((1, 2), dtype=torch.bool),
+        "history_action_keys": "not-a-batch",
+        "action_keys": [["fire_iv", "fire_iii"]],
+    }
+    logits = torch.zeros((1, 2))
+    config = RepetitionConfig(mode="blacklist", skills=("fire_iv",), penalty=1.0)
+    assert torch.equal(apply_repetition_penalty(logits, batch, RepetitionConfig()), logits)
+    assert torch.equal(
+        apply_repetition_penalty(logits, batch, config),
+        logits,
+    )
+
+    with pytest.raises(ValueError, match="batch lengths differ"):
+        apply_repetition_penalty(
+            logits,
+            {
+                "action_legal_mask": torch.ones((1, 1), dtype=torch.bool),
+                "history_action_keys": [["fire_iv"], ["fire_iv"]],
+                "action_keys": [["fire_iv"]],
+            },
+            config,
+        )

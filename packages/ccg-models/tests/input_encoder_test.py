@@ -20,7 +20,11 @@ from ccg_models.input_encoder import (
 from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
 
-from tests.training._causal_fixtures import make_batch, make_data_spec
+from tests._model_fixtures import (
+    make_batch,
+    make_data_spec,
+    make_encoder_spec,
+)
 
 
 def _model(*, full_attention_residuals=False, context_capacity=12):
@@ -668,3 +672,40 @@ def test_state_reset_projection_preserves_common_initialization(monkeypatch, ful
     for name, expected in reference_parameters.items():
         torch.testing.assert_close(actual_parameters[name], expected, rtol=0, atol=0, msg=name)
     torch.testing.assert_close(actual_rng, expected_rng, rtol=0, atol=0)
+
+
+def test_input_encoder_handles_null_state_and_rejects_bad_shapes():
+    spec = make_encoder_spec()
+    encoder = CausalInputEncoder(
+        spec,
+        ModelConfig(d_model=8, n_layers=1, n_heads=2, ff_dim=16),
+        vocab_size=4,
+    )
+    assert encoder._embed_state(
+        torch.zeros((1, spec.state_dim)),
+        torch.ones((1, spec.base_state_dim), dtype=torch.bool),
+        torch.zeros((1, spec.base_state_dim), dtype=torch.bool),
+    ).shape == (1, 8)
+
+    with pytest.raises(ValueError, match="non-empty scene"):
+        CausalInputEncoder(
+            DataSpec(**{**spec.__dict__, "scene_dim": 0}),
+            ModelConfig(d_model=8, n_layers=1, n_heads=2, ff_dim=16),
+            vocab_size=4,
+        )
+
+    invalid_batches = [
+        ("history_state_vectors must have shape", "history_state_vectors", torch.zeros((1, 2, 7))),
+        ("current_state_vectors must have shape", "current_state_vectors", torch.zeros((1, 1, 3))),
+        ("current_state_vectors must have shape", "current_state_vectors", torch.zeros((1, 4))),
+        ("history_state_vectors must have shape", "history_state_vectors", torch.zeros((1, 1, 4))),
+        ("scene_vectors must have shape", "scene_vectors", torch.zeros((1, 1, 3))),
+        ("history_skill_features must have shape", "history_skill_features", torch.zeros((1, 1, 2))),
+        ("action legal mask", "action_legal_mask", torch.ones((1, 1), dtype=torch.bool)),
+    ]
+    for message, key, value in invalid_batches:
+        batch = make_batch(spec, history_length=1)
+        batch["history_state_reset_mask"] = torch.zeros_like(batch["history_state_reset_mask"])
+        batch[key] = value
+        with pytest.raises(ValueError, match=message):
+            encoder._validate_batch(batch)

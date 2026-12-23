@@ -4,21 +4,6 @@
 
 本文件记录跨顶层模块共用的组件、策略模型与输入契约，以及共享配置、数据目录和仓库公共文件。模块内部的辅助代码仍在所属模块中说明。
 
-## 共享组件
-
-```text
-FFXIV_CCG/
-└── common/                                           跨 BC 与 GRPO 复用的训练组件
-    ├── training/                                     跨 BC 与 GRPO 共用的优化器、训练指标与监控组件
-    │   ├── __init__.py                               轻量包入口，不隐式加载计算或监控依赖
-    │   ├── metrics.py                                设备端指标累积与集中 CPU 读取
-    │   ├── optimizer.py                              按模型参数名称和共享关系划分 Muon 与 AdamW 参数组，调用算子包构建优化器
-    │   ├── tensorboard.py                            BC 与 GRPO 共用的可选 SummaryWriter，创建运行目录并写入有限数值标量
-    │   ├── tensorboard_labels.py                     BC/GRPO 共用的中文展示标签；按实际参数路径动态生成层号，保留原始参数路径与动作标识，不修改训练指标键
-    │   └── tensorboard_monitor.py                    BC/GRPO 模型诊断：真实输入结构图、确定性有界权重/梯度分布、输入技能/独立输出头 Projector、配置 Text/HParams 和 BC 验证混淆矩阵/PR 曲线
-    └── __init__.py                                   共享层入口，不隐式导入可选依赖
-```
-
 ## 配置、数据与仓库文件
 
 ```text
@@ -101,7 +86,7 @@ FFXIV_CCG/
 │   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
 │   │   │   ├── oversampling.py                       职业模型的过采样动作模式、忽略动作和序列权重解析
 │   │   │   ├── policy.py                             合并职业与变体清单，统一校验 YAML、checkpoint 与部署包的模型参数，解析设备和缓存路径
-│   │   │   ├── policy_actions.py                     独立 policy 控制动作定义与校验
+│   │   │   ├── policy_actions.py                     校验策略控制动作，合并职业技能和策略动作的价值定义
 │   │   │   ├── precision.py                          解析 YAML 精度别名，校验缓存类型、checkpoint 参数精度和 FP32 边界
 │   │   │   ├── project.py                            统一读取 YAML 映射和根目录 .env，解析项目路径、并发数与端口，装配系统和职业配置，缓存 schema 与决策时序
 │   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
@@ -140,7 +125,7 @@ FFXIV_CCG/
 │   │   │   ├── collator.py                           按 `history_bank_id` 合并历史引用，补齐历史和场景，预计算可见场景宽度、历史动作数、死亡标记数和有效 token 总数，堆叠当前状态和固定动作监督
 │   │   │   ├── dataset.py                            训练数据集，负责 cache schema 校验、skill vocab 映射、分片批量读取、相同场景窗口终点复用、历史窗口裁剪和 structured tensor 输出
 │   │   │   ├── oversampling.py                       按职业过采样规则匹配动作序列并计算样本权重
-│   │   │   └── sampler.py                            shard-aware batch sampler，按已编译缓存 shard 组织训练/验证 batch
+│   │   │   └── sampler.py                            按缓存分片组织批次，根据样本权重选择普通或加权采样器
 │   │   └── tests/                                    选择、缓存、编码、数据集、合批与采样测试
 │   ├── ccg-fflogs-action-quality/                    uv 工作区成员，负责 FFLogs 离线动作质量标注、增量预检和 Node 分析线程池管理
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
@@ -171,7 +156,8 @@ FFXIV_CCG/
 │   │   │   │   └── trace.py                          逐层隐藏状态和可选的逐头注意力矩阵
 │   │   │   ├── cuda_graph/
 │   │   │   │   ├── __init__.py                       子包入口
-│   │   │   │   └── training.py                       按有效 token 数分档捕获与重放 CUDA 前反向图，复用显存池
+│   │   │   │   ├── training.py                       按有效 token 数分档捕获与重放 CUDA 前反向图，复用显存池
+│   │   │   │   └── warmup.py                         串行预热当前编码器的前后向并捕获 CUDA 图，保持随机状态和原有参数梯度
 │   │   │   ├── kv_cache/
 │   │   │   │   ├── __init__.py                       子包入口
 │   │   │   │   └── prefix.py                         前缀匹配、逐层 K/V 创建与追加、当前状态单独读出
@@ -234,7 +220,7 @@ FFXIV_CCG/
 │   │   ├── pyproject.toml                            将 ccg_models 映射到 src/，声明配置、契约、数据与算子依赖
 │   │   ├── src/
 │   │   │   ├── __init__.py                           轻量包入口，不初始化 PyTorch
-│   │   │   ├── checkpoint.py                         核对输入契约、模型配置、数据规格和词表行数，严格加载推理权重
+│   │   │   ├── checkpoint.py                         解析轮次和数据份数，核对输入契约、模型配置、数据规格和词表行数，严格加载推理权重
 │   │   │   ├── input_contract.py                     输入契约、残差结构、schema 与归一化规则的序列化和恢复
 │   │   │   ├── input_encoder.py                      场景、状态、技能和死亡标记的 FP32 投影与交错布局，支持投影前压紧有效行
 │   │   │   ├── model.py                              组装因果策略模型与独立动作头，调度训练、KV 缓存推理和逐层分析
@@ -245,7 +231,8 @@ FFXIV_CCG/
 │   ├── ccg-models-export/                            uv 工作区成员，负责 ONNX 导出、部署契约、ORT 运行时验证与发布状态校验
 │   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证
 │   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、战斗引擎适配、ONNX Runtime 会话及场景调度
-│   └── ccg-tensorboard/                              uv 工作区成员，负责 BC 和 GRPO 的 TensorBoard 服务、就绪检查和进程回收
+│   ├── ccg-tensorboard/                              BC 与 GRPO 的事件写入、训练监控和 TensorBoard 服务
+│   └── ccg-training/                                 BC 和 GRPO 共用的优化器与指标，以及 BC 训练流程
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交
 ├── third_party/                                      外部项目源码目录，子模块版本由主仓库固定，我们的适配代码放在子模块外

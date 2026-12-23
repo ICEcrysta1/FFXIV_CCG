@@ -7,9 +7,8 @@ import torch
 from ccg_config.optimizer import OptimizerConfig
 from ccg_kernels.master_weights.optimizer import FP32MasterOptimizer
 from ccg_kernels.muon.optimizer import MuonAdamW
+from ccg_training.optimizer import _parameter_groups, build_optimizer
 from torch import nn
-
-from common.training.optimizer import _parameter_groups, build_optimizer
 
 
 class _TinyModel(nn.Module):

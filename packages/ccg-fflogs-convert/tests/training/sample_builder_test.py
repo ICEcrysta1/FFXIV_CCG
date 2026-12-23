@@ -5,9 +5,13 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
+from ccg_contracts.skill_vocab import SkillVocab
+from ccg_fflogs_convert.source.reader import TrainingSourceReader
+from ccg_fflogs_convert.training.history_bank import build_history_bank
 from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.data.file_inventory import FileInventory
 
+from tests._training_cache_fixtures import make_causal_source, make_sample_builder
 from tests.helpers import (
     build_test_scene_context,
     forced_movement_window_token,
@@ -281,7 +285,7 @@ def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(
     from ccg_data.dataset import TrainingDataset
     from ccg_data.encoding.normalizer import Normalizer
 
-    from tests.training._common_fixtures import write_test_compiled_cache
+    from tests._training_cache_fixtures import write_test_compiled_cache
 
     payload = _batch_source()
     for sample in payload["samples"]:
@@ -514,3 +518,74 @@ def test_batch_compile_empty_ranges_do_not_create_samples():
     _payload, reader, _bank, builder = _batch_components()
     assert builder.build_batch(reader, 0, 0) == []
     assert builder.build_batch(reader, reader.num_samples, reader.num_samples) == []
+
+
+def test_empty_history_and_wait_only_history_share_stable_skill_schema():
+    empty = TrainingSourceReader(make_causal_source())
+    wait = TrainingSourceReader(make_causal_source(history_length=1))
+    assert empty.schema == wait.schema
+    assert empty.skill_feature_names == wait.skill_feature_names
+    assert len(empty.skill_feature_names) == 16
+    assert not {"available_charges", "next_cooldown_seconds"}.intersection(empty.skill_feature_names)
+    assert "time_seconds" not in empty.skill_feature_names
+    assert "time_seconds" not in empty.schema.skill_history_fields
+    empty_sample = make_sample_builder(empty).build(empty, 0)
+    wait_sample = make_sample_builder(wait).build(wait, 1)
+    assert empty_sample["history_length"] == 0
+    assert wait_sample["history_length"] == 1
+    assert empty_sample["current_state_abs_values"].shape == (empty.schema.state_layout(empty.action_keys).base_state_dim,)
+    assert wait_sample["current_state_delta_values"].tolist() == [0.0] * empty.schema.state_layout(empty.action_keys).base_state_dim
+    assert empty_sample["label_index"] == wait_sample["label_index"] == empty.action_keys.index("ogcd_wait")
+    assert all("candidate" not in key for key in empty_sample)
+    assert not any(key.startswith("history_skill") for key in empty_sample)
+
+
+def test_current_state_preserves_explicit_missing_values_without_action_dimension():
+    payload = make_causal_source()
+    payload["samples"][0]["context"]["current_state_context"]["tokens"][0]["player_state"] = [None, None, 0.0]
+    reader = TrainingSourceReader(payload)
+    raw = reader.current_state_matrix(0, dtype=torch.float32)
+    assert raw.base_values.tolist() == [[0.0] * 5]
+    assert raw.base_null_mask.tolist() == [[True, True, False, False, False]]
+    sample = make_sample_builder(reader).build(reader, 0)
+    assert sample["current_state_null_mask"].tolist() == [True, True, False, False, False]
+    assert sample["current_state_abs_values"].tolist() == [0.0] * 5
+    assert sample["current_state_delta_values"].tolist() == [0.0] * 5
+    assert sample["current_state_delta_reset_mask"].tolist() == [False, False, True, True, True]
+
+
+def test_sample_rejects_misaligned_fixed_output_label():
+    payload = make_causal_source()
+    payload["samples"][0]["label"]["action_index"] = 0
+    reader = TrainingSourceReader(payload)
+    with pytest.raises(ValueError, match="does not match output index"):
+        make_sample_builder(reader).build(reader, 0)
+
+
+def test_request_time_values_are_supervision_and_do_not_create_skill_inputs():
+    payload = make_causal_source()
+    reader = TrainingSourceReader(payload)
+    baseline = make_sample_builder(reader).build(reader, 0)
+    context = payload["samples"][0]["context"]
+    context["action_values"][0] = 3.0
+    reader = TrainingSourceReader(payload)
+    changed = make_sample_builder(reader).build(reader, 0)
+    assert changed["action_values"][0].item() == 3.0
+    assert torch.equal(changed["current_state_abs_values"], baseline["current_state_abs_values"])
+    assert changed["history_length"] == 0
+
+
+def test_execution_metrics_are_independent_of_model_state_and_not_model_features():
+    payload = make_causal_source(history_length=1)
+    context = payload["samples"][1]["context"]
+    context["state_history_context"]["execution_metrics"][0]["cumulative_dot_potency"] = 123.0
+    context["state_history_context"]["tokens"][0]["target_buff_state"] = [1.0, 2.0]
+    reader = TrainingSourceReader(payload)
+    sample = make_sample_builder(reader).build(reader, 1)
+    bank = build_history_bank(reader, normalizer=None,
+                              skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
+                              skill_feature_names=reader.skill_feature_names,
+                              int_dtype=torch.int32, float_dtype=torch.float32)
+    assert bank["cumulative_dot_potencies"].tolist() == [0.0, 123.0]
+    assert bank["state_abs_values"][1, -2:].tolist() == [1.0, 2.0]
+    assert sample["history_end"] == 2

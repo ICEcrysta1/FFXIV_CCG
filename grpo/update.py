@@ -12,10 +12,9 @@ from ccg_models.repetition import (
     prepare_repetition_penalty,
 )
 from ccg_models_replay.parallel import collate_live_batches
-
-from common.training.metrics import MetricAccumulator
-from common.training.tensorboard import write_scalar_metrics
-from common.training.tensorboard_monitor import TensorBoardMonitor
+from ccg_tensorboard.monitor import TensorBoardMonitor
+from ccg_tensorboard.writer import write_scalar_metrics
+from ccg_training.metrics import MetricAccumulator
 
 from .config import GrpoConfig
 from .storage import GrpoDecision, GrpoRolloutStore
