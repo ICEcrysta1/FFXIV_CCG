@@ -1,21 +1,20 @@
 """常驻 Node 客户端的协议、取消、背压与资源回收测试。"""
 
-from concurrent.futures import CancelledError, ThreadPoolExecutor
-from dataclasses import replace
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
-from threading import Event
 import time
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from dataclasses import replace
+from threading import Event
 
 import pytest
+from ccg_fflogs_action_quality import node_pool
+from ccg_fflogs_action_quality.config import BridgeConfig
 
-from scripts.action_quality.config import BridgeConfig
-from scripts.action_quality import node_pool
-
+from common.policy.config import PROJECT_ROOT
 
 FAKE_NODE = r'''
 import json
@@ -332,7 +331,7 @@ def test_close_during_reader_startup_waits_for_reader_cleanup(fake_config, monke
 
 @pytest.fixture
 def real_runtime(tmp_path):
-    node = Path(__file__).resolve().parents[2] / ".node/runtime/bin/node"
+    node = PROJECT_ROOT / ".node/runtime/bin/node"
     node_executable = str(node) if node.is_file() else shutil.which("node")
     if not node_executable:
         pytest.skip("需要 Node 来验证真实 worker_threads 协议")

@@ -7,8 +7,7 @@ function bootstrap(analyzerRoot, nodeModules, {skipChdir = false} = {}) {
   if (!fs.existsSync(path.join(analyzerRoot, 'src/parser/AVAILABLE_MODULES.ts'))) {
     throw new Error('分析器源码缺失，请先运行 git submodule update --init');
   }
-  const projectRoot = path.resolve(__dirname, '../../..');
-  const paths = [nodeModules, path.join(nodeModules, '.pnpm/node_modules'), path.join(projectRoot, 'node_modules')];
+  const paths = [nodeModules, path.join(nodeModules, '.pnpm/node_modules'), ...module.paths];
   const resolve = name => require.resolve(name, {paths});
   // Lingui 从工作目录发现上游配置；工作线程共用宿主目录，不能自行 chdir。
   if (skipChdir) {

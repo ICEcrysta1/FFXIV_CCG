@@ -13,10 +13,35 @@ FFXIV_CCG/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_cli 包入口
 │   │   ├── __main__.py                               python3 -m ccg_cli 入口，调用 menu.main
-│   │   ├── menu.py                                   解析菜单编号、--action 及下载、转换和模型分析参数，选择 checkpoint、确认续训并分发命令。--action fflogs 支持交互下载或指定 single、batch、encounters
+│   │   ├── menu.py                                   解析菜单编号、--action 及下载、标注、转换和模型分析参数，选择 checkpoint、确认续训并分发命令。--action fflogs 支持交互下载或指定 single、batch、encounters
+│   │   ├── annotate.py                               发现批量输入，调用 ccg_fflogs_action_quality 预检并调度缺失或过期的标注，报告进度、失败和退出状态
 │   │   ├── convert.py                                解析输入路径和模型配置，调用 ccg_fflogs_convert 按训练配额或指定文件编译缓存
 │   │   └── download.py                               校验下载参数，管理认证、请求中断和连接释放，调用 ccg_fflogs_download
-│   └── tests/                                        菜单、续训确认、Bash 入口、下载和转换命令测试
+│   └── tests/                                        菜单、续训确认、Bash 入口、下载、标注和转换命令测试
+├── packages/ccg-fflogs-action-quality/               FFLogs 离线动作质量标注包
+│   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-action-quality 的包配置，setuptools 将 ccg_fflogs_action_quality 映射到 src/ 并打包 Node 运行时的 .cjs 文件
+│   ├── src/                                          按职业和副本选择分析模块，在原始 JSON 中加入 analysis，保存到 annotated 对应层级
+│   │   ├── runtime/                                  Node 无界面分析运行层，不修改上游代码
+│   │   │   ├── extract/                              通用与职业专属结构化证据提取器
+│   │   │   │   ├── black_mage.cjs                    黑魔循环、Proc、DoT 和资源证据；展示优先级不当作严重度
+│   │   │   │   ├── common.cjs                        通用读条中断、插入和连击问题定位
+│   │   │   │   └── machinist.cjs                     机工野火/超荷/整备/机器人窗口、冷却偏移和量谱历史
+│   │   │   ├── analyze.cjs                           调用上游适配器与 Parser，选择模块并构造统一分析契约
+│   │   │   ├── attribution.cjs                       捕获规则实际命中的动作，在错误类别下保存事件引用并沿用整场等级
+│   │   │   ├── bootstrap.cjs                         复用上游 Babel 变换，补齐 DOM 与样式加载环境；禁用 jiti 共享磁盘缓存以避免权限和并发写入故障
+│   │   │   ├── pool.cjs                              单个 Node 宿主的有界工作线程池：请求分发、任务超时、退出回收与 RSS 软预算收缩
+│   │   │   ├── pool_worker.cjs                       常驻分析线程：只初始化一次模块，每份日志独立分析，完成后回收临时对象
+│   │   │   ├── references.cjs                        原始事件精确索引匹配，保留 actor 实例、重复和未匹配语义
+│   │   │   ├── routing.cjs                           根据日志职业和副本选择模块，未知职业拒绝降级
+│   │   │   ├── run.cjs                               Node 入口，兼容单请求与常驻线程池模式，经标准输入输出交换分析 JSON
+│   │   │   ├── serialize.cjs                         消息、Map 和证据数据序列化，不执行网页组件
+│   │   │   └── time.cjs                              标注统一使用战斗起点相对毫秒，事件、窗口和已声明证据时刻共用换算
+│   │   ├── __init__.py                               ccg_fflogs_action_quality 包入口
+│   │   ├── config.py                                 从配置和 .env 解析分析器、Node 路径及超时，按模型配置定位 raw 输入，结合 CPU、待处理数量和内存预算限制并发
+│   │   ├── node_pool.py                              常驻 Node 宿主客户端：有界并行请求、按身份分发响应、超时取消与进程/管道回收
+│   │   ├── runner.py                                 调用 Node、校验源文件身份并原子保存合并 JSON；规范产物以字节前缀校验原始字段，旧排版回退语义比较
+│   │   └── scan.py                                   标注索引预检与有界进程校验，未变化文件只查元数据，定期保存进度并支持取消后续扫描
+│   └── tests/                                        标注配置、增量预检、输出校验、Node 客户端和运行时测试
 ├── packages/ccg-fflogs-convert/                      FFLogs 日志转换与训练缓存编译包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-fflogs-convert 的包配置，setuptools 将 ccg_fflogs_convert 映射到 src/
 │   ├── src/                                          提取动作、构建场景上下文、驱动状态机回放并编译最终训练 cache
@@ -122,30 +147,7 @@ FFXIV_CCG/
 │   │   ├── scene_state.py                            共享 raw FP32 场景执行视图、同刻事实批次和纯 ETA/停机剩余合成；两段使用各自冻结时间，不回写移动/scene token
 │   │   └── state_machine_types.py                    进程内 Rust 状态机 API 的不可变返回类型：时间线位置、动作提交/校验、外部事实、policy 决策和观测结果
 │   └── tests/                                        原生引擎适配、文件索引、JSON 读写和场景测试
-├── scripts/                                          离线标注、模型回放、独立 ONNX 导出及原有命令入口
-│   ├── action_quality/                               离线动作质量桥接，自动选择职业/副本模块，原始 JSON 加 analysis 后保存到 annotated 对应层级
-│   │   ├── runtime/                                  Node 无界面分析运行层，不修改上游代码
-│   │   │   ├── extract/                              通用与职业专属结构化证据提取器
-│   │   │   │   ├── black_mage.cjs                    黑魔循环、Proc、DoT 和资源证据；展示优先级不当作严重度
-│   │   │   │   ├── common.cjs                        通用读条中断、插入和连击问题定位
-│   │   │   │   └── machinist.cjs                     机工野火/超荷/整备/机器人窗口、冷却偏移和量谱历史
-│   │   │   ├── analyze.cjs                           调用上游适配器与 Parser，选择模块并构造统一分析契约
-│   │   │   ├── attribution.cjs                       捕获规则实际命中的动作，在错误类别下保存事件引用并沿用整场等级
-│   │   │   ├── bootstrap.cjs                         复用上游 Babel 变换，补齐 DOM 与样式加载环境；禁用 jiti 共享磁盘缓存以避免权限和并发写入故障
-│   │   │   ├── pool.cjs                              单个 Node 宿主的有界工作线程池：请求分发、任务超时、退出回收与 RSS 软预算收缩
-│   │   │   ├── pool_worker.cjs                       常驻分析线程：只初始化一次模块，每份日志独立分析，完成后回收临时对象
-│   │   │   ├── references.cjs                        原始事件精确索引匹配，保留 actor 实例、重复和未匹配语义
-│   │   │   ├── routing.cjs                           根据日志职业和副本选择模块，未知职业拒绝降级
-│   │   │   ├── run.cjs                               Node 入口，兼容单请求与常驻线程池模式，经标准输入输出交换分析 JSON
-│   │   │   ├── serialize.cjs                         消息、Map 和证据数据序列化，不执行网页组件
-│   │   │   └── time.cjs                              标注统一使用战斗起点相对毫秒，事件、窗口和已声明证据时刻共用换算
-│   │   ├── __init__.py                               包入口
-│   │   ├── __main__.py                               python3 -m scripts.action_quality 入口
-│   │   ├── cli.py                                    批量输入发现、清单预检后仅调度过期或缺失标注、进度、失败汇总与退出状态
-│   │   ├── config.py                                 复用 .env、策略模型 YAML 和职业严重度权重，按 CPU、待处理数量与内存软预算限制并发
-│   │   ├── node_pool.py                              常驻 Node 宿主客户端：有界并行请求、按身份分发响应、超时取消与进程/管道回收
-│   │   ├── runner.py                                 调用 Node、校验源文件身份并原子保存合并 JSON；规范产物以字节前缀校验原始字段，旧排版回退语义比较
-│   │   └── scan.py                                   标注索引预检与有界进程校验，未变化文件只查元数据，定期保存进度并支持取消后续扫
+├── scripts/                                          模型回放、独立 ONNX 导出及原有命令入口
 │   ├── autoregressive_replay/                        状态机驱动的模型自回归回放包，通过共用 `PolicyBackend` 在 PyTorch checkpoint 与已验证 ONNX 部署包之间切换；Rust 状态机由进程内 `InProcessBackend` 直接调用，模型后端共用 live batch、重复惩罚、合法 mask、采样和轨迹推进，并支持逐决策 PT/ORT parity、性能/PPG 报告及固定完整轨迹上的历史长度消融；并行轨迹各持有独立 `AutoregressiveReplaySession`，共用一个多队列引擎与有界 `ReplayCacheStore`，单 session 也支持按轨迹 reset 复用
 │   │   ├── outputs/                                  回放结果输出模块目录
 │   │   │   ├── __init__.py                           回放输出导出入口
@@ -208,6 +210,7 @@ FFXIV_CCG/
 │   │   ├── manifest.schema.json                      ONNX 部署 manifest 的 JSON Schema
 │   │   └── workflow.py                               根目录 Bash 菜单入口的 Python 工作流入口；empty/scene 验收共享模型与多队列引擎，普通 ONNX 回放复用批量入口
 │   ├── __init__.py                                   scripts 包入口
+│   ├── action_quality.py                             保留 python3 -m scripts.action_quality 命令，调用 ccg_cli.menu.run_annotation
 │   ├── dataset_compression.py                        一次性迁移旧 raw/annotated 普通 JSON 到 `.json.br`；核对标注与原始战斗一致后移除旧 source SHA，默认保留原文件
 │   ├── fflogs_scraper.py                             保留 python3 -m scripts.fflogs_scraper 命令，调用 ccg_cli.menu.run_download
 │   ├── ffxiv_ccg.py                                  保留 python3 -m scripts.ffxiv_ccg 命令，调用 ccg_cli.menu

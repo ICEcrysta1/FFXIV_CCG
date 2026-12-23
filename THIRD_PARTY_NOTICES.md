@@ -8,7 +8,7 @@
 - 上游：<https://github.com/xivanalysis/xivanalysis>
 - 位置：`third_party/xivanalysis/`（Git 子模块）
 - 版本：由主仓库记录的子模块 commit 固定，可通过 `git submodule status` 查看。
-- 使用范围：由 `scripts/action_quality/` 的离线桥接调用，分析 raw 日志并导出结构化 JSON；训练和部署不直接导入该组件。
+- `packages/ccg-fflogs-action-quality/` 的离线桥接调用该组件分析 raw 日志并导出结构化 JSON。训练和部署不直接导入该组件。
 - 许可证：MIT，原始文件见 [third_party/xivanalysis/LICENSE](./third_party/xivanalysis/LICENSE)。
 
 以下保留上游完整版权声明与许可文本。分发包含该组件代码的产物时，须一并保留该声明。

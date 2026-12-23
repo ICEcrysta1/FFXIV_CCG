@@ -52,7 +52,7 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 ./ffxiv_ccg.sh
 ```
 
-在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、转换库 `ccg-fflogs-convert` 和分析库 `ccg-models-analysis` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。
+在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、标注库 `ccg-fflogs-action-quality`、转换库 `ccg-fflogs-convert` 和分析库 `ccg-models-analysis` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。
 
 修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
 
@@ -106,7 +106,7 @@ git submodule update --init -- third_party/xivanalysis
 该依赖采用 MIT 许可，原始许可证保留在
 [third_party/xivanalysis/LICENSE](./third_party/xivanalysis/LICENSE)，来源与完整许可声明见
 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。离线桥接入口为
-`python3 -m scripts.action_quality`，安装和输出契约见 [命令行说明](./docs/命令行使用说明.md#附录-d离线动作质量标注)。
+`./ffxiv_ccg.sh --action annotate`，安装和输出契约见 [命令行说明](./docs/命令行使用说明.md#附录-d离线动作质量标注)。
 
 Project-owned source code in this repository is licensed under the GNU
 General Public License v3.0 only (GPL-3.0-only); see LICENSE. Third-party

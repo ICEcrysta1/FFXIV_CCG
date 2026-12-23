@@ -101,7 +101,7 @@ def test_noninteractive_resume_never_reads_stdin(monkeypatch):
     assert "--force-resume-data-mismatch" in calls[1][1]
 
 
-@pytest.mark.parametrize("action, message", [("annotate", "工具执行失败，Python 退出码：2"),
+@pytest.mark.parametrize("action, message", [("replay", "工具执行失败，Python 退出码：2"),
                                             ("export", "ONNX 图已导出，但 PT/ORT parity 门禁未通过")])
 def test_tool_failure_returns_one_and_reports_error(monkeypatch, capsys, action, message):
     monkeypatch.setattr(menu, "configured_checkpoint", lambda _path: selected_checkpoint())

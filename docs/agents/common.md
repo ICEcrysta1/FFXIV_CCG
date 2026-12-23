@@ -152,7 +152,7 @@ FFXIV_CCG/
 ├── docs/                                             项目文档目录；agents/ 面向智能体，其他文件保留使用说明与时间戳分析记录
 │   ├── agents/                                       智能体按任务查阅的项目目录与职责说明
 │   │   ├── grpo.md                                   GRPO 后训练目录与职责
-│   │   ├── tests.md                                  Rust 与 Python 测试目录及覆盖职责
+│   │   ├── tests.md                                  Rust、Python 与 Node 测试目录及覆盖职责
 │   │   ├── common.md                                 共享组件、配置、数据目录及仓库公共文件
 │   │   ├── fight-engine.md                           Rust 核心、职业和原生绑定及状态机运行边界
 │   │   ├── scripts.md                                统一命令行、数据下载、标注、转换、回放、模型分析、导出及共享运行工具
@@ -167,7 +167,8 @@ FFXIV_CCG/
 │   ├── Tools/                                        旧工具脚本和辅助程序
 │   └── Training/                                     旧训练代码与配置
 ├── packages/
-│   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择及下载、转换和模型分析参数解析
+│   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择及下载、标注、转换和模型分析参数解析
+│   ├── ccg-fflogs-action-quality/                    uv 工作区成员，负责 FFLogs 离线动作质量标注、增量预检和 Node 分析线程池管理
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
 │   ├── ccg-fflogs-download/                          uv 工作区成员，负责 FFLogs API 查询、报告解析和单场及批量下载
 │   ├── ccg-fight-engine/                             Rust 状态机核心和共享基线测试工具

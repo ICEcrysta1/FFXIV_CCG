@@ -1,4 +1,4 @@
-"""离线标注 CLI，复用公共数据发现与环境变量加载。"""
+"""按标注参数预检输入，调度分析并回收工作进程。"""
 
 import argparse
 import logging
@@ -8,33 +8,27 @@ from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecut
 from pathlib import Path
 from threading import Event
 
-from ccg_runtime.json_io import is_json_file
-
-from common.data.layout import find_dataset_json_files
-
-from .config import annotation_worker_count, default_raw_root, load_bridge_config
-from .node_pool import NodePool
-from .runner import (
+from ccg_fflogs_action_quality.config import (
+    annotation_worker_count,
+    default_raw_root,
+    load_bridge_config,
+)
+from ccg_fflogs_action_quality.node_pool import NodePool
+from ccg_fflogs_action_quality.runner import (
     analyzer_commit,
     annotate_file,
     annotation_is_current,
     output_path_for_source,
 )
-from .scan import AnnotationInventory
+from ccg_fflogs_action_quality.scan import AnnotationInventory
+from ccg_runtime.json_io import is_json_file
+
+from common.data.layout import find_dataset_json_files
 
 logger = logging.getLogger(__name__)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="raw JSON -> annotated JSON 离线动作质量标注")
-    parser.add_argument("inputs", nargs="*", type=Path, help="raw JSON 文件或目录；默认从模型输入阶段定位同级 raw")
-    parser.add_argument("--output-root", type=Path, help="评估输出根目录；默认 raw 同级 annotated")
-    parser.add_argument("--source-root", type=Path, help="自定义输入阶段根目录，保留其下相对层级")
-    parser.add_argument("--limit", type=int, help="只处理前 N 份，便于验证")
-    parser.add_argument("--force", action="store_true", help="忽略已有标注，重新分析所选文件")
-    args = parser.parse_args()
-    if args.limit is not None and args.limit < 1:
-        parser.error("--limit must be positive")
+def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     config = load_bridge_config()
     inputs = args.inputs or [default_raw_root()]

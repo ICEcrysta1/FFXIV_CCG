@@ -16,12 +16,10 @@ from ccg_runtime.json_io import atomic_write_json, read_json_bytes
 
 from common.data.layout import map_dataset_output_path
 
-from .config import BridgeConfig
+from .config import RUNTIME, BridgeConfig, node_environment
 
 if TYPE_CHECKING:
     from .node_pool import NodePool
-
-RUNTIME = Path(__file__).parent / "runtime" / "run.cjs"
 
 
 def _check_cancelled(stop: Event | None) -> None:
@@ -204,13 +202,10 @@ def annotate_file(
     if pool is not None:
         analysis = pool.annotate(request, stop=stop)
     else:
-        process_env = dict(os.environ)
-        for key in ("FFLOGS_V2_CLIENT_ID", "FFLOGS_V2_CLIENT_SECRET"):
-            process_env.pop(key, None)
         result = _run_node(
             [config.node, str(RUNTIME)],
             input=json.dumps(request, ensure_ascii=False),
-            cwd=RUNTIME.parent, env=process_env, stop=stop,
+            cwd=RUNTIME.parent, env=node_environment(), stop=stop,
             text=True, encoding="utf-8", errors="replace", timeout=config.timeout,
         )
         if result.returncode:

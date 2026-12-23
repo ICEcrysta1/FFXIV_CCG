@@ -16,9 +16,8 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from threading import BoundedSemaphore, Event, Lock, Thread, current_thread
 
-from .config import BridgeConfig, annotation_worker_count
+from .config import RUNTIME, BridgeConfig, annotation_worker_count, node_environment
 
-RUNTIME = Path(__file__).parent / "runtime" / "run.cjs"
 _STDERR_LIMIT = 64 * 1024
 _POLL_SECONDS = 0.05
 
@@ -132,12 +131,9 @@ class NodePool:
                 self._raise_unavailable_locked()
                 if self._ready:
                     return
-                environment = dict(os.environ)
-                for key in ("FFLOGS_V2_CLIENT_ID", "FFLOGS_V2_CLIENT_SECRET"):
-                    environment.pop(key, None)
                 process = subprocess.Popen(
                     self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    cwd=self.config.analyzer_root, env=environment, start_new_session=True,
+                    cwd=self.config.analyzer_root, env=node_environment(), start_new_session=True,
                 )
                 self._process = process
                 os.set_blocking(process.stdin.fileno(), False)
@@ -214,7 +210,8 @@ class NodePool:
             future.cancel()
         try:
             self._send(process, {"id": request_id, "type": "cancel"}, time.monotonic() + 0.2)
-        except Exception:
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            # 宿主已退出或管道阻塞时，保留调用方原本的取消或超时异常。
             pass
 
     def _read_stdout(self, process):

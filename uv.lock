@@ -17,6 +17,7 @@ conflicts = [[
 [manifest]
 members = [
     "ccg-cli",
+    "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
     "ccg-models-analysis",
@@ -73,6 +74,7 @@ name = "ccg-cli"
 version = "0.2.0"
 source = { editable = "packages/ccg-cli" }
 dependencies = [
+    { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
     { name = "ccg-models-analysis" },
@@ -81,11 +83,23 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
 ]
+
+[[package]]
+name = "ccg-fflogs-action-quality"
+version = "0.2.0"
+source = { editable = "packages/ccg-fflogs-action-quality" }
+dependencies = [
+    { name = "ccg-runtime" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "ccg-runtime", editable = "packages/ccg-runtime" }]
 
 [[package]]
 name = "ccg-fflogs-convert"
@@ -381,6 +395,7 @@ source = { virtual = "." }
 default-groups = ["dev", "onnx-gpu"]
 dependencies = [
     { name = "ccg-cli" },
+    { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
     { name = "ccg-models-analysis" },
@@ -420,6 +435,7 @@ onnx-gpu = [
 [package.metadata]
 requires-dist = [
     { name = "ccg-cli", editable = "packages/ccg-cli" },
+    { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "ccg-models-analysis", editable = "packages/ccg-models-analysis" },

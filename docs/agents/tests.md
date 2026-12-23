@@ -2,7 +2,7 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件集中记录 `packages/` 下的命令行、FFLogs 下载与转换、模型分析、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 与 Node 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
+本文件集中记录 `packages/` 下的命令行、FFLogs 下载、标注、转换、模型分析、共享运行工具和 Rust 状态机测试，`tests/` 下的 Python 测试，以及 pytest 配置和测试产物。Rust 测试消费真实 C# 生成的 JSON 基线，不包含或调用 C#；临时差分探针仅放在忽略目录 `.tmp/rust-migration/`。
 
 ## 目录与覆盖职责
 
@@ -11,8 +11,24 @@ FFXIV_CCG/
 ├── packages/
 │   ├── ccg-cli/tests/
 │   │   ├── menu_test.py                              菜单分发、checkpoint 选择、交互续训确认、监控回收和 Bash 入口帮助
+│   │   ├── annotate_test.py                          标注命令的清单预检、增量跳过、强制重跑、并发限制、缺省模型变体和中断处理
 │   │   ├── convert_test.py                           转换命令的输入路径与选项、默认训练配额、并发上限和空编译结果处理
 │   │   └── download_test.py                          下载命令帮助、参数校验与分发、认证和中断后的客户端回收
+│   ├── ccg-fflogs-action-quality/tests/              离线标注的 Python 和 Node 测试，与包内 src/ 的目录和模块对应
+│   │   ├── runtime/
+│   │   │   ├── extract/
+│   │   │   │   ├── black_mage_test.cjs               黑魔窗口、资源错误和循环时间
+│   │   │   │   └── machinist_test.cjs                机工量谱和循环引用处理
+│   │   │   ├── analyze_test.cjs                      Git 版本不可用时仍可分析
+│   │   │   ├── attribution_test.cjs                  命中动作归因和整场错误等级
+│   │   │   ├── references_test.cjs                   packetID、实例、未知目标和重复事件匹配
+│   │   │   ├── routing_test.cjs                      按职业和副本选择分析模块
+│   │   │   ├── serialize_test.cjs                    消息参数、Map 和严重程度序列化
+│   │   │   └── time_test.cjs                         战斗时间原点、预读负值和持续时间
+│   │   ├── config_test.py                            标注配置、路径、环境变量和并发限制
+│   │   ├── node_pool_test.py                         常驻 Node 客户端与线程池的并发、复用、异常、取消和资源回收
+│   │   ├── runner_test.py                            标注合并、原始数据保留、失败保护和 Node 进程管理，递归运行 runtime/ 下的 Node 测试
+│   │   └── scan_test.py                              标注索引预检、进度保存和扫描恢复
 │   ├── ccg-fflogs-convert/tests/                     FFLogs 转换测试，按包内 src/ 的目录和模块名组织 *_test.py
 │   │   ├── cache/
 │   │   │   ├── cache_compile_test.py                 训练与验证配额、缓存签名及复用、共享引擎和串并行编译一致性
@@ -153,9 +169,6 @@ FFXIV_CCG/
 │   │   │   ├── test_real_checkpoint_padding.py       本地真实 46.9M 参数 BF16 checkpoint 的 profile/vocab/容量与 CUDA padding 回归；`RUN_REAL_ONNX_EXPORT=1` 时额外执行 BF16 export/checker/ORT 全链路慢速门禁，artifact 缺失时跳过
 │   │   │   └── test_tensor_runtime.py                ORT Tensor I/O 职责级测试，覆盖 CPU I/O Binding、bool NumPy 回退、非 bool DLPack 路径和 CUDA BF16 golden NPZ 字节确定性
 │   │   ├── __init__.py                               子包入口
-│   │   ├── action_quality_runtime.test.cjs           Node 职业路由、实例事件匹配、消息序列化与机工量谱循环引用边界测试
-│   │   ├── test_action_quality.py                    离线标注 raw 保留、目录映射、失败保护、.env 和职业权重隔离测试
-│   │   ├── test_action_quality_pool.py               常驻 Node 客户端与线程池的并发、复用、异常、取消和资源回收测试
 │   │   ├── test_dataset_compression.py               旧战斗数据压缩迁移、标注来源一致性和验证后删除测试
 │   │   ├── test_dataset_layout.py                    数据阶段路径映射、区间目录校验、旧目录兼容与转换按副本/区间分组测试
 │   │   └── test_setup.py                             验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
@@ -196,6 +209,7 @@ FFXIV_CCG/
 │   │   ├── test_train_cli.py                         训练 CLI 直接执行入口和 `--resume` 参数转发测试
 │   │   └── test_training_optimizations.py            因果层、紧凑输入、多种头宽下的变长注意力与 CUDA 图重放等价性、重复惩罚缓存、padding、指标累积和 checkpoint/梯度等价性测试
 │   ├── __init__.py                                   测试包入口，显式声明 `tests` 为可导入包
+│   ├── _action_quality_fixtures.py                   标注命令和标注包共用的原始报告、桥接配置及 Node 进程模拟与清理夹具
 │   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
 │   ├── test_black_mage_skill_config.py               黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
 │   ├── test_common_boundaries.py                     冷启动验证基础组件与共享训练配置不隐式加载脚本、训练或 PyTorch，并约束 common 不反向导入业务入口

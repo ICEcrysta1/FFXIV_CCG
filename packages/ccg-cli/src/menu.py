@@ -231,6 +231,22 @@ def run_download(argv: list[str], *, prog: str | None = None) -> None:
     download.run(args, parser)
 
 
+def run_annotation(argv: list[str], *, prog: str | None = None) -> int:
+    parser = argparse.ArgumentParser(prog=prog, description="raw JSON -> annotated JSON 离线动作质量标注")
+    parser.add_argument("inputs", nargs="*", type=Path, help="raw JSON 文件或目录，默认从模型输入阶段定位同级 raw")
+    parser.add_argument("--output-root", type=Path, help="评估输出根目录，默认 raw 同级 annotated")
+    parser.add_argument("--source-root", type=Path, help="自定义输入阶段根目录，保留其下相对层级")
+    parser.add_argument("--limit", type=int, help="只处理前 N 份，便于验证")
+    parser.add_argument("--force", action="store_true", help="忽略已有标注，重新分析所选文件")
+    args = parser.parse_args(argv)
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive")
+
+    from . import annotate
+
+    return annotate.run(args, parser)
+
+
 def run_conversion(argv: list[str], *, default_training_selection: bool) -> None:
     """菜单默认按训练配额转换，原模块命令默认转换全部输入。"""
     parser = argparse.ArgumentParser(
@@ -340,6 +356,8 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             action_args = ["batch", target, "--count", str(count)]
         run_download(action_args, prog="./ffxiv_ccg.sh --action fflogs")
         return 0
+    if action == "annotate":
+        return run_annotation(action_args or [], prog="./ffxiv_ccg.sh --action annotate")
     if action == "convert":
         run_conversion(action_args or [], default_training_selection=True)
         return 0
@@ -368,7 +386,6 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
         if interactive and not force_resume_data_mismatch:
             force_resume_data_mismatch = confirm_resume(selected, selection)
     modules = {
-        "annotate": ("scripts.action_quality", []),
         "train": ("training.train", []),
         "resume": ("training.train", ["--resume", selected["path"]] if selected else []),
         "grpo": ("grpo", ["--checkpoint", selected["path"]] if selected else []),
@@ -403,14 +420,14 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、convert 或 analysis 的参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert 或 analysis 的参数。",
     )
     parser.add_argument("-h", "--help", action="store_true", help="显示帮助并退出")
     parser.add_argument("--action", default="menu", help="menu 或 " + ", ".join(action for action, _ in MENU_ENTRIES))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")
     parser.add_argument("--force-resume-data-mismatch", action="store_true", help="明确允许续训数据份数变化")
     args, extra = parser.parse_known_args(argv)
-    if args.action.strip().lower() in {"fflogs", "convert", "analysis"}:
+    if args.action.strip().lower() in {"fflogs", "annotate", "convert", "analysis"}:
         if args.help:
             extra.append("--help")
     elif args.help:

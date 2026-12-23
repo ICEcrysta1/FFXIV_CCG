@@ -14,11 +14,12 @@ from common.configuration.environment import (
 )
 from common.configuration.yaml import load_yaml_mapping
 from common.policy.config import (
+    PROJECT_ROOT,
     load_policy_config,
     resolve_policy_model_config_path,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = Path(__file__).parent / "runtime" / "run.cjs"
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,12 @@ class BridgeConfig:
     timeout: float
     max_workers: int
     memory_budget_mb: int = 2048
+
+
+def node_environment() -> dict[str, str]:
+    """离线分析进程无需继承 FFLogs 下载凭据。"""
+    return {key: value for key, value in os.environ.items()
+            if key not in {"FFLOGS_V2_CLIENT_ID", "FFLOGS_V2_CLIENT_SECRET"}}
 
 
 def annotation_worker_count(config: BridgeConfig, task_count: int) -> int:

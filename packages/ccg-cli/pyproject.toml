@@ -2,9 +2,16 @@
 name = "ccg-cli"
 version = "0.2.0"
 requires-python = ">=3.12"
-dependencies = ["ccg-fflogs-convert", "ccg-fflogs-download", "ccg-models-analysis", "ccg-runtime"]
+dependencies = [
+    "ccg-fflogs-action-quality",
+    "ccg-fflogs-convert",
+    "ccg-fflogs-download",
+    "ccg-models-analysis",
+    "ccg-runtime",
+]
 
 [tool.uv.sources]
+ccg-fflogs-action-quality = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-fflogs-download = { workspace = true }
 ccg-models-analysis = { workspace = true }
