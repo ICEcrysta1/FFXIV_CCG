@@ -6,6 +6,7 @@
 
 ### Added
 
+- BC 在训练和验证中按真实标签分别记录 GCD 与 oGCD Top-1，等待计入 oGCD。启用 MTP 时还会按各级有效标签记录 Top-1 与 Top-3。
 - 状态机支持外部 `player_death` 死亡重置标记：系统清零 MP 和公共 Buff，黑魔清空职业 Buff、量谱与计时截止时刻；取消尚未结算的旧读条及排队动作，保留 DoT、GCD、技能冷却和历史。同刻旧效果及周期结算先完成，再执行重置；机工暂未实现职业死亡清理。
 - 死亡事件成功提交后，Rust `ExternalEventResult.token`／Python `result.token` 返回独立的 `<dead/>`，普通外部事实返回空值。标记不占用技能 ID，不扩展状态数值或 25 个可选动作。
 - FFLogs 转换器读取当前玩家的 `death` 日志，按统一时间线向状态机提交死亡重置事实，支持初始时刻死亡及与场景事实同刻结算。转换后的 PT 独立保存 `history_markers`，记录 `<dead/>` 的时间、已生效历史插入位置和首次可见样本步号；读取器只返回当前样本可见的标记前缀，不扩展技能词表和数值状态。
@@ -13,6 +14,7 @@
 
 ### Breaking Changes
 
+- BC 验证、回放报告、GRPO 奖励与贪心保护统一采用每秒威力 PPS。训练配置改为 `training.pps`，木桩按 `duration_seconds` 运行。验证回放的 KV 开关改为 `TRAINING_VAL_PPS_USE_KV_CACHE`。GRPO 轨迹格式升级为 8，旧轨迹需要重新采样。BC 缓存可复用，旧评分不参与 PPS 最佳模型比较。
 - 删除 `scripts/` 目录，所有 `python3 -m scripts.*` 命令停止支持。请改用 `./ffxiv_ccg.sh --action <操作名>`。旧数据的一次性压缩迁移工具一并移除，现有 `.json.br` 文件仍可正常读写。
 - TensorBoard 服务迁到 `packages/ccg-tensorboard`。手动启动请使用 `./ffxiv_ccg.sh --action tensorboard`。BC 训练、续训与 GRPO 仍按各自配置自动启停监控。
 - 主干普通残差由逐层 `r*x+a*x0` 替换为四路 Hyper-Connections：attention／FFN 各自学习动态 pre、post 与 Sinkhorn 残差混合，pre 交给下一子层，末端按最后 pre 加权读出；移除四个 `residual_mix_*` 配置，保留与 Full AttnRes 的互斥选择，主干统一要求 PreNorm。SwiGLU 在 FP32 中将 up 裁剪至 `[-10, 10]`，gate 在 SiLU 前仅裁剪上界 `10`。checkpoint 输入契约一次由 `25` 升至 `26`，旧 checkpoint 需重新训练，部署包和 GRPO 轨迹需重新生成；本次不改变 raw bank、归一化或 compiled cache，可复用既有数据缓存。

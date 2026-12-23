@@ -32,14 +32,13 @@ from ..diagnostics import RuntimeDebugRecorder
 from ..optimizer import build_optimizer
 from .checkpoint import (
     _best_metric_key,
-    _checkpoint_metrics,
     _epoch_checkpoint_name,
     _load_resume_checkpoint,
     _restore_best_state,
     _restore_rng_state,
     _restore_scheduler_state,
     _save_checkpoint,
-    _top1_val_ppg_average,
+    _top1_val_pps_average,
     _validate_resume_checkpoint,
 )
 from .dataloaders import build_dataloaders
@@ -245,9 +244,8 @@ def run_training(
                 best_key, best_val_metrics = _restore_best_state(
                     resume_checkpoint,
                     Path(resume_path),
-                    ppg_enabled=config.ppg.enabled,
+                    pps_enabled=config.pps.enabled,
                 )
-            last_val_metrics = _checkpoint_metrics(resume_checkpoint)
             _restore_rng_state(resume_checkpoint)
             logger.info(
                 "从 checkpoint=%s 的第 %d 轮继续训练，下一轮为 %d",
@@ -327,16 +325,16 @@ def run_training(
                 **validation_kwargs,
             )
             last_val_metrics = val_metrics
-            if config.ppg.enabled:
-                from ccg_models_replay.ppg import evaluate_training_metrics
+            if config.pps.enabled:
+                from ccg_models_replay.pps import evaluate_training_metrics
 
                 val_metrics.update(evaluate_training_metrics(
                     model=model, dataset=val_dataset, data_spec=data_spec,
                     vocab=vocab, config=config, device=device,
                 ))
-                val_metrics["top1_val_ppg_average"] = _top1_val_ppg_average(
+                val_metrics["top1_val_pps_average"] = _top1_val_pps_average(
                     val_metrics["top1_accuracy"],
-                    val_metrics["val_ppg_normalized"],
+                    val_metrics["val_pps_normalized"],
                 )
             if tensorboard_writer is not None:
                 epoch_step = global_step
@@ -356,13 +354,13 @@ def run_training(
                     tensorboard_writer, {"index": epoch}, prefix="epoch", global_step=epoch_step,
                 )
                 tensorboard_monitor.log_epoch(global_step=epoch_step)
-            if config.ppg.enabled:
+            if config.pps.enabled:
                 logger.info(
                     "\n%s",
                     format_metrics(val_metrics, epoch=f"{epoch}/{config.max_epochs}"),
                 )
 
-            current_key = _best_metric_key(val_metrics, ppg_enabled=config.ppg.enabled)
+            current_key = _best_metric_key(val_metrics, pps_enabled=config.pps.enabled)
             is_best = best_key is None or current_key > best_key
             if is_best:
                 best_key = current_key
@@ -403,7 +401,7 @@ def run_training(
             "data_spec": data_spec,
             "best_val_score": None if best_key is None else best_key[0],
             "best_val_top1_accuracy": best_val_metrics.get("top1_accuracy", 0.0),
-            "best_val_ppg": best_val_metrics.get("val_ppg", 0.0),
+            "best_val_pps": best_val_metrics.get("val_pps", 0.0),
             "last_val_metrics": last_val_metrics,
             "output_dir": config.output_dir,
         }

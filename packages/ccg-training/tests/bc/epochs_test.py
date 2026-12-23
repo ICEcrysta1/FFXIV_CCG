@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.repetition import RepetitionConfig
-from ccg_fixtures.model import TinyModel
+from ccg_fixtures.model import TinyModel, make_batch, make_data_spec
+from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.pytorch.backend import torch
+from ccg_models.model import CausalPolicyModel
 from ccg_training.bc import epochs
 from ccg_training.bc.epochs import train_epoch, validate
 
@@ -125,6 +128,65 @@ def test_mtp_logs_raw_loss_and_applies_resumed_step_weight(capsys):
     assert metrics["loss"] == pytest.approx((3 * 3 + 1.3) / 4)
     assert [v for tag, v, _ in writer.values if tag == "训练/记录区间/MTP原始损失"] == pytest.approx([3, 1])
     assert [v for tag, v, _ in writer.values if tag == "训练/记录区间/MTP总权重"] == pytest.approx([0, 0.3])
+
+
+@pytest.mark.parametrize("mtp", [False, True])
+def test_skill_and_future_accuracies_count_valid_targets_per_interval_and_epoch(mtp, monkeypatch, capsys):
+    spec = make_data_spec(
+        num_actions=4, action_keys=("fire", "ice", "swiftcast", "ogcd_wait"),
+        action_to_vocab_id=(1, 2, 3, 4), action_is_gcd=(True, True, False, False),
+    )
+    config = ModelConfig(d_model=16, n_layers=1, n_heads=2, ff_dim=32, dropout=0.0)
+    model = CausalPolicyModel(spec, config, vocab_size=5)
+    if mtp:
+        model.mtp = MultiTokenPrediction(config, depth=2)
+
+    # 主策略总是预测等待，各级未来动作排序固定为 0、1、2、3。
+    def score(hidden):
+        logits = torch.tensor([3.0, 2.0, 1.0, 0.0])
+        return hidden[..., :4] * 0 + (logits.flip(0) if hidden.ndim == 2 else logits)
+
+    monkeypatch.setattr(model, "compute_action_logits", score)
+    batches = []
+    for labels, targets in (
+        ([0, 1, 2, 3], [[0, 3], [2, 0], [3, -100], [-100, -100]]),
+        ([0], [[0, 1]]),
+        ([3], [[-100, -100]]),
+    ):
+        batch = make_batch(spec, batch_size=len(labels))
+        batch["label_index"] = torch.tensor(labels)
+        if mtp:
+            batch["mtp_targets"] = torch.tensor(targets)
+        batches.append(batch)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
+    writer = _ScalarRecorder()
+    train = train_epoch(
+        model, batches, optimizer, scheduler, torch.device("cpu"), tensorboard_writer=writer,
+        tensorboard_log_every_steps=2, mtp_schedule=(lambda _: 0.1) if mtp else None,
+    )
+    val = validate(model, batches, torch.device("cpu"))
+    assert "mtp_loss" not in val
+    for metrics in (train, val):
+        assert metrics["top1_accuracy"] == pytest.approx(2 / 6)
+        assert metrics["gcd_top1_accuracy"] == 0
+        assert metrics["ogcd_top1_accuracy"] == pytest.approx(2 / 3)
+        if mtp:
+            assert metrics["mtp_1_top1_accuracy"] == pytest.approx(2 / 4)
+            assert metrics["mtp_1_top3_accuracy"] == pytest.approx(3 / 4)
+            assert metrics["mtp_2_top1_accuracy"] == pytest.approx(1 / 3)
+            assert metrics["mtp_2_top3_accuracy"] == pytest.approx(2 / 3)
+        else:
+            assert not any(key.startswith("mtp_") for key in metrics)
+    assert [v for tag, v, _ in writer.values if tag.endswith("/GCD Top-1准确率")] == [0]
+    assert [v for tag, v, _ in writer.values if tag.endswith("/oGCD Top-1准确率")] == [0.5, 1.0]
+    assert [v for tag, v, _ in writer.values if tag.endswith("/MTP第2级Top-1准确率")] == pytest.approx(
+        [1 / 3] if mtp else []
+    )
+    summary = capsys.readouterr().err
+    assert "GCD@1 0.00%" in summary
+    assert "oGCD@1 66.67%" in summary
+    assert ("MTP-2@3 66.67%" in summary) == mtp
 
 
 def test_monitor_receives_encoded_batch_gradients_before_update_and_actual_outputs():

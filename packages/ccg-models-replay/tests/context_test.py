@@ -798,7 +798,7 @@ def test_live_window_reconstructs_resets_from_complete_history():
         assert canonical["history_cursor"] == index
 
 
-def test_ppg_delta_matches_full_context_across_resets_and_unchanged_cursors():
+def test_pps_delta_matches_full_context_across_resets_and_unchanged_cursors():
     full, canonical = _live_builder_fixture()
     delta, _ = _live_builder_fixture()
     for builder in (full, delta):

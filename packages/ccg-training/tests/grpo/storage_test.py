@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from ccg_config.json import read_json
 from ccg_config.versions import GRPO_ROLLOUT_FORMAT
 from ccg_fixtures.grpo import make_decision, make_rollout_contract
 from ccg_kernels.pytorch.backend import torch
@@ -20,8 +21,8 @@ def test_grpo_rollout_store_persists_and_streams_cpu_decisions(tmp_path):
     entry = store.write_trajectory(
         scene_json_path=tmp_path / "scene.json",
         decisions=(decision,),
-        ppg=12.5,
-        greedy_ppg=10.0,
+        pps=12.5,
+        greedy_pps=10.0,
         reward=2.5,
     )
     store.set_advantages((1.25,))
@@ -31,6 +32,10 @@ def test_grpo_rollout_store_persists_and_streams_cpu_decisions(tmp_path):
     )
     assert entry.path.is_file()
     assert store.manifest_path.is_file()
+    for record in (safe_torch_load(entry.path), read_json(store.manifest_path)["trajectories"][0]):
+        assert record["pps"] == entry.pps == 12.5
+        assert record["greedy_pps"] == entry.greedy_pps == 10.0
+        assert record["reward"] == entry.reward == 2.5
     minibatches = list(store.iter_minibatches(1))
     assert len(minibatches) == 1
     loaded_decisions, loaded_advantages = minibatches[0]
@@ -46,7 +51,7 @@ def test_grpo_rollout_store_rejects_previous_input_format(tmp_path):
     store = GrpoRolloutStore(tmp_path / "grpo", input_contract=make_rollout_contract(), iteration=1, run_id="old-format")
     entry = store.write_trajectory(
         scene_json_path=tmp_path / "scene.json", decisions=(make_decision(history_length=0, scene_length=0, action_index=0),),
-        ppg=1.0, greedy_ppg=1.0, reward=0.0,
+        pps=1.0, greedy_pps=1.0, reward=0.0,
     )
     store.set_advantages((1.0,))
     write_pt(entry.path, {"format": GRPO_ROLLOUT_FORMAT - 1, "decisions": []})
@@ -61,7 +66,7 @@ def test_grpo_store_rejects_incomplete_anchored_input_before_write(tmp_path, fie
     store = GrpoRolloutStore(tmp_path / "grpo", input_contract=make_rollout_contract(), iteration=1, run_id="missing")
     with pytest.raises(ValueError, match="state_reset_mask"):
         store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                               ppg=1.0, greedy_ppg=0.0, reward=1.0)
+                               pps=1.0, greedy_pps=0.0, reward=1.0)
     assert not store.entries
 
 
@@ -71,7 +76,7 @@ def test_grpo_store_rejects_invalid_dead_boundaries_before_write(tmp_path, posit
     store = GrpoRolloutStore(tmp_path / "grpo", input_contract=make_rollout_contract(), iteration=1, run_id="dead")
     with pytest.raises(ValueError, match="history_dead_positions"):
         store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                               ppg=1.0, greedy_ppg=0.0, reward=1.0)
+                               pps=1.0, greedy_pps=0.0, reward=1.0)
     assert not store.entries
 
 
@@ -82,7 +87,7 @@ def test_grpo_store_rejects_missing_dead_input_before_write(tmp_path, field):
     store = GrpoRolloutStore(tmp_path / "grpo", input_contract=make_rollout_contract(), iteration=1, run_id="dead")
     with pytest.raises(ValueError, match=field):
         store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                               ppg=1.0, greedy_ppg=0.0, reward=1.0)
+                               pps=1.0, greedy_pps=0.0, reward=1.0)
     assert not store.entries
 
 
@@ -93,7 +98,7 @@ def test_grpo_store_rejects_raw_states_before_write(tmp_path, raw_field):
     store = GrpoRolloutStore(tmp_path / "grpo", input_contract=make_rollout_contract(), iteration=1, run_id="raw")
     with pytest.raises(ValueError, match="not raw context"):
         store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                               ppg=1.0, greedy_ppg=0.0, reward=1.0)
+                               pps=1.0, greedy_pps=0.0, reward=1.0)
     assert not store.entries
 
 
@@ -111,7 +116,7 @@ def test_grpo_store_validates_independent_window_metadata(tmp_path, metadata, er
     store = GrpoRolloutStore(tmp_path / "grpo", input_contract=make_rollout_contract(), iteration=1, run_id="metadata")
     with pytest.raises(ValueError, match=error):
         store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                               ppg=1.0, greedy_ppg=0.0, reward=1.0)
+                               pps=1.0, greedy_pps=0.0, reward=1.0)
     assert not store.entries
 
 
@@ -120,7 +125,7 @@ def test_grpo_cursor_roundtrips_after_history_reset_without_entering_model_batch
                        context_metadata={"history_cursor": 301})
     store = GrpoRolloutStore(tmp_path / "grpo", input_contract=make_rollout_contract(), iteration=1, run_id="reset")
     entry = store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                                   ppg=1.0, greedy_ppg=0.0, reward=1.0)
+                                   pps=1.0, greedy_pps=0.0, reward=1.0)
     store.set_advantages((1.0,))
     payload = safe_torch_load(entry.path)
     assert payload["decisions"][0]["context_metadata"] == {"history_cursor": 301}
@@ -142,7 +147,7 @@ def test_grpo_store_rejects_window_metadata_inside_model_batch(tmp_path):
     store = GrpoRolloutStore(tmp_path / "grpo", input_contract=make_rollout_contract(), iteration=1, run_id="mixed")
     with pytest.raises(ValueError, match="outside the model batch"):
         store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                               ppg=1.0, greedy_ppg=0.0, reward=1.0)
+                               pps=1.0, greedy_pps=0.0, reward=1.0)
 
 
 @pytest.mark.parametrize("location", ["batch", "decision", "contract"])
@@ -151,7 +156,7 @@ def test_grpo_store_rejects_same_width_action_order_drift_on_read(tmp_path, loca
     store = GrpoRolloutStore(tmp_path, iteration=1, input_contract=contract)
     decision = make_decision(history_length=1, scene_length=1, action_index=0)
     entry = store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                                   ppg=1, greedy_ppg=0, reward=1)
+                                   pps=1, greedy_pps=0, reward=1)
     payload = safe_torch_load(entry.path)
     if location == "batch":
         keys = payload["decisions"][0]["batch"]["action_keys"][0]
@@ -177,13 +182,13 @@ def test_grpo_store_validates_base_masks_and_binary_availability_before_write(tm
     decision.batch["current_state_vectors"][0, 3] = .5
     with pytest.raises(ValueError, match="availability|binary"):
         store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                               ppg=1, greedy_ppg=0, reward=1)
+                               pps=1, greedy_pps=0, reward=1)
     assert not store.entries
     decision.batch["current_state_vectors"][0, 3] = 1
     store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                           ppg=1, greedy_ppg=0, reward=1)
+                           pps=1, greedy_pps=0, reward=1)
     assert len(store.entries) == 1
     decision.batch["action_keys"][0].reverse()
     with pytest.raises(ValueError, match="action order"):
         store.write_trajectory(scene_json_path=tmp_path / "scene.json", decisions=(decision,),
-                               ppg=1, greedy_ppg=0, reward=1)
+                               pps=1, greedy_pps=0, reward=1)

@@ -105,7 +105,7 @@ FFXIV_CCG/
 │   │   │   ├── schema.py                             训练样本、场景窗口、状态字段、快照顺序与死亡标记校验，恢复缓存和 checkpoint 中的训练结构
 │   │   │   ├── skill_vocab.py                        正式技能与 policy 动作组成的模型技能词表
 │   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
-│   │   │   └── training.py                           定义 BC 运行参数、MTP 深度和权重、动作质量和价值偏好损失、PPG 与诊断配置，按梯度精度确定权重精度
+│   │   │   └── training.py                           定义 BC 运行参数、MTP 深度和权重、动作质量和价值偏好损失、PPS 与诊断配置，按梯度精度确定权重精度
 │   │   └── tests/                                    职业、策略、优化器、监控与输入输出契约测试
 │   ├── ccg-data/                                     uv 工作区成员，负责训练数据选择、缓存读写格式、样本合批和模型输入编码
 │   │   ├── pyproject.toml                            声明配置、契约、运行工具和 ccg-kernels 依赖
@@ -216,7 +216,7 @@ FFXIV_CCG/
 │   │   │   │   └── position_encoding.py              旋转位置编码与层间共享的 FP32 三角函数表
 │   │   │   ├── sampling/
 │   │   │   │   ├── __init__.py                       子包入口
-│   │   │   │   ├── logits.py                         动作分数的 FP32 softcap、合法性过滤、排序与采样
+│   │   │   │   ├── logits.py                         动作分数的 FP32 softcap、逐标签 Top-1、Top-3 命中判断、合法性过滤、排序与采样
 │   │   │   │   └── top_p.py                          回放与策略更新共用的概率截断和归一化，更新时保留已采样动作
 │   │   │   └── swiglu/
 │   │   │       ├── __init__.py                       子包入口
@@ -230,13 +230,13 @@ FFXIV_CCG/
 │   │   │   ├── checkpoint.py                         解析轮次和数据份数，核对输入契约、模型配置、数据规格和词表行数，严格加载推理权重
 │   │   │   ├── input_contract.py                     输入契约、残差结构、schema 与归一化规则的序列化和恢复
 │   │   │   ├── input_encoder.py                      场景、状态、技能和死亡标记的 FP32 投影与交错布局，支持投影前压紧有效行
-│   │   │   ├── model.py                              组装因果策略模型与独立动作头，调度训练、KV 缓存推理和逐层分析，训练时为 MTP 右移动作标签并共享技能嵌入和动作头
+│   │   │   ├── model.py                              组装因果策略模型与独立动作头，调度训练、KV 缓存推理和逐层分析，按真实动作统计 GCD 和 oGCD 命中，训练与验证时为 MTP 右移标签并共享技能嵌入和动作头
 │   │   │   ├── precision.py                          选择 checkpoint 参数精度，转换主干和输出头，保留输入投影与 mHC 系数的 FP32 精度
 │   │   │   └── repetition.py                         连续重复动作的惩罚掩码、缓存和分数调整
 │   │   └── tests/                                    模型输入、权重、推理与动作输出测试
 │   ├── ccg-models-analysis/                          uv 工作区成员，负责模型分析、缓存补编译与分析图输出
 │   ├── ccg-models-export/                            uv 工作区成员，负责 ONNX 导出、部署契约、ORT 运行时验证与发布状态校验
-│   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证
+│   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPS 评估和 PT/ORT 一致性验证
 │   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、战斗引擎适配、ONNX Runtime 会话及场景调度
 │   ├── ccg-tensorboard/                              BC 与 GRPO 的事件写入、训练监控和 TensorBoard 服务
 │   └── ccg-training/                                 BC 训练与续训、GRPO 后训练及共用的优化器与指标
@@ -269,11 +269,11 @@ FFXIV_CCG/
 
 ## 上下文与缓存契约
 
-内部推进与公开 `AdvanceTo` 共用同一个事件内核。阶段 3 的历史和最新状态统一为上一动作后与当前请求快照，按请求身份关联并冻结；wait 的动作后状态来自决策落实时，历史裁剪不丢失已知前序快照。真实动作前后统计与模型状态独立保存。阶段 4 已删除技能绝对时间 `time_seconds`，技能数值特征为 16 维，两段基础状态继续保留时间，移除两段累计威力及冗余 mp_ratio 后共 80 维；独立技能状态注册表按两段快照、固定动作顺序、可用性／当前层数／恢复时间展开，使当前黑魔 25 个动作的状态值为 80 + 25 × 2 × 3 = 230 维，null/reset 为 80 维；在线历史身份从当前请求状态获取时间，并逐字段确认复用。阶段 5 编码顺序为场景、状态、技能交错、最新状态，所有有效场景、历史状态/动作、死亡事件及最新状态共用 model.context_capacity token 总预算，默认 1024；每条死亡标记占一个 token，各样本有效前缀压紧后统一补齐，物理序列也不超过预算。窗口重置和额外裁剪保留所选动作窗口首尾边界的死亡标记，同边界多次死亡保持原顺序，零动作历史也可包含死亡 token；历史游标仍只统计动作。当前 canonical 17、桥接 20、checkpoint 输入 26、样本 schema 12、cache v26/转换 v29、部署 29/manifest 17、GRPO rollout 7；字段归一化契约为 4。
+内部推进与公开 `AdvanceTo` 共用同一个事件内核。阶段 3 的历史和最新状态统一为上一动作后与当前请求快照，按请求身份关联并冻结；wait 的动作后状态来自决策落实时，历史裁剪不丢失已知前序快照。真实动作前后统计与模型状态独立保存。阶段 4 已删除技能绝对时间 `time_seconds`，技能数值特征为 16 维，两段基础状态继续保留时间，移除两段累计威力及冗余 mp_ratio 后共 80 维；独立技能状态注册表按两段快照、固定动作顺序、可用性／当前层数／恢复时间展开，使当前黑魔 25 个动作的状态值为 80 + 25 × 2 × 3 = 230 维，null/reset 为 80 维；在线历史身份从当前请求状态获取时间，并逐字段确认复用。阶段 5 编码顺序为场景、状态、技能交错、最新状态，所有有效场景、历史状态/动作、死亡事件及最新状态共用 model.context_capacity token 总预算，默认 1024；每条死亡标记占一个 token，各样本有效前缀压紧后统一补齐，物理序列也不超过预算。窗口重置和额外裁剪保留所选动作窗口首尾边界的死亡标记，同边界多次死亡保持原顺序，零动作历史也可包含死亡 token；历史游标仍只统计动作。当前 canonical 17、桥接 21、checkpoint 输入 26、样本 schema 12、cache v26/转换 v29、部署 29/manifest 17、GRPO rollout 8；字段归一化契约为 4。
 
-完整历史 bank 保存原始 FP32 ABS、相邻 DELTA、null 和 reset；当前状态也保存 raw ABS/DELTA，场景保存完整绝对时间。ContextEncoder 在模型外统一进行窗口 gather、ABS 重锚、场景裁剪排序及有符号归一化，数值输入保持 FP32。基础状态只有 time_seconds 以首个可见 request_state.time_seconds 为原点，首条使用偏移、后续使用 DELTA，缺失恢复和重锚仅为时间列设置 ABS reset；MP、布尔、层数、量谱和有上限的剩余时长逐步使用归一化绝对值，技能三元组也保持绝对值。战斗时间和场景起止坐标使用保存的 normalizer 契约 time_scale，GCD、冷却、Buff/DoT 剩余时间、明确声明秒单位的量谱及场景持续时长使用 duration_scale，两者默认均为 270 秒；时间坐标和场景持续时长不 clipping。MP/耗蓝除以 10000，计数资源和已注册 Buff 层数除以各自上限；场景目标数截断到 0～5 后除以 5，单次威力截断到 0～2000 后除以 2000。状态中的当前层数除以保存的技能注册上限，可用性保持 0/1，下一层恢复秒数除以 duration_scale；历史技能移除充能与恢复时间两列，保留的 max_charges 仍除以冻结记录中的自身原值，累计威力不进入模型，只在真实执行 metadata 中用于 PPG。模型新增零初始化的 state_reset_proj；超过共享 token 预算时保留 K=8 条完整状态/动作记录并重新累积；每次重置按新历史锚点重新计算有效场景，离线随机读取和实时回放共用确定性的分块窗口规则，真实引擎时间、伤害与 PPG 分母不重置。ONNX 宿主执行同一编码，图接收已编码的 14 个输入，包含独立的 `history_dead_positions`／`history_dead_mask`；重锚后 KV prefix 必须重建。
+完整历史 bank 保存原始 FP32 ABS、相邻 DELTA、null 和 reset；当前状态也保存 raw ABS/DELTA，场景保存完整绝对时间。ContextEncoder 在模型外统一进行窗口 gather、ABS 重锚、场景裁剪排序及有符号归一化，数值输入保持 FP32。基础状态只有 time_seconds 以首个可见 request_state.time_seconds 为原点，首条使用偏移、后续使用 DELTA，缺失恢复和重锚仅为时间列设置 ABS reset；MP、布尔、层数、量谱和有上限的剩余时长逐步使用归一化绝对值，技能三元组也保持绝对值。战斗时间和场景起止坐标使用保存的 normalizer 契约 time_scale，GCD、冷却、Buff/DoT 剩余时间、明确声明秒单位的量谱及场景持续时长使用 duration_scale，两者默认均为 270 秒；时间坐标和场景持续时长不 clipping。MP/耗蓝除以 10000，计数资源和已注册 Buff 层数除以各自上限；场景目标数截断到 0～5 后除以 5，单次威力截断到 0～2000 后除以 2000。状态中的当前层数除以保存的技能注册上限，可用性保持 0/1，下一层恢复秒数除以 duration_scale；历史技能移除充能与恢复时间两列，保留的 max_charges 仍除以冻结记录中的自身原值，累计威力不进入模型，只在真实执行 metadata 中用于 PPS。模型新增零初始化的 state_reset_proj；超过共享 token 预算时保留 K=8 条完整状态/动作记录并重新累积；每次重置按新历史锚点重新计算有效场景，离线随机读取和实时回放共用确定性的分块窗口规则，真实引擎时间、伤害与 PPS 分母不重置。ONNX 宿主执行同一编码，图接收已编码的 14 个输入，包含独立的 `history_dead_positions`／`history_dead_mask`；重锚后 KV prefix 必须重建。
 
-上下文字段声明集中于 context_fields.py；raw batch 的场景使用 scene_abs_values，编码后只保留 scene_vectors。dataset 在读取边界显式映射现有 cache 磁盘场景字段，本次模型字段、技能归一化和绝望 MP 门槛变化必须一次性重建旧产物，后续读取参数调整仍复用同一 raw cache。Normalizer 只提供正式状态编码元数据与技能归一化，不再保留旧状态 normalize/inverse 接口。LiveBatchBuilder 的 history_cursor 通过独立 context_metadata 保存，窗口长度由 history_mask 得出，起点由 cursor−length 得出；GRPO rollout 7 同样独立序列化元数据，并在文件头/manifest 保存唯一输入契约、校验内外动作顺序；死亡位置与 mask 随 prepared batch 保存，旧输入契约的 rollout 需重新生成。此次技能状态表、历史特征、mp_ratio 移除及绝对状态/双时间尺度变化必须从 raw 重新转换旧 PT；checkpoint、GRPO 轨迹和部署包也需按新契约重新生成。历史消融先按模型 context_capacity/history_reset_keep 选择正式窗口，再按 max_history 保留最近 N 条，消融长度不改变正式重置周期。
+上下文字段声明集中于 context_fields.py；raw batch 的场景使用 scene_abs_values，编码后只保留 scene_vectors。dataset 在读取边界显式映射现有 cache 磁盘场景字段，本次模型字段、技能归一化和绝望 MP 门槛变化必须一次性重建旧产物，后续读取参数调整仍复用同一 raw cache。Normalizer 只提供正式状态编码元数据与技能归一化，不再保留旧状态 normalize/inverse 接口。LiveBatchBuilder 的 history_cursor 通过独立 context_metadata 保存，窗口长度由 history_mask 得出，起点由 cursor−length 得出；GRPO rollout 8 同样独立序列化元数据，并在文件头/manifest 保存唯一输入契约、校验内外动作顺序；死亡位置与 mask 随 prepared batch 保存，旧输入契约的 rollout 需重新生成。此次技能状态表、历史特征、mp_ratio 移除及绝对状态/双时间尺度变化必须从 raw 重新转换旧 PT；checkpoint、GRPO 轨迹和部署包也需按新契约重新生成。历史消融先按模型 context_capacity/history_reset_keep 选择正式窗口，再按 max_history 保留最近 N 条，消融长度不改变正式重置周期。
 
 ## 模型结构与产物兼容性
 

@@ -29,7 +29,7 @@ from .scheduler import gcd_request_delay, is_gcd_decision
 REPLAY_SKILL_IGNORED_FIELDS = frozenset(
     {"skill_key", "skill_name", "invalid_reason", "skill_id"}
 )
-_PPG_INPUT_LOCK = Lock()
+_PPS_INPUT_LOCK = Lock()
 
 
 @dataclass
@@ -108,7 +108,7 @@ def observe_live_context(backend, state):
 class LiveBatchBuilder:
     """使用 compiled cache 的 schema 和 scene 模板构造 live 推理输入。
 
-    回放读取完整观测，训练 PPG 用单调游标读取新增历史，
+    回放读取完整观测，训练 PPS 用单调游标读取新增历史，
     scene 向量来自 scene provider（模型输入，与状态机解耦）。
     """
 
@@ -178,13 +178,13 @@ class LiveBatchBuilder:
         return ContextEncoder(self._normalizer, self._schema, layout=self._layout).to(self._device)
 
     def build_raw(self, state):
-        """PPG 单向推进，工作线程只准备 CPU 原料，合批后统一编码。"""
+        """PPS 单向推进，工作线程只准备 CPU 原料，合批后统一编码。"""
         canonical = self._backend.observe_vector_delta_at(
             state.timestamp, next_observation_timestamp=state.timestamp + gcd_request_delay(state),
             after_sequence=len(self._request_times),
         ).context
         # Rust 观测并行；CPU 小张量操作频繁释放和重取 GIL，多线程交错会拖慢整批。
-        with _PPG_INPUT_LOCK:
+        with _PPS_INPUT_LOCK:
             return self._raw_batch(
                 canonical, gcd_phase=is_gcd_decision(state.context["gcd_remaining_seconds"]),
                 max_history=self._max_history, history_markers=self._backend.history_markers,

@@ -31,11 +31,11 @@ def _detach_batch_to_cpu(batch: Mapping[str, object]) -> dict[str, object]:
         }
 
 
-def _ppg_from_result(result) -> float:
-    """读取状态机执行轨迹的 PPG，禁止退回动作预演或单步威力。"""
-    if result.ppg is None:
-        raise RuntimeError("GRPO rollout did not produce PPG")
-    return float(result.ppg)
+def _pps_from_result(result) -> float:
+    """使用回放按实际模拟时长计算的直伤与 DoT 每秒总威力。"""
+    if result.pps is None:
+        raise RuntimeError("GRPO rollout did not produce PPS")
+    return float(result.pps)
 
 
 def _run_scene_rollout(

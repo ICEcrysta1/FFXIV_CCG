@@ -39,8 +39,8 @@ class StoredGrpoTrajectory:
 
     path: Path
     scene_json_path: Path
-    ppg: float
-    greedy_ppg: float
+    pps: float
+    greedy_pps: float
     reward: float
     decision_count: int
     advantage: float | None = None
@@ -193,8 +193,8 @@ class GrpoRolloutStore:
         *,
         scene_json_path: Path,
         decisions: Sequence[GrpoDecision],
-        ppg: float,
-        greedy_ppg: float,
+        pps: float,
+        greedy_pps: float,
         reward: float,
     ) -> StoredGrpoTrajectory:
         """原子写入一条完整轨迹，并只将轻量索引留在内存。"""
@@ -207,8 +207,8 @@ class GrpoRolloutStore:
             "format": GRPO_ROLLOUT_FORMAT,
             "model_input_contract": self.input_contract.to_dict(),
             "scene_json_path": str(Path(scene_json_path).resolve()),
-            "ppg": float(ppg),
-            "greedy_ppg": float(greedy_ppg),
+            "pps": float(pps),
+            "greedy_pps": float(greedy_pps),
             "reward": float(reward),
             "decisions": [_decision_to_payload(decision, self.data_spec, self.state_layout) for decision in decision_list],
         }
@@ -216,8 +216,8 @@ class GrpoRolloutStore:
         entry = StoredGrpoTrajectory(
             path=trajectory_path,
             scene_json_path=Path(scene_json_path).resolve(),
-            ppg=float(ppg),
-            greedy_ppg=float(greedy_ppg),
+            pps=float(pps),
+            greedy_pps=float(greedy_pps),
             reward=float(reward),
             decision_count=len(decision_list),
         )
@@ -298,8 +298,8 @@ class GrpoRolloutStore:
                 {
                     "path": str(entry.path.relative_to(self.iteration_dir)),
                     "scene_json_path": str(entry.scene_json_path),
-                    "ppg": entry.ppg,
-                    "greedy_ppg": entry.greedy_ppg,
+                    "pps": entry.pps,
+                    "greedy_pps": entry.greedy_pps,
                     "reward": entry.reward,
                     "decision_count": entry.decision_count,
                     "advantage": entry.advantage,

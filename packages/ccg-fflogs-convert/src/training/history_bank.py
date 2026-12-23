@@ -191,7 +191,6 @@ def build_history_bank(
         "state_delta_reset_mask": state_delta_reset_mask,
         "state_skill_state": torch.cat((torch.zeros((1, state_matrix.skill_state.shape[-1]), dtype=torch.float32), state_matrix.skill_state), dim=0),
         "action_keys": tuple(action_keys),
-        # PPG 使用原始历史威力；kind 已经在 skill_features 中以数值维度保存。
         "skill_potencies": torch.tensor(skill_potencies, dtype=float_dtype),
         "cumulative_dot_potencies": torch.tensor(
             cumulative_dot_potencies,

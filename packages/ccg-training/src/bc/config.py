@@ -22,13 +22,13 @@ from ccg_contracts.tensorboard import TensorBoardConfig
 from ccg_contracts.training import (
     ActionQualityLossConfig,
     MTPConfig,
-    PpgConfig,
+    PpsConfig,
     RunConfig,
     RuntimeDebugConfig,
     ValuePreferenceConfig,
 )
 
-VAL_PPG_USE_KV_CACHE_ENV = "TRAINING_VAL_PPG_USE_KV_CACHE"
+VAL_PPS_USE_KV_CACHE_ENV = "TRAINING_VAL_PPS_USE_KV_CACHE"
 
 
 def _parse_value_preference_config(training: dict[str, object]) -> ValuePreferenceConfig:
@@ -73,24 +73,27 @@ def _parse_mtp_config(training: dict[str, object]) -> MTPConfig:
     return config
 
 
-def _parse_ppg_config(training: dict[str, object]) -> PpgConfig:
-    """读取 PPG 评估参数及验证回放的机器本地 KV 开关。"""
-    raw = training.get("ppg", {}) or {}
-    if not isinstance(raw, dict):
-        raise TypeError("training.ppg must be a mapping")
-    config = PpgConfig(
+def _parse_pps_config(training: dict[str, object]) -> PpsConfig:
+    """读取 PPS 评估参数及验证回放的机器本地 KV 开关。"""
+    if "ppg" in training:
+        raise ValueError("training.ppg 已移除，请使用 training.pps 并用 duration_seconds 设置木桩时长")
+    raw = training.get("pps", {})
+    if not isinstance(raw, Mapping):
+        raise TypeError("training.pps must be a mapping")
+    if "gcd_count" in raw:
+        raise ValueError("training.pps.gcd_count 已移除，请使用 duration_seconds 设置木桩时长")
+    return PpsConfig(
         enabled=parse_strict_bool(
-            raw.get("enabled", PpgConfig.enabled), field_name="training.ppg.enabled"
+            raw.get("enabled", PpsConfig.enabled), field_name="training.pps.enabled"
         ),
-        gcd_count=int(raw.get("gcd_count", PpgConfig.gcd_count)),
-        normalization=float(raw.get("normalization", PpgConfig.normalization)),
-        use_kv_cache=resolve_env_bool(VAL_PPG_USE_KV_CACHE_ENV, default=False),
+        duration_seconds=_positive_number(
+            raw.get("duration_seconds", PpsConfig.duration_seconds), "training.pps.duration_seconds"
+        ),
+        normalization=_positive_number(
+            raw.get("normalization", PpsConfig.normalization), "training.pps.normalization"
+        ),
+        use_kv_cache=resolve_env_bool(VAL_PPS_USE_KV_CACHE_ENV, default=False),
     )
-    if config.gcd_count < 1:
-        raise ValueError("training.ppg.gcd_count must be >= 1")
-    if config.normalization <= 0.0:
-        raise ValueError("training.ppg.normalization must be > 0")
-    return config
 
 
 def _parse_runtime_debug_config(training: dict[str, object]) -> RuntimeDebugConfig:
@@ -210,7 +213,7 @@ def load_run_config(path: Path) -> RunConfig:
         ),
         value_preference=_parse_value_preference_config(training_raw),
         mtp=_parse_mtp_config(training_raw),
-        ppg=_parse_ppg_config(training_raw),
+        pps=_parse_pps_config(training_raw),
         tensorboard=TensorBoardConfig.from_mapping(training_raw.get("tensorboard")),
     )
 

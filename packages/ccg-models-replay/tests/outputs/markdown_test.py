@@ -23,6 +23,7 @@ def test_markdown_output(tmp_path):
         ReplayResult(
             rows, Path("checkpoint.pt"), Path("scene.pt"), "cpu",
             backend_metrics={"scope": "backend_lifetime"},
+            duration_seconds=2.5, pps=120.0,
         ),
         output,
     )
@@ -31,6 +32,8 @@ def test_markdown_output(tmp_path):
     assert "炽炎 0.700" in text
     assert "冰封 0.200" in text
     assert "共享后端累计；内存为进程/PyTorch 设备峰值" in text
+    assert "模拟时长（秒） `2.5`" in text
+    assert "PPS（直伤与持续伤害总威力 / 模拟秒数） `120.0`" in text
 
     ort_output = tmp_path / "ort.md"
     write_markdown(

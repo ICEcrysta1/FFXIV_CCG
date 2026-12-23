@@ -170,9 +170,9 @@ def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
     # final.pt 的 epoch 是 8，把 max_epochs 提高到 12 后即可合法续训。
     write_pt(output_dir / "final.pt", {"epoch": 8})
     # 文件名看起来是第 5 轮，载荷却是 20 轮，应按载荷判定。
-    write_pt(output_dir / "epoch_005_val_ppg_500.00.pt", {"epoch": 20})
+    write_pt(output_dir / "epoch_005_val_pps_500.00.pt", {"epoch": 20})
     # 正常中间 checkpoint 仍然可续训。
-    write_pt(output_dir / "epoch_003_val_ppg_480.00.pt", {"epoch": 3})
+    write_pt(output_dir / "epoch_003_val_pps_480.00.pt", {"epoch": 3})
 
     resumable, rejected, skipped = menu.collect_checkpoint_candidates(
         output_dir,
@@ -181,12 +181,12 @@ def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
 
     assert skipped == ()
     assert {item.path.name: item.epoch for item in resumable} == {
-        "epoch_003_val_ppg_480.00.pt": 3,
+        "epoch_003_val_pps_480.00.pt": 3,
         "final.pt": 8,
     }
     assert {item.path.name: item.epoch for item in rejected} == {
         "best.pt": 12,
-        "epoch_005_val_ppg_500.00.pt": 20,
+        "epoch_005_val_pps_500.00.pt": 20,
     }
     assert all(
         item.max_files is UNKNOWN_MAX_FILES

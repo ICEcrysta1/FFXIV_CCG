@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from ccg_cli import menu
 from ccg_cli import training as train_cli
-from ccg_contracts.training import PpgConfig, RunConfig
+from ccg_contracts.training import PpsConfig, RunConfig
 from ccg_tensorboard import server
 
 
@@ -132,8 +132,8 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
     )
 
 
-@pytest.mark.parametrize("ppg_enabled", [False, True])
-def test_train_main_uses_config_and_environment_defaults(monkeypatch, ppg_enabled):
+@pytest.mark.parametrize("pps_enabled", [False, True])
+def test_train_main_uses_config_and_environment_defaults(monkeypatch, pps_enabled):
     """未提供 CLI 覆盖时，应把 None 和解析出的默认设备交给训练层。"""
 
     config_path = Path("config/models/machinist/artzip/config.yaml")
@@ -141,7 +141,7 @@ def test_train_main_uses_config_and_environment_defaults(monkeypatch, ppg_enable
         raw_data_dir=Path("configured-data"),
         output_dir=Path("configured-checkpoints"),
         job_tag=None,
-        ppg=PpgConfig(enabled=ppg_enabled),
+        pps=PpsConfig(enabled=pps_enabled),
     )
     calls: dict[str, object] = {}
 
@@ -183,7 +183,7 @@ def test_train_main_uses_config_and_environment_defaults(monkeypatch, ppg_enable
     assert calls["config_arg"] is None
     assert calls["device_arg"] is None
     assert calls["config"].job_tag == "machinist"
-    assert calls["config"].ppg.enabled == ppg_enabled
+    assert calls["config"].pps.enabled == pps_enabled
     assert calls["training_kwargs"] == {
         "raw_paths": [Path("prepared.json")],
         "validation_paths": [Path("val.json.br")],

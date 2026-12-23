@@ -1,4 +1,4 @@
-"""自回放与 PPG 共用的绝对时间决策调度。"""
+"""自回放与 PPS 共用的绝对时间决策调度。"""
 
 from __future__ import annotations
 
@@ -86,6 +86,8 @@ class DecisionScheduler:
             times = [state.next_scheduled_event_time]
             if self._scene is not None:
                 times.append(self._scene.next_event_after(state.timestamp))
+                # 副本末尾无动作可用时仍需结算到终点，期间若有状态变化则先恢复决策。
+                times.append(end_time)
             if state.context["gcd_remaining_seconds"] > DECISION_TIME_EPSILON:
                 times.append(state.timestamp + state.context["gcd_remaining_seconds"])
             # 场景 FP32 端点可能只比 double 请求晚几个纳秒，仍是尚未消费的真实事件。

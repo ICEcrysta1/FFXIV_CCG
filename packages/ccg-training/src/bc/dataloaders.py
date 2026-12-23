@@ -62,11 +62,15 @@ def build_dataloaders(
     if set(train_paths) & set(val_paths):
         raise ValueError("training and VAL sources must not overlap")
 
+    mtp_depth = config.mtp.depth if config.mtp.enabled else 0
     train_dataset = _build_dataset(
         train_paths, config, normalizer, int_dtype, float_dtype, cache_dir,
-        mtp_depth=config.mtp.depth if config.mtp.enabled else 0,
+        mtp_depth=mtp_depth,
     )
-    val_dataset = _build_dataset(val_paths, config, normalizer, int_dtype, float_dtype, cache_dir)
+    val_dataset = _build_dataset(
+        val_paths, config, normalizer, int_dtype, float_dtype, cache_dir,
+        mtp_depth=mtp_depth,
+    )
     DataSpec.from_dataset(train_dataset).assert_compatible_with(DataSpec.from_dataset(val_dataset))
 
     if config.value_preference.enabled and config.value_preference.loss_weight > 0.0:

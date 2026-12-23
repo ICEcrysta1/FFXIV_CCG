@@ -8,7 +8,7 @@ training:
   # ------------------------------
 
   # 只控制 BC 预训练；事件写入 output_dir 父目录/<model_variant>_tensorboard/<run_name>-<timestamp>/。
-  # 按记录区间写样本加权训练指标，验证 PPG 按轮记录。
+  # 按记录区间写样本加权训练指标，验证 PPS 按轮记录。
   tensorboard:
     enabled: true
     log_every_steps: 50
@@ -118,11 +118,12 @@ training:
     peak_weight: 0.3
     final_weight: 0.1
 
-  # 训练期间的验证集 PPG 与空场景自回归 PPG 评估。
-  ppg:
+  # 按每秒平均威力（PPS）评估，真实副本按战斗时长回放，木桩按指定秒数回放。
+  pps:
     enabled: true
-    gcd_count: 128
-    normalization: 1000.0
+    duration_seconds: 300.0
+    # 验证 PPS 除以此值后，与 Top-1 准确率取均值作为主评分。
+    normalization: 400.0
 
   # 连续重复动作的 soft penalty；只降低动作 logit，不改变状态机合法性。
   repetition:

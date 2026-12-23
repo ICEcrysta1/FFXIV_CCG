@@ -52,12 +52,12 @@ class MTPConfig:
 
 
 @dataclass(frozen=True)
-class PpgConfig:
-    """控制训练期间的验证集 PPG 与空场景自回归 PPG 评估。"""
+class PpsConfig:
+    """按每秒平均威力评估验证副本与定时木桩。"""
 
     enabled: bool = True
-    gcd_count: int = 128
-    normalization: float = 1000.0
+    duration_seconds: float = 300.0
+    normalization: float = 400.0
     use_kv_cache: bool = False
 
 
@@ -90,7 +90,7 @@ class RunConfig(PolicyRunConfig):
     action_quality_loss: ActionQualityLossConfig = field(default_factory=ActionQualityLossConfig)
     value_preference: ValuePreferenceConfig = ValuePreferenceConfig()
     mtp: MTPConfig = MTPConfig()
-    ppg: PpgConfig = PpgConfig()
+    pps: PpsConfig = PpsConfig()
     tensorboard: TensorBoardConfig = field(default_factory=TensorBoardConfig)
     optimizer: OptimizerConfig = field(default_factory=OptimizerConfig)
 

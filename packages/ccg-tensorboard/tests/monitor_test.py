@@ -222,26 +222,51 @@ def test_layer_labels_follow_actual_model_and_keep_unique_parameter_paths(tmp_pa
     assert not any(f"编码器第{n_layers + 1}层/" in tag for tag in gradients)
 
 
-@pytest.mark.parametrize("stage", ["bc", "grpo"])
-def test_custom_scalar_layout_references_real_chinese_events(tmp_path, stage):
+@pytest.mark.parametrize(("stage", "mtp_depth", "pps_enabled"), [
+    ("bc", 0, True), ("bc", 3, False), ("grpo", 0, True),
+])
+def test_custom_scalar_layout_references_real_chinese_events(tmp_path, stage, mtp_depth, pps_enabled):
     groups = ({
         "grpo/update": {"loss": 1., "policy_loss": 0.5, "kl": 0.1, "learning_rate": 0.01, "next_learning_rate": 0.005},
-        "grpo/iteration": {"greedy_ppg_before": 100., "greedy_ppg_after": 110.},
+        "grpo/iteration": {"greedy_pps_before": 100., "greedy_pps_after": 110.},
     } if stage == "grpo" else {
         "train/step": {"loss": 1., "top1_accuracy": 0.5, "learning_rate": 0.01},
         "train/epoch": {"loss": 1.},
-        "validation": {"loss": 1., "top1_accuracy": 0.5, "top3_accuracy": 1., "val_ppg": 100., "none_ppg": 110.},
+        "validation": {"loss": 1., "top1_accuracy": 0.5, "top3_accuracy": 1.},
     })
+    metadata = {"stage": stage} if stage == "grpo" else {}
+    if stage == "bc":
+        metadata["training"] = {
+            "mtp": {"enabled": bool(mtp_depth), "depth": mtp_depth or 2},
+            "pps": {"enabled": pps_enabled},
+        }
+        if pps_enabled:
+            groups["validation"].update(val_pps=100., none_pps=110.)
+        for metrics in groups.values():
+            metrics.update(gcd_top1_accuracy=0.7, ogcd_top1_accuracy=0.5)
+            for level in range(1, mtp_depth + 1):
+                metrics[f"mtp_{level}_top1_accuracy"] = 0.5
+                metrics[f"mtp_{level}_top3_accuracy"] = 0.8
     with SummaryWriter(str(tmp_path)) as writer:
-        TensorBoardMonitor(writer, TensorBoardConfig(enabled=True), model=_model(), metadata={"stage": stage})
+        TensorBoardMonitor(writer, TensorBoardConfig(enabled=True), model=_model(), metadata=metadata)
         for prefix, metrics in groups.items():
             write_scalar_metrics(writer, metrics, prefix=prefix, global_step=17)
     events = EventAccumulator(str(tmp_path)).Reload()
     layout = Layout.FromString(events.Tensors("custom_scalars__config__")[0].tensor_proto.string_val[0])
     assert layout.category[0].title == ("GRPO训练" if stage == "grpo" else "行为克隆训练")
-    assert {chart.title for chart in layout.category[0].chart} >= {"损失", "回放PPG", "学习率"}
+    titles = {chart.title for chart in layout.category[0].chart}
+    assert titles >= {"损失", "学习率"}
+    assert ("回放PPS" in titles) == pps_enabled
+    if stage == "bc":
+        assert titles >= {"GCD Top-1准确率", "oGCD Top-1准确率"}
+    assert {title for title in titles if title.startswith("MTP")} == {
+        f"MTP第{level}级准确率" for level in range(1, mtp_depth + 1)
+    }
     for category in layout.category:
         for chart in category.chart:
+            if chart.title.startswith("MTP"):
+                assert len(chart.multiline.tag) == 6
+                assert sum(tag.startswith("验证/") for tag in chart.multiline.tag) == 2
             for tag in chart.multiline.tag:
                 assert tag in events.Tags()["scalars"]
                 assert events.Scalars(tag)[0].step == 17

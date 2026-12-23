@@ -22,20 +22,20 @@ from ccg_models.input_contract import ModelInputContract
 logger = logging.getLogger(__name__)
 
 
-def _top1_val_ppg_average(top1_accuracy: float, normalized_val_ppg: float) -> float:
-    """把 top1 与独立验证集 PPG（已归一）合成主评分。"""
-    return (float(top1_accuracy) + float(normalized_val_ppg)) / 2.0
+def _top1_val_pps_average(top1_accuracy: float, normalized_val_pps: float) -> float:
+    """把 top1 与独立验证集 PPS（已归一）合成主评分。"""
+    return (float(top1_accuracy) + float(normalized_val_pps)) / 2.0
 
 
 def _best_metric_key(
     metrics: dict[str, float],
     *,
-    ppg_enabled: bool,
+    pps_enabled: bool,
 ) -> tuple[float, float, float, float]:
     """按主评分、top1、top3、value loss 构造可直接比较的排序键。"""
     score = (
-        metrics["top1_val_ppg_average"]
-        if ppg_enabled
+        metrics["top1_val_pps_average"]
+        if pps_enabled
         else metrics["top1_accuracy"]
     )
     return (
@@ -47,11 +47,11 @@ def _best_metric_key(
 
 
 def _epoch_checkpoint_name(epoch: int, metrics: dict[str, float]) -> str:
-    """生成包含本轮 PPG 的 checkpoint 文件名。"""
-    ppg = metrics.get("val_ppg")
-    if ppg is None:
+    """生成包含本轮 PPS 的 checkpoint 文件名。"""
+    pps = metrics.get("val_pps")
+    if pps is None:
         return f"epoch_{epoch:03d}.pt"
-    return f"epoch_{epoch:03d}_val_ppg_{float(ppg):.2f}.pt"
+    return f"epoch_{epoch:03d}_val_pps_{float(pps):.2f}.pt"
 
 
 def _load_resume_checkpoint(path: Path) -> dict[str, object]:
@@ -195,17 +195,10 @@ def _restore_scheduler_state(scheduler, checkpoint: Mapping[str, object], *, com
     scheduler._last_lr = [group["lr"] for group in scheduler.optimizer.param_groups]
 
 
-def _checkpoint_metrics(checkpoint: Mapping[str, object]) -> dict[str, float]:
-    metrics = checkpoint.get("metrics")
-    if not isinstance(metrics, Mapping):
-        return {}
-    return {str(key): float(value) for key, value in metrics.items()}
-
-
 def _metric_state_from_checkpoint(
     checkpoint: Mapping[str, object],
     *,
-    ppg_enabled: bool,
+    pps_enabled: bool,
 ) -> tuple[tuple[float, float, float, float] | None, dict[str, float]]:
     metrics = checkpoint.get("best_val_metrics")
     if not isinstance(metrics, Mapping):
@@ -214,7 +207,7 @@ def _metric_state_from_checkpoint(
         return None, {}
     normalized_metrics = {str(key): float(value) for key, value in metrics.items()}
     try:
-        key = _best_metric_key(normalized_metrics, ppg_enabled=ppg_enabled)
+        key = _best_metric_key(normalized_metrics, pps_enabled=pps_enabled)
     except KeyError:
         return None, {}
     return key, normalized_metrics
@@ -224,25 +217,21 @@ def _restore_best_state(
     checkpoint: Mapping[str, object],
     resume_path: Path,
     *,
-    ppg_enabled: bool,
+    pps_enabled: bool,
 ) -> tuple[tuple[float, float, float, float] | None, dict[str, float]]:
     """恢复 best 指标；兼容尚未保存 best 元数据的 epoch checkpoint。"""
-    best_key = checkpoint.get("best_key")
-    best_metrics = checkpoint.get("best_val_metrics")
-    if isinstance(best_key, (list, tuple)) and len(best_key) == 4 and isinstance(best_metrics, Mapping):
-        return (
-            tuple(float(value) for value in best_key),
-            {str(key): float(value) for key, value in best_metrics.items()},
-        )
+    # 旧排序键不标记评分单位，须按当前指标名重建，缺失 PPS 时重新建立基线。
+    if isinstance(checkpoint.get("best_val_metrics"), Mapping):
+        return _metric_state_from_checkpoint(checkpoint, pps_enabled=pps_enabled)
 
     best_path = Path(resume_path).resolve().parent / "best.pt"
     if best_path.is_file() and best_path != Path(resume_path).resolve():
         best_checkpoint = _load_resume_checkpoint(best_path)
-        restored = _metric_state_from_checkpoint(best_checkpoint, ppg_enabled=ppg_enabled)
+        restored = _metric_state_from_checkpoint(best_checkpoint, pps_enabled=pps_enabled)
         if restored[0] is not None:
             return restored
 
-    return _metric_state_from_checkpoint(checkpoint, ppg_enabled=ppg_enabled)
+    return _metric_state_from_checkpoint(checkpoint, pps_enabled=pps_enabled)
 
 
 def _capture_rng_state() -> dict[str, object]:

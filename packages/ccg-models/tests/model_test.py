@@ -28,6 +28,7 @@ from ccg_kernels.attention.attention_masks import build_causal_attention_mask
 from ccg_kernels.causal.trace import trace_encoder
 from ccg_kernels.losses.primary import primary_loss
 from ccg_kernels.master_weights.optimizer import FP32MasterOptimizer
+from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
 from ccg_kernels.pytorch.backend import F, nn, torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
@@ -213,6 +214,26 @@ def test_action_supervision_metadata_does_not_enter_transformer():
     with torch.no_grad():
         torch.testing.assert_close(model(batch)["logits"], model(other)["logits"])
     assert model.input_encoder(batch)["tokens"].shape[1] == 6
+
+
+@torch.no_grad()
+def test_eval_mtp_requires_targets_and_preserves_main_logits_with_kv_cache():
+    spec = make_data_spec()
+    config = ModelConfig(d_model=16, n_layers=1, n_heads=2, ff_dim=32, dropout=0.0)
+    model = CausalPolicyModel(spec, config, vocab_size=3)
+    model.mtp = MultiTokenPrediction(config, depth=2)
+    model.eval()
+    batch = make_batch(spec)
+    labeled = dict(batch, mtp_targets=torch.tensor([[1, -100]]))
+    baseline = model(batch)
+    assert "mtp_logits" not in baseline
+    model.enable_kv_cache()
+    validation = model(labeled)
+    assert validation["mtp_logits"].shape == (1, 2, spec.num_actions)
+    torch.testing.assert_close(validation["logits"], baseline["logits"])
+    replay = model(batch)
+    assert "mtp_logits" not in replay
+    torch.testing.assert_close(replay["logits"], baseline["logits"])
 
 
 def test_common_model_uses_pt_dimensions_and_job_route(tmp_path):

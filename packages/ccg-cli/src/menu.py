@@ -237,7 +237,7 @@ def run_grpo(argv: list[str], *, checkpoint: Path | None = None) -> None:
     parser.add_argument("--clip-low", type=float, help="策略概率比的下界裁剪幅度")
     parser.add_argument("--clip-high", type=float, help="策略概率比的上界裁剪幅度")
     parser.add_argument("--kl-coefficient", type=float, help="KL 惩罚系数")
-    parser.add_argument("--greedy-guard-tolerance", type=float, help="回滚前允许的平均贪心 PPG 降幅")
+    parser.add_argument("--greedy-guard-tolerance", type=float, help="回滚前允许的平均贪心 PPS 降幅")
     parser.add_argument("--advantage-scale-floor-ratio", type=float, help="优势缩放的相对下限")
     parser.add_argument("--advantage-clip", type=float, help="优势的对称裁剪上限")
     args = parser.parse_args(argv)

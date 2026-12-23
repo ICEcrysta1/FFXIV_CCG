@@ -173,19 +173,19 @@ FFXIV_CCG/
 │   ├── src/                                          PyTorch 与 ONNX Runtime 通过 PolicyBackend 共用输入、合法动作掩码、重复惩罚、采样和轨迹推进。并行轨迹各自持有可重置的 AutoregressiveReplaySession，共用进程内 Rust 多队列引擎和有界 ReplayCacheStore
 │   │   ├── outputs/                                  回放结果输出模块目录
 │   │   │   ├── __init__.py                           回放输出子包入口
-│   │   │   └── markdown.py                           输出 backend、实际 Execution Provider、模型来源、PPG、性能指标及逐步动作/合法 Top-K，宿主控制动作 `ogcd_wait` 简写为 `-`；历史消融结果额外输出完整轨迹动作对照列
+│   │   │   └── markdown.py                           输出 backend、实际 Execution Provider、模型来源、PPS、性能指标及逐步动作/合法 Top-K，宿主控制动作 `ogcd_wait` 简写为 `-`；历史消融结果额外输出完整轨迹动作对照列
 │   │   ├── __init__.py                               模型回放包入口
 │   │   ├── backends.py                               通过 ccg-models 恢复 PyTorch 权重，ORT 从部署契约获取已验证的模型配置，共用固定容量补位并比较输出、动作和运行指标
 │   │   ├── batch_replay.py                           多场景回放与历史消融入口 run_replays：单模型、共享引擎和有界缓存；每批先用同一引擎并行补编译，再按输入顺序输出结果
 │   │   ├── cache.py                                  按模型输入契约复用场景读取器与分片，跨回放会话共享有界缓存并按需补编译
 │   │   ├── config.py                                 定义回放配置，按 .env 或命令行参数选择 checkpoint 或 ONNX 部署包，恢复职业、容量及场景、解码和时间轴参数
-│   │   ├── context.py                                从缓存恢复场景张量和场景事实，按历史窗口对齐死亡标记。训练 PPG 按游标读取增量历史，普通回放可从完整快照重算历史消融
-│   │   ├── parallel.py                               PPG、GRPO、普通回放和验收共用有界队列，按场景、动作和死亡事件各自的轴补齐输入。训练 PPG 合批编码并整批回传分数。管理批次准备、KV 缓存、任务顺序、失败唤醒及验收隔离
+│   │   ├── context.py                                从缓存恢复场景张量和场景事实，按历史窗口对齐死亡标记。训练 PPS 按游标读取增量历史，普通回放可从完整快照重算历史消融
+│   │   ├── parallel.py                               PPS、GRPO、普通回放和验收共用有界队列，按场景、动作和死亡事件各自的轴补齐输入。训练 PPS 合批编码并整批回传分数。管理批次准备、KV 缓存、任务顺序、失败唤醒及验收隔离
 │   │   ├── parity.py                                 共用 PT/ORT 模型和引擎，按部署契约校验正式验收的精度和容差。每条轨迹独立输出对齐报告，由调用线程串行登记发布证据
-│   │   ├── ppg.py                                    按合法动作 Top-1 回放验证副本和空场景，分别记录 PPG 和耗时
-│   │   ├── replay.py                                 管理状态机队列和回放会话。普通回放与 GRPO 共用动作采样，历史消融复用同一次决策观测
+│   │   ├── pps.py                                    按合法动作 Top-1 回放验证副本和空场景，按场计算 PPS，记录总威力、模拟时长和实际耗时
+│   │   ├── replay.py                                 管理状态机队列和回放会话，按模拟时长计算 PPS。普通回放与 GRPO 共用动作采样，历史消融复用同一次决策观测
 │   │   └── scheduler.py                              直接调度引擎队列和场景事实，按绝对时间处理动作占用、场景边界和无合法动作时的下一事件
-│   └── tests/                                        回放配置、场景上下文、轨迹调度、历史消融、PPG 与 PT/ORT 一致性测试
+│   └── tests/                                        回放配置、场景上下文、轨迹调度、历史消融、PPS 与 PT/ORT 一致性测试
 ├── packages/ccg-runtime/                             数据处理、训练、分析、导出和回放共享的运行工具
 │   ├── pyproject.toml                                声明配置、契约和原生引擎依赖
 │   ├── src/
@@ -210,7 +210,7 @@ FFXIV_CCG/
 │   ├── pyproject.toml                                uv 工作区成员 ccg-tensorboard 的包配置，setuptools 将 ccg_tensorboard 映射到 src/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_tensorboard 包入口
-│   │   ├── labels.py                                 映射中文指标标签与模型参数路径，区分 MTP 原始损失和总权重
+│   │   ├── labels.py                                 映射中文指标标签与模型参数路径，标记 GCD、oGCD 和 MTP 各级准确率、损失与权重及回放 PPS
 │   │   ├── monitor.py                                记录计算图、梯度分布、Embedding、验证混淆矩阵和 PR 曲线
 │   │   ├── writer.py                                 管理事件写入器、运行目录和标量日志
 │   │   └── server.py                                 按 BC 或 GRPO 配置启动 TensorBoard，检查事件目录和就绪状态。托管进程通过管道感知训练入口退出并回收服务
@@ -222,7 +222,7 @@ FFXIV_CCG/
 
 ## 回放评估与调度
 
-训练的 `val_ppg` 仍从所选验证 source 的首个样本初始时刻运行到最后一个 Boss 可选中窗口结束；`context_capacity` 只限制模型输入，不截断战斗；回放记录保留完整历史以重建场景变化时的窗口边界。`none_ppg` 则按配置的 GCD 数运行。转换 CLI 和训练、验证缓存补编译共用调度。每批共享一个引擎，`CONVERT_FFLOGS_WORKERS` 或 `--workers` 限制并发量。单路在本进程执行，多路由子进程编译并共用父进程的引擎队列。已有有效缓存时跳过引擎初始化。验证 PPG、GRPO、普通回放、历史消融和 ONNX 验收共用有界回放调度；模型推理由调用线程执行，PyTorch 可合批，固定 batch=1 的 ONNX 部署契约保持不变。
+训练的 `val_pps` 仍从所选验证 source 的首个样本初始时刻运行到最后一个 Boss 可选中窗口结束；`context_capacity` 只限制模型输入，不截断战斗；回放记录保留完整历史以重建场景变化时的窗口边界。`none_pps` 按配置的模拟秒数运行。转换 CLI 和训练、验证缓存补编译共用调度。每批共享一个引擎，`CONVERT_FFLOGS_WORKERS` 或 `--workers` 限制并发量。单路在本进程执行，多路由子进程编译并共用父进程的引擎队列。已有有效缓存时跳过引擎初始化。验证 PPS、GRPO、普通回放、历史消融和 ONNX 验收共用有界回放调度；模型推理由调用线程执行，PyTorch 可合批，固定 batch=1 的 ONNX 部署契约保持不变。
 
 ## 批量入口与资源归属
 
@@ -230,4 +230,4 @@ FFXIV_CCG/
 
 ## 回放与 parity 报告
 
-回放与 parity 报告的动作、逐决策差异和 PPG 按轨迹记录；`backend_metrics`、`reference_metrics` 与 `compared_metrics` 则是生成报告时共享后端的累计快照（`scope=backend_lifetime`）。调用数和最大延迟覆盖后端生命周期，延迟分位数只取最近 4096 次；内存为进程工作集与 PyTorch 设备分配峰值，不能当作单条轨迹的独立用量。
+回放与 parity 报告的动作、逐决策差异和 PPS 按轨迹记录；`backend_metrics`、`reference_metrics` 与 `compared_metrics` 则是生成报告时共享后端的累计快照（`scope=backend_lifetime`）。调用数和最大延迟覆盖后端生命周期，延迟分位数只取最近 4096 次；内存为进程工作集与 PyTorch 设备分配峰值，不能当作单条轨迹的独立用量。

@@ -75,8 +75,12 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
             result = replay.run()
             assert len(result.rows) == result.output_gcds == 1
             assert result.rows[0].forced and result.rows[0].action_key == "fire_iii"
-            assert result.ppg > 0
+            assert result.pps > 0
             stats = session.state_machine.statistics()
+            assert result.duration_seconds == pytest.approx(stats["timestamp"] - expected_start)
+            assert result.pps == pytest.approx(
+                (result.cumulative_potency + result.cumulative_dot_potency) / result.duration_seconds
+            )
             assert stats["action_history_count"] == 1
             canonical = session.state_machine.observe_at(
                 stats["timestamp"], format="vector", next_observation_timestamp=stats["timestamp"],
@@ -417,7 +421,7 @@ def test_replay_waits_until_early_gcd_decision(scripted_replay):
         )
 
     replay._predict_from_canonical = predict
-    rows, _snapshots, _final_state = replay._generate_full_trajectory()
+    rows, _snapshots, _start, _final_state = replay._generate_full_trajectory()
 
     assert [row.action_key for row in rows] == ["ogcd_wait", "fire"]
     assert seen_restrictions == [False, True]
@@ -439,6 +443,7 @@ def test_replay_history_ablation_guards(monkeypatch, tmp_path):
     replay._generate_full_trajectory = lambda: (
         [reference],
         (ReplaySnapshot({"canonical": "x"}, reference, gcd_phase=False, history_markers=markers),),
+        0.0,
         SimpleNamespace(),
     )
     seen_forbid_flags = []
@@ -476,7 +481,7 @@ def test_replay_no_legal_candidate_waits_until_next_event_and_continues(scripted
         return ReplayRow(gcd_step, "fire", 1.0, (("fire", 1.0, 1.0, True),))
 
     replay._predict_from_canonical = predict
-    rows, _snapshots, final_state = replay._generate_full_trajectory()
+    rows, _snapshots, _start, final_state = replay._generate_full_trajectory()
 
     assert [row.action_key for row in rows] == ["fire"]
     assert final_state.timestamp == pytest.approx(0.55)

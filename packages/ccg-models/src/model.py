@@ -16,7 +16,7 @@ from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
-from ccg_kernels.sampling.logits import softcap
+from ccg_kernels.sampling.logits import softcap, topk_hits
 
 from .input_encoder import CausalInputEncoder
 from .repetition import apply_repetition_penalty
@@ -42,6 +42,11 @@ class CausalPolicyModel(nn.Module):
         self.register_buffer(
             "action_to_vocab_id",
             torch.tensor(data_spec.action_to_vocab_id, dtype=torch.long),
+            persistent=False,
+        )
+        self.register_buffer(
+            "action_groups",
+            torch.tensor([(gcd, not gcd) for gcd in data_spec.action_is_gcd]),
             persistent=False,
         )
         # PreNorm 支路与最终输出统一使用无参数 RMSNorm，不对残差流施加幅度上限。
@@ -151,11 +156,12 @@ class CausalPolicyModel(nn.Module):
                 and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
             )
             encoded = self.input_encoder(batch, packed=True) if packed else self.input_encoder(batch)
+        mtp = self.mtp if self.training or "mtp_targets" in batch else None
         with self._debug_stage("encoder"):
-            if self.training or not self._kv_cache_enabled:
+            if self.training or mtp is not None or not self._kv_cache_enabled:
                 result = run_causal_encoder(
                     self.encoder, encoded, current_only=True, training_graph=self._training_graph,
-                    return_prefix=self.training and self.mtp is not None,
+                    return_prefix=mtp is not None,
                 )
                 current_hidden = result.hidden
             else:
@@ -174,26 +180,20 @@ class CausalPolicyModel(nn.Module):
             return output
 
         label_index = batch["label_index"]
-        if self.training and self.mtp is not None:
+        if mtp is not None:
             # 预测 t+1 时只给 t，后续各级依次右移。缺失的前一动作映射到 padding。
             teachers = torch.cat((label_index[:, None], batch["mtp_targets"][:, :-1]), dim=1)
             ids = self.action_to_vocab_id[teachers.clamp_min(0)].masked_fill(teachers < 0, 0)
-            future = self.mtp(
+            future = mtp(
                 current_hidden, self.input_encoder.skill_embed(ids), result.prefix,
                 self.encoder.rotary_position_encoding,
             )
             output["mtp_logits"] = self.compute_action_logits(future)
-        predictions = logits.argmax(dim=-1)
-        top_k = min(3, self.data_spec.num_actions)
-        top_indices = logits.topk(top_k, dim=-1).indices
-        output.update(
-            {
-                "top1_accuracy": (predictions == label_index).float().mean(),
-                "top3_accuracy": (
-                    (top_indices == label_index.unsqueeze(-1)).any(dim=-1).float().mean()
-                ),
-            }
-        )
+        top1, top3 = topk_hits(logits, label_index)
+        output["top1_accuracy"] = top1.float().mean()
+        output["top3_accuracy"] = top3.float().mean()
+        groups = self.action_groups[label_index]
+        output["action_top1_counts"] = torch.stack((groups & top1[:, None], groups), dim=-1).sum(dim=0)
         return output
 
     @torch.no_grad()

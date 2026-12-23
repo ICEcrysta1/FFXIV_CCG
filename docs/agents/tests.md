@@ -265,7 +265,7 @@ FFXIV_CCG/
 │   │   ├── context_test.py                           场景模板、窗口同步、增量与完整观测跨历史重置的输入一致性及非状态字段的冻结基线比对
 │   │   ├── parallel_test.py                          多队列顺序和容量、变长 mask、故障唤醒、共享引擎与真实模型串并行合批等价性
 │   │   ├── parity_test.py                            PT/ORT 逐决策验收、失败轨迹审计、容差校验和多场景报告登记
-│   │   ├── ppg_test.py                               GCD 计数、直接与 DoT 威力累计、当前状态 GCD 恢复和固定动作顺序校验
+│   │   ├── pps_test.py                               模拟时长、逐场 PPS、直接与 DoT 威力累计、当前状态 GCD 恢复和固定动作顺序校验
 │   │   ├── replay_test.py                            解码、KV cache、历史消融、事件推进和共享会话生命周期
 │   │   ├── scheduler_test.py                         绝对时间推进、场景边界同步、读条及 GCD 与 oGCD 调度
 │   │   └── state_refactor_non_state_baseline.json.br 重构前的引擎输出、历史数据和模型非状态输入及对应源码哈希
@@ -287,11 +287,11 @@ FFXIV_CCG/
 │   └── ccg-training/tests/
 │       ├── bc/
 │       │   ├── checkpoint_test.py                    续训契约、策略与 MTP 权重分离、优化器、数据配额、指标和随机状态恢复
-│       │   ├── config_test.py                        BC 参数、MTP 默认值和校验、动作质量权重、优化器与 GRPO 隔离、训练精度、验证配额和 PPG 配置
-│       │   ├── dataloaders_test.py                   缓存装配、采样和职业动作价值校验
-│       │   ├── epochs_test.py                        样本加权、梯度监控、训练与验证指标及续训时的 MTP 权重和原始损失
+│       │   ├── config_test.py                        BC 参数、MTP 默认值和校验、动作质量权重、优化器与 GRPO 隔离、训练精度、验证配额和 PPS 配置
+│       │   ├── dataloaders_test.py                   缓存装配、训练和验证 MTP 标签、采样和职业动作价值校验
+│       │   ├── epochs_test.py                        样本加权、梯度监控、训练与验证的 GCD、oGCD、MTP 各级准确率及续训时的 MTP 权重和原始损失
 │       │   ├── loss_test.py                          动作质量和价值偏好损失组合
-│       │   └── trainer_test.py                       训练与续训编排、MTP 权重调度端点、监控清理和 PPG 评估
+│       │   └── trainer_test.py                       训练与续训编排、MTP 权重调度端点、监控清理和 PPS 评估
 │       ├── grpo/
 │       │   ├── checkpoint_test.py                    输入词表与模型变体、CPU 快照与磁盘回滚、FP32 主权重、优化器和调度器恢复
 │       │   ├── config_test.py                        GRPO 参数、共享训练文件上限、采样温度与时长校验

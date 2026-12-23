@@ -95,7 +95,7 @@ def _run_grpo_with_backend(
     monkeypatch.setattr(
         trainer, "_run_scene_rollout",
         lambda *_a, **_k: (
-            SimpleNamespace(ppg=1.0),
+            SimpleNamespace(pps=1.0 if _k["record_decisions"] else 0.75),
             (make_decision(history_length=0, scene_length=0, action_index=0),),
         ),
     )
@@ -191,11 +191,14 @@ def test_grpo_run_monitors_rollouts_and_closes_writer_after_finish(monkeypatch, 
     assert monitor.metadata["stage"] == "grpo"
     values, step, prefix = monitor.rollout
     assert prefix == "grpo/rollout" and step == 2
-    assert values["sample_ppg"] == [1.0, 1.0]
+    assert values["sample_pps"] == [1.0, 1.0]
+    assert values["greedy_pps_before"] == [0.75]
+    assert values["reward_delta"] == [0.25, 0.25]
     assert values["decision_count"] == [1, 1]
     assert monitor.epoch_step == 2
     metrics, step = monitor.final_metrics
     assert metrics["grpo/iteration/loss"] == 0.25 and step == 2
+    assert metrics["grpo/best_greedy_pps"] == 0.75
     assert writer.closed
 
 
