@@ -6,8 +6,8 @@ import pytest
 import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_models.model import CausalPolicyModel
 
-from common.policy.model import CausalPolicyModel
 from tests.training._causal_fixtures import (
     make_kv_batch,
     make_kv_model,

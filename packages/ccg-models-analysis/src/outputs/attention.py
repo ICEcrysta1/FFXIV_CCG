@@ -8,10 +8,9 @@ from pathlib import Path
 import numpy as np
 from ccg_data.collator import TrainingCollator
 from ccg_kernels.pytorch.backend import torch
+from ccg_models.input_encoder import ROLE_SCENE
 from matplotlib import colormaps
 from matplotlib.colors import Normalize
-
-from common.policy.model.layers.input_encoder import ROLE_SCENE
 
 from ..context import AnalysisContext
 from ..plotting import (

@@ -11,9 +11,10 @@ import torch
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_models.model import CausalPolicyModel
+from ccg_models.precision import set_parameter_dtype
 from torch import nn
 
-from common.policy.model import CausalPolicyModel
 from common.training.optimizer import build_optimizer
 
 
@@ -315,7 +316,7 @@ def test_train_epoch_updates_both_parameter_groups_with_real_gradients(
     dtype = torch.bfloat16 if precision == "bf16" and not fp32_gradients else torch.float32
     torch.manual_seed(73)
     model = _model(full_attention_residuals=full_attention_residuals).to(device)
-    model.set_compute_dtype(dtype)
+    set_parameter_dtype(model, dtype)
     # 关闭衰减，确保检查到的权重变化确实来自前后向梯度。
     optimizer = _build_optimizer(model, _config(name), weight_decay=0.0)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 0.8**step)
@@ -395,7 +396,7 @@ def test_train_epoch_updates_both_parameter_groups_with_real_gradients(
 @pytest.mark.parametrize("name", ["adamw", "muon"])
 def test_hyper_connection_coefficients_keep_fp32_updates_across_bf16_resume(name):
     model = _model(full_attention_residuals=False)
-    model.set_compute_dtype(torch.bfloat16)
+    set_parameter_dtype(model, torch.bfloat16)
     mix = model.encoder.residual_mix
     optimizer = build_optimizer(
         model, _config(name), learning_rate=1e-4, weight_decay=0.0,
@@ -426,7 +427,7 @@ def test_hyper_connection_coefficients_keep_fp32_updates_across_bf16_resume(name
     saved_model = deepcopy(model.state_dict())
     saved_optimizer = deepcopy(optimizer.state_dict())
     restored = _model(full_attention_residuals=False)
-    restored.set_compute_dtype(torch.bfloat16)
+    set_parameter_dtype(restored, torch.bfloat16)
     restored.load_state_dict(saved_model)
     restored_optimizer = build_optimizer(
         restored, _config(name), learning_rate=1e-4, weight_decay=0.0,

@@ -15,6 +15,8 @@ from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import model_dtype
+from ccg_models import repetition as repetition_module
+from ccg_models.model import CausalPolicyModel
 from ccg_models_replay import backends
 from ccg_models_replay import replay as replay_module
 from ccg_models_replay.backends import (
@@ -23,8 +25,6 @@ from ccg_models_replay.backends import (
 )
 from ccg_models_replay.replay import AutoregressiveReplaySession
 
-from common.policy.model import CausalPolicyModel
-from common.policy.model import repetition as repetition_module
 from tests.training._causal_fixtures import make_data_spec
 from tests.training._common_fixtures import make_dataset, make_demo_pt
 
@@ -57,7 +57,7 @@ def test_backend_restores_parameter_precision_without_changing_bf16_compute(
     saved = torch.load(checkpoint, weights_only=True)
     saved.update(training_precision="bf16", **metadata)
     torch.save(saved, checkpoint)
-    original_to = backends.CausalPolicyModel.to
+    original_to = CausalPolicyModel.to
     monkeypatch.setattr(backends, "_resolve_torch_device", lambda _name: torch.device("cuda"))
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
     monkeypatch.setattr(backends.PyTorchPolicyBackend, "_synchronize", lambda _self: None)
@@ -66,7 +66,7 @@ def test_backend_restores_parameter_precision_without_changing_bf16_compute(
         assert device.type == "cuda"
         return original_to(model, device="cpu")
 
-    monkeypatch.setattr(backends.CausalPolicyModel, "to", to_cpu)
+    monkeypatch.setattr(CausalPolicyModel, "to", to_cpu)
     contexts = []
 
     def cpu_autocast(device, compute_precision):
@@ -477,7 +477,6 @@ def test_linux_peak_memory_is_reported_in_bytes(monkeypatch):
 @pytest.mark.parametrize("precision", ["float32", "float16", "bf16"])
 def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(tmp_path, precision):
     """同一真实状态机上下文经三条消费链路，只允许部署目标 dtype 引入舍入。"""
-    from dataclasses import asdict
 
     from ccg_models.input_contract import ModelInputContract
     from ccg_models_export.contracts.capacity import (
@@ -524,7 +523,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
         input_contract=ModelInputContract.from_training(
             skill_vocab=vocab, data_spec=spec, schema=dataset.schema, normalizer=dataset.normalizer,
         ),
-        model_config=asdict(config), repetition_config={}, vocab_entries=tuple(vocab),
+        model_config=config, repetition_config={}, vocab_entries=tuple(vocab),
         capacity_report={
             "semantic_sha256": "0" * 64, "context_capacity": 9,
             "evidence": {"fixture": "same_real_canonical"},

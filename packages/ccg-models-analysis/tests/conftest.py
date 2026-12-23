@@ -11,14 +11,14 @@ from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION, TrainingSchema
 from ccg_kernels.packing.sequence import build_position_ids
 from ccg_kernels.pytorch.backend import nn, torch
-from ccg_models_analysis.token_metadata import ROLE_CURRENT_STATE
-
-from common.policy.model.layers.input_encoder import (
+from ccg_models.input_encoder import (
     ROLE_SCENE,
     ROLE_SKILL,
     ROLE_STATE,
     build_role_ids,
 )
+from ccg_models_analysis.token_metadata import ROLE_CURRENT_STATE
+
 from tests.training._causal_fixtures import make_state_groups
 
 

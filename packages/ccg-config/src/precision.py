@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +24,22 @@ MODEL_DTYPES = {
 }
 SUPPORTED_PRECISIONS = tuple(MODEL_DTYPES)
 _PRECISION_ALIASES = {"bfloat16": PRECISION_BF16, "fp32": PRECISION_FLOAT32, "fp16": PRECISION_FLOAT16}
+
+
+def require_model_precision(value: object, *, field_name: str = "precision") -> str:
+    """已保存的精度必须是规范名称，别名只在配置输入时解析。"""
+    if not isinstance(value, str) or value not in MODEL_DTYPES:
+        raise ValueError(f"unsupported {field_name}: {value!r}")
+    return value
+
+
+def checkpoint_parameter_precision(checkpoint: Mapping[str, object]) -> str | None:
+    """旧权重可缺少参数精度，显式覆盖精度时仍需检查已保存的值。"""
+    if "training_parameter_precision" not in checkpoint:
+        return None
+    return require_model_precision(
+        checkpoint["training_parameter_precision"], field_name="checkpoint training_parameter_precision",
+    )
 
 
 def normalize_model_precision(value: object, *, field_name: str = "training.precision") -> str:

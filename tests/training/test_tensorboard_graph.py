@@ -7,9 +7,10 @@ from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_config.tensorboard import TensorBoardConfig
 from ccg_kernels.pytorch.backend import torch
+from ccg_models.model import CausalPolicyModel
+from ccg_models.precision import set_parameter_dtype
+from ccg_models.repetition import prepare_repetition_penalty
 
-from common.policy.model import CausalPolicyModel
-from common.policy.model.repetition import prepare_repetition_penalty
 from common.training.tensorboard_monitor import TensorBoardMonitor
 from tests.training._causal_fixtures import make_batch, make_data_spec
 
@@ -38,8 +39,7 @@ def test_real_graph_preserves_repetition_rng_and_runtime_state(
         vocab_size=3,
         repetition=repetition,
     ).to(device=device)
-    model.encoder.to(dtype=dtype)
-    model.output_head.to(dtype=dtype)
+    set_parameter_dtype(model, dtype)
     model.enable_activation_checkpoint_ffn()
     model.enable_activation_checkpoint_attention(block=True)
     batch = prepare_repetition_penalty(make_batch(spec), repetition)

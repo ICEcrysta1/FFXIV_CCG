@@ -679,7 +679,8 @@ def test_small_float16_model_exports_and_runs_on_strict_cuda(tmp_path, activatio
     session, _, active = create_ort_session(ort, output / "model.onnx", "CUDAExecutionProvider")
     assert active[0] == "CUDAExecutionProvider"
     assert session.get_outputs()[0].type == "tensor(float16)"
-    policy, _, vocab_size, dtype, saved = load_policy(checkpoint, precision="float16")
+    policy, weights, dtype, saved = load_policy(checkpoint, precision="float16")
+    vocab_size = weights.vocab_size
     assert dtype == torch.float16
     torch.testing.assert_close(
         policy.model.output_head.weight,

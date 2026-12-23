@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from ccg_config.policy import ModelConfig
 from ccg_config.training import RunConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_kernels.pytorch.backend import torch
@@ -17,8 +18,6 @@ from ccg_kernels.pytorch.serialization import (
     stringify_paths,
 )
 from ccg_models.input_contract import ModelInputContract
-
-from common.policy.model import CausalPolicyModel
 
 logger = logging.getLogger(__name__)
 
@@ -243,13 +242,7 @@ def _validate_resume_checkpoint(
     if checkpoint_contract.normalizer_contract != input_contract.normalizer_contract:
         raise ValueError("resume checkpoint normalization contract mismatch")
 
-    checkpoint_model_config = checkpoint.get("model_config")
-    if not isinstance(checkpoint_model_config, Mapping):
-        raise TypeError("resume checkpoint missing model_config")
-    normalized_model_config = asdict(
-        CausalPolicyModel.checkpoint_model_config(dict(checkpoint))
-    )
-    if normalized_model_config != asdict(config.model):
+    if ModelConfig.from_saved(checkpoint.get("model_config")) != config.model:
         raise ValueError("resume checkpoint model config mismatch")
 
     if config.model_variant is not None:
@@ -440,7 +433,7 @@ def _save_checkpoint(
         "model_variant": model_variant,
         "input_contract": input_contract.to_dict(),
         "training_precision": config.precision,
-        "training_parameter_precision": "float32" if config.fp32_gradients else config.precision,
+        "training_parameter_precision": config.parameter_precision,
         "run_config": stringify_paths(asdict(config)),
         "metrics": metrics,
         "rng_state": _capture_rng_state(),

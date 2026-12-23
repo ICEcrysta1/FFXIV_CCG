@@ -35,9 +35,9 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
     from ccg_config.policy import ModelConfig
     from ccg_contracts.data_spec import DataSpec
     from ccg_models.input_contract import ModelInputContract
+    from ccg_models.model import CausalPolicyModel
     from ccg_models_replay.backends import PyTorchPolicyBackend
 
-    from common.policy.model import CausalPolicyModel
     from tests.training._common_fixtures import make_dataset, make_demo_pt
 
     source = make_demo_pt(tmp_path, ["fire_iii"], fight_id="precast")

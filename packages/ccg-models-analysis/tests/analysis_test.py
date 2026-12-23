@@ -8,11 +8,10 @@ import numpy as np
 import pytest
 from ccg_cli import menu
 from ccg_kernels.pytorch.backend import torch
+from ccg_models.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
 from ccg_models_analysis import analysis as analysis_main
 from ccg_models_analysis.outputs import attention as attention_output
 from matplotlib.colors import Normalize
-
-from common.policy.model.layers.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
 
 
 def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_analysis_context):

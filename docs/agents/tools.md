@@ -118,7 +118,7 @@ FFXIV_CCG/
 │   │   │   └── skill_embedding.py                    原始技能 ID embedding PCA 图
 │   │   ├── __init__.py                               分析包入口
 │   │   ├── analysis.py                               生成基础图、损失地形和元数据。同次分析只加载一次模型和数据，绘制损失地形前释放基础图的各层表征
-│   │   ├── context.py                                恢复模型、输入契约和数据集，按需补编译场景，提供顺序批次
+│   │   ├── context.py                                通过 ccg-models 恢复分析模型和参数精度，装配数据集，按需补编译场景并提供顺序批次
 │   │   ├── features.py                               提取逐层特征和技能标签，按 token 预算采样并计算 PCA 投影
 │   │   ├── plotting.py                               统一分析图表的配色、网格布局与文件输出
 │   │   └── token_metadata.py                         每个决策记录一次动作索引、预测、威力、GCD 类型、职业状态和标签分数
@@ -138,7 +138,7 @@ FFXIV_CCG/
 │   │   ├── export/                                   ONNX 导出执行层，文件按阶段平铺
 │   │   │   ├── __init__.py                           导出执行子包入口
 │   │   │   ├── api.py                                export_package 接收 OnnxExportConfig，依次执行环境检查、契约加载、图导出、运行时验收、文档生成和目录发布，统一清理临时文件
-│   │   │   ├── checkpoint.py                         checkpoint 加载、部署 profile 读取和部署契约装配
+│   │   │   ├── checkpoint.py                         通过 ccg-models 加载部署权重，读取职业 profile 并装配部署契约
 │   │   │   ├── context.py                            各导出阶段之间传递的契约、ONNX 产物和运行时验收结果
 │   │   │   ├── documents.py                          golden、容量报告、导出报告和 manifest 落盘与自校验
 │   │   │   ├── environment.py                        导入 ONNX 依赖并检查精度、设备和 ORT provider
@@ -147,7 +147,7 @@ FFXIV_CCG/
 │   │   │   └── runtime.py                            ORT 会话、运行时契约和 PyTorch/ORT 精度矩阵验收
 │   │   ├── policy/                                   纯 Tensor ONNX policy adapter
 │   │   │   ├── __init__.py                           policy 子包入口
-│   │   │   └── onnx_policy.py                        复用因果 attention/FFN 和共享技能 embedding，输出宿主后处理前 raw_logits
+│   │   │   └── onnx_policy.py                        复用策略主干和独立动作头，输出宿主后处理前的 raw_logits
 │   │   ├── profiles/                                 首次语料分析后固化的职业部署画像目录
 │   │   │   └── black_mage.json                       黑魔部署画像、技能 vocab 映射与 scene 容量统计证据
 │   │   ├── release/                                  ONNX parity 证据与发布状态门禁
@@ -169,7 +169,7 @@ FFXIV_CCG/
 │   │   │   ├── __init__.py                           回放输出子包入口
 │   │   │   └── markdown.py                           输出 backend、实际 Execution Provider、模型来源、PPG、性能指标及逐步动作/合法 Top-K，宿主控制动作 `ogcd_wait` 简写为 `-`；历史消融结果额外输出完整轨迹动作对照列
 │   │   ├── __init__.py                               模型回放包入口
-│   │   ├── backends.py                               PyTorch/ORT 共用 policy backend 契约；ORT 在创建 session 前严格校验部署包和已有发布证明，PT 与 ORT 共用一次固定容量补位，比较 raw logits、Top-3、宿主动作选择并统计延迟与内存峰值
+│   │   ├── backends.py                               通过 ccg-models 恢复 PyTorch 权重，ORT 从部署契约获取已验证的模型配置，共用固定容量补位并比较输出、动作和运行指标
 │   │   ├── batch_replay.py                           多场景回放与历史消融入口 run_replays：单模型、共享引擎和有界缓存；每批先用同一引擎并行补编译，再按输入顺序输出结果
 │   │   ├── cache.py                                  按模型输入契约复用场景读取器与分片，跨回放会话共享有界缓存并按需补编译
 │   │   ├── config.py                                 回放配置加载，按 `.env` / CLI 选择 PyTorch checkpoint 或 ONNX 部署包；ORT 从 manifest 自动恢复职业和正式 history 容量，同时读取 scene、解码和时间轴参数；PyTorch 可显式覆盖分析精度，ORT 精度始终以 manifest 为准

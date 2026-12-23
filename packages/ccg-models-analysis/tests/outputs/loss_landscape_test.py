@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.precision import model_dtype
+from ccg_models.precision import set_parameter_dtype
 from ccg_models_analysis.outputs import loss_landscape as loss_output
 
 
@@ -79,8 +80,7 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
             return {"logits": logits}
 
     model = TinyModel()
-    model.encoder.to(dtype=model_dtype(parameter_precision))
-    model.output_head.to(dtype=model_dtype(parameter_precision))
+    set_parameter_dtype(model, model_dtype(parameter_precision))
     model.train()
     initial_state = {
         name: value.detach().clone()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from contextlib import nullcontext
 
 from ccg_config.policy import ModelConfig
@@ -17,12 +16,8 @@ from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
 from ccg_kernels.sampling.logits import softcap
-from ccg_models.input_contract import (
-    HYPER_CONNECTION_CONFIG_FIELDS,
-    ModelInputContract,
-)
 
-from .layers.input_encoder import CausalInputEncoder
+from .input_encoder import CausalInputEncoder
 from .repetition import apply_repetition_penalty
 
 
@@ -37,20 +32,11 @@ class CausalPolicyModel(nn.Module):
         repetition: RepetitionConfig | None = None,
     ):
         super().__init__()
-        if config.n_heads <= 0 or config.d_model % config.n_heads != 0:
-            raise ValueError("d_model must be divisible by n_heads")
-        if config.num_kv_heads <= 0 or config.num_kv_heads > config.n_heads:
-            raise ValueError("num_kv_heads must be between 1 and n_heads")
-        if config.n_heads % config.num_kv_heads != 0:
-            raise ValueError("n_heads must be divisible by num_kv_heads")
-        if not config.transformer_norm_first:
-            raise ValueError("residual composition requires transformer_norm_first=true")
-
         self.data_spec = data_spec
         self.config = config
         self.repetition = repetition or RepetitionConfig()
         self.input_encoder = CausalInputEncoder(data_spec, config, vocab_size)
-        if any(index <= 0 or index >= vocab_size for index in data_spec.action_to_vocab_id):
+        if any(index >= vocab_size for index in data_spec.action_to_vocab_id):
             raise ValueError("output actions must map to registered non-padding embedding rows")
         self.register_buffer(
             "action_to_vocab_id",
@@ -118,13 +104,6 @@ class CausalPolicyModel(nn.Module):
             attention_residual.reset_parameters()
         for residual_mix in getattr(self.encoder, "residual_mix", ()):
             residual_mix.reset_parameters()
-
-    def set_compute_dtype(self, dtype: torch.dtype) -> None:
-        """转换主干与输出权重，保留输入投影和 HC 系数参数的 FP32 精度。"""
-        for name, module in self.encoder.named_children():
-            if name != "residual_mix":
-                module.to(dtype=dtype)
-        self.output_head.to(dtype=dtype)
 
     def train(self, mode: bool = True):
         """切换训练模式时清空推理缓存，避免缓存进入反向传播路径。"""
@@ -253,18 +232,3 @@ class CausalPolicyModel(nn.Module):
         """先执行输出头与 softcap，再执行一次既有重复惩罚。"""
         logits = self.compute_action_logits(current_hidden)
         return apply_repetition_penalty(logits, batch, self.repetition)
-
-    @staticmethod
-    def checkpoint_model_config(checkpoint: dict[str, object]) -> ModelConfig:
-        """只恢复与当前无候选输入契约匹配的模型结构。"""
-        ModelInputContract.from_checkpoint(checkpoint)
-        payload = checkpoint.get("model_config")
-        if not isinstance(payload, Mapping):
-            raise TypeError("checkpoint missing model_config")
-        for key in (
-            "context_capacity", "history_reset_keep",
-            "qk_norm_scale", "logit_softcap", "swiglu_limit", *HYPER_CONNECTION_CONFIG_FIELDS,
-        ):
-            if key not in payload:
-                raise ValueError(f"checkpoint missing model.{key}; retrain")
-        return ModelConfig.from_mapping(payload)

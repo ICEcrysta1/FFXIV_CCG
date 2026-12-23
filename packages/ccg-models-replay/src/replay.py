@@ -13,11 +13,10 @@ from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.action_space import ActionSpace
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.sampling.logits import sample_action
+from ccg_models.repetition import apply_repetition_penalty
 from ccg_runtime.data.json_io import read_json
 from ccg_runtime.engine.backend import InProcessEngine
 from ccg_runtime.engine.types import ObservationResult
-
-from common.policy.model.repetition import apply_repetition_penalty
 
 from .backends import (
     OrtPolicyBackend,

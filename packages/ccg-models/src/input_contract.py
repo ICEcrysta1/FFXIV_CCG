@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 
-from ccg_config.policy import ModelConfig
+from ccg_config.policy import HYPER_CONNECTION_CONFIG_FIELDS, ModelConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.schema import TrainingSchema
 from ccg_contracts.skill_vocab import SkillVocab
@@ -52,8 +52,6 @@ from ccg_data.encoding.normalizer import Normalizer
 #     只改变模型执行语义，既有 raw bank 与 compiled cache 仍可复用。
 INPUT_CONTRACT_VERSION = 26
 
-HYPER_CONNECTION_CONFIG_FIELDS = ("hc_mult", "hc_sinkhorn_iters", "hc_eps")
-
 BACKBONE_RESIDUAL_CONTRACT = {
     "selection": "model_config.full_attention_residuals",
     "ordinary": {
@@ -80,22 +78,12 @@ BACKBONE_RESIDUAL_CONTRACT = {
 }
 
 
-def residual_composition_contract(model_config: Mapping[str, object]) -> dict[str, object]:
-    """从保存的架构字段选择残差机制，禁止给旧 checkpoint 补 HC 默认值。"""
-    missing = [key for key in HYPER_CONNECTION_CONFIG_FIELDS if key not in model_config]
-    if missing:
-        raise ValueError("model_config missing hyper-connection fields: " + ", ".join(missing))
-    if isinstance(model_config["hc_eps"], bool) or not isinstance(model_config["hc_eps"], (int, float)):
-        raise ValueError("model_config.hc_eps must be a finite positive number")  # noqa: TRY004
-    full_attention = model_config.get("full_attention_residuals")
-    if not isinstance(full_attention, bool):
-        # 与其他 checkpoint 契约格式错误统一使用 ValueError。
-        raise ValueError("model_config.full_attention_residuals must be a saved boolean")  # noqa: TRY004
-    parsed = ModelConfig.from_mapping(model_config)
-    if full_attention:
+def residual_composition_contract(config: ModelConfig) -> dict[str, object]:
+    """用已校验的模型配置描述部署时的残差结构。"""
+    if config.full_attention_residuals:
         return deepcopy(BACKBONE_RESIDUAL_CONTRACT["full_attention"])
     descriptor = deepcopy(BACKBONE_RESIDUAL_CONTRACT["ordinary"])
-    descriptor.update({key: getattr(parsed, key) for key in HYPER_CONNECTION_CONFIG_FIELDS})
+    descriptor.update({key: getattr(config, key) for key in HYPER_CONNECTION_CONFIG_FIELDS})
     return descriptor
 
 # 描述固定的输入结构，不作为可调运行参数；d_model 仍由保存的 model_config 提供。

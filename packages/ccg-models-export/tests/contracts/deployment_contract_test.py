@@ -261,7 +261,7 @@ def test_float16_softcap_normal_range_includes_both_endpoints(tmp_path, manifest
     assert contracts.dtype == torch.float16
     assert contracts.policy.model.config.logit_softcap == cap
     payload = contracts.deployment_contract.to_dict()
-    assert DeploymentContract.from_dict(payload).model_config["logit_softcap"] == cap
+    assert DeploymentContract.from_dict(payload).model_config.logit_softcap == cap
     jsonschema.Draft202012Validator({"$defs": manifest_schema["$defs"], "$ref": "#/$defs/contract"}).validate(payload)
 
 
@@ -275,7 +275,7 @@ def test_other_deployment_precisions_keep_existing_softcap_range(tmp_path, manif
     _write_small_profile(profile)
     contracts = load_policy_contracts(checkpoint_path=checkpoint, deployment_profile_path=profile, precision=precision)
     payload = contracts.deployment_contract.to_dict()
-    assert DeploymentContract.from_dict(payload).model_config["logit_softcap"] == cap
+    assert DeploymentContract.from_dict(payload).model_config.logit_softcap == cap
     jsonschema.Draft202012Validator({"$defs": manifest_schema["$defs"], "$ref": "#/$defs/contract"}).validate(payload)
 
 

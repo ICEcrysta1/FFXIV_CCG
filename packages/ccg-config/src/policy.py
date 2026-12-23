@@ -28,6 +28,7 @@ POLICY_CACHE_ROOT_ENV = "TRAINING_CACHE_ROOT"
 
 # Transformer 主干 FFN 的激活选项；独立输入编码只使用线性投影与归一化。
 TRANSFORMER_ACTIVATIONS = ("gelu", "relu", "swiglu")
+HYPER_CONNECTION_CONFIG_FIELDS = ("hc_mult", "hc_sinkhorn_iters", "hc_eps")
 
 
 _DATA_DERIVED_KEYS = {
@@ -115,6 +116,8 @@ class ModelConfig:
             raise ValueError("model.num_kv_heads must be between 1 and model.n_heads")
         if self.n_heads % self.num_kv_heads != 0:
             raise ValueError("model.n_heads must be divisible by model.num_kv_heads")
+        if self.d_model <= 0 or self.d_model % self.n_heads:
+            raise ValueError("model.d_model must be positive and divisible by model.n_heads")
         if self.rope_theta <= 1.0:
             raise ValueError("model.rope_theta must be greater than 1")
         object.__setattr__(self, "qk_norm_scale", _parse_qk_norm_scale(self.qk_norm_scale))
@@ -130,6 +133,23 @@ class ModelConfig:
             minimum = 2 if name == "hc_mult" else 1
             if value < minimum:
                 raise ValueError(f"model.{name} must be >= {minimum}")
+
+    @classmethod
+    def from_saved(cls, raw: object) -> ModelConfig:
+        """权重和部署包必须保存影响前向结果的字段，不能用本地默认值补齐。"""
+        if not isinstance(raw, Mapping):
+            raise TypeError("checkpoint missing model_config")
+        missing = [key for key in HYPER_CONNECTION_CONFIG_FIELDS if key not in raw]
+        if missing:
+            raise ValueError("model_config missing hyper-connection fields: " + ", ".join(missing))
+        for key in ("context_capacity", "history_reset_keep", "qk_norm_scale", "logit_softcap", "swiglu_limit"):
+            if key not in raw:
+                raise ValueError(f"missing model.{key} in saved model_config")
+        if not isinstance(raw.get("full_attention_residuals"), bool):
+            raise ValueError("model_config.full_attention_residuals must be a saved boolean")  # noqa: TRY004
+        if isinstance(raw["hc_eps"], bool) or not isinstance(raw["hc_eps"], (int, float)):
+            raise ValueError("model_config.hc_eps must be a finite positive number")  # noqa: TRY004
+        return cls.from_mapping(raw)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, object] | None = None) -> ModelConfig:
@@ -158,7 +178,7 @@ class ModelConfig:
                 "model.pair_embedding_dim is removed; skill/state tokens use model.d_model directly"
             )
         removed = {
-            "num_candidates", "scorer_use_raw_projection",
+            "pair_fusion", "output_adapter", "num_candidates", "scorer_use_raw_projection",
             "scorer_use_candidate_hidden", "position_id_semantics", "time_delta_scale",
             "residual_mix_r_start", "residual_mix_r_end",
             "residual_mix_a_start", "residual_mix_a_end",

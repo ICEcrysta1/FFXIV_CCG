@@ -22,8 +22,9 @@ from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context
 from ccg_kernels.pytorch.precision import load_tensor_dtypes, model_dtype
 from ccg_models.input_contract import ModelInputContract
+from ccg_models.model import CausalPolicyModel
+from ccg_models.precision import set_parameter_dtype
 
-from common.policy.model import CausalPolicyModel
 from common.training.optimizer import build_optimizer
 from common.training.tensorboard import (
     close_tensorboard_writer,
@@ -149,8 +150,7 @@ def run_training(
         repetition=config.repetition,
     ).to(device=device)
     # 输入投影与 HC 保留 FP32；主干与输出头沿用既有参数和梯度精度。
-    parameter_dtype = torch.float32 if config.fp32_gradients else model_dtype(config.precision)
-    model.set_compute_dtype(parameter_dtype)
+    set_parameter_dtype(model, model_dtype(config.parameter_precision))
     if config.activation_checkpoint_ffn:
         model.enable_activation_checkpoint_ffn()
     if config.activation_checkpoint_attention:

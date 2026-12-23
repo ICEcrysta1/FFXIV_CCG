@@ -11,7 +11,6 @@ from time import perf_counter
 from typing import Protocol
 
 from ccg_config.onnx import ORT_PROVIDER_CUDA
-from ccg_config.policy import ModelConfig
 from ccg_config.precision import PRECISION_BF16, PRECISION_FLOAT16
 from ccg_config.repetition import (
     RepetitionConfig,
@@ -24,9 +23,11 @@ from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.onnx.tensors import run_ort_tensors
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context
-from ccg_kernels.pytorch.precision import checkpoint_parameter_dtype, model_dtype
+from ccg_kernels.pytorch.precision import require_native_bf16
 from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.input_contract import ModelInputContract
+from ccg_models.precision import checkpoint_parameter_dtype
 from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
 from ccg_models_export.contracts.deployment_contract import DeploymentManifest
 from ccg_models_export.release.evidence import (
@@ -35,8 +36,6 @@ from ccg_models_export.release.evidence import (
 )
 from ccg_models_export.runtime.precision import onnx_torch_dtype
 from ccg_runtime.onnx.session import create_ort_session
-
-from common.policy.model import CausalPolicyModel
 
 _CPU_DEVICE = torch.device("cpu")
 
@@ -155,46 +154,26 @@ class PyTorchPolicyBackend(_MeasuredBackend):
         if not isinstance(checkpoint, Mapping):
             raise TypeError("autoregressive checkpoint must be a mapping")
         self.checkpoint = checkpoint
-        self.data_spec = DataSpec.from_dict(dict(checkpoint["data_spec"]))
-        self.input_contract = ModelInputContract.from_checkpoint(checkpoint)
-        self.model_config = CausalPolicyModel.checkpoint_model_config(dict(checkpoint))
-        self.input_contract.assert_matches_data_spec(self.data_spec)
+        saved = ModelCheckpoint.from_mapping(checkpoint)
+        self.data_spec = saved.data_spec
+        self.input_contract = saved.input_contract
+        self.model_config = saved.config
         self.repetition = repetition_config_from_checkpoint(checkpoint)
-        vocab = self.input_contract.create_skill_vocab()
-        self.vocab_entries = tuple(vocab)
-        embedding = checkpoint["model_state_dict"].get(
-            "input_encoder.skill_embed.weight"
+        self.vocab_entries = self.input_contract.skill_vocab_entries
+        requested_precision = checkpoint.get("training_precision", "float32") if precision is None else precision
+        parameter_dtype = checkpoint_parameter_dtype(
+            checkpoint, precision=requested_precision, use_saved=precision is None,
         )
-        if not isinstance(embedding, torch.Tensor) or embedding.ndim != 2:
-            raise ValueError("checkpoint missing skill embedding weight")
-        vocab_size = int(embedding.shape[0])
-        self.input_contract.assert_matches_embedding(vocab_size)
-        checkpoint_precision = str(checkpoint.get("training_precision", "float32"))
-        requested_precision = checkpoint_precision if precision is None else precision
-        parameter_dtype = model_dtype(requested_precision)
-        saved_parameter_dtype = checkpoint_parameter_dtype(checkpoint)
-        # 显式指定回放精度时，权重也按部署目标转换。
-        if saved_parameter_dtype is not None and precision is None:
-            parameter_dtype = saved_parameter_dtype
         if requested_precision in {PRECISION_BF16, PRECISION_FLOAT16} and self.input_device.type != "cuda":
             raise ValueError(
                 f"PyTorch replay precision {requested_precision} requires CUDA; "
                 "the deployment reference is not silently promoted to float32"
             )
-        if requested_precision == PRECISION_BF16 and not torch.cuda.is_bf16_supported():
-            raise RuntimeError("current CUDA device does not support native BF16")
+        if requested_precision == PRECISION_BF16:
+            require_native_bf16()
         self.precision = requested_precision
-        # 重复惩罚统一移到宿主；这里故意使用默认关闭的 repetition。
-        self.model = CausalPolicyModel(
-            self.data_spec,
-            self.model_config,
-            vocab_size=vocab_size,
-        )
-        self.model.load_state_dict(checkpoint["model_state_dict"], strict=True)
-        self.model.to(device=self.input_device)
-        # 输入投影与 HC 保留 FP32，主干与输出头继续使用既有参数精度。
-        self.model.set_compute_dtype(parameter_dtype)
-        self.model.eval()
+        # 回放在宿主统一扣除重复惩罚。
+        self.model = saved.load_model(parameter_dtype=parameter_dtype, device=self.input_device)
         self._bf16_float_compute = False
         self._fp16_output_quantization = False
         self.configure_cache(use_kv_cache)
@@ -293,7 +272,7 @@ class OrtPolicyBackend(_MeasuredBackend):
             )
         self.data_spec = self.contract.data_spec
         self.input_contract = self.contract.input_contract
-        self.model_config = ModelConfig(**self.contract.model_config)
+        self.model_config = self.contract.model_config
         self.repetition = parse_repetition_config(self.contract.repetition_config)
         self.vocab_entries = self.contract.vocab_entries
         self.input_device = torch.device("cpu")
@@ -612,7 +591,7 @@ def _compare_logits_values(
 
 
 def _apply_host_policy(logits, batch, repetition, legal_mask):
-    from common.policy.model.repetition import apply_repetition_penalty
+    from ccg_models.repetition import apply_repetition_penalty
 
     penalized = apply_repetition_penalty(logits, dict(batch), repetition)
     return penalized.masked_fill(~legal_mask, float("-inf"))

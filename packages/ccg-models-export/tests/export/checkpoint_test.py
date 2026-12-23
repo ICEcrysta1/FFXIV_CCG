@@ -79,7 +79,7 @@ def test_load_policy_preserves_saved_readout_and_qk_scale_without_project_yaml(t
         config_module, "load_project_config",
         lambda **_kwargs: pytest.fail("checkpoint readout and QK scales must not load project YAML"),
     )
-    policy, _, _, _, payload = load_policy(checkpoint, precision="float32")
+    policy, _, _, payload = load_policy(checkpoint, precision="float32")
     assert policy.model.config.qk_norm_scale == 1.7
     assert all(layer.qk_norm_scale == 1.7 for layer in policy.model.encoder.layers)
     assert policy.model.config.logit_softcap == 7.5
@@ -207,7 +207,7 @@ def test_load_policy_rejects_stage1_fusion_config_and_input_contract(tmp_path):
 def test_load_policy_preserves_ffn_weights_and_rejects_mislabeled_activation(tmp_path, activation):
     checkpoint = tmp_path / "checkpoint.pt"
     _write_small_checkpoint(checkpoint, activation=activation)
-    policy, _, _, _, payload = load_policy(checkpoint, precision="float32")
+    policy, _, _, payload = load_policy(checkpoint, precision="float32")
     assert policy.model.config.transformer_activation == activation
     for name, tensor in policy.model.state_dict().items():
         torch.testing.assert_close(tensor, payload["model_state_dict"][name], atol=0, rtol=0)

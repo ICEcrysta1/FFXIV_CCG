@@ -24,7 +24,7 @@ FFXIV_CCG/
 │   │   ├── normalization_test.py                     归一化共享尺度的 YAML 默认值与 FP32 正规数范围
 │   │   ├── onnx_test.py                              导出与回放验收环境变量、部署路径、动作预算和精度容差
 │   │   ├── optimizer_test.py                         Muon 动量与 Newton-Schulz 迭代次数边界
-│   │   ├── policy_test.py                            策略清单合并、模型参数校验、职业与变体选择、设备、checkpoint、缓存和 GRPO 路径解析
+│   │   ├── policy_test.py                            策略清单合并、模型参数与保存的残差字段校验、职业与变体选择、设备、checkpoint、缓存和 GRPO 路径解析
 │   │   ├── project_test.py                           YAML 空文档与 null 归一化、非映射类型拒绝、根目录 .env 解析及显式空值校验
 │   │   ├── repetition_test.py                        重复动作惩罚模式、技能列表与惩罚值校验
 │   │   ├── tensorboard_test.py                       TensorBoard 开关、日志与诊断间隔、采样数量限制校验
@@ -190,9 +190,13 @@ FFXIV_CCG/
 │   │   ├── sampling/
 │   │   │   └── top_p_test.py                         单行和批量截断、已采样动作保留与梯度
 │   │   └── swiglu/
-│   │       └── activation_test.py                    门控、合并投影、非对齐宽度的融合反向、重算、参数预算与 checkpoint
+│   │       └── activation_test.py                    门控、合并投影、非对齐宽度的融合反向、重算和参数预算
 │   ├── ccg-models/tests/
-│   │   └── input_contract_test.py                    checkpoint 输入与归一化契约的序列化、恢复和字段漂移校验
+│   │   ├── checkpoint_test.py                        拒绝缺少输入契约的模型权重
+│   │   ├── input_contract_test.py                    输入与归一化契约的序列化、恢复、残差结构和字段漂移校验
+│   │   ├── input_encoder_test.py                     状态和技能交错、死亡标记、容量、FP32 归一化、梯度和初始化随机状态
+│   │   ├── model_test.py                             因果执行、注意力与 trace、独立动作头、FP32 softcap、低精度权重恢复
+│   │   └── repetition_test.py                        固定词表的重复惩罚、缓存失效与梯度
 │   ├── ccg-models-analysis/tests/                    模型分析测试
 │   │   ├── job_labels/
 │   │   │   └── black_mage_test.py                    黑魔 AF/UI 状态和 MP 标签
@@ -266,19 +270,14 @@ FFXIV_CCG/
 │   │   ├── test_bc_monitoring.py                     BC 区间样本加权、实际更新学习率、真实编码输入/输出复用和全验证集诊断接入测试
 │   │   ├── test_bc_optimizer_checkpoint.py           BC checkpoint 职业标识与优化器续训契约测试，拒绝优化器切换或 Muon 参数不匹配并兼容旧 AdamW
 │   │   ├── test_causal_data_contract.py              当前状态、固定动作、旧产物拒绝、完整 history bank 和窗口复用测试
-│   │   ├── test_delta_initialization.py              新增零初始化 reset 投影不改变公共参数和初始化随机状态的测试
-│   │   ├── test_independent_token_encoder.py         独立技能/状态投影、共享状态编码、因果顺序、RoPE padding、容量、梯度和旧融合 checkpoint 拒绝测试
-│   │   ├── test_input_encoder_normalization.py       已编码 content 与 role 合成后单次 RMSNorm、空上下文、padding 独立性和各输入梯度测试
 │   │   ├── test_losses.py                            主损失和价值损失的同步降权、可选辅助损失装配
 │   │   ├── test_model_helpers.py                     公共模型与训练流程边界测试，覆盖模型输入校验、因果 attention/FFN dropout、训练循环、DataLoader 分支、职业路由防护、价值辅助损失、checkpoint 落盘和断点续训
-│   │   ├── test_models.py                            公共模型的动态维度、职业路由、训练精度、推理与 trace 数值对照
-│   │   ├── test_output_head.py                       独立动作头复制初值、动作行顺序、FP32 softcap 与数值边界、分离梯度及低精度主权重连续恢复测试
 │   │   ├── test_runtime_debug.py                     训练运行时诊断测试，覆盖 RuntimeDebugRecorder 的 batch 上下文写入、Attention/FFN 阶段记录与事件聚合
 │   │   ├── test_tensorboard.py                       BC 和 GRPO 的 TensorBoard 独立开关、SummaryWriter 运行目录、可选依赖提示和标量过滤
 │   │   ├── test_tensorboard_graph.py                 CPU FP32/CUDA BF16 真实模型结构图、重复惩罚和 RNG/参数/模式/KV/诊断状态恢复测试
 │   │   ├── test_tensorboard_monitor.py               真实面板事件、Projector 行映射、有限有界分布、确定性 PR reservoir 和禁用路径测试
 │   │   ├── test_train_cli.py                         训练 CLI 直接执行入口和 `--resume` 参数转发测试
-│   │   └── test_training_optimizations.py            因果层、紧凑输入、变长注意力、重复惩罚缓存、指标累积和 checkpoint 梯度等价性
+│   │   └── test_training_optimizations.py            因果层、紧凑输入、变长注意力、指标累积和 checkpoint 梯度等价性
 │   ├── __init__.py                                   测试包入口，显式声明 `tests` 为可导入包
 │   ├── _action_quality_fixtures.py                   标注命令和标注包共用的原始报告、桥接配置及 Node 进程模拟与清理夹具
 │   ├── _onnx_export_fixtures.py                      导出、回放和模型分析测试共用的真实 checkpoint 路径和契约检查、小模型 checkpoint 与部署 profile 构造
@@ -286,7 +285,7 @@ FFXIV_CCG/
 │   ├── _scene_cache_fixtures.py                      转换与回放测试共用的场景缓存、最小样本和分片
 │   ├── helpers.py                                    原生扩展可用性检查、自动推进、向量取值、场景上下文构造、canonical 输出断言和 YAML 写入
 │   ├── setup_test.py                                 验证 uv 锁定同步、解释器复用、Python 开发头文件检查与 Node 运行时恢复
-│   ├── test_common_boundaries.py                     共享模块导入边界及 PyTorch、Triton 依赖归属
+│   ├── test_common_boundaries.py                     共享模块、模型与算子依赖方向，PyTorch 和 Triton 导入边界
 │   └── test_main.py                                  根目录 CLI 回归测试，锁定共享引擎与绝对时间自检命令
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录
 ├── .coverage                                         coverage 本地产物文件，属于测试副产物，不参与项目实现

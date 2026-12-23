@@ -14,13 +14,12 @@ from ccg_kernels.causal.encoder import (
 )
 from ccg_kernels.pytorch.backend import F, nn, torch
 from ccg_kernels.pytorch.precision import model_dtype
+from ccg_models.model import CausalPolicyModel
+from ccg_models.repetition import build_repetition_penalty_mask
 from ccg_runtime.data.json_io import atomic_write_json
 from matplotlib import colormaps
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
-
-from common.policy.model import CausalPolicyModel
-from common.policy.model.repetition import build_repetition_penalty_mask
 
 from ..context import ModelAnalysisContext, analysis_batches
 from ..plotting import (

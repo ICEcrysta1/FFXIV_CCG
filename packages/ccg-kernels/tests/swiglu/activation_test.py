@@ -1,19 +1,15 @@
 """SwiGLU 公式、参数预算与 GELU 兼容性回归。"""
 
 from copy import deepcopy
-from dataclasses import asdict
 
 import pytest
 import torch
 from ccg_config.policy import TRANSFORMER_ACTIVATIONS, ModelConfig
-from ccg_config.training import load_run_config
 from ccg_contracts.data_spec import DataSpec
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
+from ccg_models.input_encoder import CausalInputEncoder
+from ccg_models.model import CausalPolicyModel
 from torch.nn import functional as F
-
-from common.policy.model.layers.input_encoder import CausalInputEncoder
-from common.policy.model.model import CausalPolicyModel
-from tests.training._causal_fixtures import make_checkpoint
 
 
 def test_swiglu_local_recomputation_keeps_only_low_precision_hidden_and_exact_gradients():
@@ -314,33 +310,6 @@ def test_model_forward_and_trace_match_with_all_parameter_gradients(activation):
     for parameter in model.parameters():
         assert parameter.grad is not None
         assert torch.isfinite(parameter.grad).all()
-
-
-@pytest.mark.parametrize("activation", ("gelu", "relu", "swiglu"))
-def test_activation_config_and_checkpoint_roundtrip(tmp_path, activation):
-    path = tmp_path / "config.yaml"
-    path.write_text(
-        f'model:\n  transformer_activation: " {activation.upper()} "\n  ff_dim: 3072\n',
-        encoding="utf-8", newline="\n",
-    )
-    config = load_run_config(path).model
-    assert config.transformer_activation == activation
-    assert config.ff_dim == 3072
-    assert CausalPolicyModel.checkpoint_model_config(
-        make_checkpoint(config=config)
-    ) == config
-
-
-def test_checkpoint_without_new_input_contract_is_rejected():
-    with pytest.raises(TypeError, match="missing input_contract"):
-        CausalPolicyModel.checkpoint_model_config({"model_config": asdict(ModelConfig())})
-
-
-def test_checkpoint_rejects_unknown_activation():
-    checkpoint = make_checkpoint()
-    checkpoint["model_config"]["transformer_activation"] = "swish"
-    with pytest.raises(ValueError, match="transformer_activation must be"):
-        CausalPolicyModel.checkpoint_model_config(checkpoint)
 
 
 def test_independent_skill_and_state_embeddings_match_explicit_formula():

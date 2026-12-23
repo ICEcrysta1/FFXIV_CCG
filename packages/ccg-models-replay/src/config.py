@@ -11,6 +11,7 @@ from ccg_config.onnx import (
     resolve_ort_provider,
 )
 from ccg_config.policy import (
+    ModelConfig,
     load_policy_config,
     parse_compiled_cache_settings,
     resolve_policy_cache_dir,
@@ -38,8 +39,6 @@ from ccg_data.cache.scene_source import find_prepared_scene_source
 from ccg_kernels.pytorch.serialization import read_checkpoint_metadata
 from ccg_models.input_contract import ModelInputContract
 from ccg_runtime.data.json_io import is_json_file
-
-from common.policy.model import CausalPolicyModel
 
 AUTOREGRESSIVE_REPLAY_BACKEND_ENV = "AUTOREGRESSIVE_REPLAY_BACKEND"
 AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV = "AUTOREGRESSIVE_REPLAY_CHECKPOINT"
@@ -102,13 +101,14 @@ def load_replay_config(
             explicit=onnx_package,
             checkpoint_path=None if onnx_package is not None else _resolve_checkpoint(output_dir, checkpoint),
         )
-        onnx_job, onnx_variant, model_context_capacity, input_contract_payload = _load_onnx_metadata(onnx_package_path)
+        onnx_job, onnx_variant, model_context_capacity, input_payload = _load_onnx_metadata(onnx_package_path)
         if onnx_job != job_tag:
             raise ValueError(f"ONNX job_tag {onnx_job!r} does not match training model config job {job_tag!r}")
         if onnx_variant != model_variant:
             raise ValueError(
                 f"ONNX model_variant {onnx_variant!r} does not match training model variant {model_variant!r}"
             )
+        input_contract = ModelInputContract.from_dict(input_payload) if input_payload is not None else None
         checkpoint_path = None
     else:
         onnx_package_path = None
@@ -116,7 +116,7 @@ def load_replay_config(
         checkpoint_payload = read_checkpoint_metadata(checkpoint_path)
         if not isinstance(checkpoint_payload.get("data_spec"), dict):
             raise TypeError(f"checkpoint missing data_spec: {checkpoint_path}")
-        input_contract_payload = checkpoint_payload.get("input_contract")
+        input_contract = ModelInputContract.from_checkpoint(checkpoint_payload)
         checkpoint_job_tag = checkpoint_payload.get("job_tag") or checkpoint_payload[
             "data_spec"
         ].get("job_tag")
@@ -127,7 +127,7 @@ def load_replay_config(
             artifact_name="checkpoint",
         )
         # PT 与实际 backend 共用 checkpoint 的严格模型配置，不能借本机 YAML 补容量。
-        model_context_capacity = CausalPolicyModel.checkpoint_model_config(checkpoint_payload).context_capacity
+        model_context_capacity = ModelConfig.from_saved(checkpoint_payload.get("model_config")).context_capacity
         if checkpoint_job_tag and checkpoint_job_tag != job_tag:
             raise ValueError(
                 f"checkpoint job_tag {checkpoint_job_tag!r} does not match configured "
@@ -138,7 +138,7 @@ def load_replay_config(
     resolved_scene_json = _resolve_scene_json(
         scene_json, raw_root=raw_root, cache_dir=cache_dir,
         job_tag=job_tag, cache_shard_size=cache_shard_size,
-        input_contract_payload=input_contract_payload,
+        input_contract=input_contract,
     )
     resolved_scene_mode = (
         scene_mode
@@ -285,14 +285,15 @@ def _resolve_checkpoint(output_dir: Path, explicit: Path | None) -> Path:
 def _resolve_scene_json(
     explicit: Path | None, *, raw_root: Path, cache_dir: Path,
     job_tag: str, cache_shard_size: int,
-    input_contract_payload: Mapping[str, object] | None,
+    input_contract: ModelInputContract | None,
 ) -> Path:
     path = resolve_env_path(
         AUTOREGRESSIVE_REPLAY_SCENE_JSON_ENV, explicit=explicit,
     )
     if path is None:
         # 与实际回放使用同一份模型契约，不从当前 YAML 重建归一化或动作空间。
-        input_contract = ModelInputContract.from_dict(input_contract_payload)
+        if input_contract is None:
+            raise TypeError("missing model input contract for scene selection")
         path = find_prepared_scene_source(
             raw_root, cache_dir=cache_dir, job_tag=job_tag,
             cache_shard_size=cache_shard_size,

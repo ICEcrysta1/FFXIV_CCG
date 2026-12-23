@@ -340,20 +340,6 @@ def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cach
         assert not cache_dir.exists()
 
 
-@pytest.mark.parametrize("payload,error_type", [(None, TypeError), ({"version": 1}, ValueError)])
-def test_default_replay_rejects_missing_or_old_contract(scene_cache, monkeypatch, payload, error_type):
-    from ccg_models_replay.config import _resolve_scene_json
-
-    root, cache_dir, create = scene_cache
-    create("FRU/90-100/current.json.br")
-    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "")
-    with pytest.raises(error_type, match="input contract"):
-        _resolve_scene_json(
-            None, raw_root=root, cache_dir=cache_dir, job_tag="black_mage",
-            cache_shard_size=768, input_contract_payload=payload,
-        )
-
-
 def test_model_cache_reuses_complete_vocab_without_current_yaml(scene_cache, monkeypatch):
     source, cache_dir, saved_vocab = _cache_with_inactive_vocab(scene_cache)
     saved_actions = ActionSpace.from_job_tag("black_mage")

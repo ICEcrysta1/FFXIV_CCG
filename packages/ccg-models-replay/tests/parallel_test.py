@@ -10,10 +10,11 @@ from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import move_batch
+from ccg_kernels.pytorch.precision import model_dtype
+from ccg_models.model import CausalPolicyModel
+from ccg_models.precision import set_parameter_dtype
 from ccg_models_replay import parallel
 from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
-
-from common.policy.model import CausalPolicyModel
 
 
 class FakeEngine:
@@ -234,9 +235,7 @@ def test_real_model_variable_history_matches_serial(dataset, use_cache, precisio
         spec, ModelConfig(d_model=16, n_heads=2, n_layers=1, ff_dim=32, dropout=0),
         vocab_size=SkillVocab.build_from_job_tag(spec.job_tag).size(),
     ).eval().to(device=device)
-    parameter_dtype = torch.float32 if precision == "float32" else torch.bfloat16
-    model.encoder.to(dtype=parameter_dtype)
-    model.output_head.to(dtype=parameter_dtype)
+    set_parameter_dtype(model, model_dtype(precision))
     policy = TrainingPolicyBackend(model, device=device, precision=precision)
     encoder = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout).to(device=device)
     samples = [encoder.encode(move_batch(TrainingCollator()([dataset[index]]), device))

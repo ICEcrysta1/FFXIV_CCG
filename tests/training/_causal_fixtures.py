@@ -135,7 +135,7 @@ def make_kv_model(
     num_kv_heads: int = 1,
     qk_norm_scale: float = 1.2,
 ):
-    from common.policy.model import CausalPolicyModel
+    from ccg_models.model import CausalPolicyModel
 
     data_spec = make_data_spec(
         num_actions=3,

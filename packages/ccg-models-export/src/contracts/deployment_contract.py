@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ccg_config.policy import ModelConfig
-from ccg_config.precision import SUPPORTED_PRECISIONS
+from ccg_config.precision import require_model_precision
 from ccg_config.repetition import parse_repetition_config
 from ccg_contracts.context_fields import (
     MODEL_INPUT_FIELDS,
@@ -84,7 +84,7 @@ class DeploymentContract:
     capacity: CapacityContract
     data_spec: DataSpec
     input_contract: ModelInputContract
-    model_config: dict[str, object]
+    model_config: ModelConfig
     repetition_config: dict[str, object]
     vocab_entries: tuple[tuple[int, int], ...]
     capacity_report_sha256: str
@@ -98,7 +98,7 @@ class DeploymentContract:
         capacity: CapacityContract,
         data_spec: DataSpec,
         input_contract: ModelInputContract,
-        model_config: Mapping[str, object],
+        model_config: ModelConfig,
         repetition_config: Mapping[str, object],
         vocab_entries: Sequence[tuple[int, int]],
         capacity_report: Mapping[str, object],
@@ -115,7 +115,7 @@ class DeploymentContract:
             capacity=capacity,
             data_spec=data_spec,
             input_contract=input_contract,
-            model_config=dict(model_config),
+            model_config=model_config,
             repetition_config=_json_value(
                 asdict(parse_repetition_config(repetition_config))
             ),
@@ -162,7 +162,7 @@ class DeploymentContract:
             "contract.model_input_contract",
         )
         capacity_payload = _mapping(payload["capacity"], "contract.capacity")
-        model_config = dict(_mapping(payload["model_config"], "contract.model_config"))
+        model_config = ModelConfig.from_saved(_mapping(payload["model_config"], "contract.model_config"))
         host_postprocessing = _mapping(
             payload["host_postprocessing"],
             "contract.host_postprocessing",
@@ -211,20 +211,8 @@ class DeploymentContract:
         return contract
 
     def validate(self, *, embedding_vocab_size: int) -> None:
-        residual_composition_contract(self.model_config)
-        if "qk_norm_scale" not in self.model_config:
-            raise ValueError("deployment model_config missing qk_norm_scale; re-export the package")
-        if "logit_softcap" not in self.model_config:
-            raise ValueError("deployment model_config missing logit_softcap; re-export the package")
-        if "swiglu_limit" not in self.model_config:
-            raise ValueError("deployment model_config missing swiglu_limit; re-export the package")
-        # 复用模型配置的数值校验，但禁止给旧部署元数据补默认尺度。
-        parsed_model_config = ModelConfig.from_mapping(self.model_config)
-        if self.precision not in SUPPORTED_PRECISIONS:
-            raise ValueError(
-                "deployment precision must be bf16, float32 or float16"
-            )
-        validate_deployment_logit_softcap(parsed_model_config.logit_softcap, precision=self.precision)
+        require_model_precision(self.precision, field_name="deployment precision")
+        validate_deployment_logit_softcap(self.model_config.logit_softcap, precision=self.precision)
         normalized_repetition = _json_value(
             asdict(parse_repetition_config(self.repetition_config))
         )
@@ -237,20 +225,7 @@ class DeploymentContract:
         )
         if self.input_contract.job_tag != self.data_spec.job_tag:
             raise ValueError("deployment job_tag differs from model input contract")
-        if "max_sequence_length" in self.model_config:
-            raise ValueError(
-                "deployment model_config contains removed max_sequence_length"
-            )
-        removed = {"pair_embedding_dim", "pair_fusion", "output_adapter"}.intersection(self.model_config)
-        if removed:
-            raise ValueError("deployment model_config contains removed fusion options: " + ", ".join(sorted(removed)))
-        try:
-            model_context_capacity = int(self.model_config["context_capacity"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(
-                "deployment model_config must contain context_capacity"
-            ) from exc
-        if model_context_capacity != self.capacity.context_capacity:
+        if self.model_config.context_capacity != self.capacity.context_capacity:
             raise ValueError("deployment context capacity differs from model_config")
         self.capacity.validate()
         if len(self.data_spec.action_keys) != self.data_spec.num_actions:
@@ -415,7 +390,7 @@ class DeploymentContract:
             "capacity": self.capacity.to_dict(),
             "data_spec": asdict(self.data_spec),
             "model_input_contract": self.input_contract.to_dict(),
-            "model_config": dict(self.model_config),
+            "model_config": asdict(self.model_config),
             "residual_composition": residual_composition_contract(self.model_config),
             "vocab": vocab,
             "state_layout": state_layout,

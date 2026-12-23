@@ -8,12 +8,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from ccg_kernels.pytorch.backend import torch
+from ccg_models.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
 from ccg_models_analysis import context as analysis_context
 from ccg_models_analysis import features, token_metadata
 from ccg_models_analysis.features import pca_projection, skill_name_by_vocab_id
 from ccg_models_analysis.outputs import pca_layers as pca_output
-
-from common.policy.model.layers.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
 
 
 def test_pca_projection_returns_coordinates_and_explained_variance():

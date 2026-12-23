@@ -8,16 +8,7 @@
 
 ```text
 FFXIV_CCG/
-└── common/                                           跨顶层共享组件，按职责分包；模块内部 helper 留在所属顶层模块
-    ├── policy/                                       跨预训练、GRPO、回放和 ONNX 共用的策略模型
-    │   ├── model/                                    策略模型、输入层与训练和推理的编排
-    │   │   ├── layers/                               场景、技能和状态输入投影
-    │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   └── input_encoder.py                  技能、状态与 scene 独立内容投影；死亡使用独立 FP32 embedding 并按动作边界插入，content 与 role 相加后统一无参数 RMSNorm，历史/当前状态共享参数，生成交错布局和逻辑位置，BC 训练可在投影前压紧有效行
-    │   │   ├── __init__.py                           导出 CausalPolicyModel
-    │   │   ├── model.py                              固定动作因果策略模型，trace 通过 collect_attention 控制注意力采集，独立无 bias 动作头、FP32 softcap 与 checkpoint 架构校验，输入技能 embedding 和输出头分别训练
-    │   │   └── repetition.py                         连续重复动作软惩罚策略
-    │   └── __init__.py                               策略共享层入口，不隐式导入可选依赖
+└── common/                                           跨 BC 与 GRPO 复用的训练组件
     ├── training/                                     跨 BC 与 GRPO 共用的优化器、训练指标与监控组件
     │   ├── __init__.py                               轻量包入口，不隐式加载计算或监控依赖
     │   ├── metrics.py                                设备端指标累积与集中 CPU 读取
@@ -109,14 +100,14 @@ FFXIV_CCG/
 │   │   │   ├── onnx.py                               解析 ONNX 导出、回放与发布验收的共享环境参数、路径和动作预算
 │   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
 │   │   │   ├── oversampling.py                       职业模型的过采样动作模式、忽略动作和序列权重解析
-│   │   │   ├── policy.py                             按职业和模型变体合并策略清单，校验 ModelConfig 与 BC 和 GRPO 共用的 PolicyRunConfig，解析设备、checkpoint 与缓存路径
+│   │   │   ├── policy.py                             合并职业与变体清单，统一校验 YAML、checkpoint 与部署包的模型参数，解析设备和缓存路径
 │   │   │   ├── policy_actions.py                     独立 policy 控制动作定义与校验
-│   │   │   ├── precision.py                          校验模型与缓存精度配置，统一精度别名和 FP32 边界
+│   │   │   ├── precision.py                          解析 YAML 精度别名，校验缓存类型、checkpoint 参数精度和 FP32 边界
 │   │   │   ├── project.py                            统一读取 YAML 映射和根目录 .env，解析项目路径、并发数与端口，装配系统和职业配置，缓存 schema 与决策时序
 │   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
 │   │   │   ├── replay.py                             自回归回放配置数据类
 │   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
-│   │   │   └── training.py                           复用策略清单装配 BC 运行配置，解析历史裁剪、运行时诊断、价值偏好、PPG、优化器和数据加载参数
+│   │   │   └── training.py                           装配 BC 运行配置，按梯度精度确定权重精度，解析历史裁剪、运行时诊断、价值偏好、PPG、优化器和数据加载参数
 │   │   └── tests/                                    游戏、策略、BC 训练、FFLogs 与 ONNX 配置及 YAML 读取测试
 │   ├── ccg-contracts/                                uv 工作区成员，依照 config/schema.yaml 定义引擎输出、日志转换与模型输入共用的上下文契约
 │   │   ├── pyproject.toml                            将 ccg_contracts 映射到 src/，依赖 ccg-config 读取共享 schema
@@ -221,7 +212,7 @@ FFXIV_CCG/
 │   │   │   │   ├── backend.py                        供业务模块直接导入的原生 torch、nn、函数、重算与数据加载对象
 │   │   │   │   ├── execution.py                      批次设备迁移和按精度选择 autocast 上下文
 │   │   │   │   ├── fields.py                         按字段契约解析 dtype 并检查张量形状与类型
-│   │   │   │   ├── precision.py                      将配置精度解析成张量类型，读取 checkpoint 的参数精度
+│   │   │   │   ├── precision.py                      将配置精度解析成张量类型，检查 CUDA 的 BF16 支持
 │   │   │   │   ├── serialization.py                  以 weights_only 和类型允许列表读取缓存与 checkpoint，处理跨平台路径
 │   │   │   │   └── tensorboard.py                    按需加载 PyTorch 的 SummaryWriter
 │   │   │   ├── relu/
@@ -239,12 +230,17 @@ FFXIV_CCG/
 │   │   │       ├── activation.py                     FP32 门控裁剪、双投影合并、编译激活与 dropout 自动求导
 │   │   │       └── swiglu_cuda.py                    BF16 训练复用原生 dropout 掩码，融合两路投影的梯度写回
 │   │   └── tests/                                    对应各算子目录的数值、梯度和执行路径回归
-│   ├── ccg-models/                                   uv 工作区成员，管理策略模型的 checkpoint 输入契约
-│   │   ├── pyproject.toml                            将 ccg_models 映射到 src/，声明配置、契约和数据包依赖
+│   ├── ccg-models/                                   策略模型、分层参数精度、输入契约与权重加载
+│   │   ├── pyproject.toml                            将 ccg_models 映射到 src/，声明配置、契约、数据与算子依赖
 │   │   ├── src/
-│   │   │   ├── __init__.py                           轻量包入口
-│   │   │   └── input_contract.py                     checkpoint 输入契约、独立 token 编码描述、schema 与归一化规则的序列化/恢复
-│   │   └── tests/                                    模型输入契约的序列化、恢复和一致性测试
+│   │   │   ├── __init__.py                           轻量包入口，不初始化 PyTorch
+│   │   │   ├── checkpoint.py                         核对输入契约、模型配置、数据规格和词表行数，严格加载推理权重
+│   │   │   ├── input_contract.py                     输入契约、残差结构、schema 与归一化规则的序列化和恢复
+│   │   │   ├── input_encoder.py                      场景、状态、技能和死亡标记的 FP32 投影与交错布局，支持投影前压紧有效行
+│   │   │   ├── model.py                              组装因果策略模型与独立动作头，调度训练、KV 缓存推理和逐层分析
+│   │   │   ├── precision.py                          选择 checkpoint 参数精度，转换主干和输出头，保留输入投影与 mHC 系数的 FP32 精度
+│   │   │   └── repetition.py                         连续重复动作的惩罚掩码、缓存和分数调整
+│   │   └── tests/                                    模型输入、权重、推理与动作输出测试
 │   ├── ccg-models-analysis/                          uv 工作区成员，负责模型分析、缓存补编译与分析图输出
 │   ├── ccg-models-export/                            uv 工作区成员，负责 ONNX 导出、部署契约、ORT 运行时验证与发布状态校验
 │   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证

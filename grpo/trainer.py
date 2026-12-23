@@ -101,8 +101,7 @@ def run_grpo_training(
             config.model_variant,
             artifact_name="GRPO checkpoint",
         )
-    model_config = model.config
-    if asdict(model_config) != asdict(config.model):
+    if model.config != config.model:
         raise ValueError(
             "GRPO config model does not match checkpoint model; "
             "use the same training YAML used to produce the checkpoint"

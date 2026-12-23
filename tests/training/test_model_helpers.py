@@ -32,14 +32,16 @@ from ccg_kernels.pytorch.precision import model_dtype
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
 from ccg_kernels.swiglu.activation import activation_hidden
+from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.input_contract import ModelInputContract
+from ccg_models.input_encoder import CausalInputEncoder
+from ccg_models.precision import set_parameter_dtype
+from ccg_models.repetition import apply_repetition_penalty
 
 import training.loop as training_module
 import training.loop.checkpoint as checkpoint_module
 import training.loop.dataloaders as dataloaders_module
 import training.loop.training_loop as training_loop_impl
-from common.policy.model.layers.input_encoder import CausalInputEncoder
-from common.policy.model.repetition import apply_repetition_penalty
 from tests.training._causal_fixtures import (
     make_batch,
     make_checkpoint,
@@ -77,7 +79,7 @@ def test_seed_everything_seeds_python_cpu_and_available_cuda(seed):
 
 @pytest.mark.parametrize("fail", (False, True))
 def test_compile_warmup_preserves_rng_parameters_and_existing_gradients(tmp_path, monkeypatch, fail):
-    from common.policy.model import CausalPolicyModel
+    from ccg_models.model import CausalPolicyModel
 
     config = RunConfig(
         raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage", precision="float32", batch_size=3,
@@ -201,20 +203,14 @@ def test_input_encoder_handles_null_state_and_rejects_bad_shapes():
 
 
 def test_model_and_trace_helpers_cover_error_and_norm_paths():
-    from common.policy.model import CausalPolicyModel
-
     with pytest.raises(ValueError, match="divisible"):
-        CausalPolicyModel(
-            _encoder_spec(),
-            ModelConfig(d_model=7, n_layers=1, n_heads=2, ff_dim=16),
-            vocab_size=4,
-        )
+        ModelConfig(d_model=7, n_layers=1, n_heads=2, ff_dim=16)
     with pytest.raises(TypeError, match="missing input_contract"):
-        CausalPolicyModel.checkpoint_model_config({})
+        ModelCheckpoint.from_mapping({})
     checkpoint = make_checkpoint()
     checkpoint["model_config"] = []
     with pytest.raises(TypeError, match="missing model_config"):
-        CausalPolicyModel.checkpoint_model_config(checkpoint)
+        ModelConfig.from_saved(checkpoint.get("model_config"))
     for removed_key, raw_value in (
         ("scorer_use_raw_projection", True),
         ("scorer_use_raw_projection", False),
@@ -227,8 +223,8 @@ def test_model_and_trace_helpers_cover_error_and_norm_paths():
         checkpoint["model_config"][removed_key] = raw_value
         message = "model.pair_embedding_dim is removed" if removed_key == "pair_embedding_dim" else "removed model options"
         with pytest.raises(ValueError, match=message):
-            CausalPolicyModel.checkpoint_model_config(checkpoint)
-    restored_config = CausalPolicyModel.checkpoint_model_config(make_checkpoint())
+            ModelConfig.from_saved(checkpoint.get("model_config"))
+    restored_config = ModelConfig.from_saved(make_checkpoint()["model_config"])
     assert restored_config.num_kv_heads == 1
     assert "scorer_use_candidate_hidden" not in asdict(restored_config)
 
@@ -260,8 +256,7 @@ def test_model_and_trace_helpers_cover_error_and_norm_paths():
 
 def test_model_defaults_to_pre_norm_gelu_with_parameterless_rms():
     from ccg_kernels.pytorch.backend import F
-
-    from common.policy.model import CausalPolicyModel
+    from ccg_models.model import CausalPolicyModel
 
     model = CausalPolicyModel(
         _encoder_spec(),
@@ -678,10 +673,6 @@ class _TinyModel(nn.Module):
     def __init__(self):
         super().__init__()
         self.bias = nn.Parameter(torch.tensor(1.0))
-
-    def set_compute_dtype(self, dtype):
-        self.encoder.to(dtype=dtype)
-        self.output_head.to(dtype=dtype)
 
     def forward(self, batch):
         count = batch["label_index"].shape[0]
@@ -1141,7 +1132,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         def __init__(self, data_spec, model_config, *, vocab_size, repetition):
             super().__init__()
             self.input_encoder = nn.Linear(1, 1, bias=False)
-            self.encoder = nn.Linear(1, 1, bias=False)
+            self.encoder = nn.Sequential(nn.Linear(1, 1, bias=False))
             self.output_head = nn.Linear(1, 1, bias=False)
             calls["model_args"] = (data_spec, model_config, vocab_size, repetition)
 
@@ -1294,8 +1285,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         repetition=config.repetition,
     )
     resume_dtype = torch.float32 if fp32_gradients else model_dtype(precision)
-    resume_model.encoder.to(dtype=resume_dtype)
-    resume_model.output_head.to(dtype=resume_dtype)
+    set_parameter_dtype(resume_model, resume_dtype)
     resume_optimizer = training_loop_impl.build_optimizer(
         resume_model, config.optimizer, learning_rate=0.02, weight_decay=config.weight_decay,
     )
@@ -1474,7 +1464,7 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_validation_ra
         def __init__(self, *_args, **_kwargs):
             super().__init__()
             self.input_encoder = nn.Linear(1, 1, bias=False)
-            self.encoder = nn.Linear(1, 1, bias=False)
+            self.encoder = nn.Sequential(nn.Linear(1, 1, bias=False))
             self.output_head = nn.Linear(1, 1, bias=False)
 
     writer = FakeWriter()
@@ -1655,7 +1645,8 @@ def test_load_resume_checkpoint_rejects_missing_and_non_mapping(tmp_path):
     ("field", "value", "message", "error_type"),
     [
         ("data_spec", {"job_tag": "black_mage", "state_dim": 999}, "training data spec mismatch", ValueError),
-        ("model_config", {"d_model": 999}, "resume checkpoint model config mismatch", ValueError),
+        ("model_config", {"d_model": 999}, "d_model must be positive and divisible", ValueError),
+        ("model_config", {"d_model": 16}, "resume checkpoint model config mismatch", ValueError),
         ("model_config", {"transformer_activation": "swiglu"}, "resume checkpoint model config mismatch", ValueError),
         ("training_precision", "bf16", "resume checkpoint training precision mismatch", ValueError),
         ("model_variant", None, "resume checkpoint missing model_variant", ValueError),

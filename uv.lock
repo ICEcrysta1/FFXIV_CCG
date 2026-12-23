@@ -237,6 +237,7 @@ dependencies = [
     { name = "ccg-config" },
     { name = "ccg-contracts" },
     { name = "ccg-data" },
+    { name = "ccg-kernels" },
 ]
 
 [package.metadata]
@@ -244,6 +245,7 @@ requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-contracts", editable = "packages/ccg-contracts" },
     { name = "ccg-data", editable = "packages/ccg-data" },
+    { name = "ccg-kernels", editable = "packages/ccg-kernels" },
 ]
 
 [[package]]

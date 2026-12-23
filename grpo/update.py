@@ -7,12 +7,12 @@ from collections.abc import Sequence
 from ccg_kernels.losses.grpo import clipped_policy_loss
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
-from ccg_models_replay.parallel import collate_live_batches
-
-from common.policy.model.repetition import (
+from ccg_models.repetition import (
     apply_repetition_penalty,
     prepare_repetition_penalty,
 )
+from ccg_models_replay.parallel import collate_live_batches
+
 from common.training.metrics import MetricAccumulator
 from common.training.tensorboard import write_scalar_metrics
 from common.training.tensorboard_monitor import TensorBoardMonitor

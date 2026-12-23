@@ -11,7 +11,7 @@ from tests.training._causal_fixtures import make_data_spec
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 计算图")
 @pytest.mark.parametrize("width", (64, 56))
 def test_packed_training_graph_replays_with_new_lengths_and_weights(width):
-    from common.policy.model import CausalPolicyModel
+    from ccg_models.model import CausalPolicyModel
 
     if not torch.cuda.is_bf16_supported() or not torch.backends.cuda.is_flash_attention_available():
         pytest.skip("需要支持 BF16 和 FlashAttention 的显卡")

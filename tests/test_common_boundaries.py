@@ -70,15 +70,18 @@ def test_shared_dependencies_and_torch_entry_points():
     root = Path(__file__).resolve().parents[1]
     shared = root / "common"
     kernels = root / "packages/ccg-kernels/src"
+    models = root / "packages/ccg-models/src"
     applications = {"ccg_cli", "ccg_tensorboard", "training", "grpo"}
     violations = []
     sources = [shared, root / "training", root / "grpo", *(root / "packages").glob("ccg-*/src")]
     for path in sorted(file for source in sources for file in source.rglob("*.py")):
         forbidden = set() if path.is_relative_to(kernels) else {"torch", "triton"}
-        if path.is_relative_to(shared) or path.is_relative_to(kernels):
+        if path.is_relative_to(shared) or path.is_relative_to(kernels) or path.is_relative_to(models):
             forbidden.update(applications)
-        if path.is_relative_to(kernels):
+        if path.is_relative_to(kernels) or path.is_relative_to(models):
             forbidden.add("common")
+        if path.is_relative_to(kernels):
+            forbidden.add("ccg_models")
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]

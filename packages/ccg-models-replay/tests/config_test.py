@@ -33,13 +33,11 @@ def test_replay_scene_defaults_to_prepared_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(replay_config_module, "find_prepared_scene_source", select)
     normalizer, vocab = object(), object()
     spec = DataSpec("black_mage", 2, 5, 1, 1, 1, 1, ("a", "b"), ("kind",), (1, 2), (True, False))
-    monkeypatch.setattr(
-        replay_config_module.ModelInputContract, "from_dict",
-        lambda _payload: SimpleNamespace(data_spec=asdict(spec), create_normalizer=lambda: normalizer,
-                                        create_skill_vocab=lambda: vocab),
+    contract = SimpleNamespace(
+        data_spec=asdict(spec), create_normalizer=lambda: normalizer, create_skill_vocab=lambda: vocab,
     )
     kwargs = {"raw_root": tmp_path, "cache_dir": tmp_path / ".cache",
-              "job_tag": "black_mage", "cache_shard_size": 768, "input_contract_payload": {}}
+              "job_tag": "black_mage", "cache_shard_size": 768, "input_contract": contract}
     assert replay_config_module._resolve_scene_json(None, **kwargs) == scene
     assert calls == [(tmp_path, {
         "cache_dir": tmp_path / ".cache", "job_tag": "black_mage", "cache_shard_size": 768,
@@ -165,6 +163,17 @@ def test_replay_config_validates_history_limit_at_construction(prepare_replay_fi
         replace(config, max_history=value)
     with pytest.raises(ValueError, match=message):
         load_replay_config(max_history=value)
+
+
+@pytest.mark.parametrize("payload,error_type", [(None, TypeError), ({"version": 1}, ValueError)])
+def test_default_replay_rejects_missing_or_old_contract(prepare_replay_files, monkeypatch, payload, error_type):
+    checkpoint, _scene = prepare_replay_files
+    saved = torch.load(checkpoint, weights_only=True)
+    saved["input_contract"] = payload
+    torch.save(saved, checkpoint)
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "")
+    with pytest.raises(error_type, match="input[_ ]contract"):
+        load_replay_config()
 
 
 def test_replay_config_rejects_checkpoint_missing_model_config(prepare_replay_files):

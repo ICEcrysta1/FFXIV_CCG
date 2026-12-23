@@ -10,8 +10,8 @@ from ccg_config.training import ValuePreferenceConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
+from ccg_models.repetition import prepare_repetition_penalty
 
-from common.policy.model.repetition import prepare_repetition_penalty
 from common.training.metrics import MetricAccumulator
 from common.training.tensorboard import write_scalar_metrics
 from common.training.tensorboard_monitor import TensorBoardMonitor

@@ -7,6 +7,7 @@ import pytest
 import yaml
 from ccg_config import policy, project
 from ccg_config.policy import (
+    HYPER_CONNECTION_CONFIG_FIELDS,
     ModelConfig,
     load_model_config,
     load_policy_config,
@@ -18,6 +19,7 @@ from ccg_config.policy import (
     resolve_policy_model_identity,
 )
 from ccg_config.project import PROJECT_ROOT, load_yaml_mapping
+from ccg_config.training import load_run_config
 
 _REMOVED_RESIDUAL_MIX_FIELDS = (
     "residual_mix_r_start", "residual_mix_r_end",
@@ -366,3 +368,39 @@ def test_model_context_defaults_and_no_history_boundary():
     assert ModelConfig().context_capacity == 1024
     with pytest.raises(ValueError, match="context_capacity"):
         ModelConfig(context_capacity=16)
+
+
+@pytest.mark.parametrize("activation", ("gelu", "relu", "swiglu"))
+def test_activation_config_and_checkpoint_roundtrip(tmp_path, activation):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f'model:\n  transformer_activation: " {activation.upper()} "\n  ff_dim: 3072\n',
+        encoding="utf-8", newline="\n",
+    )
+    config = load_run_config(path).model
+    assert config.transformer_activation == activation
+    assert config.ff_dim == 3072
+    assert ModelConfig.from_saved(asdict(config)) == config
+
+
+def test_checkpoint_rejects_unknown_activation():
+    saved = asdict(ModelConfig())
+    saved["transformer_activation"] = "swish"
+    with pytest.raises(ValueError, match="transformer_activation must be"):
+        ModelConfig.from_saved(saved)
+
+
+@pytest.mark.parametrize("field", HYPER_CONNECTION_CONFIG_FIELDS)
+def test_residual_composition_requires_saved_hyper_connection_fields(field):
+    config = asdict(ModelConfig())
+    config.pop(field)
+    with pytest.raises(ValueError, match="missing hyper-connection fields"):
+        ModelConfig.from_saved(config)
+
+
+@pytest.mark.parametrize("value", [True, 0, float("nan"), float("inf")])
+def test_residual_composition_rejects_invalid_saved_epsilon(value):
+    config = asdict(ModelConfig())
+    config["hc_eps"] = value
+    with pytest.raises(ValueError, match="hc_eps"):
+        ModelConfig.from_saved(config)

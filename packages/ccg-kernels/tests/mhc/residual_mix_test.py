@@ -8,9 +8,9 @@ from ccg_config.policy import ModelConfig
 from ccg_kernels.causal import encoder as causal_encoder
 from ccg_kernels.mhc import residual_mix
 from ccg_kernels.mhc.residual_mix import HyperConnections
+from ccg_models.model import CausalPolicyModel
 from torch.nn import functional as F
 
-from common.policy.model import CausalPolicyModel
 from tests.training._causal_fixtures import make_batch, make_data_spec
 
 

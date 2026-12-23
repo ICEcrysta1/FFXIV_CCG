@@ -309,9 +309,9 @@ def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
     from ccg_config.policy import ModelConfig
     from ccg_kernels.pytorch.serialization import safe_torch_load
     from ccg_models.input_contract import ModelInputContract
+    from ccg_models.model import CausalPolicyModel
     from ccg_models_replay.backends import PyTorchPolicyBackend
 
-    from common.policy.model import CausalPolicyModel
     from tests.training._causal_fixtures import make_data_spec, make_input_contract
 
     spec = make_data_spec(num_actions=3, action_keys=("fire_iii", "fire_iv", "ogcd_wait"),

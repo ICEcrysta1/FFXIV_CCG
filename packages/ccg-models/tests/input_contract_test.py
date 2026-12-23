@@ -6,6 +6,7 @@ import json
 from dataclasses import asdict
 
 import pytest
+from ccg_config.policy import HYPER_CONNECTION_CONFIG_FIELDS, ModelConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_contracts.schema import (
@@ -17,7 +18,6 @@ from ccg_contracts.schema import (
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_models.input_contract import (
-    HYPER_CONNECTION_CONFIG_FIELDS,
     INPUT_CONTRACT_VERSION,
     TOKEN_ENCODING_CONTRACT,
     ModelInputContract,
@@ -387,34 +387,13 @@ def test_model_input_contract_rejects_forged_hyper_connections(field):
         ModelInputContract.from_dict(payload)
 
 
-def _residual_model_config():
-    return {"full_attention_residuals": False, "hc_mult": 4,
-            "hc_sinkhorn_iters": 20, "hc_eps": 1e-6, "swiglu_limit": 10.0}
-
-
-@pytest.mark.parametrize("field", HYPER_CONNECTION_CONFIG_FIELDS)
-def test_residual_composition_requires_saved_hyper_connection_fields(field):
-    config = _residual_model_config()
-    config.pop(field)
-    with pytest.raises(ValueError, match="missing hyper-connection fields"):
-        residual_composition_contract(config)
-
-
-@pytest.mark.parametrize("value", [True, 0, float("nan"), float("inf")])
-def test_residual_composition_rejects_invalid_saved_epsilon(value):
-    config = _residual_model_config()
-    config["hc_eps"] = value
-    with pytest.raises(ValueError, match="hc_eps"):
-        residual_composition_contract(config)
-
-
 def test_residual_composition_selects_full_attention_without_hyper_connections():
-    config = _residual_model_config()
+    config = ModelConfig()
     descriptor = residual_composition_contract(config)
     assert {key: descriptor[key] for key in HYPER_CONNECTION_CONFIG_FIELDS} == {
         "hc_mult": 4, "hc_sinkhorn_iters": 20, "hc_eps": 1e-6,
     }
-    config["full_attention_residuals"] = True
+    config = ModelConfig(full_attention_residuals=True)
     assert residual_composition_contract(config) == TOKEN_ENCODING_CONTRACT["backbone_residual"]["full_attention"]
 
 

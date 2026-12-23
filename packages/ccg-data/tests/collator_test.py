@@ -12,8 +12,8 @@ from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
+from ccg_models import repetition as repetition_module
 
-from common.policy.model import repetition as repetition_module
 from tests.training._causal_fixtures import (
     make_batch,
     make_data_spec,

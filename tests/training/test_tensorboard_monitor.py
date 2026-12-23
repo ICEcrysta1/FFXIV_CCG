@@ -6,12 +6,12 @@ from ccg_config.tensorboard import TensorBoardConfig
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.tensorboard import resolve_summary_writer
+from ccg_models.model import CausalPolicyModel
 from google.protobuf import text_format
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 from tensorboard.plugins.custom_scalar.layout_pb2 import Layout
 from tensorboard.plugins.projector.projector_config_pb2 import ProjectorConfig
 
-from common.policy.model import CausalPolicyModel
 from common.training.tensorboard import write_scalar_metrics
 from common.training.tensorboard_labels import tensorboard_tag
 from common.training.tensorboard_monitor import TensorBoardMonitor

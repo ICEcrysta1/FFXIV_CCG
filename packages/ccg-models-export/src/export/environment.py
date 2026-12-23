@@ -5,6 +5,7 @@ from __future__ import annotations
 from ccg_config.onnx import ORT_PROVIDER_CUDA
 from ccg_config.precision import PRECISION_BF16, PRECISION_FLOAT16
 from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.precision import require_native_bf16
 from ccg_runtime.onnx.session import resolve_ort_providers
 
 
@@ -30,8 +31,7 @@ def validate_export_environment(
     if precision == PRECISION_BF16:
         if not torch.cuda.is_available():
             raise RuntimeError("bf16 ONNX export validation requires PyTorch CUDA")
-        if not torch.cuda.is_bf16_supported():
-            raise RuntimeError("current CUDA device does not support native BF16")
+        require_native_bf16()
     if (
         precision == PRECISION_FLOAT16
         and resolved_ort_providers[0] == "CPUExecutionProvider"

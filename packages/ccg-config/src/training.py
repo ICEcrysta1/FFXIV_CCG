@@ -13,6 +13,7 @@ from .policy import (
     load_policy_config,
     parse_policy_run_settings,
 )
+from .precision import PRECISION_FLOAT32
 from .project import (
     load_root_dotenv,
     parse_strict_bool,
@@ -84,6 +85,11 @@ class RunConfig(PolicyRunConfig):
     ppg: PpgConfig = PpgConfig()
     tensorboard: TensorBoardConfig = field(default_factory=TensorBoardConfig)
     optimizer: OptimizerConfig = field(default_factory=OptimizerConfig)
+
+    @property
+    def parameter_precision(self) -> str:
+        """主干和输出头的参数精度与前向 autocast 精度分别保存。"""
+        return PRECISION_FLOAT32 if self.fp32_gradients else self.precision
 
 
 def _parse_value_preference_config(training: dict[str, object]) -> ValuePreferenceConfig:
