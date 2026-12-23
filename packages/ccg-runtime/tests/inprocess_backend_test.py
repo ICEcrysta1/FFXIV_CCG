@@ -270,15 +270,15 @@ def test_packet_matches_public_replay_and_decodes_after_engine_close(job, action
              {"timestamp": 2.0, "event_kind": "player_revived", "mp": 3000}]
     options = {"fight_duration": 10.0, "policy_action_key": "ogcd_wait"}
     with InProcessEngine(job) as engine, engine.create_backend(max_history=None, actual_base_gcd=2.46) as backend:
-        expected = backend.replay_policy_sequence(requests, facts, **options)
+        expected = backend_module.replay_policy_sequence(backend, requests, facts, **options)
         backend.init(actual_base_gcd=2.46, initial_timestamp=0.0)
         packet = backend.replay_policy_sequence_packet(json.dumps(requests), json.dumps(facts), **options)
     assert type(packet) is bytes
     gc.collect()
     decoded = pickle.loads(packet)
-    assert decoded["observations"] == expected
-    decoded["observations"].clear()
-    assert pickle.loads(packet)["observations"] == expected
+    assert decoded == expected
+    decoded.clear()
+    assert pickle.loads(packet) == expected
 
 
 @pytest.mark.usefixtures("require_engine")

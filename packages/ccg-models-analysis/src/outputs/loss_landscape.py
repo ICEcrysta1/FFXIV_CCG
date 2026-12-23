@@ -22,11 +22,11 @@ from common.policy.model.execution.causal_encoder import (
 )
 from common.policy.model.repetition import build_repetition_penalty_mask
 from common.pytorch.runtime import model_dtype
-from training import TrainingCollator
 
 from ..common import (
     SUPTITLE_FONTSIZE,
     ModelAnalysisContext,
+    analysis_batches,
     create_grid_figure,
     hide_empty_tiles,
     save_figure,
@@ -84,8 +84,7 @@ def plot_loss_landscape(
     )
     if sample_count <= 0:
         raise ValueError("dataset is empty, cannot compute loss landscape")
-    samples = [context.dataset[index] for index in range(sample_count)]
-    batches = _prepare_batches(samples, batch_size=batch_size)
+    batches = tuple(analysis_batches(context.dataset, sample_count, batch_size))
     coordinates = np.linspace(-radius, radius, resolution, dtype=np.float64)
     center_index = resolution // 2
     evaluated_points = len(layers) * (resolution * resolution - 1) + 1
@@ -194,18 +193,6 @@ def _validate_options(
         raise ValueError("loss landscape radius must be finite and > 0")
     if batch_size <= 0:
         raise ValueError("loss landscape batch size must be positive")
-
-
-def _prepare_batches(
-    samples: list[dict[str, object]],
-    *,
-    batch_size: int,
-) -> tuple[dict[str, object], ...]:
-    collator = TrainingCollator()
-    return tuple(
-        collator(samples[start : start + batch_size])
-        for start in range(0, len(samples), batch_size)
-    )
 
 
 def _build_layer_directions(layer: nn.Module, *, seed: int) -> LayerDirections:

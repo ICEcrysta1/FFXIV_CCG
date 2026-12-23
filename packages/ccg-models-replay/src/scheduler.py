@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
-from ccg_runtime.state_machine_types import TimelinePoint
+from ccg_runtime.scene_state import SceneFactScheduler
 
 from common.configuration.yaml import load_yaml_mapping
 from common.game.config import DEFAULT_CONFIG_PATH
 
 DECISION_TIME_EPSILON = 1e-6
+OGCD_WAIT_ACTION_KEY = "ogcd_wait"
 
 
 @dataclass(frozen=True)
@@ -48,63 +48,28 @@ def is_gcd_decision(gcd_remaining: float) -> bool:
 class DecisionScheduler:
     """把动作占用和 scene 边界推进统一委托给状态机的绝对时间接口。"""
 
-    def __init__(self, backend, observer: Callable[[float], object], scene_provider=None):
+    def __init__(self, backend, scene: SceneFactScheduler | None = None):
         self._backend = backend
-        self._observer = observer
-        self._scene_provider = scene_provider
+        self._scene = scene
 
-    def _sync_scene(self, state):
-        sync_state = getattr(self._scene_provider, "sync_state", None)
-        if callable(sync_state):
-            sync_state(state)
-        return state
+    def observe_at(self, timestamp: float):
+        # 场景按边界逐批提交，确保同戳外部事实先于内部事件结算。
+        if self._scene is not None:
+            self._scene.sync_through(self._backend, timestamp)
+        return self._backend.observe_at(timestamp)
 
-    def _next_scene_event_after(self, timestamp: float) -> float | None:
-        resolver = getattr(self._scene_provider, "next_state_event_after", None)
-        return None if not callable(resolver) else resolver(timestamp)
+    def advance_by(self, state, seconds: float, *, end_time: float | None = None):
+        target = state.timestamp + seconds
+        if end_time is not None:
+            target = min(target, end_time)
+        return self.observe_at(target) if target > state.timestamp else state
 
-    def advance_by(
-        self,
-        state,
-        seconds: float,
-        *,
-        interrupt_on_scene_event: bool = False,
-        end_time: float | None = None,
-    ):
-        """按绝对时间推进，必要时在 scene 边界重新同步外部事实。"""
-        state = self._sync_scene(state)
-        remaining = max(0.0, float(seconds))
-        while remaining > 0.0:
-            next_scene_event = self._next_scene_event_after(state.timestamp)
-            step = remaining
-            if next_scene_event is not None:
-                step = min(step, max(0.0, float(next_scene_event) - state.timestamp))
-            if end_time is not None:
-                step = min(step, max(0.0, float(end_time) - state.timestamp))
-            if step <= 0.0:
-                break
-            target_time = state.timestamp + step
-            if target_time <= state.timestamp:
-                break
-            # 外部事实与同戳内部事件共用时间线排序；先挂载 scene 事实，
-            # 再推进到边界，才能让外部事实按 ExternalScene 优先级生效。
-            if (
-                next_scene_event is not None
-                and target_time == float(next_scene_event)
-            ):
-                self._sync_scene(TimelinePoint(target_time, None))
-            point = self._backend.advance_to(target_time)
-            state = self._observer(point.timestamp)
-            remaining -= step
-            state = self._sync_scene(state)
-            if (
-                interrupt_on_scene_event
-                and next_scene_event is not None
-                and state.timestamp == float(next_scene_event)
-                and remaining > DECISION_TIME_EPSILON
-            ):
-                break
-        return state
+    def advance_wait(self, state, *, end_time: float | None = None):
+        delay = gcd_request_delay(state)
+        if delay <= DECISION_TIME_EPSILON:
+            raise RuntimeError("selected ogcd_wait while GCD is already ready")
+        self._backend.record_policy_action(state.timestamp, OGCD_WAIT_ACTION_KEY, state.timestamp + delay)
+        return self.advance_by(state, delay, end_time=end_time)
 
     def advance_submitted_action(
         self,
@@ -126,10 +91,9 @@ class DecisionScheduler:
             )
         else:
             # 排队动作已在推进到接受时刻后观测，即时动作在这里刷新读条锁。
-            state = self._observer(state.timestamp)
+            state = self._backend.observe_at(state.timestamp)
         if end_time is not None and state.timestamp >= end_time - DECISION_TIME_EPSILON:
             return state
-        state = self._sync_scene(state)
         timing = decision_timing()
         if action_kind == "gcd":
             # 使用完整读条剩余时间，不由提前生效时间反推读条。
@@ -147,8 +111,9 @@ class DecisionScheduler:
         """无动作时跳到下一真实事件；插入阶段直接让出剩余 GCD 窗口。"""
         delay = gcd_request_delay(state)
         if delay <= DECISION_TIME_EPSILON:
-            times = [state.next_scheduled_event_time,
-                     self._next_scene_event_after(state.timestamp)]
+            times = [state.next_scheduled_event_time]
+            if self._scene is not None:
+                times.append(self._scene.next_event_after(state.timestamp))
             if state.context["gcd_remaining_seconds"] > DECISION_TIME_EPSILON:
                 times.append(state.timestamp + state.context["gcd_remaining_seconds"])
             # 场景 FP32 端点可能只比 double 请求晚几个纳秒，仍是尚未消费的真实事件。

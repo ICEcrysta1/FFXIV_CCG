@@ -6,8 +6,10 @@ import argparse
 from dataclasses import replace
 from pathlib import Path
 
-from ccg_models_replay import load_replay_config, run_replays, run_rollout_parities
-from ccg_models_replay.outputs import write_markdown
+from ccg_models_replay.batch_replay import run_replays
+from ccg_models_replay.config import load_replay_config
+from ccg_models_replay.outputs.markdown import write_markdown
+from ccg_models_replay.parity import run_rollout_parities
 
 
 def run(args: argparse.Namespace, *, checkpoint: Path | None) -> None:

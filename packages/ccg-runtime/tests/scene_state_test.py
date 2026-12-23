@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from ccg_fflogs_convert.scene import (
+from ccg_fflogs_convert.scene.scene_builders import (
     build_raid_buff_window_token,
     build_target_count_window_token,
     build_targetable_window_token,

@@ -1,6 +1,7 @@
 """普通回放的多场景入口，共用单模型、共享引擎及有界缓存。"""
 
 from itertools import chain
+from operator import attrgetter
 
 import torch
 
@@ -22,8 +23,10 @@ def run_replays(configs, *, backend=None, workers=None, history_limits=None):
     if first is None:
         return
     policy = _create_backend(first) if backend is None else backend
-    signature_fields = ("checkpoint_path", "backend", "onnx_package_path", "device", "policy_precision", "ort_provider")
-    signature = tuple(getattr(first, field, None) for field in signature_fields)
+    policy_signature = attrgetter(
+        "checkpoint_path", "backend", "onnx_package_path", "device", "policy_precision", "ort_provider",
+    )
+    signature = policy_signature(first)
     seed = torch.initial_seed()
 
     def run(item, client, engine):
@@ -36,7 +39,7 @@ def run_replays(configs, *, backend=None, workers=None, history_limits=None):
         cache = ReplayCacheStore(max_shards=first.cache_max_shards, max_readers=pool.workers)
         def prepare(items, engine):
             for _, config in items:
-                if tuple(getattr(config, field, None) for field in signature_fields) != signature:
+                if policy_signature(config) != signature:
                     raise ValueError("parallel replays must use the same policy backend and checkpoint")
             cache.prepare(
                 [config for _, config in items], job_tag=policy.data_spec.job_tag,

@@ -1,4 +1,4 @@
-"""为 compiled cache 构建按动作递增的历史 bank。"""
+"""从逐帧增量恢复样本历史，为训练缓存构建历史 bank。"""
 
 from __future__ import annotations
 
@@ -14,11 +14,7 @@ from ..source.source_helpers import (
 
 
 class HistoryPrefixInterner:
-    """收集样本时复用已校验的冻结历史行，保留各样本独立的前缀列表。
-
-    桥接观测仍返回独立容器；只有转换内部不再改写的历史行参与共享。
-    完整历史及每步的边界不变，避免重复保留同一行的字典、向量和浮点对象。
-    """
+    """每帧保留独立的前缀列表，跨帧复用只读历史行。"""
 
     def __init__(self):
         self._prefixes: tuple[list, list, list] = ([], [], [])

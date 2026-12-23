@@ -81,7 +81,7 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
         precision="float32",
         dataset=[1, 2, 3],
         layer_vectors=[np.zeros((2, 2))],
-        layer_current_state_masks=[np.array([False, True])],
+        decision_metadata={"step_index": np.array([0])},
     )
     output_dir = tmp_path / "main-output"
     output_dir.mkdir(parents=True)

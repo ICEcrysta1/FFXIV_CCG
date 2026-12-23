@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from ccg_models_analysis.common import ROLE_CURRENT_STATE
 from torch import nn
 
 from common.context.output import CANONICAL_CONTEXT_SCHEMA_VERSION
@@ -44,8 +45,7 @@ def make_analysis_schema():
 @pytest.fixture
 def make_analysis_context():
     def build(tmp_path):
-        current_mask = np.array([False, False, True, True, True, True, False, False])
-        roles = np.array([ROLE_SCENE, ROLE_STATE, ROLE_STATE, ROLE_STATE, ROLE_STATE, ROLE_STATE, ROLE_SKILL, ROLE_SCENE])
+        roles = np.array([ROLE_SCENE, ROLE_STATE, *([ROLE_CURRENT_STATE] * 4), ROLE_SKILL, ROLE_SCENE])
         vectors = np.array(
             [
                 [0.0, 0.0, 0.0, 1.0],
@@ -60,20 +60,16 @@ def make_analysis_context():
             dtype=np.float32,
         )
         features = {
-            "step_index": np.arange(8, dtype=float),
-            "label_index": np.array([-1.0, -1.0, 0.0, 1.0, 2.0, 3.0, -1.0, -1.0]),
-            "prediction_index": np.array([-1.0, -1.0, 1.0, 1.0, 0.0, 3.0, -1.0, -1.0]),
-            "skill_id": np.array([-1.0, -1.0, 1.0, 2.0, 3.0, 4.0, -1.0, -1.0]),
-            "potency": np.array([np.nan, np.nan, 290.0, 310.0, 180.0, 0.0, np.nan, np.nan]),
-            "gcd_type": np.array(["not_decision", "not_decision", "GCD", "GCD", "GCD", "oGCD", "not_decision", "not_decision"]),
-            "elemental_state": np.array(["unknown", "unknown", "UI3", "UI3", "AF1", "AF1", "unknown", "unknown"]),
-            "mp_bucket": np.array([np.nan, np.nan, 0.0, 2500.0, 5000.0, 10000.0, np.nan, np.nan]),
-            "label_rank": np.array([np.nan, np.nan, 1.0, 2.0, 3.0, 4.0, np.nan, np.nan]),
-            "model_logit": np.array([np.nan, np.nan, 4.0, 3.0, 2.0, 1.0, np.nan, np.nan]),
+            "step_index": np.arange(2, 6, dtype=float),
+            "label_index": np.arange(4),
+            "prediction_index": np.array([1, 1, 0, 3]),
+            "potency": np.array([290.0, 310.0, 180.0, 0.0]),
+            "gcd_type": np.array(["GCD", "GCD", "GCD", "oGCD"]),
+            "elemental_state": np.array(["UI3", "UI3", "AF1", "AF1"]),
+            "mp_bucket": np.array([0.0, 2500.0, 5000.0, 10000.0]),
+            "label_rank": np.arange(1, 5),
+            "model_logit": np.arange(4, 0, -1),
         }
-        layer_vectors = [vectors, vectors + 0.25]
-        layer_roles = [roles, roles]
-        layer_metadata = [features, features]
 
         class SkillVocab:
             @staticmethod
@@ -96,10 +92,9 @@ def make_analysis_context():
             precision="float32",
             autocast=nullcontext,
             encode_batch=lambda batch: batch,
-            layer_vectors=layer_vectors,
-            layer_roles=layer_roles,
-            layer_current_state_masks=[current_mask, current_mask],
-            layer_metadata=layer_metadata,
+            layer_vectors=[vectors, vectors + 0.25],
+            token_roles=roles,
+            decision_metadata=features,
         )
 
     return build

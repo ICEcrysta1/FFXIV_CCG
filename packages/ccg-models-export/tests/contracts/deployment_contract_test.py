@@ -9,15 +9,18 @@ from pathlib import Path
 
 import pytest
 import torch
-from ccg_models_export import TENSOR_INPUT_NAMES, CapacityContract, DeploymentManifest
-from ccg_models_export import export as export_module
-from ccg_models_export.contracts.contract import make_inputs
+from ccg_models_export.contracts.contract import (
+    TENSOR_INPUT_NAMES,
+    CapacityContract,
+    make_inputs,
+)
 from ccg_models_export.contracts.deployment_contract import (
     DEPLOYMENT_CONTRACT_VERSION,
     DEPLOYMENT_MANIFEST_VERSION,
     DeploymentContract,
+    DeploymentManifest,
 )
-from ccg_models_export.export.checkpoint import load_policy_contracts
+from ccg_models_export.export.checkpoint import load_policy, load_policy_contracts
 
 from common.policy.config import ModelConfig
 from common.policy.data.contracts.input_contract import (
@@ -29,7 +32,7 @@ from tests._onnx_export_fixtures import _write_small_checkpoint, _write_small_pr
 
 @pytest.fixture(scope="module")
 def manifest_schema():
-    path = Path(export_module.__file__).parents[1] / "manifest.schema.json"
+    path = Path(__file__).parents[2] / "src" / "manifest.schema.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -230,7 +233,7 @@ def test_float16_export_rejects_softcap_outside_normal_output_range(tmp_path, ma
     contracts = load_policy_contracts(checkpoint_path=checkpoint, deployment_profile_path=profile, precision="float32")
     saved = contracts.deployment_contract
     with pytest.raises(ValueError, match="float16.*logit_softcap.*FP16 normal range"):
-        export_module.load_policy(checkpoint, precision="float16")
+        load_policy(checkpoint, precision="float16")
     with pytest.raises(ValueError, match="float16.*logit_softcap.*FP16 normal range"):
         DeploymentContract.create(
             precision="float16", capacity=saved.capacity, data_spec=saved.data_spec,

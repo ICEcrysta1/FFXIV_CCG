@@ -11,10 +11,9 @@ from threading import RLock
 from typing import Self
 
 import torch
-from ccg_fflogs_convert.cache import (
-    load_raw_compiled_cache,
-    precompile_raw_training_caches,
-)
+from ccg_fflogs_convert.cache.cache_compile import precompile_raw_training_caches
+from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
+from ccg_runtime.file_inventory import FileInventory
 from ccg_runtime.inprocess_backend import InProcessEngine
 from ccg_runtime.json_io import read_json
 from ccg_runtime.state_machine_types import ObservationResult
@@ -39,15 +38,14 @@ from .backends import (
 from .config import AutoregressiveReplayConfig
 from .context import LiveBatchBuilder, SceneTemplateProvider, observe_live_context
 from .scheduler import (
+    DECISION_TIME_EPSILON,
+    OGCD_WAIT_ACTION_KEY,
     DecisionScheduler,
     decision_timing,
-    gcd_request_delay,
     is_gcd_decision,
 )
 
 GCD_ACTION_KIND = "gcd"
-OGCD_WAIT_ACTION_KEY = "ogcd_wait"
-EVENT_TIME_EPSILON = 1e-6
 EVENT_SAFETY_MULTIPLIER = 32
 EVENT_SAFETY_LIMIT_WITHOUT_ACTION_CAP = 1_000_000
 logger = logging.getLogger(__name__)
@@ -155,70 +153,6 @@ class ReplayResult:
     ppg: float | None = None
 
 
-def _load_replay_cache(
-    config: AutoregressiveReplayConfig,
-    job_tag: str,
-    normalizer: Normalizer,
-    *,
-    expected_action_space: ActionSpace,
-    expected_skill_vocab: SkillVocab,
-    shard_cache: CompiledShardCache | None = None,
-    engine: InProcessEngine,
-) -> CompiledCacheReader:
-    """按模型保存的契约读取 cache；兼容当前转换配置时才允许补编译。"""
-    if engine is None:
-        raise ValueError("replay cache loading requires a shared engine")
-    normalizer.ensure_job_resources(job_tag)
-    precision = load_precision_config()
-    load_kwargs = {
-        "cache_dir": config.cache_dir,
-        "normalizer": normalizer,
-        "expected_action_space": expected_action_space,
-        "expected_skill_vocab": expected_skill_vocab,
-        "int_dtype": precision.resolve_int_dtype(),
-        "float_dtype": precision.resolve_float_dtype(),
-        "shard_size": config.cache_shard_size,
-        "max_shards": config.cache_max_shards,
-    }
-    if shard_cache is not None:
-        load_kwargs["shard_cache"] = shard_cache
-    reader = load_raw_compiled_cache(config.scene_json_path, **load_kwargs)
-    if reader is not None:
-        return reader
-
-    logger.info("回放缓存缺失或过期，补编译 %s", config.scene_json_path)
-    precompile_raw_training_caches(
-        [config.scene_json_path],
-        job_tag=job_tag,
-        normalizer=normalizer,
-        expected_action_space=expected_action_space,
-        expected_skill_vocab=expected_skill_vocab,
-        int_dtype=load_kwargs["int_dtype"],
-        float_dtype=load_kwargs["float_dtype"],
-        cache_dir=config.cache_dir,
-        shard_size=config.cache_shard_size,
-        max_workers=1,
-        max_shards=config.cache_max_shards,
-        engine=engine,
-    )
-    reader = load_raw_compiled_cache(config.scene_json_path, **load_kwargs)
-    if reader is None:
-        raise FileNotFoundError(
-            "compiled cache not found or stale for replay raw JSON after compilation: "
-            f"{config.scene_json_path}"
-        )
-    return reader
-
-
-def _cache_file_fingerprint(path: Path) -> tuple[int, int] | None:
-    """返回 cache manifest 的大小和修改时间，用于避免复用过期 reader。"""
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None
-    return int(stat.st_size), int(stat.st_mtime_ns)
-
-
 class ReplayCacheStore:
     """跨多条 replay 轨迹复用 compiled cache reader 与 shard LRU。"""
 
@@ -228,11 +162,10 @@ class ReplayCacheStore:
         self._lock = RLock()
         self._max_readers = max_readers
         self._shard_cache = CompiledShardCache(max_shards)
-        self._readers: OrderedDict[tuple[object, ...], CompiledCacheReader] = OrderedDict()
-        self._cache_fingerprints: dict[
-            str,
-            tuple[tuple[int, int], tuple[int, int] | None],
-        ] = {}
+        self._readers: OrderedDict[Path, tuple[tuple, dict, CompiledCacheReader]] = OrderedDict()
+        precision = load_precision_config()
+        self._int_dtype = precision.resolve_int_dtype()
+        self._float_dtype = precision.resolve_float_dtype()
 
     def load(
         self,
@@ -245,12 +178,43 @@ class ReplayCacheStore:
         engine: InProcessEngine,
     ) -> CompiledCacheReader:
         """共享 reader 与 shard；并发首次加载只执行一次，缓存容量有界。"""
+        if engine is None:
+            raise ValueError("replay cache loading requires a shared engine")
+        source = config.scene_json_path.resolve()
+        manifest = cache_path_for_source(config.cache_dir, source)
+        normalizer.ensure_job_resources(job_tag)
+        contract = (
+            job_tag, config.cache_shard_size, normalizer.cache_signature,
+            expected_action_space, tuple(expected_skill_vocab),
+        )
         with self._lock:
-            return self._load(
-                config, job_tag=job_tag, normalizer=normalizer,
-                expected_action_space=expected_action_space, engine=engine,
-                expected_skill_vocab=expected_skill_vocab,
-            )
+            stamp = FileInventory.snapshot((source, manifest))
+            cached = self._readers.get(manifest)
+            if cached is not None and cached[0] == contract and cached[1] == stamp:
+                self._readers.move_to_end(manifest)
+                return cached[2]
+
+            options = {
+                "cache_dir": config.cache_dir, "shard_size": config.cache_shard_size,
+                "normalizer": normalizer, "expected_action_space": expected_action_space,
+                "expected_skill_vocab": expected_skill_vocab,
+                "int_dtype": self._int_dtype, "float_dtype": self._float_dtype,
+            }
+            reader = load_raw_compiled_cache(source, shard_cache=self._shard_cache, **options)
+            if reader is None:
+                logger.info("回放缓存缺失或过期，补编译 %s", source)
+                precompile_raw_training_caches(
+                    [source], job_tag=job_tag, engine=engine, max_shards=config.cache_max_shards, **options,
+                )
+                stamp = FileInventory.snapshot((source, manifest))
+                reader = load_raw_compiled_cache(source, shard_cache=self._shard_cache, **options)
+                if reader is None:
+                    raise FileNotFoundError(f"compiled cache not found or stale after compilation: {source}")
+            self._readers[manifest] = (contract, stamp, reader)
+            self._readers.move_to_end(manifest)
+            while len(self._readers) > self._max_readers:
+                self._readers.popitem(last=False)
+            return reader
 
     def prepare(self, configs, *, job_tag, normalizer, expected_action_space, expected_skill_vocab, engine, workers):
         """按缓存契约集中补编译；使用尚未被回放占用的共享队列容量。"""
@@ -258,71 +222,15 @@ class ReplayCacheStore:
         for config in configs:
             key = (Path(config.cache_dir).resolve(), config.cache_shard_size, config.cache_max_shards)
             groups.setdefault(key, []).append(Path(config.scene_json_path))
-        precision = load_precision_config()
         for (cache_dir, shard_size, max_shards), paths in groups.items():
             precompile_raw_training_caches(
                 paths, job_tag=job_tag, normalizer=normalizer,
                 expected_action_space=expected_action_space,
                 expected_skill_vocab=expected_skill_vocab,
-                int_dtype=precision.resolve_int_dtype(), float_dtype=precision.resolve_float_dtype(),
+                int_dtype=self._int_dtype, float_dtype=self._float_dtype,
                 cache_dir=cache_dir, shard_size=shard_size, max_shards=max_shards,
                 max_workers=workers, engine=engine,
             )
-
-    def _load(self, config, *, job_tag, normalizer, expected_action_space, expected_skill_vocab, engine):
-        source_path = Path(config.scene_json_path).resolve()
-        source_stat = source_path.stat()
-        cache_path = cache_path_for_source(config.cache_dir, source_path).resolve()
-        cache_key = str(cache_path).lower()
-        cache_fingerprint = _cache_file_fingerprint(cache_path)
-        source_fingerprint = (int(source_stat.st_size), int(source_stat.st_mtime_ns))
-        generation = (source_fingerprint, cache_fingerprint)
-        previous_fingerprint = self._cache_fingerprints.get(cache_key)
-        if (
-            cache_key in self._cache_fingerprints
-            and previous_fingerprint != generation
-        ):
-            # shard key 只包含 cache path 和 shard index；manifest 被原子替换
-            # 后必须清空旧 shard，避免新旧 cache 同名时读到旧 tensor。
-            self._shard_cache.clear()
-            self._readers.clear()
-        self._cache_fingerprints[cache_key] = generation
-        reader_key = (
-            cache_key,
-            job_tag,
-            int(source_stat.st_size),
-            int(source_stat.st_mtime_ns),
-            config.cache_shard_size,
-            config.cache_max_shards,
-            repr(normalizer.cache_signature),
-            expected_action_space,
-            tuple(expected_skill_vocab),
-            cache_fingerprint,
-        )
-        reader = self._readers.get(reader_key)
-        if reader is None:
-            reader = _load_replay_cache(
-                config,
-                job_tag,
-                normalizer,
-                expected_action_space=expected_action_space,
-                expected_skill_vocab=expected_skill_vocab,
-                shard_cache=self._shard_cache,
-                engine=engine,
-            )
-            # 缺失 cache 时本次调用可能触发编译，重新记录 manifest 指纹。
-            cache_fingerprint = _cache_file_fingerprint(cache_path)
-            self._cache_fingerprints[cache_key] = (source_fingerprint, cache_fingerprint)
-            reader_key = (*reader_key[:-1], cache_fingerprint)
-            self._readers[reader_key] = reader
-        self._readers.move_to_end(reader_key)
-        while len(self._readers) > self._max_readers:
-            self._readers.popitem(last=False)
-        live_paths = {key[0] for key in self._readers}
-        self._cache_fingerprints = {
-            key: value for key, value in self._cache_fingerprints.items() if key in live_paths
-        }
-        return reader
 
 
 class AutoregressiveReplaySession:
@@ -480,13 +388,12 @@ class AutoregressiveReplay:
             raise ValueError("scene compiled cache skill feature layout mismatch")
         self.skill_book = self._session.skill_book
         self._state_machine = self._session.state_machine
-        scene_provider = SceneTemplateProvider(
+        scene_provider = SceneTemplateProvider.from_reader(
             reader,
             initial_sample_index=config.scene_sample_index,
             enabled=config.scene_mode == "cache",
-            backend=self._state_machine,
         )
-        self.scene_provider = scene_provider
+        self._scene = scene_provider.facts
         self.batcher = LiveBatchBuilder(
             backend=self._state_machine,
             vocab=self.vocab,
@@ -500,12 +407,6 @@ class AutoregressiveReplay:
             action_keys=self.data_spec.action_keys,
             action_is_gcd=self.data_spec.action_is_gcd,
         )
-
-    def _reset_for_trajectory(self, *, initial_timestamp: float = 0.0):
-        """恢复独立轨迹的状态机与模型运行时缓存。"""
-        self.scene_provider.reset()
-        self._session.reset(self.config, initial_timestamp=initial_timestamp)
-        return self._state_machine.observe_at(initial_timestamp)
 
     def run(self) -> ReplayResult:
         rows, _snapshots, final_state = self._generate_full_trajectory(capture_snapshots=False)
@@ -566,17 +467,20 @@ class AutoregressiveReplay:
         *,
         capture_snapshots: bool = True,
     ) -> tuple[list[ReplayRow], tuple[ReplaySnapshot, ...], object]:
-        # 一条新轨迹必须从空缓存开始；历史消融会走独立的完整 forward。
         initial_timestamp = 0.0
-        if self.config.initial_action and self.config.initial_time_seconds is None:
+        if self.config.initial_action:
             initial_skill = self.skill_book.get(self.config.initial_action)
-            initial_timestamp = (
-                -float(initial_skill.cast_time)
-                if initial_skill.kind.value == GCD_ACTION_KIND
-                else -decision_timing().ogcd_interval_seconds
-            )
-        state = self._reset_for_trajectory(initial_timestamp=initial_timestamp)
-        scheduler = DecisionScheduler(self._state_machine, self._state_machine.observe_at, self.scene_provider)
+            initial_kind = initial_skill.kind.value
+            if self.config.initial_time_seconds is not None:
+                initial_timestamp = self.config.initial_time_seconds
+            elif initial_kind == GCD_ACTION_KIND:
+                initial_timestamp = -float(initial_skill.cast_time)
+            else:
+                initial_timestamp = -decision_timing().ogcd_interval_seconds
+        self._scene.reset()
+        self._session.reset(self.config, initial_timestamp=initial_timestamp)
+        scheduler = DecisionScheduler(self._state_machine, self._scene)
+        state = scheduler.observe_at(initial_timestamp)
         action_limit = self.config.max_steps
         max_gcds = self.config.max_gcds
         end_time = _trajectory_end_time(self.config, initial_timestamp)
@@ -586,21 +490,11 @@ class AutoregressiveReplay:
         rows = []
 
         if self.config.initial_action:
-            initial_time = self.config.initial_time_seconds
-            if initial_time is None:
-                initial_time = initial_timestamp
-            self.scene_provider.sync_state(state)
-            forced_result = self._state_machine.submit_action(
-                float(initial_time),
-                self.config.initial_action,
-            )
+            forced_result = self._state_machine.submit_action(initial_timestamp, self.config.initial_action)
             if not forced_result.accepted:
                 raise RuntimeError(
                     f"initial action rejected: {self.config.initial_action} ({forced_result.reason})"
                 )
-            if initial_time != state.timestamp:
-                state = self._state_machine.observe_at(float(initial_time))
-            initial_kind = self.skill_book.get(self.config.initial_action).kind.value
             state = scheduler.advance_submitted_action(
                 state, forced_result, action_kind=initial_kind, end_time=end_time,
             )
@@ -630,7 +524,7 @@ class AutoregressiveReplay:
             else EVENT_SAFETY_LIMIT_WITHOUT_ACTION_CAP
         )
         while True:
-            if end_time is not None and state.timestamp >= end_time - EVENT_TIME_EPSILON:
+            if end_time is not None and state.timestamp >= end_time - DECISION_TIME_EPSILON:
                 break
             if action_limit is not None and len(rows) >= action_limit:
                 break
@@ -642,11 +536,8 @@ class AutoregressiveReplay:
                     "autoregressive replay exceeded its event safety limit "
                     f"({max_event_count}) before reaching the requested target"
                 )
-            self.scene_provider.sync_state(state)
             decision_canonical = observe_live_context(self._state_machine, state)
-            decision_markers = getattr(self._state_machine, "history_markers", ())
-            if capture_snapshots:
-                decision_markers = tuple(dict(marker) for marker in decision_markers)
+            decision_markers = self._state_machine.history_markers
             gcd_phase = is_gcd_decision(state.context["gcd_remaining_seconds"])
             try:
                 row = self._predict_from_canonical(
@@ -659,39 +550,20 @@ class AutoregressiveReplay:
             except NoLegalActionError:
                 advanced = scheduler.advance_to_next_decision(state, end_time=end_time)
                 if advanced is None:
-                    if end_time is not None and state.timestamp >= end_time - EVENT_TIME_EPSILON:
-                        break
                     raise RuntimeError("live state has no legal action and no future time event") from None
                 state = advanced
                 continue
             if row.action_key == OGCD_WAIT_ACTION_KEY:
-                wait_seconds = gcd_request_delay(state)
-                if wait_seconds <= EVENT_TIME_EPSILON:
-                    raise RuntimeError("selected ogcd_wait while GCD is already ready")
-                next_observation = state.timestamp + wait_seconds
-                self._state_machine.record_policy_action(
-                    state.timestamp,
-                    OGCD_WAIT_ACTION_KEY,
-                    next_observation,
-                )
-                state = scheduler.advance_by(state, wait_seconds, end_time=end_time)
-                if capture_snapshots:
-                    snapshots.append(
-                        ReplaySnapshot(decision_canonical, row, gcd_phase, decision_markers)
-                    )
-                rows.append(row)
-                continue
-            selected_skill = self.skill_book.get(row.action_key)
-            result = self._state_machine.submit_action(state.timestamp, row.action_key)
-            if not result.accepted:
-                raise RuntimeError(f"selected action rejected: {row.action_key} ({result.reason})")
-            state = scheduler.advance_submitted_action(
-                state, result, action_kind=selected_skill.kind.value, end_time=end_time,
-            )
-
-            if selected_skill.kind.value == GCD_ACTION_KIND:
-                gcd_step += 1
-            row = replace(row, gcd_step=gcd_step)
+                state = scheduler.advance_wait(state, end_time=end_time)
+            else:
+                kind = self.skill_book.get(row.action_key).kind.value
+                result = self._state_machine.submit_action(state.timestamp, row.action_key)
+                if not result.accepted:
+                    raise RuntimeError(f"selected action rejected: {row.action_key} ({result.reason})")
+                state = scheduler.advance_submitted_action(state, result, action_kind=kind, end_time=end_time)
+                if kind == GCD_ACTION_KIND:
+                    gcd_step += 1
+                    row = replace(row, gcd_step=gcd_step)
             if capture_snapshots:
                 snapshots.append(
                     ReplaySnapshot(decision_canonical, row, gcd_phase, decision_markers)

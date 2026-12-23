@@ -8,10 +8,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from ccg_fflogs_convert.cache import cache_compile, precompile_raw_training_caches
+from ccg_fflogs_convert.cache import cache_compile
+from ccg_fflogs_convert.cache.cache_compile import precompile_raw_training_caches
 from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
-from ccg_fflogs_convert.config import load_convert_fflogs_config
-from ccg_fflogs_convert.config.config import load_action_quality_skill_policy
+from ccg_fflogs_convert.config.config import (
+    load_action_quality_skill_policy,
+    load_convert_fflogs_config,
+)
 from ccg_fflogs_convert.extraction.action_quality import (
     attach_action_quality_labels,
 )
@@ -19,8 +22,9 @@ from ccg_fflogs_convert.extraction.fight_payload import build_fight_payload
 from ccg_fflogs_convert.pipeline import convert_report_payload
 from ccg_fflogs_convert.training.quality_supervision import source_ranking
 from ccg_fflogs_convert.training.training import build_training_samples
-from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 
+from common.game.config import load_project_config
+from common.game.skills import SkillBook
 from common.policy.data.contracts.action_space import ActionSpace
 from common.policy.data.encoding.normalizer import Normalizer
 from training import TrainingDataset
@@ -63,12 +67,12 @@ def test_machinist_annotated_report_converts_with_skill_labels_disabled():
             }],
         },
     }
-    project_config = load_job_project_config("machinist")
+    project_config = load_project_config(job_tag="machinist")
     fight, ignored = convert_report_payload(
         report,
         job_tag="machinist",
         project_config=project_config,
-        skill_book=build_skill_book(project_config),
+        skill_book=SkillBook.from_project_config(project_config),
         source_id=7,
         encounter_name="Demo",
         report_code="demo",

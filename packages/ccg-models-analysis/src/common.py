@@ -49,8 +49,7 @@ from common.pytorch.runtime import autocast_context, model_dtype, move_batch
 from common.pytorch.serialization import safe_torch_load
 from training import TrainingCollator, TrainingDataset
 
-from .cache_compilation import compile_raw_training_caches
-from .token_metadata import ANALYSIS_FEATURES, build_token_metadata, current_state_mask
+from .token_metadata import ANALYSIS_FEATURES, build_decision_metadata
 
 logger = logging.getLogger(__name__)
 MODEL_ANALYSIS_SCENE_JSON_ENV = "MODEL_ANALYSIS_SCENE_JSON"
@@ -134,9 +133,16 @@ class AnalysisContext(ModelAnalysisContext):
     """需要逐层 hidden/attention 的完整分析上下文。"""
 
     layer_vectors: list[np.ndarray]
-    layer_roles: list[np.ndarray]
-    layer_current_state_masks: list[np.ndarray]
-    layer_metadata: list[dict[str, np.ndarray]]
+    token_roles: np.ndarray
+    decision_metadata: dict[str, np.ndarray]
+
+
+def analysis_batches(dataset: TrainingDataset, sample_count: int, batch_size: int):
+    """通过 DataLoader 复用训练数据集的分片批量读取，按原顺序分批编码。"""
+    return torch.utils.data.DataLoader(
+        dataset, batch_size=batch_size, sampler=range(sample_count),
+        collate_fn=TrainingCollator(), generator=torch.Generator(),
+    )
 
 
 def extract_layer_features(
@@ -158,120 +164,47 @@ def extract_layer_features(
     }
     action_potencies.update((action.key, 0.0) for action in load_policy_actions())
     label_potencies = tuple(action_potencies[key] for key in data_spec.action_keys)
-    if max_samples <= 0:
-        max_samples = len(dataset)
-    samples = [dataset[index] for index in range(min(max_samples, len(dataset)))]
-    collator = TrainingCollator()
-
+    sample_count = min(max_samples, len(dataset)) if max_samples > 0 else len(dataset)
     layer_rows: list[list[np.ndarray]] = [[] for _ in model.encoder.layers]
-    role_rows: list[list[np.ndarray]] = [[] for _ in model.encoder.layers]
-    current_rows: list[list[np.ndarray]] = [[] for _ in model.encoder.layers]
-    metadata_rows: list[dict[str, list[np.ndarray]]] = [
-        {feature: [] for feature in ANALYSIS_FEATURES}
-        for _ in model.encoder.layers
-    ]
-    collected_tokens = [0 for _ in model.encoder.layers]
+    role_rows: list[np.ndarray] = []
+    metadata_rows = {feature: [] for feature in ANALYSIS_FEATURES}
+    collected = 0
     with torch.no_grad():
-        for start in range(0, len(samples), batch_size):
-            sample_batch = samples[start : start + batch_size]
-            batch = collator(sample_batch)
-            batch_raw_device = move_batch(batch, device)
-            batch_device = runtime.context_encoder.encode(batch_raw_device)
+        for index, batch in enumerate(analysis_batches(dataset, sample_count, batch_size)):
+            # 随决策进度释放预算，避免前几批的长前缀耗尽全部名额。
+            stop = min((index + 1) * batch_size, sample_count)
+            remaining = max_tokens * stop // sample_count - collected
+            if remaining <= 0:
+                continue
+            inputs = runtime.encode_batch(batch)
             with runtime.autocast():
-                trace = model.trace(batch_device)
+                trace = model.trace(inputs, collect_attention=False)
+                logits = model.score_hidden(trace.encoded, trace.hidden, inputs)
             encoded = trace.encoded
-            valid = ~encoded["padding_mask"]
-            layer_hidden_rows = [
-                layer_hidden.detach().float().cpu().numpy()
-                for layer_hidden in trace.layer_hidden
-            ]
-            valid_rows = valid.detach().cpu().numpy()
-            role_rows_batch = encoded["role_ids"].detach().cpu().numpy()
-            current_rows_batch = current_state_mask(encoded)
+            rows, columns = np.nonzero(encoded["valid"].cpu().numpy())
+            current = columns == encoded["current_state_position"]
+            if len(rows) > remaining:
+                selected = _analysis_token_indices(current, remaining)
+                rows, columns, current = rows[selected], columns[selected], current[selected]
+            collected += len(rows)
+            positions = (torch.as_tensor(rows, device=device), torch.as_tensor(columns, device=device))
+            roles = encoded["role_ids"][positions].cpu().numpy()
+            roles[current] = ROLE_CURRENT_STATE
+            role_rows.append(roles)
+            for layer_index, values in enumerate(layer_rows):
+                values.append(trace.layer_hidden[layer_index][positions].float().cpu().numpy())
 
-            with runtime.autocast():
-                logits = model.score_hidden(encoded, trace.hidden, batch_device)
-            token_metadata = build_token_metadata(
-                sample_batch,
-                # compact bank 的技能身份从编码后的 gather 结果读取，职业标签仍用原始绝对状态。
-                batch={
-                    **batch_device,
-                    "current_state_abs_values": batch_raw_device["current_state_abs_values"],
-                },
-                encoded=encoded,
-                layout=runtime.context_encoder.layout,
-                job_tag=data_spec.job_tag,
-                action_potencies=label_potencies,
-                action_is_gcd=data_spec.action_is_gcd,
-                logits=logits.detach().float().cpu().numpy(),
+            metadata = build_decision_metadata(
+                batch, layout=runtime.context_encoder.layout, job_tag=data_spec.job_tag,
+                action_potencies=label_potencies, action_is_gcd=data_spec.action_is_gcd,
+                logits=logits.float().cpu().numpy(),
             )
-            # 按所选决策的处理进度释放预算，避免早期长前缀用完整份限额。
-            # 预算足以覆盖全部决策时，各批次都能保留自己的当前状态 query。
-            batch_token_budget = max_tokens * (start + len(sample_batch)) // len(samples)
-            for layer_index, hidden_rows in enumerate(layer_hidden_rows):
-                if collected_tokens[layer_index] >= max_tokens:
-                    continue
-                flat_vectors = hidden_rows[valid_rows]
-                flat_roles = role_rows_batch[valid_rows]
-                flat_current = current_rows_batch[valid_rows]
-                flat_metadata = {
-                    feature: token_metadata[feature][valid_rows]
-                    for feature in ANALYSIS_FEATURES
-                }
-                remaining = batch_token_budget - collected_tokens[layer_index]
-                if remaining <= 0:
-                    continue
-                if len(flat_vectors) > remaining:
-                    # 最新状态是决策分析 query，限额采样优先保留它，防止只剩前缀。
-                    indices = _analysis_token_indices(flat_current, remaining)
-                    flat_vectors = flat_vectors[indices]
-                    flat_roles = flat_roles[indices]
-                    flat_current = flat_current[indices]
-                    flat_metadata = {
-                        feature: values[indices]
-                        for feature, values in flat_metadata.items()
-                    }
-                layer_rows[layer_index].append(flat_vectors)
-                role_rows[layer_index].append(flat_roles)
-                current_rows[layer_index].append(flat_current)
-                for feature, values in flat_metadata.items():
-                    metadata_rows[layer_index][feature].append(values)
-                collected_tokens[layer_index] += len(flat_vectors)
-            # trace 会持有所有层 attention/hidden。显式结束本批生命周期，避免下一批
-            # 前向计算时旧 trace 仍占用显存，形成接近双倍的瞬时峰值。
-            del (
-                batch_device,
-                batch_raw_device,
-                trace,
-                encoded,
-                valid,
-                layer_hidden_rows,
-                valid_rows,
-                role_rows_batch,
-                current_rows_batch,
-                logits,
-                token_metadata,
-            )
-            if device.type == "cuda":
-                # 科研 trace 的序列长度会随 batch 波动；及时归还 allocator 中
-                # 不再使用的分段，避免碎片化 reserved 显存累计到整张卡。
-                torch.cuda.empty_cache()
+            decisions = rows[current]
+            for feature, values in metadata.items():
+                metadata_rows[feature].append(values[decisions])
+            # 在下一批前向前释放各层表征，避免同时持有两批显存。
+            del inputs, trace, encoded, logits, positions
 
-    layer_vectors = [
-        _concat_arrays(rows, empty_shape=(0, 0), dtype=np.float32)
-        for rows in layer_rows
-    ]
-    layer_roles = [
-        _concat_arrays(rows, empty_shape=(0,), dtype=np.int64)
-        for rows in role_rows
-    ]
-    layer_metadata = [
-        {
-            feature: _concat_arrays(values, empty_shape=(0,), dtype=object)
-            for feature, values in rows.items()
-        }
-        for rows in metadata_rows
-    ]
     return AnalysisContext(
         checkpoint_path=runtime.checkpoint_path,
         source_path=runtime.source_path,
@@ -283,12 +216,14 @@ def extract_layer_features(
         device=device,
         precision=runtime.precision,
         context_encoder=runtime.context_encoder,
-        layer_vectors=layer_vectors,
-        layer_roles=layer_roles,
-        layer_current_state_masks=[
-            _concat_arrays(rows, empty_shape=(0,), dtype=bool) for rows in current_rows
+        layer_vectors=[
+            _concat_arrays(rows, empty_shape=(0, 0), dtype=np.float32) for rows in layer_rows
         ],
-        layer_metadata=layer_metadata,
+        token_roles=_concat_arrays(role_rows, empty_shape=(0,), dtype=np.int64),
+        decision_metadata={
+            feature: _concat_arrays(rows, empty_shape=(0,), dtype=object)
+            for feature, rows in metadata_rows.items()
+        },
     )
 
 
@@ -569,33 +504,37 @@ def _load_analysis_dataset(
 ) -> TrainingDataset:
     """读取分析缓存，缺失或过期时补编译后重试。"""
     precision = load_precision_config()
-    dataset_kwargs = {
-        "normalizer": normalizer,
+    cache_options = {
         "job_tag": job_tag,
-        "skill_vocab": skill_vocab,
+        "normalizer": normalizer,
         "expected_action_space": expected_action_space,
-        "max_history": max_history,
-        "context_capacity": context_capacity,
-        "history_reset_keep": history_reset_keep,
         "int_dtype": precision.resolve_int_dtype(),
         "float_dtype": precision.resolve_float_dtype(),
         "cache_dir": cache_dir,
-        "compiled_cache_shard_size": cache_shard_size,
-        "compiled_cache_max_shards": cache_max_shards,
     }
-    try:
-        return TrainingDataset([source_path], **dataset_kwargs)
-    except FileNotFoundError:
-        logger.info("模型分析缓存缺失或过期，补编译 %s", source_path)
-        compile_raw_training_caches(
-            source_paths=[source_path],
-            cache_dir=cache_dir,
-            cache_shard_size=cache_shard_size,
-            job_tag=job_tag,
-            expected_action_space=expected_action_space,
-            normalizer=normalizer, expected_skill_vocab=skill_vocab,
+
+    def load():
+        return TrainingDataset(
+            [source_path], skill_vocab=skill_vocab, max_history=max_history,
+            context_capacity=context_capacity, history_reset_keep=history_reset_keep,
+            compiled_cache_shard_size=cache_shard_size, compiled_cache_max_shards=cache_max_shards,
+            **cache_options,
         )
-        return TrainingDataset([source_path], **dataset_kwargs)
+
+    try:
+        return load()
+    except FileNotFoundError:
+        from ccg_fflogs_convert.cache.cache_compile import (
+            precompile_raw_training_caches,
+        )
+
+        logger.info("模型分析缓存缺失或过期，补编译 %s", source_path)
+        if not precompile_raw_training_caches(
+            [source_path], expected_skill_vocab=skill_vocab, shard_size=cache_shard_size,
+            max_shards=cache_max_shards, **cache_options,
+        ):
+            raise RuntimeError(f"failed to compile cache for raw source: {source_path}") from None
+        return load()
 
 
 def _resolve_device(device_name: str) -> torch.device:

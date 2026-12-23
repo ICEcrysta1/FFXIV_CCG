@@ -8,7 +8,7 @@ from statistics import median
 
 from common.context.contracts import SCENE_EPSILON, SLIDECAST_WINDOW_SECONDS
 
-from ..config import MovementDetectionConfig
+from ..config.config import MovementDetectionConfig
 from .movement_curve import sample_bezier_speed, threshold_windows
 
 

@@ -8,48 +8,32 @@ from dataclasses import dataclass
 
 import torch
 from ccg_runtime.inprocess_backend import InProcessBackend
-from ccg_runtime.scene_state import SceneStateLookup
+from ccg_runtime.scene_state import SceneFactScheduler
 
 from common.policy.data import Normalizer
-from common.pytorch.runtime import autocast_context
 
 from .context import LiveBatchBuilder, SceneTemplateProvider
 from .parallel import ParallelRollouts, TrainingPolicyBackend
 from .replay import read_replay_cumulative_potency
-from .scheduler import DecisionScheduler, gcd_request_delay, is_gcd_decision
+from .scheduler import (
+    DECISION_TIME_EPSILON,
+    OGCD_WAIT_ACTION_KEY,
+    DecisionScheduler,
+    is_gcd_decision,
+)
 
-PPG_TIME_EPSILON = 1e-6
-OGCD_WAIT_ACTION_KEY = "ogcd_wait"
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class PpgResult:
-    """一次固定 GCD 长度木桩回放的威力指标。"""
+    """一次木桩或副本回放的威力指标。"""
 
     output_gcds: int
     cumulative_potency: float
     cumulative_dot_potency: float
     ppg: float
     normalized_ppg: float
-
-
-class EmptySceneProvider:
-    """提供没有副本机制 token、始终单目标的木桩场景。"""
-
-    def __init__(self, scene_dim: int):
-        if scene_dim <= 0:
-            raise ValueError("PPG requires a positive scene dimension")
-        self._scene_vectors = torch.zeros((0, scene_dim), dtype=torch.float32)
-        self._scene_types = torch.zeros((0,), dtype=torch.int32)
-        self._lookup = SceneStateLookup(None)
-
-    def at_time(self, time_seconds: float):
-        del time_seconds
-        return self._scene_vectors, self._scene_types
-
-    def state_at(self, time_seconds: float):
-        return self._lookup.state_at(time_seconds)
 
 
 def evaluate_none_ppg(
@@ -68,23 +52,19 @@ def evaluate_none_ppg(
 
     normalizer = _dataset_normalizer(dataset)
     model.eval()
-    policy_backend = TrainingPolicyBackend(
-        model, data_spec=data_spec, device=device, precision=config.precision,
-    )
-    cache_was_enabled = bool(getattr(model, "_kv_cache_enabled", False))
+    policy_backend = TrainingPolicyBackend(model, device=device, precision=config.precision)
+    cache_was_enabled = model._kv_cache_enabled
 
     def run_empty(_item, policy, engine):
         policy.configure_cache(cache_was_enabled)
-        with engine.create_backend(
-            max_history=None,
-        ) as backend:
+        with engine.create_backend(max_history=None) as backend:
             batcher = LiveBatchBuilder(
                 backend=backend,
                 vocab=vocab,
                 normalizer=normalizer,
                 schema=dataset.schema,
                 skill_feature_names=dataset.skill_feature_names,
-                scene_provider=EmptySceneProvider(data_spec.scene_dim),
+                scene_provider=SceneTemplateProvider.empty(data_spec.scene_dim),
                 device=device,
                 model_config=config.model,
                 action_keys=data_spec.action_keys,
@@ -96,8 +76,6 @@ def evaluate_none_ppg(
                 batcher,
                 gcd_count=ppg_config.gcd_count,
                 normalization=ppg_config.normalization,
-                precision=config.precision,
-                device=device,
                 expected_action_keys=data_spec.action_keys,
             )
 
@@ -130,55 +108,28 @@ def evaluate_validation_ppg(
     if not ppg_config.enabled:
         return {}
 
-    iter_source_readers = getattr(dataset, "iter_source_readers", None)
-    if not callable(iter_source_readers):
-        raise TypeError("validation PPG requires a TrainingDataset source reader iterator")
-
     normalizer = _dataset_normalizer(dataset)
-    source_results: list[PpgResult] = []
     model.eval()
-    enable_kv_cache = getattr(model, "enable_kv_cache", None)
-    reset_kv_cache = getattr(model, "reset_kv_cache", None)
-    cache_was_enabled = bool(getattr(model, "_kv_cache_enabled", False))
-    if callable(enable_kv_cache):
-        # 当前基准中 KV 路径更慢，只有显式配置才启用。
-        enable_kv_cache(ppg_config.use_kv_cache)
-    policy_backend = TrainingPolicyBackend(
-        model, data_spec=data_spec, device=device, precision=config.precision,
-    )
+    cache_was_enabled = model._kv_cache_enabled
+    policy_backend = TrainingPolicyBackend(model, device=device, precision=config.precision)
 
     def run_source(item, policy, engine):
         source_index, reader = item
         policy.configure_cache(ppg_config.use_kv_cache)
+        initial_time = float(reader.step_metadata(0)["time_offset"])
+        scene_provider = SceneTemplateProvider.from_reader(reader)
+        fight_end_time = scene_provider.facts.lookup.last_targetable_end()
+        if fight_end_time <= initial_time + DECISION_TIME_EPSILON:
+            raise ValueError(
+                "validation PPG source must have a positive replay window: "
+                f"fight={reader.fight_id!r} initial={initial_time} end={fight_end_time}"
+            )
         with engine.create_backend(
             max_history=None,
+            actual_base_gcd=_infer_initial_base_gcd(reader, job_tag=data_spec.job_tag),
+            fight_remaining=fight_end_time - initial_time,
+            initial_timestamp=initial_time,
         ) as backend:
-            initial_metadata = reader.step_metadata(0)
-            initial_time = float(initial_metadata["time_offset"])
-            scene_provider = SceneTemplateProvider(
-                reader,
-                initial_sample_index=0,
-                backend=backend,
-            )
-            fight_end_time = scene_provider.last_targetable_end()
-            if fight_end_time <= initial_time + PPG_TIME_EPSILON:
-                raise ValueError(
-                    "validation PPG source must have a positive replay window: "
-                    f"fight={reader.fight_id!r} initial={initial_time} end={fight_end_time}"
-                )
-            actual_base_gcd = _infer_initial_base_gcd(
-                reader,
-                normalizer=normalizer,
-                job_tag=data_spec.job_tag,
-            )
-
-            backend.init(
-                actual_base_gcd=float(actual_base_gcd),
-                fight_remaining=fight_end_time - initial_time,
-                initial_timestamp=initial_time,
-            )
-            state = backend.observe_at(initial_time)
-            scene_provider.sync_state(state)
             batcher = LiveBatchBuilder(
                 backend=backend,
                 vocab=vocab,
@@ -191,27 +142,23 @@ def evaluate_validation_ppg(
                 action_keys=data_spec.action_keys,
                 action_is_gcd=data_spec.action_is_gcd,
             )
-            return _run_rollout_until_time(
+            return _run_rollout(
                 policy,
                 backend,
                 batcher,
-                scene_provider=scene_provider,
+                scene=scene_provider.facts,
+                initial_time=initial_time,
                 end_time=fight_end_time,
                 normalization=ppg_config.normalization,
-                precision=config.precision,
-                device=device,
                 expected_action_keys=data_spec.action_keys,
                 source_label=f"{source_index}:{reader.fight_id}",
             )
 
     try:
         with ParallelRollouts(policy_backend, job_tag=data_spec.job_tag) as rollouts:
-            source_results.extend(rollouts.map(run_source, enumerate(iter_source_readers())))
+            source_results = list(rollouts.map(run_source, enumerate(dataset.iter_source_readers())))
     finally:
-        if callable(reset_kv_cache):
-            reset_kv_cache()
-        if callable(enable_kv_cache):
-            enable_kv_cache(cache_was_enabled)
+        policy_backend.configure_cache(cache_was_enabled)
 
     if not source_results:
         raise ValueError("validation PPG found no source to replay")
@@ -231,12 +178,7 @@ def evaluate_validation_ppg(
     }
 
 
-def _infer_initial_base_gcd(
-    reader,
-    *,
-    normalizer: Normalizer,
-    job_tag: str,
-) -> float:
+def _infer_initial_base_gcd(reader, *, job_tag: str) -> float:
     """从缓存的原始绝对请求状态读取基础 GCD，不从模型差分反推。"""
     sample = reader.sample(0)
     vector = sample.get("current_state_abs_values")
@@ -272,14 +214,14 @@ def _infer_initial_base_gcd(
             if not math.isfinite(multiplier) or multiplier <= 0.0:
                 raise ValueError("invalid Ley Lines haste multiplier")
             base_gcd /= multiplier
-    if not math.isfinite(base_gcd) or base_gcd <= PPG_TIME_EPSILON:
+    if not math.isfinite(base_gcd) or base_gcd <= DECISION_TIME_EPSILON:
         raise ValueError(f"invalid initial base GCD recovered from cache: {base_gcd!r}")
     return base_gcd
 
 
 def _dataset_normalizer(dataset) -> Normalizer:
     """复用训练/cache权威契约，禁止重新按本机默认值建立归一化器。"""
-    saved = getattr(dataset, "normalizer", None)
+    saved = dataset.normalizer
     if saved is None:
         raise ValueError("PPG dataset must expose its saved normalizer")
     restored = Normalizer.from_contract(saved.normalization_contract)
@@ -287,134 +229,59 @@ def _dataset_normalizer(dataset) -> Normalizer:
     return restored
 
 
-@torch.no_grad()
 def _run_rollout(
-    model,
+    policy,
     backend: InProcessBackend,
     batcher,
     *,
-    gcd_count: int,
     normalization: float,
-    precision: str,
-    device: torch.device,
     expected_action_keys,
+    gcd_count: int | None = None,
+    scene: SceneFactScheduler | None = None,
+    initial_time: float = 0.0,
+    end_time: float | None = None,
+    source_label: str = "",
 ) -> PpgResult:
-    """执行固定输出 GCD 数量的贪心自回归木桩回放。"""
-    if gcd_count < 1:
-        raise ValueError("PPG gcd_count must be >= 1")
+    """木桩按输出 GCD 数、验证副本按战斗结束时刻终止。"""
     if normalization <= 0.0:
         raise ValueError("PPG normalization must be > 0")
+    if end_time is None:
+        if gcd_count is None or gcd_count < 1:
+            raise ValueError("PPG gcd_count must be >= 1")
+        max_actions = max(gcd_count * 16, gcd_count + 32)
+        limit_error = (
+            "PPG autoregressive rollout exceeded its action safety limit "
+            f"before reaching {gcd_count} GCDs"
+        )
+    else:
+        max_actions = max(1024, int((end_time - initial_time) * 32.0))
+        limit_error = (
+            "validation PPG autoregressive rollout exceeded its action safety limit "
+            f"for {source_label}: {max_actions}"
+        )
 
-    model.eval()
-    scheduler = DecisionScheduler(backend, backend.observe_at)
-    state = backend.observe_at(0.0)
+    scheduler = DecisionScheduler(backend, scene)
+    state = scheduler.observe_at(initial_time)
     output_gcds = 0
     action_count = 0
-    max_actions = max(gcd_count * 16, gcd_count + 32)
-    expected_action_keys = tuple(str(key) for key in expected_action_keys)
+    expected_action_keys = tuple(expected_action_keys)
 
-    while output_gcds < gcd_count:
+    while True:
+        if end_time is not None and state.timestamp >= end_time - DECISION_TIME_EPSILON:
+            break
+        if gcd_count is not None and output_gcds >= gcd_count:
+            break
         action_count += 1
         if action_count > max_actions:
-            raise RuntimeError(
-                "PPG autoregressive rollout exceeded its action safety limit "
-                f"before reaching {gcd_count} GCDs"
-            )
+            raise RuntimeError(limit_error)
 
         batch, action_keys = batcher.build(state)
-        action_keys = tuple(str(key) for key in action_keys)
-        if action_keys != expected_action_keys:
+        if tuple(action_keys) != expected_action_keys:
             raise ValueError(
                 "PPG action order mismatch: "
                 f"live={action_keys!r} cache={expected_action_keys!r}"
             )
-        with autocast_context(device, precision):
-            logits = model(batch)["logits"][0].float()
-        legal_mask = batch["action_legal_mask"][0].bool()
-        selected_index, has_legal_action = _select_legal_action(logits, legal_mask)
-        if not has_legal_action:
-            advanced = scheduler.advance_to_next_decision(state)
-            if advanced is not None:
-                state = advanced
-                continue
-            raise RuntimeError("PPG live state has no legal action")
-        action_key = action_keys[selected_index]
-        if action_key == OGCD_WAIT_ACTION_KEY:
-            wait_seconds = gcd_request_delay(state)
-            if wait_seconds <= PPG_TIME_EPSILON:
-                raise RuntimeError("PPG selected ogcd_wait while GCD is already ready")
-            backend.record_policy_action(
-                state.timestamp,
-                OGCD_WAIT_ACTION_KEY,
-                state.timestamp + wait_seconds,
-            )
-            state = scheduler.advance_by(state, wait_seconds)
-            continue
-        action_kind = "gcd" if is_gcd_decision(state.context["gcd_remaining_seconds"]) else "ogcd"
-        previous_gcd_index = state.context["gcd_index"]
-        submission = backend.submit_action(state.timestamp, action_key)
-        if not submission.accepted:
-            raise RuntimeError(f"PPG action rejected: {action_key} ({submission.reason})")
-        state = scheduler.advance_submitted_action(state, submission, action_kind=action_kind)
-        if state.context["gcd_index"] > previous_gcd_index:
-            output_gcds += 1
-
-    cumulative_potency, cumulative_dot_potency = read_replay_cumulative_potency(state)
-    total_potency = cumulative_potency + cumulative_dot_potency
-    ppg = total_potency / float(output_gcds)
-    return PpgResult(
-        output_gcds=output_gcds,
-        cumulative_potency=cumulative_potency,
-        cumulative_dot_potency=cumulative_dot_potency,
-        ppg=ppg,
-        normalized_ppg=ppg / normalization,
-    )
-
-
-@torch.no_grad()
-def _run_rollout_until_time(
-    model,
-    backend: InProcessBackend,
-    batcher,
-    *,
-    scene_provider,
-    end_time: float,
-    normalization: float,
-    precision: str,
-    device: torch.device,
-    expected_action_keys,
-    source_label: str,
-) -> PpgResult:
-    """从验证副本首个决策点自回归执行到最后一个人类动作时刻。"""
-    if normalization <= 0.0:
-        raise ValueError("PPG normalization must be > 0")
-
-    model.eval()
-    scheduler = DecisionScheduler(backend, backend.observe_at, scene_provider)
-    state = backend.observe_at(0.0)
-    initial_time = state.timestamp
-    output_gcds = 0
-    action_count = 0
-    max_actions = max(1024, int(max(1.0, end_time - initial_time) * 32.0))
-    expected_action_keys = tuple(str(key) for key in expected_action_keys)
-
-    while state.timestamp < end_time - PPG_TIME_EPSILON:
-        action_count += 1
-        if action_count > max_actions:
-            raise RuntimeError(
-                "validation PPG autoregressive rollout exceeded its action safety limit "
-                f"for {source_label}: {max_actions}"
-            )
-
-        batch, action_keys = batcher.build(state)
-        action_keys = tuple(str(key) for key in action_keys)
-        if action_keys != expected_action_keys:
-            raise ValueError(
-                "PPG action order mismatch: "
-                f"live={action_keys!r} cache={expected_action_keys!r}"
-            )
-        with autocast_context(device, precision):
-            logits = model(batch)["logits"][0].float()
+        logits = policy.raw_logits(batch, action_keys)[0]
         legal_mask = batch["action_legal_mask"][0].bool()
         selected_index, has_legal_action = _select_legal_action(logits, legal_mask)
         if not has_legal_action:
@@ -422,6 +289,8 @@ def _run_rollout_until_time(
             if advanced is not None:
                 state = advanced
                 continue
+            if end_time is None:
+                raise RuntimeError("PPG live state has no legal action")
             logger.warning(
                 "验证 PPG 副本动作全非法，跳过本副本并记 PPG=0: "
                 "source=%s time=%.4f executed_gcds=%d",
@@ -438,21 +307,14 @@ def _run_rollout_until_time(
             )
         action_key = action_keys[selected_index]
         if action_key == OGCD_WAIT_ACTION_KEY:
-            wait_seconds = gcd_request_delay(state)
-            if wait_seconds <= PPG_TIME_EPSILON:
-                raise RuntimeError("validation PPG selected ogcd_wait while GCD is already ready")
-            backend.record_policy_action(
-                state.timestamp,
-                OGCD_WAIT_ACTION_KEY,
-                state.timestamp + wait_seconds,
-            )
-            state = scheduler.advance_by(state, wait_seconds, end_time=end_time)
+            state = scheduler.advance_wait(state, end_time=end_time)
             continue
         action_kind = "gcd" if is_gcd_decision(state.context["gcd_remaining_seconds"]) else "ogcd"
         previous_gcd_index = state.context["gcd_index"]
         submission = backend.submit_action(state.timestamp, action_key)
         if not submission.accepted:
-            raise RuntimeError(f"validation PPG action rejected: {action_key} ({submission.reason})")
+            label = "validation PPG" if end_time is not None else "PPG"
+            raise RuntimeError(f"{label} action rejected: {action_key} ({submission.reason})")
         state = scheduler.advance_submitted_action(state, submission, action_kind=action_kind, end_time=end_time)
         if state.context["gcd_index"] > previous_gcd_index:
             output_gcds += 1

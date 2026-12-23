@@ -33,18 +33,17 @@ def test_module_help_runs_without_credentials():
 @pytest.mark.parametrize("arguments, command, expected", [
     (["single", "https://www.fflogs.com/reports/ABC123?fight=last&source=1"],
      "single", {"url": "https://www.fflogs.com/reports/ABC123?fight=last&source=1"}),
-    (["single", "--report", "ABC123", "--fight", "33", "--source", "1"],
-     "single", {"report": "ABC123", "fight_id": 33, "source_id": 1}),
+    (["single", "--report", "ABC123", "--fight", "33", "--source", "1", "--mode", "damage-only"],
+     "single", {"report": "ABC123", "fight_id": 33, "source_id": 1, "mode": "damage-only"}),
     (["batch", "-e", "1079", "--mode", "events-only", "--output", "raw/FRU"],
-     "batch", {"encounter": 1079, "mode": "events-only", "metric": "rdps", "count": 200, "partition": None}),
-    (["batch", "-e", "1079", "--count", "203", "--partition", "25", "--output", "raw/FRU"],
-     "batch", {"count": 203, "partition": 25, "output": Path("raw/FRU")}),
+     "batch", {"encounter": 1079, "mode": "events-only", "metric": "rdps", "spec_name": None, "partition": None}),
+    (["batch", "-e", "1079", "--count", "203", "--partition", "25", "--output", "raw/FRU", "--spec-name", "Machinist"],
+     "batch", {"count": 203, "partition": 25, "output": Path("raw/FRU"), "spec_name": "Machinist"}),
     (["batch", "FRU", "--count", "200"],
-     "batch", {"encounter": 1079, "count": 200, "spec_name": "BlackMage"}),
+     "batch", {"encounter": 1079, "count": 200, "spec_name": None}),
     (["batch", "65", "--count", "200"],
-     "batch", {"encounter": 1079, "count": 200, "spec_name": "BlackMage"}),
+     "batch", {"encounter": 1079, "count": 200, "spec_name": None}),
     (["encounters", "-z", "39"], "encounters", {"zone": 39}),
-    (["batch", "-z", "39"], "encounters", {"zone": 39}),
 ])
 def test_cli_dispatch_preserves_arguments(monkeypatch, arguments, command, expected):
     monkeypatch.setattr(cli, "load_root_dotenv", lambda _root: None)
@@ -64,7 +63,7 @@ def test_cli_dispatch_preserves_arguments(monkeypatch, arguments, command, expec
     monkeypatch.setattr(cli, "FFLogsV2Client", make_client)
     monkeypatch.setattr(cli.signal, "signal", lambda *args: None)
     calls = []
-    monkeypatch.setattr(cli, "resolve_batch_target", lambda alias, spec: (1079, Path("raw/FRU"), "BlackMage"))
+    monkeypatch.setattr(cli, "resolve_batch_target", lambda alias: (1079, Path("raw/FRU")))
     for name, function in (("single", "download_single"), ("encounters", "_show_encounters")):
         monkeypatch.setattr(
             cli, function,
@@ -145,7 +144,7 @@ def test_batch_interrupt_cancels_both_region_clients(monkeypatch):
     ("--partition", "0"), ("--partition", "-1"), ("--partition", "-2"), ("--bracket", "-1"),
 ])
 def test_batch_invalid_limits_fail_before_authentication(monkeypatch, option, value):
-    arguments = ["batch", "-e", "1079", option, value]
+    arguments = ["batch", "-e", "1079", "--output", "raw/FRU", option, value]
     def unexpected_auth(_root):
         pytest.fail("无效参数不应读取凭证或请求 API")
     monkeypatch.setattr(cli, "load_root_dotenv", unexpected_auth)
@@ -154,9 +153,16 @@ def test_batch_invalid_limits_fail_before_authentication(monkeypatch, option, va
     assert error.value.code == 2
 
 
-def test_batch_requires_output_before_authentication(monkeypatch):
-    arguments = ["batch", "-e", "1079"]
-    monkeypatch.setattr(cli, "load_root_dotenv", lambda _root: pytest.fail("未提供输出目录不应读取凭证"))
+@pytest.mark.parametrize("arguments", [
+    ["batch", "-e", "1079"],
+    ["batch", "FRU", "-e", "1079"],
+    ["batch", "FRU", "-o", "raw/FRU"],
+    ["batch", "-z", "39"],
+    ["single", "https://www.fflogs.com/reports/ABC123", "--report", "ABC123"],
+    ["single", "--report", "ABC123", "--output", "file.json.br", "--output-dir", "raw"],
+])
+def test_invalid_target_fails_before_authentication(monkeypatch, arguments):
+    monkeypatch.setattr(cli, "load_root_dotenv", lambda _root: pytest.fail("无效目标不应读取凭证"))
     with pytest.raises(SystemExit) as error:
         menu.run_download(arguments)
     assert error.value.code == 2

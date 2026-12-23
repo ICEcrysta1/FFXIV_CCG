@@ -9,11 +9,12 @@ from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
 from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 from ccg_fflogs_convert.training.training import build_training_samples
-from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 from ccg_runtime.file_inventory import FileInventory
 from ccg_runtime.inprocess_backend import InProcessEngine
 
+from common.game.config import load_project_config
 from common.game.models import ActionKind
+from common.game.skills import SkillBook
 from common.policy.config import ModelConfig
 from common.policy.data import ActionSpace, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (
@@ -33,7 +34,7 @@ def _build_training_samples(fight_payload: dict[str, object]) -> dict[str, objec
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as backend:
         return build_training_samples(
             backend,
-            build_skill_book(load_job_project_config("black_mage")),
+            SkillBook.from_project_config(load_project_config(job_tag="black_mage")),
             fight_payload,
         )
 
@@ -84,7 +85,7 @@ def make_demo_pt(
     from tests.helpers import require_inprocess_backend
 
     require_inprocess_backend()
-    skill_book = build_skill_book(load_job_project_config("black_mage"))
+    skill_book = SkillBook.from_project_config(load_project_config(job_tag="black_mage"))
     with InProcessEngine("black_mage") as engine, engine.create_backend(fight_remaining=fight_duration, max_history=None) as backend:
         fight_payload = make_demo_payload(backend, skill_book, actions, fight_id=fight_id)
         # 动作生成会推进后端 history；构建训练样本前重新初始化到空历史

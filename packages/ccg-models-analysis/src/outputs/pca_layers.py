@@ -8,10 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import Normalize
 
-from common.policy.model.layers.input_encoder import ROLE_STATE
-
 from ..common import (
-    ANALYSIS_FEATURES,
     ATTENTION_CMAP_NAME,
     ROLE_COLORS,
     ROLE_CURRENT_STATE,
@@ -23,22 +20,8 @@ from ..common import (
     pca_projection,
     save_figure,
 )
-from ..token_metadata import ANALYSIS_MP_MAX
+from ..token_metadata import ANALYSIS_FEATURES, ANALYSIS_MP_MAX
 
-FEATURE_LABELS = {
-    "step_index": "step index",
-    "label_index": "label action index",
-    "prediction_index": "predicted action index",
-    "potency": "label skill base potency",
-    "gcd_type": "label skill GCD / oGCD",
-    "elemental_state": "AF/UI",
-    "mp_bucket": "MP",
-    "label_rank": "label rank",
-    "model_logit": "model logit",
-}
-NUMERIC_FEATURES = frozenset(
-    {"step_index", "label_index", "prediction_index", "potency", "mp_bucket", "label_rank", "model_logit"}
-)
 # 3D 子图需要额外高度容纳 z 轴标签与刻度，其余按统一网格基准。
 PCA_3D_CELL_SIZE = (5.6, 5.6)
 # 决策变量染色图的 suptitle 含逐层最强轴摘要，行数多时会撑满全宽，保留更小字号。
@@ -61,16 +44,14 @@ def plot_layer_pca(context: AnalysisContext) -> list[Path]:
     )
 
     layer_projections, current_projections = _build_pca_cache(context)
-    for layer_index, (roles, current_mask) in enumerate(
-        zip(context.layer_roles, context.layer_current_state_masks)
-    ):
-        coordinates_3d, explained_3d = layer_projections[layer_index]
+    roles = context.token_roles
+    for layer_index, (coordinates_3d, explained_3d) in enumerate(layer_projections):
         coordinates_2d = coordinates_3d[:, :2]
         explained_2d = explained_3d[:2]
         ax_2d = axes_2d.flat[layer_index]
         ax_3d = axes_3d.flat[layer_index]
-        _scatter_by_role(ax_2d, coordinates_2d, roles, current_mask)
-        _scatter_by_role(ax_3d, coordinates_3d, roles, current_mask)
+        _scatter_by_role(ax_2d, coordinates_2d, roles)
+        _scatter_by_role(ax_3d, coordinates_3d, roles)
         ax_2d.set_title(
             f"Layer {layer_index + 1} | {len(roles):,} tokens\n"
             f"PC1={explained_2d[0]:.1%}, PC2={explained_2d[1]:.1%}"
@@ -118,16 +99,12 @@ def _build_pca_cache(
     """一次计算逐层与最新状态 hidden 的 PCA，供所有图复用。"""
     layer_projections = []
     current_projections = []
-    for vectors, current_mask in zip(context.layer_vectors, context.layer_current_state_masks):
+    current_mask = context.token_roles == ROLE_CURRENT_STATE
+    for vectors in context.layer_vectors:
         # hidden 已经是 CPU numpy；留在 CPU 做低内存协方差分解，避免 CUDA SVD
         # 工作区与模型、attention trace 争抢显存。
         layer_projections.append(_available_pca(vectors, 3))
-        current_projections.append(
-            _available_pca(
-                vectors[current_mask],
-                2,
-            )
-        )
+        current_projections.append(_available_pca(vectors[current_mask], 2))
     return layer_projections, current_projections
 
 
@@ -151,16 +128,11 @@ def _plot_feature_pca_2d(
     """只显示最新状态 hidden，并按指定决策变量染色。"""
     layer_count = len(context.layer_vectors)
     path = context.output_dir / f"02_layers_pca_2d_{feature}.png"
-    label = FEATURE_LABELS.get(feature, feature)
-    numeric = feature in NUMERIC_FEATURES
-
-    all_values = [
-        metadata[feature][current_mask]
-        for metadata, current_mask in zip(context.layer_metadata, context.layer_current_state_masks)
-    ]
+    label = ANALYSIS_FEATURES[feature]
+    raw_values = context.decision_metadata[feature]
+    numeric = np.issubdtype(raw_values.dtype, np.number)
     if numeric:
-        numeric_parts = [values[np.isfinite(values)] for values in all_values if len(values)]
-        numeric_values = np.concatenate(numeric_parts, axis=0) if numeric_parts else np.array([])
+        numeric_values = raw_values[np.isfinite(raw_values)]
         if feature == "mp_bucket":
             vmin, vmax = 0.0, ANALYSIS_MP_MAX
         else:
@@ -173,37 +145,21 @@ def _plot_feature_pca_2d(
         color_map = plt.get_cmap(ATTENTION_CMAP_NAME)
         categories: list[str] = []
     else:
-        categories = sorted(
-            {
-                str(value)
-                for values in all_values
-                for value in values
-            }
-        )
+        categories = sorted(set(raw_values))
         category_index = {value: index for index, value in enumerate(categories)}
         normalizer = Normalize(vmin=0, vmax=max(1, len(categories) - 1))
         color_map = plt.get_cmap(ATTENTION_CMAP_NAME)
 
+    color_values = raw_values if numeric else np.array([category_index[value] for value in raw_values])
+    colors = color_map(normalizer(color_values))
     fig, axes = create_grid_figure(layer_count)
     strongest_axes: list[str] = []
     strongest_scores: list[float] = []
-    for layer_index, (current_mask, metadata) in enumerate(
-        zip(context.layer_current_state_masks, context.layer_metadata)
-    ):
-        raw_values = metadata[feature][current_mask]
-        coordinates, explained = current_projections[layer_index]
+    for layer_index, (coordinates, explained) in enumerate(current_projections):
         axis_name, association = _strongest_pca_axis(coordinates, raw_values, numeric)
         strongest_axes.append(axis_name)
         strongest_scores.append(association)
         ax = axes.flat[layer_index]
-        if numeric:
-            colors = color_map(normalizer(raw_values.astype(float)))
-        else:
-            color_values = np.array(
-                [category_index[str(value)] for value in raw_values],
-                dtype=float,
-            )
-            colors = color_map(normalizer(color_values))
         ax.scatter(
             coordinates[:, 0],
             coordinates[:, 1],
@@ -292,12 +248,10 @@ def _strongest_pca_axis(
 
 
 def _scatter_by_role(
-    ax, coordinates: np.ndarray, roles: np.ndarray, current_mask: np.ndarray,
+    ax, coordinates: np.ndarray, roles: np.ndarray,
 ) -> None:
     for role_id, role_name in ROLE_NAMES.items():
-        mask = roles == (ROLE_STATE if role_id == ROLE_CURRENT_STATE else role_id)
-        if role_id in (ROLE_STATE, ROLE_CURRENT_STATE):
-            mask &= current_mask if role_id == ROLE_CURRENT_STATE else ~current_mask
+        mask = roles == role_id
         if not np.any(mask):
             continue
         kwargs = {

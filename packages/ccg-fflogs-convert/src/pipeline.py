@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .config import load_convert_fflogs_job_config
+from .config.config import load_convert_fflogs_job_config
 from .config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
 from .extraction.action_quality import attach_action_quality_labels
 from .extraction.extraction import detect_gcd_from_logs, extract_supported_actions
 from .extraction.fight_payload import build_fight_payload, build_output_fight_id
-from .training.training import build_training_samples, resolve_initial_timestamp
+from .training.training import build_training_samples
 
 
 def convert_report_payload(
@@ -86,7 +86,6 @@ def convert_report_to_training_payload(
     player_name: str,
     generated_at: str,
     downtime_gap_seconds: float = DEFAULT_DOWNTIME_GAP_SECONDS,
-    deduplicate_history: bool = False,
 ) -> tuple[dict[str, object] | None, Counter[tuple[int, str]]]:
     """直接把一份原始 FFLogs payload 转成最终训练样本。"""
     fight_payload, ignored_skill_counts = convert_report_payload(
@@ -104,17 +103,9 @@ def convert_report_to_training_payload(
     if fight_payload is None:
         return None, ignored_skill_counts
 
-    # fight payload 已把整场最早请求平移到 0。
-    initial_timestamp = resolve_initial_timestamp(fight_payload)
     backend.init(
         actual_base_gcd=float(fight_payload["gcd_time"]),
-        fight_remaining=float(fight_payload.get("duration", 0.0)) - initial_timestamp,
-        initial_timestamp=initial_timestamp,
+        fight_remaining=float(fight_payload.get("duration", 0.0)),
+        initial_timestamp=0.0,
     )
-    training_payload = build_training_samples(
-        backend,
-        skill_book,
-        fight_payload,
-        deduplicate_history=deduplicate_history,
-    )
-    return training_payload, ignored_skill_counts
+    return build_training_samples(backend, skill_book, fight_payload), ignored_skill_counts

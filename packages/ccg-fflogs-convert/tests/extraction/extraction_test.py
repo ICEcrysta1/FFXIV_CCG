@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import pytest
-from ccg_fflogs_convert.config import GcdDetectionConfig
+from ccg_fflogs_convert.config.config import GcdDetectionConfig
 from ccg_fflogs_convert.extraction.extraction import (
     annotate_action_movement,
     detect_gcd_from_logs,
     extract_gcd_cast_windows,
     extract_supported_actions,
 )
-from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 
 from common.context.contracts import SLIDECAST_WINDOW_SECONDS
+from common.game.config import load_project_config
+from common.game.skills import SkillBook
 from tests.helpers import DEFAULT_BASE_GCD
 
 
@@ -215,7 +216,7 @@ def test_detect_gcd_from_logs_uses_probe_cast_duration_for_precise_base_gcd():
 
 
 def test_actual_cast_windows_include_cancelled_begins_and_estimated_prepull():
-    skills = build_skill_book(load_job_project_config("black_mage"))
+    skills = SkillBook.from_project_config(load_project_config(job_tag="black_mage"))
     events = [{"type": "begincast", "sourceID": 7, "abilityGameID": 3577,
         "timestamp": t, "duration": duration} for t, duration in [(10000, 3000), (11000, 2000)]]
     actions = [{"skill_id": 152, "cast_timing_source": "prepull_estimated",

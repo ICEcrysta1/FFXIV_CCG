@@ -8,11 +8,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from training import TrainingCollator
-
 from ..common import (
     ATTENTION_CMAP_NAME,
     AnalysisContext,
+    analysis_batches,
     create_figure,
     pca_projection,
     save_figure,
@@ -31,13 +30,11 @@ def plot_history_embeddings(
         raise ValueError("history embedding batch size must be positive")
     if max_points < 2:
         raise ValueError("history embedding max_points must be at least 2")
-    samples = [context.dataset[index] for index in range(len(context.dataset))]
-    collator = TrainingCollator()
     embedding_rows: dict[str, list[np.ndarray]] = {"skill": [], "state": []}
     skill_id_rows: list[np.ndarray] = []
     with torch.no_grad():
-        for start in range(0, len(samples), batch_size):
-            batch = context.encode_batch(collator(samples[start : start + batch_size]))
+        for raw in analysis_batches(context.dataset, len(context.dataset), batch_size):
+            batch = context.encode_batch(raw)
             with context.autocast():
                 encoded = context.model.input_encoder(batch)
             tokens = encoded["tokens"]
@@ -48,13 +45,12 @@ def plot_history_embeddings(
             # 用显式位置避开 scene/current state；两类历史的 padding 都不进入 PCA。
             for history_positions in positions.values():
                 valid = valid & encoded["valid"].gather(1, history_positions)
-            if bool(valid.any()):
+            sample_rows, history_columns = valid.nonzero(as_tuple=True)
+            if len(sample_rows):
                 for kind, rows in embedding_rows.items():
-                    history_tokens = tokens.gather(
-                        1, positions[kind].unsqueeze(-1).expand(-1, -1, tokens.shape[-1]),
-                    )
-                    rows.append(history_tokens[valid].float().cpu().numpy())
-                skill_id_rows.append(batch["history_skill_ids"][valid].detach().cpu().numpy())
+                    token_columns = positions[kind][sample_rows, history_columns]
+                    rows.append(tokens[sample_rows, token_columns].float().cpu().numpy())
+                skill_id_rows.append(batch["history_skill_ids"][sample_rows, history_columns].cpu().numpy())
             del batch, encoded, tokens, positions
 
     paths = tuple(

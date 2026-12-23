@@ -9,9 +9,11 @@ from pathlib import Path
 from ccg_runtime.inprocess_backend import InProcessEngine
 from ccg_runtime.json_io import JSON_BROTLI_SUFFIX, read_json
 
+from common.game.config import load_project_config
+from common.game.skills import SkillBook
+
 from ..config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
 from ..pipeline import convert_report_to_training_payload
-from ..utils import build_skill_book, load_job_project_config
 
 
 def convert_raw_file(
@@ -22,7 +24,6 @@ def convert_raw_file(
     encounter: str | None = None,
     downtime_gap: float = DEFAULT_DOWNTIME_GAP_SECONDS,
     engine: InProcessEngine,
-    deduplicate_history: bool = False,
 ) -> tuple[dict[str, object] | None, Counter[tuple[int, str]]]:
     """读取一份 raw JSON，并直接返回内存训练 payload。"""
     if engine is None or engine.job_tag != job_tag:
@@ -42,7 +43,7 @@ def convert_raw_file(
 
     report_code = str(payload.get("report_code", input_path.name.removesuffix(JSON_BROTLI_SUFFIX)))
     player_name = str(payload.get("player_name", "?"))
-    project_config = load_job_project_config(job_tag)
+    project_config = load_project_config(job_tag=job_tag)
     # 转换始终保留完整历史；只释放本文件的队列，共享引擎由批次持有。
     backend = engine.create_backend(max_history=None)
     try:
@@ -50,14 +51,13 @@ def convert_raw_file(
             payload,
             backend=backend,
             project_config=project_config,
-            skill_book=build_skill_book(project_config),
+            skill_book=SkillBook.from_project_config(project_config),
             source_id=source_id,
             encounter_name=encounter_name,
             report_code=report_code,
             player_name=player_name,
             generated_at=datetime.now(UTC).isoformat(),
             downtime_gap_seconds=float(downtime_gap),
-            deduplicate_history=deduplicate_history,
         )
     finally:
         backend.close()

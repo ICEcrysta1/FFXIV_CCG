@@ -1,10 +1,9 @@
 """验证历史百分位的读取与分桶边界。"""
 
 import pytest
-from ccg_fflogs_download.contracts.rankings import (
-    _historical_report_from_rank,
-    _percentile_bucket,
-)
+from ccg_fflogs_download.contracts.rankings import _historical_report_from_rank
+
+from common.data.layout import percentile_bucket
 
 
 @pytest.mark.parametrize("value,bucket", [
@@ -12,13 +11,13 @@ from ccg_fflogs_download.contracts.rankings import (
     (90, "90-100"), (100, "90-100"),
 ])
 def test_bucket_boundaries(value, bucket):
-    assert _percentile_bucket(value) == bucket
+    assert percentile_bucket(value) == bucket
 
 
 @pytest.mark.parametrize("value", [None, True, -0.1, 100.1, float("nan"), float("inf")])
 def test_unknown_or_invalid_percentile_is_not_guessed(value):
     with pytest.raises((TypeError, ValueError)):
-        _percentile_bucket(value)
+        percentile_bucket(value)
 
 
 def test_parse_requires_historical_percentile_and_preserves_zero():

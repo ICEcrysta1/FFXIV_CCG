@@ -27,7 +27,7 @@ def test_export_cli_accepts_no_arguments_and_uses_env_config(monkeypatch, tmp_pa
     monkeypatch.setattr(workflow, "load_export_config", lambda **_kwargs: config)
     monkeypatch.setattr(
         workflow,
-        "export_from_config",
+        "export_package",
         lambda value: received.append(value) or output,
     )
 
@@ -42,7 +42,7 @@ def config(monkeypatch, tmp_path):
         precision="bf16", ort_provider="CUDAExecutionProvider", validation_devices=("cuda",),
     )
     monkeypatch.setattr(workflow, "load_export_config", lambda **_kwargs: config)
-    monkeypatch.setattr(workflow, "export_from_config", lambda cfg: cfg.output_dir)
+    monkeypatch.setattr(workflow, "export_package", lambda cfg: cfg.output_dir)
     return config
 
 
@@ -131,7 +131,7 @@ def test_full_workflow_stops_after_export_failure(monkeypatch, capsys, config):
     def fail(_config):
         raise FileExistsError("deployment exists")
 
-    monkeypatch.setattr(workflow, "export_from_config", fail)
+    monkeypatch.setattr(workflow, "export_package", fail)
     monkeypatch.setattr(workflow, "run_parities", lambda *_args: pytest.fail("失败后不得继续后续流程"))
     assert workflow.run("all") == 1
     assert "ONNX 导出失败，已停止发布流程：deployment exists" in capsys.readouterr().out

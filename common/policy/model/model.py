@@ -221,10 +221,10 @@ class CausalPolicyModel(nn.Module):
         return output["logits"].argmax(dim=-1), output["logits"]
 
     @torch.no_grad()
-    def trace(self, batch: dict[str, torch.Tensor]) -> ModelTrace:
-        """返回单一因果上下文的逐层 hidden 和逐 head attention。"""
+    def trace(self, batch: dict[str, torch.Tensor], *, collect_attention: bool = True) -> ModelTrace:
+        """返回逐层隐藏状态，按需收集各注意力头的权重和可视化掩码。"""
         encoded = self.input_encoder(batch)
-        return trace_encoder(self.encoder, encoded)
+        return trace_encoder(self.encoder, encoded, collect_attention=collect_attention)
 
     @torch.no_grad()
     def encode_with_attention(

@@ -5,9 +5,8 @@ import logging
 import os
 import signal
 import sys
-from pathlib import Path
 
-from ccg_fflogs_download import FFLogsV2Client
+from ccg_fflogs_download.api.client import FFLogsV2Client
 from ccg_fflogs_download.config.validation import validate_integer
 from ccg_fflogs_download.download.batch import download_batch, resolve_batch_target
 from ccg_fflogs_download.download.single import download_single
@@ -34,6 +33,11 @@ def _show_encounters(client: FFLogsV2Client, *, zone: int | None) -> None:
 
 
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%H:%M:%S",
+    )
     batch = args.command == "batch"
     if batch:
         try:
@@ -42,28 +46,18 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             if args.partition is not None:
                 validate_integer(args.partition, "partition", minimum=1)
             if args.target is not None:
-                if args.encounter is not None or args.output is not None or args.zone is not None:
-                    parser.error("副本代号不能与 --encounter、--zone 或 --output 同时使用")
-                encounter, output, spec_name = resolve_batch_target(args.target, args.spec_name)
-            elif args.encounter is not None:
-                if args.output is None:
-                    parser.error("batch 下载需要 --output raw/<副本>")
-                encounter, output, spec_name = args.encounter, Path(args.output), args.spec_name or "BlackMage"
-            elif args.zone is not None:
-                batch = False
+                if args.output is not None:
+                    parser.error("副本代号或 Zone ID 不能与 --output 同时使用")
+                encounter, output = resolve_batch_target(args.target)
             else:
-                parser.error("需要副本代号、--encounter 或 --zone 参数")
+                if args.output is None:
+                    parser.error("--encounter 需要指定 --output raw/<副本>")
+                encounter = validate_integer(args.encounter, "encounter", minimum=1)
+                output = args.output
         except (TypeError, ValueError) as error:
             parser.error(str(error))
 
     load_root_dotenv(PROJECT_ROOT)
-
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%H:%M:%S",
-    )
-
     client_id = os.environ.get("FFLOGS_V2_CLIENT_ID")
     client_secret = os.environ.get("FFLOGS_V2_CLIENT_SECRET")
     if not client_id or not client_secret:
@@ -90,15 +84,14 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     try:
         if batch:
             download_batch(
-                *clients, encounter=encounter, output=output, spec_name=spec_name, count=args.count,
+                *clients, encounter=encounter, output=output, spec_name=args.spec_name, count=args.count,
                 metric=args.metric, partition=args.partition, bracket=args.bracket,
                 max_pages=args.max_pages, mode=args.mode,
             )
         elif args.command == "single":
             path = download_single(
                 clients[0], url=args.url, report=args.report, fight_id=args.fight, source_id=args.source,
-                output=args.output, output_dir=args.output_dir,
-                mode="damage-only" if args.damage_only else "events-only" if args.events_only else "default",
+                output=args.output, output_dir=args.output_dir, mode=args.mode,
             )
             print(f"输出文件: {path}")
         else:

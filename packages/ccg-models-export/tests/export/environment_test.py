@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from ccg_models_export.config.config import OnnxExportConfig
 from ccg_models_export.export import environment as environment_module
-from ccg_models_export.export import export_package
+from ccg_models_export.export.api import export_package
 
 
 @pytest.mark.parametrize(("precision", "provider", "devices", "message"), [
@@ -22,15 +23,16 @@ def test_low_precision_export_rejects_unsupported_provider(tmp_path, precision, 
     checkpoint.write_bytes(b"not-read")
 
     with pytest.raises(ValueError, match=message):
-        export_package(
+        export_package(OnnxExportConfig(
             checkpoint_path=checkpoint,
             output_dir=tmp_path / "deployment",
+            deployment_profile_path=None,
             opset=18,
             precision=precision,
             ort_provider=provider,
             validation_devices=devices,
             overwrite=False,
-        )
+        ))
 
 
 def test_bf16_export_checks_device_and_provider_without_version_pins(monkeypatch):

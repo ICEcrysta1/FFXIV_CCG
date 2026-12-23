@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import pytest
 import torch
-from ccg_models_export import CapacityContract
+from ccg_models_export.contracts.contract import CapacityContract
 from ccg_models_export.contracts.deployment_profile import DeploymentProfile
-from ccg_models_export.export import load_policy
+from ccg_models_export.export.checkpoint import load_policy
 from ccg_models_export.runtime.validation import (
     padding_matrix,
     validate_pytorch_matrix,
 )
-from tests._onnx_export_fixtures import CHECKPOINT_PATH, _load_current_checkpoint
 
 from common.policy.data.contracts.input_contract import ModelInputContract
+from tests._onnx_export_fixtures import CHECKPOINT_PATH, _load_current_checkpoint
 
 
 @pytest.mark.skipif(not CHECKPOINT_PATH.is_file(), reason="real checkpoint artifact is absent")

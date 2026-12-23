@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from ccg_fflogs_convert.config import load_convert_fflogs_config
+from ccg_fflogs_convert.config.config import load_convert_fflogs_config
 from ccg_fflogs_convert.extraction.extraction import annotate_action_movement
 from ccg_fflogs_convert.extraction.fight_payload import build_fight_payload
 

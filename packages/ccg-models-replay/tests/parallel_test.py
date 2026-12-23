@@ -236,12 +236,12 @@ def test_real_model_variable_history_matches_serial(dataset, use_cache, precisio
     parameter_dtype = torch.float32 if precision == "float32" else torch.bfloat16
     model.encoder.to(dtype=parameter_dtype)
     model.output_head.to(dtype=parameter_dtype)
-    policy = TrainingPolicyBackend(model, data_spec=spec, device=device, precision=precision)
+    policy = TrainingPolicyBackend(model, device=device, precision=precision)
     encoder = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout).to(device=device)
     samples = [encoder.encode(move_batch(TrainingCollator()([dataset[index]]), device))
                for index in range(min(3, len(dataset)))]
     # 标签与训练监督字段不属于在线模型输入。
-    from ccg_models_export import TENSOR_INPUT_NAMES
+    from ccg_models_export.contracts.contract import TENSOR_INPUT_NAMES
     live_keys = {*TENSOR_INPUT_NAMES, "action_legal_mask"}
     samples = [{key: value for key, value in sample.items() if key in live_keys} for sample in samples]
     samples = [{key: value.to(device) for key, value in sample.items()} for sample in samples]

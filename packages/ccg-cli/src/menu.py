@@ -169,23 +169,21 @@ def run_download(argv: list[str]) -> None:
     sub = parser.add_subparsers(dest="command", required=True, help="子命令")
 
     single = sub.add_parser("single", help="单报告下载")
-    single.add_argument("url", nargs="?", help="FFLogs 报告 URL")
-    single.add_argument("--report", "-r", help="报告码")
+    source = single.add_mutually_exclusive_group(required=True)
+    source.add_argument("url", nargs="?", help="FFLogs 报告 URL")
+    source.add_argument("--report", "-r", help="报告码")
     single.add_argument("--fight", "-f", type=int, default=0,
                         help="Fight ID (0=全部, -1=最后一场)")
     single.add_argument("--source", "-s", type=int, help="玩家 source ID")
-    single.add_argument("--output", "-o", help="输出文件路径")
-    single.add_argument("--output-dir", default="data", help="输出目录 (默认 data/)")
-    single.add_argument("--events-only", action="store_true", help="只拉事件")
-    single.add_argument("--damage-only", action="store_true", help="只拉伤害表")
+    destination = single.add_mutually_exclusive_group()
+    destination.add_argument("--output", "-o", help="输出文件路径")
+    destination.add_argument("--output-dir", default="data", help="输出目录 (默认 data/)")
 
     batch_cmd = sub.add_parser("batch", help="国服十档训练下载，并自动补充美服高分验证数据")
-    batch_cmd.add_argument("target", nargs="?", help="配置中的副本代号，单战斗 Zone 也可输入 Zone ID")
-    batch_cmd.add_argument("--encounter", "-e", type=int, default=None,
-                           help="Encounter ID")
-    batch_cmd.add_argument("--zone", "-z", type=int, help="Zone ID (用于列出 encounters)")
-    batch_cmd.add_argument("--spec-name", default=None,
-                           help="职业名；副本代号模式默认采用当前模型职业，旧 -e 模式默认 BlackMage")
+    target = batch_cmd.add_mutually_exclusive_group(required=True)
+    target.add_argument("target", nargs="?", help="配置中的副本代号，单战斗 Zone 也可输入 Zone ID")
+    target.add_argument("--encounter", "-e", type=int, help="Encounter ID，需指定 --output")
+    batch_cmd.add_argument("--spec-name", help="职业名，默认采用当前项目职业")
     batch_cmd.add_argument("--count", type=int, default=200,
                             help="国服训练目标份数，自动均分十档；美服验证目标按 config/fflogs_scraper/batch.yaml 比例计算")
     batch_cmd.add_argument("--partition", type=int, default=None,
@@ -197,11 +195,12 @@ def run_download(argv: list[str]) -> None:
                             help="排行指标 (默认 rdps)")
     batch_cmd.add_argument("--max-pages", type=int, default=10,
                            help="所选分区最多查询的角色榜单页数 (默认 10)")
-    batch_cmd.add_argument("--mode", "-m",
-                           choices=["default", "events-only", "damage-only"],
-                           default="default", help="下载模式")
-    batch_cmd.add_argument("--output", "-o",
+    batch_cmd.add_argument("--output", "-o", type=Path,
                             help="训练副本目录，必须指向 raw/<副本>；验证写入 raw/VAL/<副本>")
+
+    for command in (single, batch_cmd):
+        command.add_argument("--mode", "-m", choices=["default", "events-only", "damage-only"],
+                             default="default", help="下载模式，默认拉取事件及可用的伤害表")
 
     enc_cmd = sub.add_parser("encounters", help="列出 zones 或 zone 下的 encounters")
     enc_cmd.add_argument("--zone", "-z", type=int, help="Zone ID (列出其 encounters)")

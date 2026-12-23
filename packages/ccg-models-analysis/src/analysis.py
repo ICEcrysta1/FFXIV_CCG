@@ -22,14 +22,12 @@ from .common import (
     extract_layer_features,
     load_model_analysis_context,
 )
-from .outputs import (
-    plot_hidden_statistics,
-    plot_history_embeddings,
-    plot_layer_pca,
-    plot_loss_landscape,
-    plot_skill_embedding,
-    plot_standard_attention_outputs,
-)
+from .outputs.attention import plot_standard_attention_outputs
+from .outputs.hidden_statistics import plot_hidden_statistics
+from .outputs.history_embedding import plot_history_embeddings
+from .outputs.loss_landscape import plot_loss_landscape
+from .outputs.pca_layers import plot_layer_pca
+from .outputs.skill_embedding import plot_skill_embedding
 
 
 def generate_analysis(
@@ -100,7 +98,7 @@ def generate_analysis(
         "skill_feature_dim": context.data_spec.skill_feature_dim,
         "layer_count": len(context.layer_vectors),
         "layer_token_counts": [len(values) for values in context.layer_vectors],
-        "layer_current_state_counts": [int(mask.sum()) for mask in context.layer_current_state_masks],
+        "layer_current_state_counts": [len(context.decision_metadata["step_index"])] * len(context.layer_vectors),
     }
     if loss_landscape:
         # 先释放各层表征，损失地形沿用同一份权重和数据。

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 
+from common.game.config import load_project_config
+from common.game.skills import SkillBook
 from common.policy.data import ActionSpace, CompiledCacheReader, Normalizer, SkillVocab
 from common.policy.data.cache.compiled_cache import (
     CACHE_FORMAT,
@@ -78,7 +79,7 @@ def test_training_dataset_returns_grouped_sample_and_uses_config_vocab(tmp_path)
     dataset = make_dataset([pt_path])
     sample = dataset[1]
     fire_iii_vocab_id = dataset.skill_vocab.lookup(
-        build_skill_book(load_job_project_config("black_mage")).get("fire_iii").game_id
+        SkillBook.from_project_config(load_project_config(job_tag="black_mage")).get("fire_iii").game_id
     )
 
     assert sample["history_length"] == 1

@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from ccg_models_export import CapacityContract, OnnxPolicy
+from ccg_models_export.contracts.contract import CapacityContract
+from ccg_models_export.policy.policy import OnnxPolicy
 from ccg_models_export.runtime.validation import (
     _assert_padding_keys_blocked,
     validate_pytorch_matrix,

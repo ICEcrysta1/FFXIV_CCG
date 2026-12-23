@@ -47,7 +47,7 @@ FFXIV_CCG/
     │   │   │   └── state_features.py                 canonical 状态的唯一 reader 与编码后唯一拼接器；拒绝错序、非有限值和非二值可用性
     │   │   ├── cache/                                compiled cache 读取与转换、训练共享的数据来源选择
     │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── compiled_cache.py                 raw FP32 ABS/DELTA 完整 bank、列式 PT 分片编解码、原行式分片读取、签名与目录定位；统一比较缓存签名与生效配置依赖，拒绝旧平铺和归一化状态缓存
+    │   │   │   ├── compiled_cache.py                 raw FP32 ABS/DELTA 完整 bank、列式 PT 分片编解码、按读取器实例隔离的分片缓存、原行式分片读取、签名与目录定位；统一比较缓存签名与生效配置依赖，拒绝旧平铺和归一化状态缓存
     │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
     │   │   │   └── source_selection.py               转换与训练共用的副本比例配额、区间均分和同区间失败补位候选顺序
     │   │   ├── __init__.py                           策略数据契约导出入口
@@ -73,9 +73,9 @@ FFXIV_CCG/
     │   │   │   ├── __init__.py                       轻量包入口
     │   │   │   ├── causal_encoder.py                 单一因果层/encoder 执行、变长注意力能力检查、复用紧凑输入的样本边界，按有效长度分档捕获与重放训练主干 CUDA 图、Hyper-Connections 多路残差与跨子层 pre 传递、激活重算及 Full AttnRes，供训练、cache 与 trace 共用
     │   │   │   ├── kv_cache.py                       推理专用 scene/history prefix 分层 KV-Cache，分别记录历史动作数与独立 token 数
-    │   │   │   └── trace.py                          hidden 与 attention head 分析 trace
+    │   │   │   └── trace.py                          逐层 hidden 提取与可选的逐头注意力矩阵。仅提取 hidden 时复用 SDPA
     │   │   ├── __init__.py                           策略模型组件导出入口
-    │   │   ├── model.py                              固定动作因果策略模型；独立无 bias 动作头、FP32 softcap 与 checkpoint 架构校验，输入技能 embedding 和输出头分别训练
+    │   │   ├── model.py                              固定动作因果策略模型，trace 通过 collect_attention 控制注意力采集，独立无 bias 动作头、FP32 softcap 与 checkpoint 架构校验，输入技能 embedding 和输出头分别训练
     │   │   └── repetition.py                         连续重复动作软惩罚策略
     │   ├── __init__.py                               策略共享层入口，不隐式导入可选依赖
     │   ├── config.py                                 策略模型配置与模型/设备/checkpoint/cache 路径解析；按 `.env` 的 `FFXIV_JOB_TAG` + `FFXIV_MODEL_VARIANT` 解析 config.yaml，并合并 model/training/optimizer/grpo/action_quality 子配置，不依赖 training

@@ -4,7 +4,7 @@ import logging
 
 from curl_cffi import requests as cf_requests
 
-from ..config.constants import BROWSER_FINGERPRINT, MAX_EVENTS
+from ..config.constants import BROWSER_FINGERPRINT, DEFAULT_REQUEST_TIMEOUT, MAX_EVENTS
 from ..config.validation import (
     _validate_alphanumeric,
     _validate_integer_list,
@@ -86,7 +86,7 @@ class FFLogsV2Client:
                 "client_secret": self._client_secret,
             },
             impersonate=BROWSER_FINGERPRINT,
-            timeout=30,
+            timeout=DEFAULT_REQUEST_TIMEOUT,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -105,7 +105,7 @@ class FFLogsV2Client:
             json=payload,
             headers={"Authorization": f"Bearer {token}"},
             impersonate=BROWSER_FINGERPRINT,
-            timeout=30,
+            timeout=DEFAULT_REQUEST_TIMEOUT,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -174,8 +174,14 @@ class FFLogsV2Client:
         """拉取报告事件（V2 分页）。"""
         report_code = _validate_report_code(report_code)
         max_pages = validate_integer(max_pages, "max_pages", minimum=1)
+        filters = [f"endTime: {end_time}"]
         if source_id is not None:
             source_id = validate_integer(source_id, "source_id", minimum=1)
+            filters.append(f"sourceID: {source_id}")
+        if fight_ids:
+            ids = _validate_integer_list(fight_ids, "fight_ids", minimum=1)
+            filters.append(f"fightIDs: [{','.join(map(str, ids))}]")
+        fixed_args = ", ".join(filters)
         all_events: list[dict] = []
         next_ts: int | None = start_time
 
@@ -183,26 +189,11 @@ class FFLogsV2Client:
             if self._cancelled:
                 raise RuntimeError("下载已取消，未保存不完整事件")
             requested_ts = next_ts
-            args = [
-                f'startTime: {next_ts}',
-                f'endTime: {end_time}',
-            ]
-            if source_id is not None:
-                args.append(f'sourceID: {source_id}')
-            if fight_ids:
-                normalized_fight_ids = _validate_integer_list(
-                    fight_ids, "fight_ids", minimum=1
-                )
-                fids = ",".join(str(fight_id) for fight_id in normalized_fight_ids)
-                args.append(f'fightIDs: [{fids}]')
-
-            arg_str = ", ".join(args)
-
             gql = f"""
             query {{
               reportData {{
                 report(code: "{report_code}") {{
-                  events({arg_str} limit: 10000 includeResources: true
+                  events(startTime: {requested_ts}, {fixed_args} limit: 10000 includeResources: true
                          useAbilityIDs: false useActorIDs: true translate: true) {{
                     data
                     nextPageTimestamp
@@ -220,30 +211,22 @@ class FFLogsV2Client:
             next_ts = events_wrapper.get("nextPageTimestamp")
 
             remaining_events = MAX_EVENTS - len(all_events)
-            if len(events) >= remaining_events:
-                if require_complete and (
-                    len(events) > remaining_events or (next_ts is not None and next_ts < end_time)
-                ):
+            more = next_ts is not None and next_ts < end_time
+            if len(events) > remaining_events or (len(events) == remaining_events and more):
+                if require_complete:
                     raise RuntimeError(f"事件超过上限 {MAX_EVENTS}，未保存不完整分析输入")
-                accepted_events = events[:remaining_events]
-                all_events.extend(accepted_events)
-                logger.info(
-                    "获取到 %d 条事件 (累计 %d)",
-                    len(accepted_events),
-                    len(all_events),
-                )
                 logger.warning("事件累计达到上限 %d，提前停止", MAX_EVENTS)
-                break
-
+                events = events[:remaining_events]
+                more = False
             all_events.extend(events)
             logger.info("获取到 %d 条事件 (累计 %d)", len(events), len(all_events))
 
-            if next_ts is None or next_ts >= end_time:
+            if not more:
                 return all_events
             if next_ts <= requested_ts:
                 raise RuntimeError("FFLogs 事件分页时间未前进")
 
-        if require_complete and next_ts is not None and next_ts < end_time:
+        if require_complete:
             raise RuntimeError(f"事件分页超过上限 {max_pages}，未保存不完整分析输入")
         return all_events
 

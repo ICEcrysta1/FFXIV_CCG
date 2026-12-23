@@ -3,7 +3,7 @@
 import math
 from dataclasses import dataclass
 
-from common.data.layout import percentile_bucket as _percentile_bucket
+from common.data.layout import percentile_bucket
 
 from ..config.validation import _validate_report_code, validate_integer
 
@@ -37,7 +37,7 @@ class HistoricalReport:
 
     @property
     def bucket(self) -> str:
-        return _percentile_bucket(self.percentile)
+        return percentile_bucket(self.percentile)
 
     def ranking_metadata(self) -> dict:
         """记录 FFLogs 历史排名口径；此百分位不代表训练 PPG 分位数。"""
@@ -67,7 +67,7 @@ def _historical_report_from_rank(
         code = _validate_report_code(report["code"])
         fight_id = validate_integer(report["fightID"], "fight_id", minimum=1)
         percentile = rank["historicalPercent"]
-        _percentile_bucket(percentile)
+        percentile_bucket(percentile)
         amount = float(rank["amount"])
         if not math.isfinite(amount) or amount < 0:
             return None

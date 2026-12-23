@@ -129,25 +129,22 @@ class _TargetableSceneReader:
 
 
 def test_scene_template_provider_uses_raw_scene_and_resolves_target_count():
-    provider = SceneTemplateProvider(_SceneReader(), initial_sample_index=1)
-    vectors, types = provider.at_time(0.0)
+    provider = SceneTemplateProvider.from_reader(_SceneReader(), initial_sample_index=1)
+    vectors, types = provider.tokens
     assert vectors.shape == (2, 4)
     assert int(types[0]) == SCENE_TYPE_TARGET_COUNT
-    assert provider.state_at(0.0).target_count == 2
-    assert provider.state_at(1.8).target_count == 3
-    assert provider.state_at(3.0).target_count == 1
-    later_vectors, later_types = provider.at_time(2.0)
-    assert later_vectors.equal(vectors)
-    assert later_types.equal(types)
+    assert provider.facts.state_at(0.0).target_count == 2
+    assert provider.facts.state_at(1.8).target_count == 3
+    assert provider.facts.state_at(3.0).target_count == 1
 
-    disabled = SceneTemplateProvider(_SceneReader(), enabled=False)
-    empty_vectors, empty_types = disabled.at_time(2.0)
+    disabled = SceneTemplateProvider.from_reader(_SceneReader(), enabled=False)
+    empty_vectors, empty_types = disabled.tokens
     assert empty_vectors.shape == (0, 4)
     assert empty_types.shape == (0,)
-    assert disabled.state_at(2.0).target_count == 1
+    assert disabled.facts.state_at(2.0).target_count == 1
 
     with pytest.raises(ValueError, match="out of range"):
-        SceneTemplateProvider(_SceneReader(), initial_sample_index=3)
+        SceneTemplateProvider.from_reader(_SceneReader(), initial_sample_index=3)
 
     class EmptyReader(_SceneReader):
         num_samples = 1
@@ -157,7 +154,7 @@ def test_scene_template_provider_uses_raw_scene_and_resolves_target_count():
             return torch.zeros((0, 4), dtype=float_dtype), torch.zeros((0,), dtype=int_dtype)
 
     with pytest.raises(ValueError, match="no usable scene tokens"):
-        SceneTemplateProvider(EmptyReader())
+        SceneTemplateProvider.from_reader(EmptyReader())
 
     class RawSceneReader(_SceneReader):
         @staticmethod
@@ -174,9 +171,9 @@ def test_scene_template_provider_uses_raw_scene_and_resolves_target_count():
                 vectors[:, 2] *= 1800.0
             return vectors, types
 
-    long_scene = SceneTemplateProvider(RawSceneReader(), initial_sample_index=1)
-    assert long_scene.at_time(0)[0][1, 1].item() == 5400.0
-    assert long_scene.state_at(1801.0).target_count == 3
+    long_scene = SceneTemplateProvider.from_reader(RawSceneReader(), initial_sample_index=1)
+    assert long_scene.tokens[0][1, 1].item() == 5400.0
+    assert long_scene.facts.state_at(1801.0).target_count == 3
 
 
 @pytest.mark.parametrize("target_count", [0.0, -1.0, 0.5])
@@ -191,13 +188,13 @@ def test_scene_template_provider_keeps_zero_targets_and_rejects_invalid_counts(t
             return vectors, types
 
     if target_count == 0:
-        provider = SceneTemplateProvider(TargetCountReader(), initial_sample_index=1)
-        assert provider.state_at(0.5).target_count == 0
-        assert provider.state_at(1.8).target_count == 3
-        assert provider.state_at(3.0).target_count == 1
+        provider = SceneTemplateProvider.from_reader(TargetCountReader(), initial_sample_index=1)
+        assert provider.facts.state_at(0.5).target_count == 0
+        assert provider.facts.state_at(1.8).target_count == 3
+        assert provider.facts.state_at(3.0).target_count == 1
     else:
         with pytest.raises(ValueError, match="non-negative integer"):
-            SceneTemplateProvider(TargetCountReader(), initial_sample_index=1)
+            SceneTemplateProvider.from_reader(TargetCountReader(), initial_sample_index=1)
 
 
 def test_scene_template_provider_syncs_targetable_timeline_into_live_state():
@@ -214,24 +211,21 @@ def test_scene_template_provider_syncs_targetable_timeline_into_live_state():
             return SimpleNamespace(accepted=True)
 
 
-    provider = SceneTemplateProvider(
-        _TargetableSceneReader(),
-        backend=FakeBackend(),
-    )
+    provider = SceneTemplateProvider.from_reader(_TargetableSceneReader())
     state = SimpleNamespace(timestamp=10.0)
-    backend = provider._backend
-    provider.sync_state(state)
-    assert provider.last_targetable_end() == pytest.approx(600.0)
-    assert provider.next_state_event_after(10.0) == pytest.approx(22.0)
+    backend = FakeBackend()
+    provider.facts.sync_through(backend, state.timestamp)
+    assert provider.facts.lookup.last_targetable_end() == pytest.approx(600.0)
+    assert provider.facts.next_event_after(10.0) == pytest.approx(22.0)
 
     state.timestamp = 30.0
-    provider.sync_state(state)
+    provider.facts.sync_through(backend, state.timestamp)
     assert backend.events[-1] == (22.0, "boss_targetable_changed", {"value": False})
-    assert provider.state_at(81.9).boss_targetable is False
-    assert provider.next_state_event_after(30.0) == pytest.approx(82.0)
+    assert provider.facts.state_at(81.9).boss_targetable is False
+    assert provider.facts.next_event_after(30.0) == pytest.approx(82.0)
 
     state.timestamp = 82.0
-    provider.sync_state(state)
+    provider.facts.sync_through(backend, state.timestamp)
     assert backend.events[-1] == (82.0, "boss_targetable_changed", {"value": True})
 
 
@@ -250,19 +244,16 @@ def test_scene_template_provider_reset_resyncs_same_signature():
 
 
     backend = FakeBackend()
-    provider = SceneTemplateProvider(
-        _TargetableSceneReader(),
-        backend=backend,
-    )
+    provider = SceneTemplateProvider.from_reader(_TargetableSceneReader())
     state = SimpleNamespace(timestamp=10.0)
 
-    provider.sync_state(state)
+    provider.facts.sync_through(backend, state.timestamp)
     assert len(backend.events) == 4
-    provider.sync_state(state)
+    provider.facts.sync_through(backend, state.timestamp)
     assert len(backend.events) == 4
 
-    provider.reset()
-    provider.sync_state(state)
+    provider.facts.reset()
+    provider.facts.sync_through(backend, state.timestamp)
     assert len(backend.events) == 8
     assert backend.events[:4] == backend.events[4:]
 
@@ -368,38 +359,35 @@ def test_scene_template_provider_syncs_movement_with_slidecast_boundary():
 
 
     backend = FakeBackend()
-    provider = SceneTemplateProvider(
-        Reader(),
-        backend=backend,
-    )
+    provider = SceneTemplateProvider.from_reader(Reader())
 
     state = SimpleNamespace(timestamp=12.0)
-    provider.sync_state(state)
+    provider.facts.sync_through(backend, state.timestamp)
     assert backend.events == [
         (12.0, "boss_targetable_changed", {"value": True}),
         (12.0, "movement_changed", {"value": True}),
         (12.0, "target_count_changed", {"target_count": 1}),
         (12.0, "raid_buff_window_changed", {"value": False}),
     ]
-    assert provider.state_at(12.0).is_moving is True
-    assert provider.state_at(19.5).is_moving is False
-    assert provider.next_state_event_after(10.0) == pytest.approx(
+    assert provider.facts.state_at(12.0).is_moving is True
+    assert provider.facts.state_at(19.5).is_moving is False
+    assert provider.facts.next_event_after(10.0) == pytest.approx(
         20.0 - SLIDECAST_WINDOW_SECONDS
     )
 
     state.timestamp = 19.6
-    provider.sync_state(state)
+    provider.facts.sync_through(backend, state.timestamp)
     assert backend.events[-1] == (19.5, "movement_changed", {"value": False})
 
     state.timestamp = 45.0
-    provider.sync_state(state)
+    provider.facts.sync_through(backend, state.timestamp)
     assert (40.0, "target_count_changed", {"target_count": 2}) in backend.events
     assert (30.0, "raid_buff_window_changed", {"value": True, "remaining_seconds": 20.0}) in backend.events
     state.timestamp = 55.0
-    provider.sync_state(state)
+    provider.facts.sync_through(backend, state.timestamp)
     assert backend.events[-1] == (50.0, "raid_buff_window_changed", {"value": False})
     state.timestamp = 61.0
-    provider.sync_state(state)
+    provider.facts.sync_through(backend, state.timestamp)
     assert backend.events[-1] == (60.0, "target_count_changed", {"target_count": 1})
 
 
@@ -430,6 +418,8 @@ def _live_builder_fixture(*, max_history=None, reorder_state_fields=False):
     }
 
     class Backend:
+        history_markers = ()
+
         def observe_at(self, timestamp, *, format, next_observation_timestamp):
             assert format == "vector"
             return SimpleNamespace(context=deepcopy(canonical))
@@ -457,8 +447,7 @@ def _live_builder_fixture(*, max_history=None, reorder_state_fields=False):
         backend=Backend(), vocab=SimpleNamespace(require_lookup=lambda value, **kwargs: int(value)),
         normalizer=normalizer, schema=schema,
         skill_feature_names=("kind", "potency", "max_charges"),
-        scene_provider=SimpleNamespace(at_time=lambda _: (torch.empty((0, 3)), torch.empty(0, dtype=torch.int32)),
-                                       state_at=lambda _: SimpleNamespace(next_downtime_eta=0.0, downtime_remaining=0.0)),
+        scene_provider=SceneTemplateProvider.empty(3),
         device=torch.device("cpu"),
         model_config=ModelConfig(context_capacity=max(3, 2 * fixture_actions + 1), history_reset_keep=max(1, fixture_actions)),
         action_keys=("fire", "ogcd_wait"), action_is_gcd=(True, False),
@@ -815,7 +804,7 @@ def test_live_shared_budget_uses_new_anchor_after_scene_windows_expire():
     builder, canonical = _live_builder_fixture(max_history=30)
     builder._model_config = replace(builder._model_config, context_capacity=24, history_reset_keep=2)
     # 初始八个场景使第一块只容纳七个动作；重置后的锚点晚于结束时刻。
-    builder._scene_provider.at_time = lambda _: (
+    builder._scene_provider.tokens = (
         torch.tensor([[0.0, 4.0, 4.0]] * 8), torch.zeros(8, dtype=torch.int32),
     )
     expected_lengths = {7: 7, 8: 2, 17: 11, 18: 2}
@@ -832,7 +821,7 @@ def test_live_history_ablation_rechecks_budget_for_nonmonotonic_request_times():
 
     builder, canonical = _live_builder_fixture(max_history=4)
     builder._model_config = replace(builder._model_config, context_capacity=9, history_reset_keep=2)
-    builder._scene_provider.at_time = lambda _: (
+    builder._scene_provider.tokens = (
         torch.tensor([[0.0, 0.05, 0.05]] * 7), torch.zeros(7, dtype=torch.int32),
     )
     _append_live_history(canonical, 1, request_time=0.1)
@@ -921,7 +910,7 @@ def test_live_scene_eta_is_shared_by_both_build_entries_and_preserves_other_toke
     scene = build_test_scene_context(targetable_tokens=[
         targetable_window_token(10, 20, targetable=False, segment_kind="downtime"),
     ])
-    builder._scene_provider.state_at = SceneStateLookup(scene).state_at
+    builder._scene_provider.facts.lookup = SceneStateLookup(scene)
     context = canonical["current_state_context"]
     keys, vector = context["player_state_feature_keys"], context["tokens"][0]["player_state"]
     vector[keys.index("previous_action_after.time_seconds")] = 5.0

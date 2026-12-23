@@ -7,13 +7,12 @@ from types import SimpleNamespace
 import ccg_models_replay.ppg as ppg_module
 import pytest
 import torch
-from ccg_models_replay.context import LiveBatchBuilder
+from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
 from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
 from ccg_models_replay.ppg import (
     PpgResult,
     _infer_initial_base_gcd,
     _run_rollout,
-    _run_rollout_until_time,
     _select_legal_action,
     evaluate_validation_ppg,
 )
@@ -39,42 +38,33 @@ class _FakeState:
         self.gcd_index = 0
         self.time = 0.0
         self.gcd_remaining = 0.0
+        self.cast_remaining = 0.0
         self.fight_remaining = 600.0
 
 
 class _FakeBackend:
     """最小绝对时间后端桩：驱动 PPG 的 observe/submit/advance 接口。"""
 
-    def __init__(self):
+    def __init__(self, *, initial_time=0.0):
         self.state = _FakeState()
+        self.state.time = initial_time
 
-    def observe_at(self, timestamp, *, format="seconds", next_observation_timestamp=None):
-        del next_observation_timestamp
-        self.state.time = float(timestamp)
-        if format == "vector":
-            context = {
-                "current_state_context": {
-                    "target_buff_state_feature_keys": [],
-                    "tokens": [{"target_buff_state": []}],
-                }
-            }
-        else:
-            context = {
-                "time_seconds": self.state.time,
+    def observe_at(self, timestamp):
+        assert timestamp >= self.state.time
+        self.state.gcd_remaining = max(0.0, self.state.gcd_remaining - (timestamp - self.state.time))
+        self.state.time = timestamp
+        return SimpleNamespace(
+            timestamp=timestamp,
+            next_scheduled_event_time=None,
+            context={
                 "gcd_index": self.state.gcd_index,
-                "current_gcd_seconds": 2.5,
                 "gcd_remaining_seconds": self.state.gcd_remaining,
-                "cast_remaining_seconds": getattr(self.state, "cast_remaining", 0.0),
-                "fight_remaining_seconds": self.state.fight_remaining,
+                "cast_remaining_seconds": self.state.cast_remaining,
                 "execution_metrics": {
                     "cumulative_potency": self.state.cumulative_potency,
                     "cumulative_dot_potency": self.state.cumulative_dot_potency,
                 },
-            }
-        return SimpleNamespace(
-            timestamp=self.state.time,
-            next_scheduled_event_time=None,
-            context=context,
+            },
         )
 
     def submit_action(self, _timestamp, _action_key, **kwargs):
@@ -94,16 +84,6 @@ class _FakeBackend:
             accepted_timestamp=state.time,
             effect_timestamp=state.time,
         )
-
-    def advance_to(self, timestamp):
-        self.state.time = float(timestamp)
-        self.state.gcd_remaining = max(0.0, self.state.gcd_remaining - 1.0)
-        return SimpleNamespace(timestamp=self.state.time, next_scheduled_event_time=None)
-
-    def record_policy_action(self, timestamp, action, next_observation_timestamp):
-        del action, next_observation_timestamp
-        self.state.time = float(timestamp)
-
 
 class _FakeBatcher:
     @staticmethod
@@ -145,14 +125,10 @@ def test_real_cumulative_ppg_tracks_dot_ticks_without_cumulative_model_fields(cs
     assert all("cumulative_potency" in metric and "cumulative_dot_potency" in metric for metric in metrics)
 
 
-class _FakeModel:
+class _FakePolicy:
     @staticmethod
-    def eval():
-        return None
-
-    @staticmethod
-    def __call__(_batch):
-        return {"logits": torch.tensor([[2.0, 100.0]])}
+    def raw_logits(_batch, _action_keys):
+        return torch.tensor([[2.0, 100.0]])
 
 
 def test_real_ppg_counts_queued_gcds_and_masks_policy_wait(cs_backend, monkeypatch):
@@ -187,20 +163,17 @@ def test_real_ppg_counts_queued_gcds_and_masks_policy_wait(cs_backend, monkeypat
         vocab=SimpleNamespace(require_lookup=lambda value, **kwargs: value),
         normalizer=normalizer, schema=schema,
         skill_feature_names=("kind",),
-        scene_provider=SimpleNamespace(at_time=lambda _: (torch.zeros((0, 3)), torch.zeros(0, dtype=torch.int32)),
-                                       state_at=lambda _: SimpleNamespace(next_downtime_eta=0.0, downtime_remaining=0.0)),
+        scene_provider=SceneTemplateProvider.empty(3),
         device=torch.device("cpu"), max_history=20,
         model_config=ModelConfig(context_capacity=42),
         action_keys=keys, action_is_gcd=action_space.action_is_gcd,
     )
 
-    class Model:
-        def eval(self):
-            pass
-
-        def __call__(self, batch):
-            return {"logits": torch.tensor([[100.0 if key == "blizzard_iii" else
-                                             90.0 if key == "ogcd_wait" else -1000.0 for key in keys]])}
+    class Policy:
+        @staticmethod
+        def raw_logits(_batch, keys):
+            return torch.tensor([[100.0 if key == "blizzard_iii" else
+                                  90.0 if key == "ogcd_wait" else -1000.0 for key in keys]])
 
     submissions = []
     submit = cs_backend.submit_action
@@ -211,8 +184,8 @@ def test_real_ppg_counts_queued_gcds_and_masks_policy_wait(cs_backend, monkeypat
         return result
 
     monkeypatch.setattr(cs_backend, "submit_action", tracked_submit)
-    result = _run_rollout(Model(), cs_backend, builder, gcd_count=3, normalization=1000.0,
-                          precision="float32", device=torch.device("cpu"), expected_action_keys=keys)
+    result = _run_rollout(Policy(), cs_backend, builder, gcd_count=3, normalization=1000.0,
+                          expected_action_keys=keys)
     assert result.output_gcds == 3
     assert result.cumulative_potency > 0
     assert len(submissions) == 3
@@ -244,13 +217,11 @@ def test_select_legal_action_returns_index_and_legality(
 
 def test_ppg_rollout_counts_output_gcds_and_includes_dot_potency():
     result = _run_rollout(
-        _FakeModel(),
+        _FakePolicy(),
         _FakeBackend(),
         _FakeBatcher(),
         gcd_count=3,
         normalization=1000.0,
-        precision="float32",
-        device=torch.device("cpu"),
         expected_action_keys=("gcd", "illegal"),
     )
 
@@ -264,27 +235,17 @@ def test_ppg_rollout_counts_output_gcds_and_includes_dot_potency():
 def test_ppg_rollout_rejects_action_order_mismatch():
     with pytest.raises(ValueError, match="action order mismatch"):
         _run_rollout(
-            _FakeModel(),
+            _FakePolicy(),
             _FakeBackend(),
             _FakeBatcher(),
             gcd_count=1,
             normalization=1000.0,
-            precision="float32",
-            device=torch.device("cpu"),
             expected_action_keys=("illegal", "gcd"),
         )
 
 
 def test_validation_rollout_stops_at_fight_end_and_uses_executed_history():
-    class FakeState(_FakeState):
-        def __init__(self):
-            super().__init__()
-            self.time = 0.0
-
     class FakeBackend(_FakeBackend):
-        def __init__(self):
-            self.state = FakeState()
-
         def submit_action(self, timestamp, _action_key, **kwargs):
             del kwargs
             self.state.time = float(timestamp)
@@ -301,24 +262,13 @@ def test_validation_rollout_stops_at_fight_end_and_uses_executed_history():
                 effect_timestamp=self.state.time + 0.5,
             )
 
-        def advance_to(self, timestamp):
-            self.state.time = float(timestamp)
-            return SimpleNamespace(timestamp=self.state.time, next_scheduled_event_time=None)
-
-    class FakeSceneProvider:
-        @staticmethod
-        def next_state_event_after(_time_seconds):
-            return None
-
-    result = _run_rollout_until_time(
-        _FakeModel(),
-        FakeBackend(),
+    result = _run_rollout(
+        _FakePolicy(),
+        FakeBackend(initial_time=-1.0),
         _FakeBatcher(),
-        scene_provider=FakeSceneProvider(),
-        end_time=3.5,
+        initial_time=-1.0,
+        end_time=2.5,
         normalization=1000.0,
-        precision="float32",
-        device=torch.device("cpu"),
         expected_action_keys=("gcd", "illegal"),
         source_label="test-fight",
     )
@@ -340,25 +290,13 @@ def test_validation_rollout_skips_fight_when_all_actions_are_illegal(caplog):
                 ["gcd", "illegal"],
             )
 
-    class FakeSceneProvider:
-        @staticmethod
-        def next_state_event_after(_time_seconds):
-            return None
-
-    class FakeBackend(_FakeBackend):
-        def __init__(self):
-            self.state = _FakeState()
-
     with caplog.at_level("WARNING"):
-        result = _run_rollout_until_time(
-            _FakeModel(),
-            FakeBackend(),
+        result = _run_rollout(
+            _FakePolicy(),
+            _FakeBackend(),
             NoLegalBatcher(),
-            scene_provider=FakeSceneProvider(),
             end_time=3.5,
             normalization=1000.0,
-            precision="float32",
-            device=torch.device("cpu"),
             expected_action_keys=("gcd", "illegal"),
             source_label="skipped-fight",
         )
@@ -373,7 +311,6 @@ def test_validation_rollout_skips_fight_when_all_actions_are_illegal(caplog):
 
 @pytest.mark.parametrize("base_gcd,haste", ((2.4, False), (2.07, True)))
 def test_validation_ppg_recovers_initial_base_gcd_from_saved_current_state(base_gcd, haste):
-    normalizer = Normalizer()
     schema = TrainingSchema(
         serialization_format="raw_training_source_v1", sample_schema_version=TRAINING_SAMPLE_SCHEMA_VERSION,
         context_schema_version=CANONICAL_CONTEXT_SCHEMA_VERSION, scene_context_mode="absolute_from_fight_scene_context", scene_windows=(),
@@ -387,7 +324,6 @@ def test_validation_ppg_recovers_initial_base_gcd_from_saved_current_state(base_
                       for field in ("available", "current_charges", "next_cooldown_seconds")), "absolute_numeric"),
         ), state_snapshots=("previous_action_after", "request_state"), skill_history_fields=(),
     )
-    normalizer.register_schema(schema)
     actual_gcd = base_gcd * (0.85 if haste else 1.0)
     previous_gcd = 2.9
     request_gcd = actual_gcd
@@ -404,16 +340,13 @@ def test_validation_ppg_recovers_initial_base_gcd_from_saved_current_state(base_
 
     assert _infer_initial_base_gcd(
         Reader(),
-        normalizer=normalizer,
         job_tag="black_mage",
     ) == pytest.approx(base_gcd)
 
 
 @pytest.mark.parametrize("missing_state,null_gcd,gcd", ((True, False, 2.5), (False, True, 2.5), (False, False, 0.0)))
 def test_initial_ppg_state_cannot_silently_fall_back_to_local_gcd(missing_state, null_gcd, gcd):
-    normalizer = Normalizer()
     keys = ("previous_action_after.current_gcd_seconds", "request_state.current_gcd_seconds", "request_state.time_seconds")
-    normalizer.register_feature_keys("player_state", list(keys))
     groups = (
         StateFeatureGroup("player_state", "player_state_feature_keys", keys, "anchored_delta"),
         StateFeatureGroup("skill_state", "skill_state_feature_keys",
@@ -428,7 +361,7 @@ def test_initial_ppg_state_cannot_silently_fall_back_to_local_gcd(missing_state,
     }
     reader = SimpleNamespace(schema=schema, action_keys=("test",), sample=lambda _index: values)
     with pytest.raises(ValueError, match="missing initial current state|has null|invalid initial base GCD"):
-        _infer_initial_base_gcd(reader, normalizer=normalizer, job_tag="machinist")
+        _infer_initial_base_gcd(reader, job_tag="machinist")
 
 
 def test_real_validation_runs_to_end_with_a_small_history_window():
@@ -450,10 +383,9 @@ def test_real_validation_runs_to_end_with_a_small_history_window():
                         return ({"action_legal_mask": torch.tensor([[legal, wait]])},
                                 ("heated_split_shot", "ogcd_wait"))
 
-                result = _run_rollout_until_time(
-                    _FakeModel(), backend, Batcher(), scene_provider=None,
-                    end_time=180, normalization=1000, precision="float32",
-                    device=torch.device("cpu"),
+                result = _run_rollout(
+                    _FakePolicy(), backend, Batcher(),
+                    end_time=180, normalization=1000,
                     expected_action_keys=("heated_split_shot", "ogcd_wait"),
                     source_label="full-duration-regression",
                 )
@@ -469,153 +401,49 @@ def test_real_validation_runs_to_end_with_a_small_history_window():
 @pytest.mark.parametrize("cache_was_enabled", [False, True])
 @pytest.mark.parametrize("use_kv_cache", [False, True])
 def test_validation_ppg_uses_context_budget_and_retains_complete_raw_history(
-    monkeypatch, cache_was_enabled, use_kv_cache
+    monkeypatch, dataset, cache_was_enabled, use_kv_cache
 ):
-    captured = {}
-
-    class FakeNormalizer:
-        def configure_job_resources(self, _job_tag):
-            return None
-
-        def register_schema(self, _schema):
-            return None
-
-    class FakeBackend:
-        def __init__(self, *, job_tag, max_history, engine):
-            captured["backend_max_history"] = max_history
-            self.state = _FakeState()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc_info):
-            return None
-
-        def init(self, **_kwargs):
-            return None
-
-        def observe_at(self, timestamp, *, format="seconds", next_observation_timestamp=None):
-            del next_observation_timestamp
-            self.state.time = float(timestamp)
-            return SimpleNamespace(
-                timestamp=self.state.time,
-                next_scheduled_event_time=None,
-                context=(
-                    {"current_state_context": {"target_buff_state_feature_keys": [], "tokens": [{"target_buff_state": []}]}}
-                    if format == "vector"
-                    else {
-                        "time_seconds": self.state.time,
-                        "gcd_index": self.state.gcd_index,
-                        "current_gcd_seconds": 2.5,
-                        "fight_remaining_seconds": self.state.fight_remaining,
-                        "gcd_remaining_seconds": self.state.gcd_remaining,
-                        "cast_remaining_seconds": getattr(self.state, "cast_remaining", 0.0),
-                        "execution_metrics": {"cumulative_potency": 0.0, "cumulative_dot_potency": 0.0},
-                    }
-                ),
-            )
-
-    class FakeReader:
-        fight_id = "test-fight"
-
-        @staticmethod
-        def step_metadata(_index):
-            return {"time_offset": 0.0}
-
-    class FakeSceneProvider:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        @staticmethod
-        def last_targetable_end():
-            return 1.0
-
-        @staticmethod
-        def sync_state(state):
-            return state
-
-    class FakeBatcher:
-        def __init__(self, **kwargs):
-            captured["batcher_max_history"] = kwargs.get("max_history")
-
-    monkeypatch.setattr(ppg_module, "_dataset_normalizer", lambda _dataset: FakeNormalizer())
-    monkeypatch.setattr(
-        "ccg_runtime.inprocess_backend.InProcessEngine.create_backend",
-        lambda engine, **kwargs: FakeBackend(job_tag=engine.job_tag, engine=engine, **kwargs),
-    )
-    monkeypatch.setattr(ppg_module, "SceneTemplateProvider", FakeSceneProvider)
-    monkeypatch.setattr(ppg_module, "LiveBatchBuilder", FakeBatcher)
-    monkeypatch.setattr(ppg_module, "_infer_initial_base_gcd", lambda *args, **kwargs: 2.5)
-    def fake_rollout(model, *args, **kwargs):
-        assert model._kv_cache_enabled is use_kv_cache
-        return PpgResult(
-            output_gcds=1,
-            cumulative_potency=100.0,
-            cumulative_dot_potency=0.0,
-            ppg=100.0,
-            normalized_ppg=0.1,
-        )
-
-    monkeypatch.setattr(ppg_module, "_run_rollout_until_time", fake_rollout)
-
-    config = SimpleNamespace(
-        model=ModelConfig(context_capacity=75),
-        ppg=SimpleNamespace(
-            enabled=True, normalization=1000.0, use_kv_cache=use_kv_cache
-        ),
-        precision="float32",
-    )
-    dataset = SimpleNamespace(
-        schema=object(),
-        skill_feature_names=(),
-        iter_source_readers=lambda: (FakeReader(),),
-    )
-    data_spec = SimpleNamespace(
-        job_tag="black_mage",
-        action_keys=("fire",),
-        action_is_gcd=(True,),
-    )
+    spec = DataSpec.from_dataset(dataset)
     cache_events = []
 
-    class FakeModel:
-        _kv_cache_enabled = False
-
-        @staticmethod
-        def eval():
-            return None
+    class FakeModel(torch.nn.Module):
+        _kv_cache_enabled = cache_was_enabled
 
         def enable_kv_cache(self, enabled):
-            self._kv_cache_enabled = bool(enabled)
-            cache_events.append(("enable", self._kv_cache_enabled))
+            self._kv_cache_enabled = enabled
+            cache_events.append(enabled)
 
-        def reset_kv_cache(self):
-            cache_events.append(("reset", self._kv_cache_enabled))
+        def forward(self, batch):
+            assert self._kv_cache_enabled is use_kv_cache
+            return {"logits": torch.ones_like(batch["action_legal_mask"], dtype=torch.float32)}
 
+    def fake_rollout(policy, backend, batcher, *, initial_time, expected_action_keys, **kwargs):
+        assert backend.statistics()["timestamp"] == pytest.approx(initial_time)
+        assert backend._max_history is None
+        assert batcher._max_history is None
+        batch = {"action_legal_mask": torch.ones((1, len(expected_action_keys)), dtype=torch.bool)}
+        policy.raw_logits(batch, expected_action_keys)
+        return PpgResult(1, 100.0, 0.0, 100.0, 0.1)
+
+    monkeypatch.setattr(ppg_module, "_run_rollout", fake_rollout)
+    config = SimpleNamespace(
+        model=ModelConfig(context_capacity=75),
+        ppg=SimpleNamespace(enabled=True, normalization=1000.0, use_kv_cache=use_kv_cache),
+        precision="float32",
+    )
     model = FakeModel()
-    model.config = config.model
-    model._kv_cache_enabled = cache_was_enabled
-
-    result = ppg_module.evaluate_validation_ppg(
+    result = evaluate_validation_ppg(
         model=model,
         dataset=dataset,
-        data_spec=data_spec,
-        vocab=None,
+        data_spec=spec,
+        vocab=SkillVocab.build_from_job_tag(spec.job_tag),
         config=config,
         device=torch.device("cpu"),
     )
-
-    assert captured == {
-        "backend_max_history": None,
-        "batcher_max_history": None,
-    }
     assert result["val_ppg"] == pytest.approx(100.0)
     assert result["val_ppg_normalized"] == pytest.approx(0.1)
     assert model._kv_cache_enabled is cache_was_enabled
-    assert cache_events == [
-        ("enable", use_kv_cache),
-        ("reset", use_kv_cache),
-        ("enable", cache_was_enabled),
-    ]
+    assert cache_events == [use_kv_cache] * int(result["val_ppg_fights"]) + [cache_was_enabled]
 
 
 @pytest.mark.parametrize("workers", [1, 3, 16])
@@ -624,6 +452,11 @@ def test_validation_real_queues_match_serial_and_release(dataset, monkeypatch, w
     vocab = SkillVocab.build_from_job_tag(spec.job_tag)
 
     class FixedPolicy(torch.nn.Module):
+        _kv_cache_enabled = False
+
+        def enable_kv_cache(self, enabled):
+            self._kv_cache_enabled = enabled
+
         def __init__(self):
             super().__init__()
             self.batch_sizes = []
@@ -662,14 +495,18 @@ def test_sixteen_real_queues_keep_bounded_history_for_180_seconds():
     keys = ("heated_split_shot", "ogcd_wait")
     batch_sizes = []
     class FixedPolicy(torch.nn.Module):
+        _kv_cache_enabled = False
+
+        def enable_kv_cache(self, enabled):
+            self._kv_cache_enabled = enabled
+
         config = ModelConfig(context_capacity=12, history_reset_keep=4)
         def forward(self, batch):
             size = batch["action_legal_mask"].shape[0]
             batch_sizes.append(size)
             return {"logits": torch.tensor([[2.0, 1.0]]).expand(size, -1)}
     policy = TrainingPolicyBackend(
-        FixedPolicy(), data_spec=SimpleNamespace(action_keys=keys),
-        device=torch.device("cpu"), precision="float32",
+        FixedPolicy(), device=torch.device("cpu"), precision="float32",
     )
 
     def worker(index, client, engine):
@@ -679,9 +516,9 @@ def test_sixteen_real_queues_keep_bounded_history_for_180_seconds():
                     legal = backend.validate_at(state.timestamp, keys[0]).legal
                     wait = gcd_request_delay(state) > 1e-6
                     return {"action_legal_mask": torch.tensor([[legal, wait]])}, keys
-            result = _run_rollout_until_time(
-                client, backend, Batcher(), scene_provider=None, end_time=180,
-                normalization=1000, precision="float32", device=torch.device("cpu"),
+            result = _run_rollout(
+                client, backend, Batcher(), end_time=180,
+                normalization=1000,
                 expected_action_keys=keys, source_label=str(index),
             )
             stats = backend.statistics()

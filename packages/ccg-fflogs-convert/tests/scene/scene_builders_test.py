@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ccg_fflogs_convert.scene import (
+from ccg_fflogs_convert.scene.scene_builders import (
     build_raid_buff_window_context,
     build_target_count_window_context,
     build_target_count_window_token,

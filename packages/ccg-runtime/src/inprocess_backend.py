@@ -262,51 +262,15 @@ class InProcessBackend:
                     "next_observation_timestamp must not precede observation timestamp"
                 )
 
-        response = self._require_session().observe_at(float(timestamp), format, next_observation_timestamp)
-        return self._decode_observation(response, format)
-
-    def observe_vector_delta_at(
-        self,
-        timestamp: float,
-        *,
-        next_observation_timestamp: float,
-        after_sequence: int,
-    ) -> ObservationResult:
-        """编译内部读取新增冻结历史；公开完整观测仍使用 observe_at。"""
-        if isinstance(after_sequence, bool) or not isinstance(after_sequence, int) or after_sequence < 0:
-            raise ValueError("after_sequence must be a non-negative integer")
-        response = self._require_session().observe_vector_delta_at(
-            float(timestamp), float(next_observation_timestamp), after_sequence,
+        observed, next_event, packet = self._require_session().observe_at(
+            float(timestamp), format, next_observation_timestamp,
         )
-        return self._decode_observation(response, "vector")
-
-    def _decode_observation(self, response, format: str) -> ObservationResult:
-        timestamp, next_event, encoded = response
-        # Rust 计算与编码时释放 GIL；数据只来自当前加载的原生扩展。
-        python_context = pickle.loads(encoded)
         return ObservationResult(
-            timestamp=timestamp,
+            timestamp=observed,
             format=format,
             next_scheduled_event_time=next_event,
-            context=python_context,
+            context=pickle.loads(packet),
         )
-
-    def replay_policy_sequence(
-        self,
-        requests: list[dict[str, object]],
-        facts: list[dict[str, object]],
-        *,
-        fight_duration: float,
-        policy_action_key: str,
-    ) -> list[dict[str, object]]:
-        """一次原生调用推进完整请求序列，逐帧只传新增历史。"""
-        response = self._require_session().replay_policy_sequence(
-            json.dumps(requests, allow_nan=False, separators=(",", ":")),
-            json.dumps(facts, allow_nan=False, separators=(",", ":")),
-            float(fight_duration), policy_action_key,
-        )
-        payload = self._decode_observation(response, "vector").context
-        return payload["observations"]
 
     def replay_policy_sequence_packet(
         self,
@@ -317,10 +281,9 @@ class InProcessBackend:
         policy_action_key: str,
     ) -> bytes:
         """返回原生基础值数据包，供进程间转发；不在当前 Python 进程展开观测对象。"""
-        response = self._require_session().replay_policy_sequence(
-            requests_json, facts_json, float(fight_duration), policy_action_key,
+        return self._require_session().replay_policy_sequence(
+            requests_json, facts_json, fight_duration, policy_action_key,
         )
-        return response[2]
 
     def close(self) -> None:
         """立即从引擎注销队列并释放历史；关闭共享队列不影响其余任务。"""
@@ -343,3 +306,20 @@ class InProcessBackend:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
+
+
+def replay_policy_sequence(
+    backend,
+    requests: list[dict[str, object]],
+    facts: list[dict[str, object]],
+    *,
+    fight_duration: float,
+    policy_action_key: str,
+) -> list[dict[str, object]]:
+    """在消费帧的进程编解码，桥接线程只转发原生扩展返回的字节。"""
+    packet = backend.replay_policy_sequence_packet(
+        json.dumps(requests, allow_nan=False, separators=(",", ":")),
+        json.dumps(facts, allow_nan=False, separators=(",", ":")),
+        fight_duration=float(fight_duration), policy_action_key=policy_action_key,
+    )
+    return pickle.loads(packet)

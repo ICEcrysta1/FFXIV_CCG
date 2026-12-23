@@ -13,7 +13,6 @@ from ccg_models_replay import replay as replay_module
 from ccg_models_replay.backends import (
     ParityPolicyBackend,
     PyTorchPolicyBackend,
-    compare_backend_logits,
 )
 from ccg_models_replay.replay import AutoregressiveReplaySession
 
@@ -201,14 +200,18 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
             token["player_state"].extend([0.0] * 4)
             token["skill_state"] = [1, 1, 0] * (2 * spec.num_actions)
 
+    from ccg_runtime.scene_state import SceneFactScheduler
+
     def build(saved_vocab, saved_normalizer):
         return LiveBatchBuilder(
             backend=None, vocab=saved_vocab, normalizer=saved_normalizer, schema=schema,
             skill_feature_names=spec.skill_feature_names, device=torch.device("cpu"), max_history=4,
             model_config=config,
             action_keys=spec.action_keys, action_is_gcd=spec.action_is_gcd,
-            scene_provider=SimpleNamespace(at_time=lambda _: (torch.tensor([[0.0, 1.0, 1.0]]), torch.zeros(1, dtype=torch.long)),
-                                           state_at=lambda _: SimpleNamespace(next_downtime_eta=0.0, downtime_remaining=0.0)),
+            scene_provider=SimpleNamespace(
+                tokens=(torch.tensor([[0.0, 1.0, 1.0]]), torch.zeros(1, dtype=torch.long)),
+                facts=SceneFactScheduler(None),
+            ),
         ).build_from_canonical(canonical, gcd_phase=True, max_history=4)[0]
 
     before = build(vocab, contract.create_normalizer())
@@ -281,14 +284,15 @@ def test_fp16_parity_rounds_real_fp32_softcap_before_host_policy(monkeypatch):
         repetition=reference.repetition, vocab_entries=reference.vocab_entries,
         source_path="fake.onnx", input_device=torch.device("cpu"),
         execution_provider="CPUExecutionProvider",
-        raw_logits=lambda *_args: rounded,
+        _fixed_inputs=lambda *_args, **_kwargs: {},
+        _run_fixed=lambda _inputs: rounded,
     )
-    with pytest.raises(AssertionError, match="reference_top1='second'.*compared_top1='first'"):
-        compare_backend_logits(reference, compared, batch, spec.action_keys, tolerance=.005)
+    parity = ParityPolicyBackend(reference, compared, tolerance=.005)
+    parity.raw_logits(batch, spec.action_keys)
+    assert not parity.rows[0]["passed"]
+    assert parity.rows[0]["reference_top1"] == "second"
+    assert parity.rows[0]["compared_top1"] == "first"
     reference.enable_fp16_output_quantization()
-    comparison = compare_backend_logits(reference, compared, batch, spec.action_keys, tolerance=0.0)
-    assert comparison["top1_match"] and comparison["top3_set_match"]
-    assert comparison["max_abs_diff"] == 0.0
     penalty_inputs = []
     apply_penalty = repetition_module.apply_repetition_penalty
 
@@ -300,6 +304,7 @@ def test_fp16_parity_rounds_real_fp32_softcap_before_host_policy(monkeypatch):
     parity = ParityPolicyBackend(reference, compared, tolerance=0.0)
     torch.testing.assert_close(parity.raw_logits(batch, spec.action_keys), rounded, rtol=0, atol=0)
     assert parity.rows[0]["passed"] and parity.rows[0]["final_selection_match"]
+    assert parity.rows[0]["max_abs_diff"] == 0.0
     assert parity.rows[0]["reference_final_action"] == "first"
     assert len(penalty_inputs) == 2  # 双方各在量化后执行一次宿主惩罚。
     for values in penalty_inputs:
@@ -369,124 +374,79 @@ def test_bf16_float_compute_reference_keeps_quantized_checkpoint_weights(tmp_pat
 
 
 def test_backend_parity_failure_reports_compared_logits_and_actions():
-    class FakeBackend:
-        def __init__(self, logits):
-            self.logits = logits
-
-        def raw_logits(self, _batch, _action_keys):
-            return self.logits
-
-    with pytest.raises(AssertionError) as error:
-        compare_backend_logits(
-            FakeBackend(torch.tensor([[1.0, 2.0, 3.0]])),
-            FakeBackend(torch.tensor([[4.0, 2.0, 1.0]])),
-            {},
-            ("fire_iii", "fire_iv", "blizzard_iii"),
-        )
-    message = str(error.value)
-    assert "fire_iii" in message
-    assert "reference_logit=1.00000000" in message
-    assert "compared_logit=4.00000000" in message
-    assert "reference_top1='blizzard_iii'" in message
-    assert "compared_top1='fire_iii'" in message
+    row = backends._compare_logits_values(
+        torch.tensor([[1.0, 2.0, 3.0]]), torch.tensor([[4.0, 2.0, 1.0]]),
+        ("fire_iii", "fire_iv", "blizzard_iii"),
+    )
+    assert row["max_diff_action"] == "fire_iii"
+    assert row["reference_logit"] == 1.0
+    assert row["compared_logit"] == 4.0
+    assert row["reference_top1"] == "blizzard_iii"
+    assert row["compared_top1"] == "fire_iii"
 
 
-def test_parity_fixed_capacity_batch_stays_on_reference_device(tmp_path):
-    """固定容量 batch 必须与 PT reference 同 device，避免 CUDA device mismatch。"""
-    torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_parity_fixed_capacity_batch_stays_on_reference_device(tmp_path, device, monkeypatch):
+    """两端应复用同一份固定输入，补位结果保留在 PT 参考模型的设备上。"""
+    if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
-    from ccg_models_export import TENSOR_INPUT_NAMES, CapacityContract
-    from ccg_models_export.contracts.contract import make_inputs, slice_dynamic_inputs
-    from ccg_models_export.contracts.deployment_contract import TensorSpec
-    from ccg_models_replay.backends import _require_tensor
-
-    from tests._onnx_export_fixtures import _write_small_checkpoint
-
-    checkpoint = tmp_path / "model.pt"
-    data_spec, _input_contract = _write_small_checkpoint(checkpoint)
-    reference = PyTorchPolicyBackend(
-        checkpoint,
-        device="cuda",
-        use_kv_cache=False,
+    from ccg_models_export.contracts.contract import (
+        TENSOR_INPUT_NAMES,
+        make_inputs,
+        slice_dynamic_inputs,
     )
-    contract = CapacityContract(context_capacity=12)
-    dynamic_inputs = slice_dynamic_inputs(
+    from ccg_models_export.export.checkpoint import load_policy_contracts
+
+    from tests._onnx_export_fixtures import (
+        _write_small_checkpoint,
+        _write_small_profile,
+    )
+
+    checkpoint, profile = tmp_path / "model.pt", tmp_path / "profile.json"
+    spec, input_contract = _write_small_checkpoint(checkpoint)
+    _write_small_profile(profile)
+    contract = load_policy_contracts(
+        checkpoint_path=checkpoint, deployment_profile_path=profile, precision="float32",
+    ).deployment_contract
+    reference = PyTorchPolicyBackend(checkpoint, device=device, use_kv_cache=False)
+    dynamic = slice_dynamic_inputs(
         make_inputs(
-            data_spec,
-            contract,
-            state_layout=_input_contract.schema.state_layout(data_spec.action_keys),
-            vocab_size=8,
-            scene_valid=2,
-            history_valid=3,
-            dtype=torch.float32,
-            seed=4242,
+            spec, contract.capacity, state_layout=input_contract.schema.state_layout(spec.action_keys),
+            vocab_size=8, scene_valid=2, history_valid=3, dtype=torch.float32, seed=4242,
         ),
-        scene_valid=2,
-        history_valid=3,
+        scene_valid=2, history_valid=3,
     )
-    live_batch = dict(zip(TENSOR_INPUT_NAMES, dynamic_inputs, strict=True))
-    live_batch.update(
-        {
-            "action_legal_mask": torch.ones(
-                (1, data_spec.num_actions), dtype=torch.bool
-            ),
-            "action_keys": [list(data_spec.action_keys)],
-            "history_action_keys": [["fire_iii", "fire_iv", "fire_iv"]],
-        }
+    batch = dict(zip(TENSOR_INPUT_NAMES, dynamic, strict=True))
+    batch.update(
+        action_legal_mask=torch.ones((1, spec.num_actions), dtype=torch.bool),
+        action_keys=[list(spec.action_keys)], history_action_keys=[["fire_iii", "fire_iv", "fire_iv"]],
     )
+    seen = {}
+    original = reference.raw_logits
 
-    b, s, h = 1, 3, 4
-    sd, bd, fd, xd = data_spec.state_dim, data_spec.base_state_dim, data_spec.skill_feature_dim, data_spec.scene_dim
+    def record_reference(inputs, keys):
+        seen.update(inputs)
+        return original(inputs, keys)
 
-    def tensor_inputs():
-        return (
-            TensorSpec("scene_vectors", "tensor(float)", (b, s, xd), ""),
-            TensorSpec("scene_types", "tensor(int64)", (b, s), ""),
-            TensorSpec("scene_mask", "tensor(bool)", (b, s), ""),
-            TensorSpec("history_skill_ids", "tensor(int64)", (b, h), ""),
-            TensorSpec("history_skill_features", "tensor(float)", (b, h, fd), ""),
-            TensorSpec("history_state_vectors", "tensor(float)", (b, h, sd), ""),
-            TensorSpec("history_state_null_mask", "tensor(bool)", (b, h, bd), ""),
-            TensorSpec("history_mask", "tensor(bool)", (b, h), ""),
-            TensorSpec("current_state_vectors", "tensor(float)", (b, sd), ""),
-            TensorSpec("current_state_null_mask", "tensor(bool)", (b, bd), ""),
-            TensorSpec("history_state_reset_mask", "tensor(bool)", (b, h, bd), ""),
-            TensorSpec("current_state_reset_mask", "tensor(bool)", (b, bd), ""),
-            TensorSpec("history_dead_positions", "tensor(int64)", (b, contract.dead_capacity), ""),
-            TensorSpec("history_dead_mask", "tensor(bool)", (b, contract.dead_capacity), ""),
-        )
-
-    fake_contract = SimpleNamespace(
-        capacity=contract,
-        tensor_inputs=tensor_inputs,
-        validate_tensor_inputs=lambda _inputs: None,
-    )
-    seen_device = {}
-
-    def fake_raw_logits(batch, action_keys):
-        seen_device["device"] = _require_tensor(batch, "scene_vectors").device
+    def check_fixed(inputs):
+        assert tuple(inputs) == TENSOR_INPUT_NAMES
+        for name, value in inputs.items():
+            assert value.device.type == device
+            assert value is seen[name]
         return torch.tensor([[0.1, 0.2, 0.3]], dtype=torch.float32)
 
-    compared = SimpleNamespace(
-        name="fake-ort",
-        source_path=tmp_path / "fake.onnx",
-        input_device=torch.device("cpu"),
-        data_spec=reference.data_spec,
-        input_contract=reference.input_contract,
-        repetition=reference.repetition,
-        vocab_entries=reference.vocab_entries,
-        execution_provider="CPUExecutionProvider",
-        contract=fake_contract,
-        raw_logits=fake_raw_logits,
-        configure_cache=lambda enabled: None,
-        metrics=lambda: None,
-    )
-    parity = ParityPolicyBackend(reference, compared, tolerance=1e-4)
-    logits = parity.raw_logits(live_batch, data_spec.action_keys)
-
-    assert logits.shape == (1, data_spec.num_actions)
-    assert seen_device["device"].type == reference.input_device.type
+    monkeypatch.setattr(reference, "raw_logits", record_reference)
+    compared = object.__new__(backends.OrtPolicyBackend)
+    compared.source_path = tmp_path / "fake.onnx"
+    compared.data_spec = spec
+    compared.input_contract = input_contract
+    compared.repetition = reference.repetition
+    compared.vocab_entries = reference.vocab_entries
+    compared.execution_provider = "CPUExecutionProvider"
+    compared.contract = contract
+    monkeypatch.setattr(compared, "_run_fixed", check_fixed)
+    parity = ParityPolicyBackend(reference, compared)
+    assert parity.raw_logits(batch, spec.action_keys).shape == (1, spec.num_actions)
 
 
 def test_backend_measurement_retains_bounded_samples(monkeypatch):
@@ -516,8 +476,10 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
     """同一真实状态机上下文经三条消费链路，只允许部署目标 dtype 引入舍入。"""
     from dataclasses import asdict
 
-    from ccg_models_export import TENSOR_INPUT_NAMES
-    from ccg_models_export.contracts.contract import CapacityContract
+    from ccg_models_export.contracts.contract import (
+        TENSOR_INPUT_NAMES,
+        CapacityContract,
+    )
     from ccg_models_export.contracts.deployment_contract import DeploymentContract
     from ccg_models_export.policy.policy import _build_batch
     from ccg_models_replay.backends import build_fixed_ort_inputs
@@ -544,7 +506,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
         dropout=0.0, context_capacity=9, history_reset_keep=2,
     )
     encoder = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout)
-    scene_provider = SceneTemplateProvider(
+    scene_provider = SceneTemplateProvider.from_reader(
         next(dataset.iter_source_readers()),
     )
     builder = LiveBatchBuilder(
@@ -612,13 +574,10 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
     """读侧删除过期场景后进入八槽部署图；宿主只接收紧凑或右补齐输入。"""
     ort = pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxscript")
-    from ccg_models_export import TENSOR_INPUT_NAMES
+    from ccg_models_export.contracts.contract import TENSOR_INPUT_NAMES
     from ccg_models_export.export.checkpoint import load_policy_contracts
     from ccg_models_export.runtime.tensor_runtime import run_ort_tensors
-    from ccg_models_replay.backends import (
-        _to_fixed_capacity_batch,
-        build_fixed_ort_inputs,
-    )
+    from ccg_models_replay.backends import build_fixed_ort_inputs
 
     from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
     from tests._onnx_export_fixtures import (
@@ -676,15 +635,11 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
         for name, value in raw.items():
             torch.testing.assert_close(value, original[name], rtol=0, atol=0, msg=name)
         fixed = build_fixed_ort_inputs(batch, contracts.deployment_contract)
-        reference_batch = _to_fixed_capacity_batch(batch, contracts.deployment_contract, device=torch.device("cpu"))
-        # parity 的固定右 padding 再经一次适配时，所有字段保持不变。
-        repeated = build_fixed_ort_inputs(reference_batch, contracts.deployment_contract)
         fixed_named = dict(zip(TENSOR_INPUT_NAMES, fixed, strict=True))
         assert int(fixed_named["scene_mask"].sum()) == scene_count
         assert not fixed_named["scene_vectors"][:, scene_count:].any()
         assert not fixed_named["scene_types"][:, scene_count:].any()
-        for name, actual in zip(TENSOR_INPUT_NAMES, repeated, strict=True):
-            torch.testing.assert_close(actual, fixed_named[name], rtol=0, atol=0, msg=name)
+        for name in TENSOR_INPUT_NAMES:
             expected = batch[name]
             prefix = fixed_named[name][:, :expected.shape[1]] if name.startswith(("scene_", "history_")) else fixed_named[name]
             torch.testing.assert_close(prefix, expected, rtol=0, atol=0, msg=name)
@@ -702,10 +657,10 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
         torch.testing.assert_close(actual_logits, expected_logits, rtol=1e-5, atol=1e-6)
 
     # 宿主不再修复手工传入的中间空洞或超出运输轴的场景。
-    invalid_mask = dict(reference_batch, scene_mask=torch.tensor([[True, False, True, False, False, False, False]]))
+    invalid_mask = dict(fixed_named, scene_mask=torch.tensor([[True, False, True, False, False, False, False]]))
     with pytest.raises(ValueError, match="scene_mask must use contiguous right padding"):
         build_fixed_ort_inputs(invalid_mask, contracts.deployment_contract)
-    oversized = dict(reference_batch)
+    oversized = dict(fixed_named)
     for name, value in tuple(oversized.items()):
         field = MODEL_INPUT_FIELDS_BY_NAME.get(name)
         if field is not None and field.sequence_group == "scene":
@@ -713,13 +668,10 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
     oversized["scene_mask"][:, :7] = True
     with pytest.raises(ValueError, match="live scene exceeds ONNX capacity"):
         build_fixed_ort_inputs(oversized, contracts.deployment_contract)
-    overflow = dict(oversized, scene_mask=torch.ones_like(oversized["scene_mask"]))
-    for adapt in (
-        lambda: build_fixed_ort_inputs(overflow, contracts.deployment_contract),
-        lambda: _to_fixed_capacity_batch(overflow, contracts.deployment_contract, device=torch.device("cpu")),
-    ):
-        with pytest.raises(ValueError, match="context_capacity"):
-            adapt()
-    mismatched = dict(reference_batch, scene_types=reference_batch["scene_types"][:, :-1])
+    overflow = dict(fixed_named, scene_mask=torch.ones_like(fixed_named["scene_mask"]),
+                    history_mask=torch.ones_like(fixed_named["history_mask"]))
+    with pytest.raises(ValueError, match="context_capacity"):
+        build_fixed_ort_inputs(overflow, contracts.deployment_contract)
+    mismatched = dict(fixed_named, scene_types=fixed_named["scene_types"][:, :-1])
     with pytest.raises(ValueError, match="scene axis differs from scene_mask"):
         build_fixed_ort_inputs(mismatched, contracts.deployment_contract)

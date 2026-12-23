@@ -7,12 +7,9 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from common.policy.model.layers.input_encoder import ROLE_STATE
-
 from ..common import (
     ATTENTION_CMAP_NAME,
     ROLE_COLORS,
-    ROLE_CURRENT_STATE,
     ROLE_NAMES,
     SUPTITLE_FONTSIZE,
     AnalysisContext,
@@ -67,12 +64,8 @@ def plot_hidden_statistics(context: AnalysisContext) -> tuple[Path, Path]:
         medians = []
         lower = []
         upper = []
-        for vectors, roles, current_mask in zip(
-            context.layer_vectors, context.layer_roles, context.layer_current_state_masks,
-        ):
-            mask = roles == (ROLE_STATE if role_id == ROLE_CURRENT_STATE else role_id)
-            if role_id in (ROLE_STATE, ROLE_CURRENT_STATE):
-                mask &= current_mask if role_id == ROLE_CURRENT_STATE else ~current_mask
+        mask = context.token_roles == role_id
+        for vectors in context.layer_vectors:
             norms = np.linalg.norm(vectors[mask], axis=1)
             if len(norms) == 0:
                 medians.append(np.nan)

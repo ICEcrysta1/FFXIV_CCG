@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ccg_fflogs_convert import scene
+from ccg_fflogs_convert.scene import scene_builders
 
 from common.context.scene import (
     FORCED_MOVEMENT_CONTEXT_KEY,
@@ -13,9 +13,9 @@ from common.context.scene import (
 )
 
 DEFAULT_BASE_GCD = 2.5
-forced_movement_window_token = scene.build_forced_movement_window_token
-raid_buff_window_token = scene.build_raid_buff_window_token
-targetable_window_token = scene.build_targetable_window_token
+forced_movement_window_token = scene_builders.build_forced_movement_window_token
+raid_buff_window_token = scene_builders.build_raid_buff_window_token
+targetable_window_token = scene_builders.build_targetable_window_token
 
 
 def build_test_scene_context(

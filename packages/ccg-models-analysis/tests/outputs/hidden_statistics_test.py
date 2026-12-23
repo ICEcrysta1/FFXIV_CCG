@@ -36,7 +36,7 @@ def test_model_analysis_outputs_generate_pngs(
         original_hidden_save(fig, path, **kwargs)
 
     monkeypatch.setattr(hidden_output, "save_figure", record_norms)
-    original_roles = [roles.copy() for roles in context.layer_roles]
+    original_roles = context.token_roles.copy()
     paths = hidden_output.plot_hidden_statistics(context)
     assert all(path.is_file() for path in paths)
     assert list(norm_values) == list(analysis_common.ROLE_NAMES.values())
@@ -78,8 +78,7 @@ def test_model_analysis_outputs_generate_pngs(
         assert role_points[name] == [
             ("scene", 2), ("history state", 1), ("skill", 1), ("current state", 4),
         ]
-    for roles, original in zip(context.layer_roles, original_roles):
-        np.testing.assert_array_equal(roles, original)
+    np.testing.assert_array_equal(context.token_roles, original_roles)
 
     skill_path = skill_output.plot_skill_embedding(context)
     assert skill_path.is_file()
@@ -91,7 +90,7 @@ def test_model_analysis_outputs_generate_pngs(
             return make_history_input_encoding(values, values + 1.0, batch['history_mask'])
 
     context.model.input_encoder = FakeHistoryEncoder()
-    monkeypatch.setattr(history_output, "TrainingCollator", lambda: (lambda samples: {
+    monkeypatch.setattr("ccg_models_analysis.common.TrainingCollator", lambda: (lambda samples: {
         "history_skill_ids": torch.tensor([[1, 2] for _ in samples], dtype=torch.int32),
         "history_mask": torch.ones((len(samples), 2), dtype=torch.bool),
     }))

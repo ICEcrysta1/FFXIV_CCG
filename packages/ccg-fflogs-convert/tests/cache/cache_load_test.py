@@ -12,19 +12,20 @@ from pathlib import Path
 def capture_cases():
     """只用两个小型固定轨迹，经过真实桥接、raw bank 和正式 live 编码器。"""
     import torch
-    from ccg_fflogs_convert.scene import (
+    from ccg_fflogs_convert.scene.scene_builders import (
         build_target_count_window_token as target_count_window_token,
     )
     from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
     from ccg_fflogs_convert.training.training import build_training_samples
-    from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
     from ccg_models_replay.context import (
         LiveBatchBuilder,
         SceneTemplateProvider,
     )
     from ccg_runtime.inprocess_backend import InProcessEngine
 
+    from common.game.config import load_project_config
+    from common.game.skills import SkillBook
     from common.policy.config import ModelConfig
     from common.policy.data import Normalizer, SkillVocab
     from tests.helpers import (
@@ -38,7 +39,7 @@ def capture_cases():
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
     vocabulary = SkillVocab.build_from_job_tag("black_mage")
-    skills = build_skill_book(load_job_project_config("black_mage"))
+    skills = SkillBook.from_project_config(load_project_config(job_tag="black_mage"))
     scenes = {
         "empty_scene": build_test_scene_context(),
         "all_window_types": build_test_scene_context(
@@ -77,7 +78,7 @@ def capture_cases():
                     int_dtype=torch.int32, float_dtype=torch.float32,
                 )
                 scene_values, scene_types = reader.scene_tokens(0, float_dtype=torch.float32, int_dtype=torch.int32)
-                provider = SceneTemplateProvider(reader, enabled=bool(len(scene_values)))
+                provider = SceneTemplateProvider.from_reader(reader, enabled=bool(len(scene_values)))
                 builder = LiveBatchBuilder(
                     backend=backend, vocab=vocabulary, normalizer=normalizer, schema=reader.schema,
                     skill_feature_names=reader.skill_feature_names, scene_provider=provider,

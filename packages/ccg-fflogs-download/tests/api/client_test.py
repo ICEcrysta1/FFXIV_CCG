@@ -3,8 +3,8 @@
 import logging
 
 import pytest
-from ccg_fflogs_download import FFLogsV2Client
 from ccg_fflogs_download.api import client as api_client
+from ccg_fflogs_download.api.client import FFLogsV2Client
 from ccg_fflogs_download.contracts.models import FightInfo, ReportMeta
 
 
@@ -372,12 +372,14 @@ def test_unlinked_character_resolves_by_name_and_server_before_history_query(mon
     assert "character(id: 1)" in queries[-1]
 
 
-@pytest.mark.parametrize("reason", ["events_limit", "pages_limit", "missing_response", "stalled"])
+@pytest.mark.parametrize("reason", ["events_limit", "full_page", "pages_limit", "missing_response", "stalled"])
 def test_complete_event_download_rejects_incomplete_results(monkeypatch, reason):
     client = FFLogsV2Client("id", "secret")
     wrapper = {"data": [{"timestamp": 1}, {"timestamp": 2}], "nextPageTimestamp": 3}
     if reason == "events_limit":
         monkeypatch.setattr(api_client, "MAX_EVENTS", 1)
+    elif reason == "full_page":
+        monkeypatch.setattr(api_client, "MAX_EVENTS", 2)
     elif reason == "missing_response":
         wrapper = {}
     elif reason == "stalled":
@@ -388,6 +390,7 @@ def test_complete_event_download_rejects_incomplete_results(monkeypatch, reason)
 
 
 def test_complete_event_download_uses_nested_abilities_and_keeps_page_order(monkeypatch):
+    monkeypatch.setattr(api_client, "MAX_EVENTS", 3)
     client = FFLogsV2Client("id", "secret")
     queries = []
     responses = iter([
@@ -398,7 +401,8 @@ def test_complete_event_download_uses_nested_abilities_and_keeps_page_order(monk
         queries.append(gql)
         return {"reportData": {"report": {"events": next(responses)}}}
     monkeypatch.setattr(client, "query", query)
-    events = client.get_report_events("ABC123", end_time=10, require_complete=True)
+    events = client.get_report_events("ABC123", fight_ids=[1, 2], source_id=8, end_time=10, require_complete=True)
     assert [event["timestamp"] for event in events] == [1, 1, 2]
+    assert all("sourceID: 8, fightIDs: [1,2]" in query for query in queries)
     assert "startTime: 2" in queries[1]
     assert "useAbilityIDs: false useActorIDs: true translate: true" in queries[0]

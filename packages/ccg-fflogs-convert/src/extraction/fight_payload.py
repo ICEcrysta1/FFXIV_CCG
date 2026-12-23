@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-from ..config import MovementDetectionConfig
+from ..config.config import MovementDetectionConfig
 from ..config.constants import DOWNTIME_BOUNDARY_MARGIN, _round_time
-from ..scene import (
+from ..scene.scene_builders import (
     build_forced_movement_context,
     build_raid_buff_window_context,
     build_scene_context,
     build_target_count_window_context,
     build_targetable_window_context,
-    compute_downtime_total,
-    resolve_anchor,
 )
+from ..scene.scene_queries import compute_downtime_total, resolve_anchor
 from .downtime import _collect_party_cast_actions, detect_downtime_windows
 from .extraction import _get_ability_id, extract_gcd_cast_windows
 from .movement import detect_forced_movement_windows

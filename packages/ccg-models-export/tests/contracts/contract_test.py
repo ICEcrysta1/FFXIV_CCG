@@ -6,9 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from ccg_models_export import CapacityContract
 from ccg_models_export.contracts import contract as tensor_contract_module
-from ccg_models_export.contracts.contract import make_inputs, slice_dynamic_inputs
+from ccg_models_export.contracts.contract import (
+    CapacityContract,
+    make_inputs,
+    slice_dynamic_inputs,
+)
 
 from common.policy.data.contracts.context_fields import MODEL_INPUT_FIELDS
 from tests.training._causal_fixtures import (

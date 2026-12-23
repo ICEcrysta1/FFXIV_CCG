@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import deque
+
 import pytest
 from ccg_fflogs_convert.training.training import build_training_samples
 
@@ -163,10 +165,10 @@ def test_build_training_samples_rejects_non_normalized_request_origin(
     ids=["initial", "cancel_pending_effect", "fractional_timestamp", "keep_completed_history"],
 )
 @pytest.mark.parametrize("revival_kind", ["player_revived", "player_revived_lb3"])
-def test_death_markers_and_reset_match_between_public_and_native_replay(
+def test_death_markers_retain_timestamp_and_settled_history(
     cs_backend, cs_skill_book, death_time, revival_kind,
 ):
-    """统一死亡输出保留原始时间和历史位置；两条回放路径的完整载荷保持一致。"""
+    """死亡边界保留原始时间，只记录死亡前已结算的历史。"""
     actions = []
     if death_time:
         actions.append({
@@ -187,12 +189,8 @@ def test_death_markers_and_reset_match_between_public_and_native_replay(
         targetable_window_token(5.0, 6.0, targetable=False, segment_kind="downtime"),
         targetable_window_token(6.0, 20.0, targetable=True, segment_kind="combat"),
     ])
-    results = []
-    for native in (False, True):
-        cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
-        results.append(build_training_samples(cs_backend, cs_skill_book, fight, deduplicate_history=native))
-    assert results[0] == results[1]
-    payload = results[0]
+    cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
+    payload = build_training_samples(cs_backend, cs_skill_book, fight)
     assert payload["history_markers"] == [{
         "token": "<dead/>", "timestamp": death_time, "after_history_length": 2 if death_time == 6.0 else 0,
         "step": 3 if death_time == 6.0 else 2 if death_time else 1,
@@ -213,7 +211,7 @@ def test_death_markers_and_reset_match_between_public_and_native_replay(
     (["fire_iii"], []),
 ])
 @pytest.mark.parametrize("revive", [False, True])
-def test_same_timestamp_logged_actions_precede_death_in_both_replays(
+def test_same_timestamp_logged_actions_precede_death(
     cs_backend, cs_skill_book, death_time, same_time_actions, settled_actions, revive,
 ):
     """同刻旧动作全部提交后才死亡；末条死亡执行重置但不引用不存在的后继样本。"""
@@ -225,18 +223,10 @@ def test_same_timestamp_logged_actions_precede_death_in_both_replays(
     if revive:
         actions.append({"request_time_offset": 12.0, "action_key": "ley_lines"})
         fight["external_events"].append({"timestamp": 10.0, "event_kind": "player_revived"})
-    results = []
-    states = []
-    for native in (False, True):
-        cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
-        results.append(build_training_samples(cs_backend, cs_skill_book, fight, deduplicate_history=native))
-        states.append(cs_backend.observe_at(death_time if not revive else 12.0, format="seconds").context)
-        assert cs_backend.validate_at(death_time if not revive else 12.0, "blizzard_iii").reason == (
-            "" if revive else "player_dead"
-        )
-    assert results[0] == results[1]
-    assert states[0] == states[1]
-    payload = results[0]
+    cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
+    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    end = 12.0 if revive else death_time
+    assert cs_backend.validate_at(end, "blizzard_iii").reason == ("" if revive else "player_dead")
     assert payload["resolved_sequence"] == [action["action_key"] for action in actions]
     assert all(sample["label"]["is_legal"] for sample in payload["samples"])
     for sample in payload["samples"]:
@@ -255,7 +245,7 @@ def test_same_timestamp_logged_actions_precede_death_in_both_replays(
         assert [row["skill_key"] for row in history] == expected_history
     else:
         assert payload["history_markers"] == []
-        assert states[0]["mp"] == 0
+        assert cs_backend.observe_at(end, format="seconds").context["mp"] == 0
 
 
 def test_deferred_death_marker_is_visible_from_the_next_wait(cs_backend, cs_skill_book):
@@ -268,22 +258,18 @@ def test_deferred_death_marker_is_visible_from_the_next_wait(cs_backend, cs_skil
         {"timestamp": 0.0, "event_kind": "player_death"},
         {"timestamp": 10.0, "event_kind": "player_revived"},
     ]
-    results = []
-    for native in (False, True):
-        cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
-        results.append(build_training_samples(cs_backend, cs_skill_book, fight, deduplicate_history=native))
-    assert results[0] == results[1]
-    assert results[0]["resolved_sequence"] == ["fire_iii", "ogcd_wait", "ley_lines"]
-    assert results[0]["history_markers"] == [{
+    cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
+    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    assert payload["resolved_sequence"] == ["fire_iii", "ogcd_wait", "ley_lines"]
+    assert payload["history_markers"] == [{
         "token": "<dead/>", "timestamp": 0.0, "after_history_length": 1, "step": 2,
     }]
-    wait_state = results[0]["samples"][1]["context"]["current_state_context"]
+    wait_state = payload["samples"][1]["context"]["current_state_context"]
     assert history_vector_value(wait_state, "player_state", "request_state.mp") == 0.0
     assert history_vector_value(wait_state, "player_state", "previous_action_after.mp") == 8000.0
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_logged_action_strictly_after_death_still_requires_revival(cs_backend, cs_skill_book, native):
+def test_logged_action_strictly_after_death_still_requires_revival(cs_backend, cs_skill_book):
     """同刻顺序修复不能放过死亡之后尚未复活的真实请求。"""
     fight = _payload([
         {"request_time_offset": 0.0, "action_key": "lucid_dreaming"},
@@ -292,7 +278,7 @@ def test_logged_action_strictly_after_death_still_requires_revival(cs_backend, c
     fight["external_events"] = [{"timestamp": 4.9999, "event_kind": "player_death"}]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
     with pytest.raises(ValueError, match="reason=player_dead"):
-        build_training_samples(cs_backend, cs_skill_book, fight, deduplicate_history=native)
+        build_training_samples(cs_backend, cs_skill_book, fight)
 
 
 @pytest.mark.parametrize("event", [
@@ -312,26 +298,26 @@ def test_player_lifecycle_facts_reject_invalid_payload(cs_backend, cs_skill_book
         build_training_samples(cs_backend, cs_skill_book, fight)
 
 
-@pytest.mark.parametrize("history", [["before", "after"], ["before", "skipped"]])
-def test_death_history_check_only_allows_cancellation_at_the_declared_boundary(history):
-    """只允许丢弃死亡前未结算的尾部，死亡后的段内不能跳过技能。"""
-    from ccg_fflogs_convert.training.training import _assert_no_label_leak
+@pytest.mark.parametrize("settled", ["after", "skipped"])
+def test_death_history_check_only_allows_cancellation_at_the_declared_boundary(settled):
+    """死亡只取消未结算的尾部，等待不占用技能，死亡后不能跳过技能。"""
+    from ccg_fflogs_convert.training.training import _validate_history_delta
 
-    context = {
-        "skill_history_context": [{"skill_key": key, "skill_id": index + 1} for index, key in enumerate(history)],
-        "state_history_context": {"tokens": [{}, {}]},
-        "current_state_context": {"tokens": [{}]},
-    }
-    kwargs = {
-        "expected_history_sequence": ["before", "cancelled", "after", "skipped"],
-        "policy_action_key": "ogcd_wait", "current_action_key": "next", "current_step": 5,
-        "history_markers": [{"token": "<dead/>", "timestamp": 5.0, "after_history_length": 1, "step": 3}],
-    }
-    if history[-1] == "after":
-        _assert_no_label_leak(context, **kwargs)
+    pending = deque(["before", "cancelled"])
+    rows = [{"skill_key": "before", "skill_id": 1}]
+    context = {"skill_history_context": rows, "current_state_context": {"tokens": [{}]}}
+    markers = [{"token": "<dead/>", "timestamp": 5.0, "after_history_length": 1, "step": 3}]
+    _validate_history_delta(context, pending, 0, markers, step=3, action_key="ogcd_wait")
+    assert not pending
+
+    pending.extend(["after", "skipped"])
+    rows.extend([{"skill_key": "ogcd_wait", "skill_id": 0}, {"skill_key": settled, "skill_id": 2}])
+    if settled == "after":
+        _validate_history_delta(context, pending, 1, [], step=6, action_key="next")
+        assert list(pending) == ["skipped"]
     else:
         with pytest.raises(AssertionError, match="not a prefix"):
-            _assert_no_label_leak(context, **kwargs)
+            _validate_history_delta(context, pending, 1, [], step=6, action_key="next")
 
 
 def _label_payload(actions: list[dict[str, object]], *, duration: float = 10.0) -> dict[str, object]:

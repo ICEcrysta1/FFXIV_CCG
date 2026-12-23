@@ -207,13 +207,13 @@ class CompiledShardCache:
         if max_shards < 1:
             raise ValueError("max_shards must be >= 1")
         self.max_shards = int(max_shards)
-        self._items: OrderedDict[tuple[str, int], list[dict[str, object]]] = OrderedDict()
+        self._items: OrderedDict[tuple[object, int], list[dict[str, object]]] = OrderedDict()
         from threading import RLock
         self._lock = RLock()
 
     def get(
         self,
-        key: tuple[str, int],
+        key: tuple[object, int],
         loader: Callable[[], list[dict[str, object]]],
     ) -> list[dict[str, object]]:
         with self._lock:
@@ -262,6 +262,8 @@ class CompiledCacheReader:
             raise ValueError("unsupported compiled cache format")
         self._cache_path = Path(cache_path)
         self._shard_cache = shard_cache
+        # 清单可在原路径重建。分片按读取实例隔离，避免命中旧清单留下的同名分片。
+        self._shard_cache_id = object()
         self._schema = payload["schema"]
         if not isinstance(self._schema, TrainingSchema):
             raise TypeError("compiled cache schema must be a TrainingSchema")
@@ -475,7 +477,7 @@ class CompiledCacheReader:
 
     def _get_shard(self, shard_index: int) -> list[dict[str, object]]:
         return self._shard_cache.get(
-            (str(self._cache_path), shard_index),
+            (self._shard_cache_id, shard_index),
             lambda shard_index=shard_index: self._load_shard(shard_index),
         )
 

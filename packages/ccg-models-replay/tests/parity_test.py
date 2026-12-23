@@ -64,6 +64,8 @@ def test_parity_failure_writes_auditable_partial_report(
 
     reference = FakeBackend("pytorch", torch.tensor([[1.0, 2.0, 3.0]]))
     compared = FakeBackend("onnxruntime", torch.tensor([[4.0, 2.0, 1.0]]))
+    compared._fixed_inputs = lambda batch, keys, **_kwargs: {}
+    compared._run_fixed = lambda _inputs: compared.logits
     compared.package_dir = tmp_path / "deployment"
     compared.manifest = SimpleNamespace(payload={"runtime_targets": {}})
 
@@ -262,7 +264,10 @@ def test_parallel_parity_isolates_reports_and_registers_all_results_on_owner(pol
         active_counts.append(engines[0].active_count)
         # 只有真实场景验收失败，空场景仍必须完成并单独登记成功结果。
         return original_logits(batch, keys) + (0.1 if batch["scene_mask"].any() else 0)
-    candidate.raw_logits = infer
+    candidate._fixed_inputs = lambda batch, keys, **_kwargs: {
+        name: value for name, value in batch.items() if isinstance(value, torch.Tensor)
+    }
+    candidate._run_fixed = lambda inputs: infer(inputs, candidate.data_spec.action_keys)
     monkeypatch.setattr(parity_module, "PyTorchPolicyBackend", lambda *_a, **_k: reference)
     monkeypatch.setattr(parity_module, "OrtPolicyBackend", lambda *_a, **_k: candidate)
     monkeypatch.setattr(parity_module, "parity_artifact_bindings", lambda **_k: {})

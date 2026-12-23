@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from ccg_fflogs_convert.pipeline import convert_report_payload
-from ccg_fflogs_convert.utils import load_job_project_config
+
+from common.game.config import load_project_config
 
 
 def test_convert_report_payload_uses_runtime_instant_cast_for_movement(cs_backend, cs_skill_book):
@@ -41,7 +42,7 @@ def test_convert_report_payload_uses_runtime_instant_cast_for_movement(cs_backen
     payload, ignored = convert_report_payload(
         raw_payload,
         job_tag=cs_backend.job_tag,
-        project_config=load_job_project_config("black_mage"),
+        project_config=load_project_config(job_tag="black_mage"),
         skill_book=cs_skill_book,
         source_id=10,
         encounter_name="Demo",
@@ -85,7 +86,7 @@ def test_convert_report_payload_keeps_one_complete_fight_even_with_long_downtime
     payload, ignored = convert_report_payload(
         raw_payload,
         job_tag=cs_backend.job_tag,
-        project_config=load_job_project_config("black_mage"),
+        project_config=load_project_config(job_tag="black_mage"),
         skill_book=cs_skill_book,
         source_id=10,
         encounter_name="Futures Rewritten (Ultimate)",

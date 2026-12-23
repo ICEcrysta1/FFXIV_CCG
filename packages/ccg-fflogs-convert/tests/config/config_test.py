@@ -2,7 +2,7 @@
 
 import pytest
 import yaml
-from ccg_fflogs_convert.config import (
+from ccg_fflogs_convert.config.config import (
     load_convert_fflogs_config,
     load_convert_fflogs_job_config,
 )
@@ -71,7 +71,7 @@ def test_convert_fflogs_job_config_loads_machinist_probe_skill():
 
 @pytest.mark.parametrize("invalid_value", [0, -1.0])
 def test_convert_fflogs_config_rejects_non_positive_probe_cast_time(tmp_path, invalid_value):
-    from ccg_fflogs_convert.config import CONVERT_DEFAULT_CONFIG_PATH
+    from ccg_fflogs_convert.config.config import CONVERT_DEFAULT_CONFIG_PATH
 
     default_path = tmp_path / "default.yaml"
     default_path.write_text(
@@ -104,7 +104,7 @@ gcd_detection:
 ])
 @pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf")])
 def test_movement_detection_rejects_invalid_parameters(tmp_path, field, value):
-    from ccg_fflogs_convert.config import CONVERT_DEFAULT_CONFIG_PATH
+    from ccg_fflogs_convert.config.config import CONVERT_DEFAULT_CONFIG_PATH
 
     payload = yaml.safe_load(CONVERT_DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
     payload["convert_fflogs"]["movement_detection"][field] = value
@@ -116,7 +116,7 @@ def test_movement_detection_rejects_invalid_parameters(tmp_path, field, value):
 
 def test_movement_detection_rejects_removed_expansion_parameter(tmp_path):
     """无效的旧参数必须报错，禁止静默接受并污染缓存签名。"""
-    from ccg_fflogs_convert.config import CONVERT_DEFAULT_CONFIG_PATH
+    from ccg_fflogs_convert.config.config import CONVERT_DEFAULT_CONFIG_PATH
 
     payload = yaml.safe_load(CONVERT_DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
     payload["convert_fflogs"]["movement_detection"]["maximum_expansion_per_side_seconds"] = 0.5

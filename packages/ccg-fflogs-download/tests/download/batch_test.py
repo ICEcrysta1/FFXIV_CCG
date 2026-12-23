@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ccg_fflogs_download import FFLogsV2Client
+from ccg_fflogs_download.api.client import FFLogsV2Client
 from ccg_fflogs_download.contracts.rankings import HistoricalReport
 from ccg_fflogs_download.download import batch
 from ccg_fflogs_download.download.sampling import (
@@ -208,6 +208,7 @@ def test_missing_bucket_does_not_borrow_surplus_from_another(monkeypatch, tmp_pa
 
 @pytest.mark.parametrize("partition", [None, 25])
 def test_download_batch_uses_api_default_or_explicit_partition(monkeypatch, tmp_path, partition):
+    monkeypatch.setenv("FFXIV_JOB_TAG", "machinist")
     client = FFLogsV2Client("id", "secret", server_region="CN")
     validation_client = FFLogsV2Client("id", "secret", server_region="NA")
     monkeypatch.setattr(client, "get_encounter_details", lambda encounter: {
@@ -220,10 +221,11 @@ def test_download_batch_uses_api_default_or_explicit_partition(monkeypatch, tmp_
     monkeypatch.setattr(batch, "_iter_historical_reports", discover)
     batch.download_batch(
         client, validation_client, encounter=1079, count=200, partition=partition,
-        spec_name="BlackMage", metric="rdps", bracket=0, max_pages=10,
+        spec_name=None, metric="rdps", bracket=0, max_pages=10,
         output=tmp_path / "raw/FRU", mode="events-only",
     )
     assert calls[0]["partition"] == partition
+    assert [call["spec_name"] for call in calls] == ["Machinist", "Machinist"]
     assert all("server_region" not in call for call in calls)
     assert "partitions" not in calls[0]
     assert "history_partition" not in calls[0]
@@ -255,6 +257,7 @@ def test_download_batch_rejects_mismatched_data_sources():
 
 
 def test_download_batch_uses_configured_validation_ratio(monkeypatch, tmp_path):
+    monkeypatch.setenv("FFXIV_JOB_TAG", "machinist")
     client = FFLogsV2Client("id", "secret", server_region="CN")
     validation_client = FFLogsV2Client("id", "secret", server_region="NA")
     monkeypatch.setattr(client, "get_encounter_details", lambda encounter: {"name": "FRU"})
@@ -286,13 +289,12 @@ def test_download_batch_uses_configured_validation_ratio(monkeypatch, tmp_path):
 @pytest.mark.parametrize("alias,encounter_id", [
     ("FRU", 1079), ("65", 1079),
 ])
-def test_named_batch_resolves_model_job_and_output_directory(monkeypatch, tmp_path, alias, encounter_id):
+def test_named_batch_resolves_encounter_and_output_directory(monkeypatch, tmp_path, alias, encounter_id):
     monkeypatch.setattr(batch, "resolve_policy_model_config_path", lambda: tmp_path / "config.yaml")
-    monkeypatch.setattr(batch, "resolve_policy_model_job_tag", lambda _path: "black_mage")
     monkeypatch.setattr(batch, "load_policy_config", lambda _path: {
         "raw_data_dir": str(tmp_path / "annotated"),
     })
-    assert batch.resolve_batch_target(alias, None) == (encounter_id, tmp_path / "raw/FRU", "BlackMage")
+    assert batch.resolve_batch_target(alias) == (encounter_id, tmp_path / "raw/FRU")
 
 
 @pytest.mark.parametrize("change", [{"spec_name": "Machinist"}, {"encounter_id": 98}, {"partition": 25}, {"bracket": 1}])

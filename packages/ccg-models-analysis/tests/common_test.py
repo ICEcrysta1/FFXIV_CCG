@@ -303,11 +303,12 @@ def test_model_analysis_retries_after_compiling_missing_cache(monkeypatch, tmp_p
         return sentinel_dataset
 
     monkeypatch.setattr(analysis_common, "TrainingDataset", fake_dataset)
-    monkeypatch.setattr(
-        analysis_common,
-        "compile_raw_training_caches",
-        lambda **kwargs: compiled_calls.append(kwargs),
-    )
+
+    def compile_missing(paths, **kwargs):
+        compiled_calls.append((paths, kwargs))
+        return paths
+
+    monkeypatch.setattr("ccg_fflogs_convert.cache.cache_compile.precompile_raw_training_caches", compile_missing)
 
     source_path = tmp_path / "source.json"
     cache_dir = tmp_path / "cache"
@@ -334,17 +335,13 @@ def test_model_analysis_retries_after_compiling_missing_cache(monkeypatch, tmp_p
     assert all(call[1]["max_history"] == 240 for call in dataset_calls)
     assert all(call[1]["context_capacity"] == 1024 for call in dataset_calls)
     assert all(call[1]["expected_action_space"] == action_space for call in dataset_calls)
-    assert compiled_calls == [
-        {
-            "source_paths": [source_path],
-            "cache_dir": cache_dir,
-            "cache_shard_size": 768,
-            "job_tag": "black_mage",
-            "expected_action_space": action_space,
-            "normalizer": normalizer,
-            "expected_skill_vocab": vocab,
-        }
-    ]
+    (paths, options), = compiled_calls
+    assert paths == [source_path]
+    assert options == {
+        "cache_dir": cache_dir, "shard_size": 768, "max_shards": 24, "job_tag": "black_mage",
+        "expected_action_space": action_space, "normalizer": normalizer, "expected_skill_vocab": vocab,
+        "int_dtype": dataset_calls[0][1]["int_dtype"], "float_dtype": dataset_calls[0][1]["float_dtype"],
+    }
 
 
 def test_real_causal_trace_loads_metadata_and_keeps_current_query_under_token_cap(
@@ -360,12 +357,13 @@ def test_real_causal_trace_loads_metadata_and_keeps_current_query_under_token_ca
     schema = make_analysis_schema(model.data_spec.action_keys, include_mp=False)
     layout = schema.state_layout(model.data_spec.action_keys)
     batch["label_index"] = torch.tensor([0])
+    batch["metadata"] = [sample["metadata"]]
     runtime = SimpleNamespace(
         model=model, dataset=SimpleNamespace(schema=schema),
         data_spec=model.data_spec, device=torch.device("cpu"),
         checkpoint_path=tmp_path / "checkpoint.pt", source_path=tmp_path / "source.json",
         output_dir=tmp_path, vocab=SimpleNamespace(), precision="float32", autocast=nullcontext,
-        context_encoder=SimpleNamespace(encode=lambda batch: batch, layout=layout),
+        encode_batch=lambda batch: batch, context_encoder=SimpleNamespace(layout=layout),
     )
     class Dataset:
         def __init__(self):
@@ -378,12 +376,10 @@ def test_real_causal_trace_loads_metadata_and_keeps_current_query_under_token_ca
     monkeypatch.setattr(analysis_common, "TrainingCollator", lambda: (lambda _samples: batch))
     context = analysis_common.extract_layer_features(runtime, max_samples=1, max_tokens=1, batch_size=1)
     expected_logit = model(batch)["logits"][0, 0].item()
-    for roles, metadata in zip(context.layer_roles, context.layer_metadata):
-        assert roles.tolist() == [ROLE_STATE]
-        assert set(metadata) == set(analysis_common.ANALYSIS_FEATURES)
-        # trace 与 SDPA 存在 FP32 舍入差异；接近 0 时补绝对容差，保留原相对阈值。
-        assert metadata["model_logit"][0] == pytest.approx(expected_logit, rel=1e-6, abs=1e-6)
-    assert all(mask.tolist() == [True] for mask in context.layer_current_state_masks)
+    assert context.token_roles.tolist() == [analysis_common.ROLE_CURRENT_STATE]
+    metadata = context.decision_metadata
+    assert set(metadata) == set(analysis_common.ANALYSIS_FEATURES)
+    assert metadata["model_logit"][0] == pytest.approx(expected_logit, rel=1e-6, abs=1e-6)
     layer_projections, query_projections = pca_output._build_pca_cache(context)
     assert layer_projections[0][0].shape == (1, 3)
     assert query_projections[0][0].shape == (1, 2)
@@ -399,7 +395,8 @@ def test_analysis_token_budget_covers_late_decisions_and_keeps_metadata_aligned(
             "current_state_abs_values": torch.zeros((len(samples), 1)),
         }
 
-    def trace(batch):
+    def trace(batch, *, collect_attention):
+        assert not collect_attention
         size = len(batch["sample_ids"])
         hidden = batch["sample_ids"].float()[:, None, None].expand(-1, 4, 2).clone()
         hidden += torch.arange(4)[None, :, None] * 0.01
@@ -407,8 +404,8 @@ def test_analysis_token_budget_covers_late_decisions_and_keeps_metadata_aligned(
             hidden=hidden, layer_hidden=(hidden,),
             encoded={
                 "role_ids": torch.tensor([[ROLE_SCENE, ROLE_STATE, ROLE_SKILL, ROLE_STATE]]).expand(size, -1),
-                "padding_mask": torch.zeros((size, 4), dtype=torch.bool),
-                "current_state_positions": torch.full((size,), 3, dtype=torch.long),
+                "valid": torch.ones((size, 4), dtype=torch.bool),
+                "current_state_position": 3,
             },
         )
 
@@ -422,22 +419,21 @@ def test_analysis_token_budget_covers_late_decisions_and_keeps_metadata_aligned(
         data_spec=SimpleNamespace(job_tag="black_mage", action_keys=("a", "b"), action_is_gcd=(True, False)),
         vocab=None, device=torch.device("cpu"),
         precision="float32", autocast=nullcontext,
-        context_encoder=SimpleNamespace(encode=lambda batch: batch, layout=None),
+        encode_batch=lambda batch: batch, context_encoder=SimpleNamespace(layout=None),
     )
     monkeypatch.setattr(analysis_common, "load_project_config", lambda **_kwargs: SimpleNamespace(
         system=SimpleNamespace(skills=()),
         job=SimpleNamespace(skills=(SimpleNamespace(key="a", potency=100), SimpleNamespace(key="b", potency=200))),
     ))
     monkeypatch.setattr(analysis_common, "TrainingCollator", lambda: collate)
-    monkeypatch.setattr(analysis_common, "build_token_metadata", lambda _samples, *, batch, encoded, **_kwargs: {
-        feature: np.broadcast_to(batch["sample_ids"].numpy()[:, None], encoded["padding_mask"].shape).copy()
-        for feature in analysis_common.ANALYSIS_FEATURES
+    monkeypatch.setattr(analysis_common, "build_decision_metadata", lambda batch, **_kwargs: {
+        feature: batch["sample_ids"].numpy() for feature in analysis_common.ANALYSIS_FEATURES
     })
     context = analysis_common.extract_layer_features(runtime, max_samples=4, max_tokens=max_tokens, batch_size=batch_size)
     assert len(context.layer_vectors[0]) == max_tokens
-    current = context.layer_current_state_masks[0]
+    current = context.token_roles == analysis_common.ROLE_CURRENT_STATE
     assert current.sum() == 4
-    np.testing.assert_array_equal(context.layer_metadata[0]["step_index"][current], np.arange(4))
+    np.testing.assert_array_equal(context.decision_metadata["step_index"], np.arange(4))
     np.testing.assert_allclose(context.layer_vectors[0][current, 0], np.arange(4) + 0.03, atol=1e-6)
 
 

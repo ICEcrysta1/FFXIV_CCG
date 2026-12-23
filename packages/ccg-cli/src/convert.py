@@ -6,7 +6,7 @@ import argparse
 import logging
 from pathlib import Path
 
-from ccg_fflogs_convert.cache import (
+from ccg_fflogs_convert.cache.cache_compile import (
     precompile_raw_training_caches,
     prepare_training_and_validation_caches,
 )

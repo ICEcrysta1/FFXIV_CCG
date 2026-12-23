@@ -9,13 +9,13 @@ from ccg_models_export.config.config import (
     load_export_config,
     load_parity_config,
 )
-from ccg_models_export.export import export_from_config
+from ccg_models_export.export.api import export_package
 from ccg_models_export.export.environment import validate_export_environment
 from ccg_models_export.release.policy import validate_release_scenario_request
 from ccg_models_export.release.release import verify_release
 from ccg_models_replay.batch_replay import run_replays
 from ccg_models_replay.config import load_replay_config
-from ccg_models_replay.outputs import write_markdown
+from ccg_models_replay.outputs.markdown import write_markdown
 from ccg_models_replay.parity import run_rollout_parities
 
 
@@ -23,7 +23,7 @@ def run(action: str, **options) -> int:
     config = load_export_config(**options)
     if action in {"all", "graph"}:
         try:
-            output = export_from_config(config)
+            output = export_package(config)
         except Exception as exc:  # noqa: BLE001 -- 导出失败时不能继续验收旧包
             print(f"ONNX 导出失败，已停止发布流程：{exc}")
             return 1

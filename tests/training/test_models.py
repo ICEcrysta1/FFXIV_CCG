@@ -136,9 +136,19 @@ def test_qk_head_rmsnorm_follows_rope_and_matches_trace_attention(
             logits = model(batch)["logits"]
             trace = model.trace(batch)
             traced_logits = model.score_hidden(trace.encoded, trace.hidden, batch)
+            hidden_trace = model.trace(batch, collect_attention=False)
     finally:
         handle.remove()
-    assert attention_calls == [False, False, True, True]
+    assert attention_calls == [False, False, True, True, False, False]
+    assert len(trace.attentions) == len(hidden_trace.layer_hidden) == model.config.n_layers
+    assert hidden_trace.attentions == ()
+    assert trace.encoded.keys() - hidden_trace.encoded.keys() == {"attention_mask"}
+    assert hidden_trace.encoded["current_state_position"] == trace.encoded["current_state_position"]
+    for actual, expected in zip(hidden_trace.layer_hidden, trace.layer_hidden, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=2e-6, atol=2e-6)
+    torch.testing.assert_close(hidden_trace.hidden, trace.hidden, rtol=2e-6, atol=2e-6)
+    torch.testing.assert_close(model.score_hidden(hidden_trace.encoded, hidden_trace.hidden, batch),
+                               logits, rtol=2e-6, atol=2e-6)
     torch.testing.assert_close(logits, traced_logits, rtol=2e-6, atol=2e-6)
 
 

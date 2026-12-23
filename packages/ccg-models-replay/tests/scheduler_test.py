@@ -12,7 +12,8 @@ class Timeline:
         self.cast_end = cast_end
         self.advances = []
 
-    def observe(self, timestamp):
+    def observe_at(self, timestamp):
+        self.advances.append(timestamp)
         return SimpleNamespace(
             timestamp=timestamp,
             context={
@@ -21,11 +22,6 @@ class Timeline:
             },
             next_scheduled_event_time=None,
         )
-
-    def advance_to(self, timestamp):
-        self.advances.append(timestamp)
-        return SimpleNamespace(timestamp=timestamp)
-
 
 @pytest.mark.parametrize("cast_end,gcd_ready,expected,weave", [
     (0.0, 2.5, 0.05, True),
@@ -37,9 +33,9 @@ class Timeline:
 ])
 def test_gcd_completion_reserves_two_intervals(cast_end, gcd_ready, expected, weave):
     timeline = Timeline(gcd_ready=gcd_ready, cast_end=cast_end)
-    scheduler = DecisionScheduler(timeline, timeline.observe)
+    scheduler = DecisionScheduler(timeline)
     state = scheduler.advance_submitted_action(
-        timeline.observe(0), SimpleNamespace(accepted_timestamp=0), action_kind="gcd",
+        timeline.observe_at(0), SimpleNamespace(accepted_timestamp=0), action_kind="gcd",
     )
     assert state.timestamp == pytest.approx(expected)
     assert is_gcd_decision(state.context["gcd_remaining_seconds"]) is not weave
@@ -47,9 +43,9 @@ def test_gcd_completion_reserves_two_intervals(cast_end, gcd_ready, expected, we
 
 def test_ogcd_waits_one_interval_then_checks_room_for_next():
     timeline = Timeline(gcd_ready=1.0)
-    scheduler = DecisionScheduler(timeline, timeline.observe)
+    scheduler = DecisionScheduler(timeline)
     first = scheduler.advance_submitted_action(
-        timeline.observe(0), SimpleNamespace(accepted_timestamp=0), action_kind="ogcd",
+        timeline.observe_at(0), SimpleNamespace(accepted_timestamp=0), action_kind="ogcd",
     )
     assert first.timestamp == pytest.approx(0.1)
     assert not is_gcd_decision(first.context["gcd_remaining_seconds"])
@@ -62,13 +58,13 @@ def test_ogcd_waits_one_interval_then_checks_room_for_next():
 
 def test_queued_gcd_observes_cast_after_acceptance_and_respects_end_time():
     timeline = Timeline(gcd_ready=4.0, cast_end=3.0)
-    scheduler = DecisionScheduler(timeline, timeline.observe)
+    scheduler = DecisionScheduler(timeline)
     state = scheduler.advance_submitted_action(
-        timeline.observe(0.95), SimpleNamespace(accepted_timestamp=1.0),
+        timeline.observe_at(0.95), SimpleNamespace(accepted_timestamp=1.0),
         action_kind="gcd", end_time=2.0,
     )
     assert state.timestamp == 2.0
-    assert timeline.advances == [1.0, 2.0]
+    assert timeline.advances == [0.95, 1.0, 2.0]
 
 
 def test_scene_facts_are_synchronized_before_advancing_across_boundary():
@@ -76,24 +72,19 @@ def test_scene_facts_are_synchronized_before_advancing_across_boundary():
     calls = []
 
     class Scene:
-        def next_state_event_after(self, timestamp):
-            return 1.0 if timestamp < 1.0 else None
+        def sync_through(self, backend, timestamp):
+            calls.append((timestamp, list(backend.advances)))
 
-        def sync_state(self, state):
-            calls.append((state.timestamp, list(timeline.advances)))
-
-    scheduler = DecisionScheduler(timeline, timeline.observe, Scene())
-    assert scheduler.advance_by(timeline.observe(0), 2.0).timestamp == 2.0
-    assert timeline.advances == [1.0, 2.0]
-    assert calls[0] == (0.0, [])
-    assert calls[1] == (1.0, [])
-    assert calls[2] == (1.0, [1.0])
+    scheduler = DecisionScheduler(timeline, Scene())
+    assert scheduler.advance_by(scheduler.observe_at(0), 2.0).timestamp == 2.0
+    assert timeline.advances == [0.0, 2.0]
+    assert calls == [(0.0, []), (2.0, [0.0])]
 
 
 def test_no_weave_candidate_advances_to_gcd_request_then_next_event():
     timeline = Timeline()
-    scheduler = DecisionScheduler(timeline, timeline.observe)
-    state = scheduler.advance_to_next_decision(timeline.observe(0.05))
+    scheduler = DecisionScheduler(timeline)
+    state = scheduler.advance_to_next_decision(timeline.observe_at(0.05))
     assert state.timestamp == pytest.approx(2.45)
     state = scheduler.advance_to_next_decision(state)
     assert state.timestamp == pytest.approx(2.5)
@@ -121,24 +112,16 @@ def test_scene_fp32_boundary_below_decision_epsilon_still_advances(request_time)
         batches.append((events, list(timeline.advances)))
         return SimpleNamespace(accepted=True)
 
-    backend = SimpleNamespace(apply_external_events=apply_batch)
-
-    class Scene:
-        def next_state_event_after(self, timestamp):
-            return facts.next_event_after(timestamp)
-
-        def sync_state(self, state):
-            facts.sync_through(backend, state.timestamp)
-
-    scheduler = DecisionScheduler(timeline, timeline.observe, Scene())
-    state = timeline.observe(request_time)
+    timeline.apply_external_events = apply_batch
+    scheduler = DecisionScheduler(timeline, facts)
+    state = scheduler.observe_at(request_time)
     result = scheduler.advance_to_next_decision(state)
     assert result is not None
     assert result.timestamp == boundary
     assert batches[-1][0][0]["event_kind"] == "movement_changed"
     assert batches[-1][0][0]["value"] is True
-    assert batches[-1][1] == []
-    assert timeline.advances == [boundary]
+    assert batches[-1][1] == [request_time]
+    assert timeline.advances == [request_time, boundary]
     # 再推进完整区间，不会反复卡在同一未消费场景边界。
     result = scheduler.advance_by(result, 1.0)
     assert result.timestamp == boundary + 1.0
@@ -147,7 +130,7 @@ def test_scene_fp32_boundary_below_decision_epsilon_still_advances(request_time)
 
 def test_replay_event_timeline_advances_action_completion_and_gcd_window(cs_backend):
     cs_backend.init(initial_timestamp=0.0)
-    scheduler = DecisionScheduler(cs_backend, cs_backend.observe_at)
+    scheduler = DecisionScheduler(cs_backend)
     initial = cs_backend.observe_at(0.0)
     swiftcast_result = cs_backend.submit_action(0.0, "swiftcast")
     after_swiftcast = scheduler.advance_submitted_action(initial, swiftcast_result, action_kind="ogcd")
@@ -165,7 +148,7 @@ def test_replay_event_timeline_advances_action_completion_and_gcd_window(cs_back
 
     cs_backend.record_policy_action(after_ogcd.timestamp, "ogcd_wait", 2.9)
     after_window = scheduler.advance_by(
-        after_ogcd, after_ogcd.context["gcd_remaining_seconds"], interrupt_on_scene_event=True,
+        after_ogcd, after_ogcd.context["gcd_remaining_seconds"],
     )
     assert after_window.timestamp == pytest.approx(2.6)
     assert after_window.context["gcd_remaining_seconds"] == pytest.approx(0.0)

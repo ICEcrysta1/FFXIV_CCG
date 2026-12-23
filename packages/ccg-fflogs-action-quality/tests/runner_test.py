@@ -13,9 +13,10 @@ from ccg_fflogs_action_quality import config, runner
 from ccg_fflogs_action_quality.node_pool import NodePool
 from ccg_fflogs_convert.extraction.extraction import _get_ability_id
 from ccg_fflogs_convert.pipeline import convert_report_payload
-from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 from ccg_runtime.json_io import atomic_write_json, read_json
 
+from common.game.config import load_project_config
+from common.game.skills import SkillBook
 from tests import _action_quality_fixtures as fixtures
 
 raw_file = fixtures.raw_file
@@ -157,11 +158,11 @@ def test_real_node_output_can_attach_exact_cast_labels(tmp_path):
     output = runner.annotate_file(source, config=config.load_bridge_config(), output_root=tmp_path / "annotated")
     report = read_json(output)
     analysis = report["analysis"]
-    project = load_job_project_config(analysis["job_tag"])
+    project = load_project_config(job_tag=analysis["job_tag"])
     fight, _ = convert_report_payload(
         report,
         job_tag=analysis["job_tag"], project_config=project,
-        skill_book=build_skill_book(project), source_id=report["source_id"],
+        skill_book=SkillBook.from_project_config(project), source_id=report["source_id"],
         encounter_name="Integration", report_code=report["report_code"],
         player_name=report["player_name"], generated_at="2026-09-28T00:00:00Z",
     )

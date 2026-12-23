@@ -13,9 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_fflogs_convert.cache import cache_compile as cache_compile_module
-from ccg_fflogs_convert.cache import precompile_raw_training_caches
 from ccg_fflogs_convert.cache import process_compile as process_compile_module
-from ccg_runtime.inprocess_backend import InProcessEngine
+from ccg_fflogs_convert.cache.cache_compile import precompile_raw_training_caches
+from ccg_runtime.inprocess_backend import InProcessEngine, replay_policy_sequence
 from ccg_runtime.json_io import atomic_write_json
 
 from common.policy.data import Normalizer
@@ -36,12 +36,12 @@ class _FakeBackend:
 
     def replay_policy_sequence_packet(self, requests_json, facts_json, **kwargs):
         self.calls.append(("replay", requests_json, facts_json, kwargs))
-        return pickle.dumps({"observations": [{
+        return pickle.dumps([{
             "context": {"value": -0.0},
             "history_markers": [{
                 "token": "<dead/>", "timestamp": 1.0, "after_history_length": 0, "step": 1,
             }],
-        }]})
+        }])
 
     def close(self):
         self.closed = True
@@ -103,8 +103,8 @@ def test_process_proxy_transfers_packed_context_and_releases_only_its_queue():
         backend = proxy.create_backend(max_history=None)
         assert backend.queue_id == 1 and engine.active_count == 1
         assert backend.init(initial_timestamp=1.0) == 1.0
-        frames = backend.replay_policy_sequence(
-            [{"timestamp": 1.0, "action": "fire"}], [],
+        frames = replay_policy_sequence(
+            backend, [{"timestamp": 1.0, "action": "fire"}], [],
             fight_duration=10.0, policy_action_key="fire",
         )
         assert copysign(1.0, frames[0]["context"]["value"]) == -1.0
@@ -219,7 +219,7 @@ def _assert_pool_closed(pool):
         with pytest.raises(ValueError, match="closed"):
             process.is_alive()
     with pytest.raises(RuntimeError, match="not running"):
-        pool.submit(())
+        pool.submit(None, None)
     # 异常清理后由外层再次释放同一个对象，也应保持幂等。
     pool.__exit__(None, None, None)
 

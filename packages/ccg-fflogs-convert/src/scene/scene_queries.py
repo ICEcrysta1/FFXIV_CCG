@@ -1,8 +1,4 @@
-"""绝对时间 scene window 的运行时查询。
-
-场景标量（移动、停手）由 `ccg_runtime.scene_state` 承担；本模块只保留
-样本装配需要的窗口查询：完整 scene_context 视图、人工排查锚点与停手总时长。
-"""
+"""查询场景窗口中的动作锚点与停手总时长。"""
 
 from __future__ import annotations
 
@@ -10,21 +6,11 @@ from common.context.contracts import SCENE_EPSILON
 from common.context.scene import (
     FORCED_MOVEMENT_CONTEXT_KEY,
     RAID_BUFF_WINDOW_CONTEXT_KEY,
-    SCENE_CONTEXT_KEYS,
     TARGETABLE_WINDOW_CONTEXT_KEY,
 )
-from common.context.window import (
-    feature_index_map,
-)
+from common.context.window import feature_index_map
 
 from ..config.constants import _round_time
-from .scene_builders import normalize_scene_context
-
-
-def build_scene_context_view(scene_context: dict[str, object]) -> dict[str, object]:
-    """返回完整的绝对时间 scene_context。"""
-    normalized = normalize_scene_context(scene_context)
-    return {context_key: normalized[context_key] for context_key in SCENE_CONTEXT_KEYS}
 
 
 def resolve_anchor(time_offset: float, scene_context: dict[str, object]) -> str:

@@ -9,7 +9,7 @@ use fight_engine::config::{PolicyActionRegistry, ProjectConfig, SchemaConfig, Sk
 use fight_engine::contracts::JobRegistry;
 use fight_engine::engine::EngineRules;
 use fight_engine::engine::sessions::{
-    MAX_CAPACITY, SessionOptions, SessionResult, SimulationEngine, SimulationSession,
+    MAX_CAPACITY, SessionOptions, SimulationEngine, SimulationSession,
 };
 use fight_engine::state::ExternalCombatEvent;
 use fight_engine_black_mage::BlackMage;
@@ -266,30 +266,14 @@ impl PythonSession {
     ) -> PyResult<Observation<'py>> {
         let (timestamp, next, packet) = py
             .detach(|| {
-                encode_observation(self.inner.observe_at(
-                    timestamp,
-                    &format,
-                    next_observation_timestamp,
-                )?)
-            })
-            .map_err(PyRuntimeError::new_err)?;
-        Ok((timestamp, next, PyBytes::new(py, &packet)))
-    }
-
-    fn observe_vector_delta_at<'py>(
-        &self,
-        py: Python<'py>,
-        timestamp: f64,
-        next_observation_timestamp: f64,
-        after_sequence: u64,
-    ) -> PyResult<Observation<'py>> {
-        let (timestamp, next, packet) = py
-            .detach(|| {
-                encode_observation(self.inner.observe_vector_delta_at(
-                    timestamp,
-                    next_observation_timestamp,
-                    after_sequence,
-                )?)
+                let result =
+                    self.inner
+                        .observe_at(timestamp, &format, next_observation_timestamp)?;
+                Ok::<_, String>((
+                    result.timestamp,
+                    result.next_scheduled_event_time,
+                    packet::encode(&result.value)?,
+                ))
             })
             .map_err(PyRuntimeError::new_err)?;
         Ok((timestamp, next, PyBytes::new(py, &packet)))
@@ -298,22 +282,28 @@ impl PythonSession {
     fn replay_policy_sequence<'py>(
         &self,
         py: Python<'py>,
-        requests_json: String,
-        facts_json: String,
+        requests_json: &str,
+        facts_json: &str,
         fight_duration: f64,
-        policy_action_key: String,
-    ) -> PyResult<Observation<'py>> {
-        let (timestamp, next, packet) = py
+        policy_action_key: &str,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let packet = py
             .detach(|| {
-                encode_observation(self.inner.replay_policy_sequence(
-                    &requests_json,
-                    &facts_json,
+                let result = self.inner.replay_policy_sequence(
+                    requests_json,
+                    facts_json,
                     fight_duration,
-                    &policy_action_key,
-                )?)
+                    policy_action_key,
+                )?;
+                packet::encode(
+                    result
+                        .value
+                        .get("observations")
+                        .ok_or("原生回放缺少观测序列")?,
+                )
             })
             .map_err(PyRuntimeError::new_err)?;
-        Ok((timestamp, next, PyBytes::new(py, &packet)))
+        Ok(PyBytes::new(py, &packet))
     }
 
     fn statistics(&self, py: Python<'_>) -> PyResult<(f64, usize, usize, usize, usize, usize)> {
@@ -336,14 +326,6 @@ impl PythonSession {
         py.detach(|| self.inner.close())
             .map_err(PyRuntimeError::new_err)
     }
-}
-
-fn encode_observation(result: SessionResult<Value>) -> Result<(f64, Option<f64>, Vec<u8>), String> {
-    Ok((
-        result.timestamp,
-        result.next_scheduled_event_time,
-        packet::encode(&result.value)?,
-    ))
 }
 
 #[pymodule]

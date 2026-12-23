@@ -1,6 +1,6 @@
 """验证 FFLogs 报告链接解析。"""
 
-from ccg_fflogs_download import parse_fflogs_url
+from ccg_fflogs_download.io.urls import parse_fflogs_url
 
 
 def test_parse_fflogs_url_keeps_alphanumeric_report_code():

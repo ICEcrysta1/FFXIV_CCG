@@ -6,8 +6,10 @@ from copy import deepcopy
 from itertools import pairwise
 
 import pytest
+from ccg_fflogs_convert.training import training
 from ccg_fflogs_convert.training.history_bank import HistoryPrefixInterner
 from ccg_fflogs_convert.training.training import build_training_samples
+from ccg_runtime.scene_state import SceneFactScheduler, rewrite_scene_player_state
 
 from tests.helpers import (
     build_test_history_context,
@@ -286,18 +288,16 @@ def _fight_payload(with_boundaries: bool):
 def test_real_incremental_replay_matches_full_context_and_transfers_each_history_row_once(
     cs_backend, cs_skill_book, monkeypatch, with_boundaries,
 ):
-    """真实回放逐值相同；传输量只随新增 bank 行数增长。"""
+    """每帧历史对齐引擎完整观测的前缀，每条历史只传输一次。"""
     fight = _fight_payload(with_boundaries)
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    baseline = build_training_samples(cs_backend, cs_skill_book, fight)
-    cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    replay_sequence = cs_backend.replay_policy_sequence
+    replay_sequence = training.replay_policy_sequence
     transported = []
     replay_calls = []
 
-    def tracked_sequence(requests, facts, *, fight_duration, policy_action_key):
+    def tracked_sequence(backend, requests, facts, *, fight_duration, policy_action_key):
         frames = replay_sequence(
-            requests, facts, fight_duration=fight_duration, policy_action_key=policy_action_key,
+            backend, requests, facts, fight_duration=fight_duration, policy_action_key=policy_action_key,
         )
         replay_calls.append(len(requests))
         for frame in frames:
@@ -309,14 +309,25 @@ def test_real_incremental_replay_matches_full_context_and_transfers_each_history
             transported.append((start, end, lengths[0]))
         return frames
 
-    monkeypatch.setattr(cs_backend, "replay_policy_sequence", tracked_sequence)
-    incremental = build_training_samples(cs_backend, cs_skill_book, fight, deduplicate_history=True)
+    monkeypatch.setattr(training, "replay_policy_sequence", tracked_sequence)
+    incremental = build_training_samples(cs_backend, cs_skill_book, fight)
 
-    assert incremental == baseline
     assert replay_calls == [len(fight["actions"])]
-    assert "ogcd_wait" in incremental["resolved_sequence"]
-    assert "high_thunder" in incremental["resolved_sequence"]
+    assert incremental["resolved_sequence"] == [
+        "fire_iii", "high_thunder", "ogcd_wait", "blizzard_iii", "ogcd_wait", "fire_iii",
+    ]
+    assert [sample["source_step"] for sample in incremental["samples"]] == [1, 2, 3, 3, 4, 4]
     contexts = [sample["context"] for sample in incremental["samples"]]
+    # 末次请求尚未生效，此刻完整观测的历史恰好覆盖全部样本。
+    observation = cs_backend.observe_at(9.5, format="vector", next_observation_timestamp=12.0)
+    full = rewrite_scene_player_state(
+        observation.context, scene_state_at=SceneFactScheduler(fight["scene_context"]).state_at,
+    )
+    assert _history_lists(contexts[-1]) == _history_lists(full)
+    for context in contexts:
+        assert context["scene_context"] is incremental["fight_scene_context"]
+        for rows, all_rows in zip(_history_lists(context), _history_lists(full), strict=True):
+            assert rows == all_rows[:context["history_cursor"]]
     assert len(transported) == len(contexts)
     assert transported[0][0] == 0
     assert all(left[1] == right[0] for left, right in pairwise(transported))
@@ -362,16 +373,12 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
             (9.5, "fire_iii", 1.25, 3.5),
         ))
     ]
-    outputs = []
-    for incremental in (False, True):
-        cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-        outputs.append(build_training_samples(
-            cs_backend, cs_skill_book, fight, deduplicate_history=incremental,
-        ))
-
-    assert outputs[0] == outputs[1]
+    cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
+    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    assert payload["ranking"] == fight["ranking"]
+    assert payload["annotation_status"] == "partial"
     real_labels = [
-        sample["label"] for sample in outputs[1]["samples"]
+        sample["label"] for sample in payload["samples"]
         if sample["label"]["action_key"] != "ogcd_wait"
     ]
     assert real_labels[1]["queued"] is True
@@ -385,65 +392,24 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
     assert all(label["quality_labels"] == fight["actions"][0]["quality_labels"] for label in real_labels)
 
 
-def test_real_native_replay_rejected_frame_keeps_public_error_step_and_reason(cs_backend, cs_skill_book):
-    """拒绝的帧仍按 Python 转换层原有步号和文案失败。"""
+def test_rejected_frame_reports_step_request_time_and_reason(cs_backend, cs_skill_book):
+    """拒绝时报告准确的步号、请求时刻与状态机原因。"""
     fight = _fight_payload(False)
     fight["actions"] = [
         {"time_offset": 0.0, "request_time_offset": 0.0, "action_key": "fire_iii"},
         {"time_offset": 0.1, "request_time_offset": 0.1, "action_key": "fire_iv"},
     ]
-    errors = []
-    for incremental in (False, True):
-        cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-        with pytest.raises(ValueError, match="logged action was rejected") as error:
-            build_training_samples(cs_backend, cs_skill_book, fight, deduplicate_history=incremental)
-        errors.append(str(error.value))
-
-    assert errors[0] == errors[1]
-    assert "step=2, action=fire_iv, request_time=0.1000" in errors[1]
-
-
-def _shared_history_fight():
-    duration = 12.0
-    return {
-        "fight_id": "shared_history_regression", "job_tag": "black_mage", "duration": duration,
-        "scene_context": build_test_scene_context(targetable_tokens=[
-            targetable_window_token(0.0, duration, targetable=True, segment_kind="combat"),
-        ]),
-        "actions": [
-            {"time_offset": effect, "request_time_offset": request, "action_key": action,
-             "time_gap": gap, "fight_remaining": duration - effect, "anchor": "combat"}
-            for effect, request, action, gap in (
-                (3.444, 0.0, "fire_iii", 3.444),
-                (3.444, 3.444, "high_thunder", 0.0),
-                (6.0, 6.0, "blizzard_iii", 2.556),
-                (9.5, 9.5, "fire_iii", 3.5),
-            )
-        ],
-    }
-
-
-def test_deduplicated_real_replay_matches_public_output_and_keeps_bridge_observations_independent(
-    cs_backend, cs_skill_book,
-):
-    """真实含 policy wait 的回放逐值相同，桥接仍返回独立 Python 容器。"""
-    fight = _shared_history_fight()
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    baseline = build_training_samples(cs_backend, cs_skill_book, fight)
-    cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    shared = build_training_samples(cs_backend, cs_skill_book, fight, deduplicate_history=True)
-    assert shared == baseline
-    assert "ogcd_wait" in shared["resolved_sequence"]
+    with pytest.raises(ValueError, match="logged action was rejected") as error:
+        build_training_samples(cs_backend, cs_skill_book, fight)
+    assert "step=2, action=fire_iv, request_time=0.1000, reason=requires_af" in str(error.value)
 
-    reused_rows = 0
-    contexts = [sample["context"] for sample in shared["samples"]]
-    for previous, current in pairwise(contexts):
-        for previous_rows, current_rows in zip(_history_lists(previous), _history_lists(current), strict=True):
-            assert previous_rows is not current_rows
-            for old, new in zip(previous_rows, current_rows):
-                assert old is new
-                reused_rows += 1
-    assert reused_rows > 0
+
+def test_replay_history_is_independent_of_later_bridge_observations(cs_backend, cs_skill_book):
+    """回放后重新获取完整观测仍返回独立容器，不会改写既有样本。"""
+    cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
+    payload = build_training_samples(cs_backend, cs_skill_book, _fight_payload(False))
+    baseline = deepcopy(payload)
 
     def observe():
         return cs_backend.observe_at(10.0, format="vector", next_observation_timestamp=10.0).context
@@ -458,16 +424,4 @@ def test_deduplicated_real_replay_matches_public_output_and_keeps_bridge_observa
     first["state_history_context"]["tokens"][0]["player_state"].append(-123.0)
     assert second == original
     assert observe() == original
-    assert shared == baseline
-
-
-def test_public_replay_default_preserves_mutation_isolation_between_samples(cs_backend, cs_skill_book):
-    cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    payload = build_training_samples(cs_backend, cs_skill_book, _shared_history_fight())
-    contexts = [sample["context"] for sample in payload["samples"] if sample["context"]["skill_history_context"]]
-    assert len(contexts) > 1
-    unchanged = deepcopy(contexts[1:])
-    for rows in _history_lists(contexts[0]):
-        rows[0]["caller_only"] = True
-    contexts[0]["state_history_context"]["tokens"][0]["player_state"].append(-123.0)
-    assert contexts[1:] == unchanged
+    assert payload == baseline

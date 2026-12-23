@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import builtins
-import json
 import multiprocessing
 import sys
 import threading
@@ -85,10 +84,10 @@ class ProcessCompilePool:
             self.__exit__(*sys.exc_info())
             raise
 
-    def submit(self, task):
+    def submit(self, compile_source, path):
         if self._executor is None:
             raise RuntimeError("process compile pool is not running")
-        return self._executor.submit(_run_task, task)
+        return self._executor.submit(_run_task, compile_source, path)
 
     def __exit__(self, exc_type, exc_value, traceback):
         if self._closed:
@@ -145,13 +144,11 @@ def _initialize_worker(connection_queue, job_tag: str) -> None:
     _WORKER_ENGINE = _ProcessEngineProxy(connection, job_tag)
 
 
-def _run_task(task):
+def _run_task(compile_source, path):
     if _WORKER_ENGINE is None:
         raise RuntimeError("process compilation worker is not initialized")
-    from .cache_compile import _compile_raw_source_worker
-
     try:
-        return _compile_raw_source_worker(task, engine=_WORKER_ENGINE)
+        return compile_source(path, engine=_WORKER_ENGINE)
     finally:
         _WORKER_ENGINE.close(suppress_errors=sys.exc_info()[0] is not None)
 
@@ -280,17 +277,14 @@ class _ProcessBackendProxy:
     def init(self, **kwargs):
         return self._request("init", kwargs=kwargs)["value"]
 
-    def replay_policy_sequence(self, requests, facts, *, fight_duration, policy_action_key):
+    def replay_policy_sequence_packet(self, requests_json, facts_json, *, fight_duration, policy_action_key) -> bytes:
         response = self._request(
-            "replay", requests_json=json.dumps(requests, allow_nan=False, separators=(",", ":")),
-            facts_json=json.dumps(facts, allow_nan=False, separators=(",", ":")),
-            fight_duration=float(fight_duration), policy_action_key=policy_action_key,
+            "replay", requests_json=requests_json, facts_json=facts_json,
+            fight_duration=fight_duration, policy_action_key=policy_action_key,
         )
         if not response.get("packet"):
             raise RuntimeError("parent simulation bridge did not return an observation packet")
-        import pickle
-
-        return pickle.loads(self._engine._connection.recv_bytes())["observations"]
+        return self._engine._connection.recv_bytes()
 
     def close(self):
         if self._closed:

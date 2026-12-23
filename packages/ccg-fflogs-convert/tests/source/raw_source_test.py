@@ -17,8 +17,6 @@ def test_convert_raw_file_reads_brotli_json(tmp_path, monkeypatch):
     })
     backend = SimpleNamespace(close=lambda: None)
     engine = SimpleNamespace(job_tag="black_mage", create_backend=lambda **_kwargs: backend)
-    monkeypatch.setattr(raw_source, "load_job_project_config", lambda _job: object())
-    monkeypatch.setattr(raw_source, "build_skill_book", lambda _config: object())
     seen = {}
 
     def convert(payload, **kwargs):
@@ -50,8 +48,6 @@ def test_raw_source_releases_only_its_queue_and_keeps_full_history(tmp_path, mon
         return {"converted": True}, {}
 
     engine.create_backend = create_backend
-    monkeypatch.setattr(raw_source, "load_job_project_config", lambda _job: object())
-    monkeypatch.setattr(raw_source, "build_skill_book", lambda _config: object())
     monkeypatch.setattr(raw_source, "convert_report_to_training_payload", convert)
     if fails:
         with pytest.raises(ValueError, match="conversion failed"):

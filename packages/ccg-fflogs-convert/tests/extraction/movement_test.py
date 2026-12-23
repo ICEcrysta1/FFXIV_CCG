@@ -6,13 +6,14 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from ccg_fflogs_convert.config import load_convert_fflogs_config
+from ccg_fflogs_convert.config.config import load_convert_fflogs_config
 from ccg_fflogs_convert.extraction import movement as movement_module
 from ccg_fflogs_convert.extraction.movement import detect_forced_movement_windows
 from ccg_fflogs_convert.pipeline import convert_report_payload
-from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 
 from common.context.contracts import SLIDECAST_WINDOW_SECONDS
+from common.game.config import load_project_config
+from common.game.skills import SkillBook
 
 
 def _position(timestamp, x, *, y=100, actor=7, target=False):
@@ -183,14 +184,14 @@ def test_invalid_gcd_is_rejected(gcd):
 
 
 def test_conversion_preserves_instant_gcds_and_removes_only_actual_hardcast():
-    project = load_job_project_config("black_mage")
+    project = load_project_config(job_tag="black_mage")
     events = [_position(t/2, 100+t/2, target=True) for t in range(20, 45)]
     events += [{"type": "cast", "sourceID": 7, "timestamp": t, "abilityGameID": skill_id}
         for t, skill_id in [(10000, 16507), (15500, 3577), (18000, 3577), (22000, 16507)]]
     events.append({"type": "begincast", "sourceID": 7, "timestamp": 14000,
         "abilityGameID": 3577, "duration": 2000})
     payload, _ = convert_report_payload({"events": events, "fight_id": 1}, job_tag="black_mage",
-        project_config=project, skill_book=build_skill_book(project), source_id=7,
+        project_config=project, skill_book=SkillBook.from_project_config(project), source_id=7,
         encounter_name="Demo", report_code="demo", player_name="Tester",
         generated_at="2026-10-10T00:00:00Z")
     assert payload["scene_context"]["forced_movement_context"]["tokens"] == [

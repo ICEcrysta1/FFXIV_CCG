@@ -7,8 +7,9 @@ from ccg_fflogs_convert.pipeline import (
     convert_report_payload,
     convert_report_to_training_payload,
 )
-from ccg_fflogs_convert.utils import load_job_project_config
 
+from common.game.config import load_project_config
+from common.game.skills import SkillBook
 from tests.helpers import targetable_window_token
 
 
@@ -75,10 +76,8 @@ def test_party_downtime_uses_cast_boundaries_independently_of_damage(damage_amou
     assert windows == [{"start": 5.5, "end": 16.5, "duration": 11.0}]
 
 
-@pytest.mark.parametrize("deduplicate_history", [False, True], ids=["public_replay", "native_replay"])
-def test_report_downtime_preserves_resumed_request_and_completes_training_conversion(cs_backend, deduplicate_history):
+def test_report_downtime_preserves_resumed_request_and_completes_training_conversion(cs_backend):
     """恢复首个读条在日志请求时刻通过完整转换，不为迁就停机窗口移动动作。"""
-    from ccg_fflogs_convert.utils import build_skill_book
 
     events = [
         {"type": "cast", "sourceID": 10, "targetID": 10, "timestamp": 0,
@@ -92,8 +91,8 @@ def test_report_downtime_preserves_resumed_request_and_completes_training_conver
         {"type": "cast", "sourceID": 10, "targetID": 100, "timestamp": 20500, "abilityGameID": 152,
          "packetID": 42, "fight": 7},
     ]
-    project = load_job_project_config("black_mage")
-    skill_book = build_skill_book(project)
+    project = load_project_config(job_tag="black_mage")
+    skill_book = SkillBook.from_project_config(project)
     payload, _ = convert_report_payload(
         _party_report(events), job_tag="black_mage", project_config=project,
         skill_book=skill_book, source_id=10, encounter_name="Demo",
@@ -108,7 +107,6 @@ def test_report_downtime_preserves_resumed_request_and_completes_training_conver
         _party_report(events), backend=cs_backend, project_config=project,
         skill_book=skill_book, source_id=10, encounter_name="Demo",
         report_code="party", player_name="Tester", generated_at="2026-10-18",
-        deduplicate_history=deduplicate_history,
     )
     assert training_payload["resolved_sequence"] == ["swiftcast", "fire_iii"]
     sample = training_payload["samples"][-1]
@@ -121,7 +119,6 @@ def test_report_downtime_preserves_resumed_request_and_completes_training_conver
 
 def test_report_pipeline_does_not_treat_player_death_gap_as_boss_downtime():
     """正式流水线使用本场八人完成施法，队友持续输出时个人死亡不关 Boss。"""
-    from ccg_fflogs_convert.utils import build_skill_book
 
     events = [
         {"type": "cast", "sourceID": 10, "targetID": 100, "timestamp": 2000,
@@ -133,10 +130,10 @@ def test_report_pipeline_does_not_treat_player_death_gap_as_boss_downtime():
            "abilityGameID": 123456, "fight": 7}
           for timestamp in range(2000, 24001, 2000)),
     ]
-    project = load_job_project_config("black_mage")
+    project = load_project_config(job_tag="black_mage")
     payload, _ = convert_report_payload(
         _party_report(events), job_tag="black_mage", project_config=project,
-        skill_book=build_skill_book(project), source_id=10, encounter_name="Demo",
+        skill_book=SkillBook.from_project_config(project), source_id=10, encounter_name="Demo",
         report_code="party", player_name="Tester", generated_at="2026-10-18",
     )
     assert all(token[3] == 1 for token in payload["scene_context"]["targetable_window_context"]["tokens"])

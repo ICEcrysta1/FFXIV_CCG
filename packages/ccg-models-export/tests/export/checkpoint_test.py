@@ -6,9 +6,8 @@ import json
 
 import pytest
 import torch
-from ccg_models_export import export as export_module
 from ccg_models_export.contracts.deployment_contract import DeploymentContract
-from ccg_models_export.export.checkpoint import load_policy_contracts
+from ccg_models_export.export.checkpoint import load_policy, load_policy_contracts
 
 from common.policy.data.contracts.input_contract import INPUT_CONTRACT_VERSION
 from common.pytorch.serialization import safe_torch_load
@@ -80,7 +79,7 @@ def test_load_policy_preserves_saved_readout_and_qk_scale_without_project_yaml(t
         config_module, "load_project_config",
         lambda **_kwargs: pytest.fail("checkpoint readout and QK scales must not load project YAML"),
     )
-    policy, _, _, _, payload = export_module.load_policy(checkpoint, precision="float32")
+    policy, _, _, _, payload = load_policy(checkpoint, precision="float32")
     assert policy.model.config.qk_norm_scale == 1.7
     assert all(layer.qk_norm_scale == 1.7 for layer in policy.model.encoder.layers)
     assert policy.model.config.logit_softcap == 7.5
@@ -111,7 +110,7 @@ def test_checkpoint_and_deployment_reject_missing_or_invalid_model_scale(tmp_pat
             model_config[field] = value
     torch.save(payload, checkpoint)
     with pytest.raises(ValueError, match=field):
-        export_module.load_policy(checkpoint, precision="float32")
+        load_policy(checkpoint, precision="float32")
     with pytest.raises(ValueError, match=field):
         DeploymentContract.from_dict(deployment)
 
@@ -132,7 +131,7 @@ def test_load_policy_rejects_previous_shared_or_uncapped_output(tmp_path, legacy
         encoding["logit_softcap"]["compute_dtype"] = "bfloat16"
     torch.save(payload, checkpoint)
     with pytest.raises(ValueError, match="input contract version|token_encoding"):
-        export_module.load_policy(checkpoint, precision="float32")
+        load_policy(checkpoint, precision="float32")
 
 
 @pytest.mark.parametrize("legacy", ["version", "missing_descriptor", "wrong_descriptor"])
@@ -148,7 +147,7 @@ def test_load_policy_rejects_unnormalized_qk_checkpoint(tmp_path, legacy):
         payload["input_contract"]["token_encoding"]["attention_qk_normalization"]["eps"] = 1e-5
     torch.save(payload, checkpoint)
     with pytest.raises(ValueError, match="input contract version|token_encoding"):
-        export_module.load_policy(checkpoint, precision="float32")
+        load_policy(checkpoint, precision="float32")
 
 
 @pytest.mark.parametrize("field", ["hc_mult", "hc_sinkhorn_iters", "hc_eps", "swiglu_limit"])
@@ -159,7 +158,7 @@ def test_load_policy_requires_all_saved_hyper_connection_and_swiglu_fields(tmp_p
     payload["model_config"].pop(field)
     torch.save(payload, checkpoint)
     with pytest.raises(ValueError, match=field):
-        export_module.load_policy(checkpoint, precision="float32")
+        load_policy(checkpoint, precision="float32")
 
 
 def test_load_policy_rejects_experiment_guard_even_with_current_contract(tmp_path):
@@ -169,7 +168,7 @@ def test_load_policy_rejects_experiment_guard_even_with_current_contract(tmp_pat
     payload["model_state_dict"]["_learned_residual_mix_experiment_guard"] = torch.tensor(1)
     torch.save(payload, checkpoint)
     with pytest.raises(RuntimeError, match="Unexpected key.*_learned_residual_mix_experiment_guard"):
-        export_module.load_policy(checkpoint, precision="float32")
+        load_policy(checkpoint, precision="float32")
 
 
 def test_load_policy_rejects_removed_candidate_shared_semantics(tmp_path):
@@ -181,7 +180,7 @@ def test_load_policy_rejects_removed_candidate_shared_semantics(tmp_path):
     torch.save(payload, checkpoint)
 
     with pytest.raises(ValueError, match="removed model options"):
-        export_module.load_policy(checkpoint, precision="float32")
+        load_policy(checkpoint, precision="float32")
 
 
 def test_load_policy_rejects_stage1_fusion_config_and_input_contract(tmp_path):
@@ -191,24 +190,24 @@ def test_load_policy_rejects_stage1_fusion_config_and_input_contract(tmp_path):
     payload["model_config"]["pair_embedding_dim"] = 8
     torch.save(payload, checkpoint)
     with pytest.raises(ValueError, match="pair_embedding_dim is removed"):
-        export_module.load_policy(checkpoint, precision="float32")
+        load_policy(checkpoint, precision="float32")
     payload["model_config"].pop("pair_embedding_dim")
     payload["input_contract"]["version"] = 10
     torch.save(payload, checkpoint)
     with pytest.raises(ValueError, match="input contract version"):
-        export_module.load_policy(checkpoint, precision="float32")
+        load_policy(checkpoint, precision="float32")
     payload["input_contract"]["version"] = INPUT_CONTRACT_VERSION
     payload["input_contract"].pop("token_encoding")
     torch.save(payload, checkpoint)
     with pytest.raises(ValueError, match="token_encoding"):
-        export_module.load_policy(checkpoint, precision="float32")
+        load_policy(checkpoint, precision="float32")
 
 
 @pytest.mark.parametrize("activation", ("gelu", "swiglu"))
 def test_load_policy_preserves_ffn_weights_and_rejects_mislabeled_activation(tmp_path, activation):
     checkpoint = tmp_path / "checkpoint.pt"
     _write_small_checkpoint(checkpoint, activation=activation)
-    policy, _, _, _, payload = export_module.load_policy(checkpoint, precision="float32")
+    policy, _, _, _, payload = load_policy(checkpoint, precision="float32")
     assert policy.model.config.transformer_activation == activation
     for name, tensor in policy.model.state_dict().items():
         torch.testing.assert_close(tensor, payload["model_state_dict"][name], atol=0, rtol=0)
@@ -221,4 +220,4 @@ def test_load_policy_preserves_ffn_weights_and_rejects_mislabeled_activation(tmp
     mislabeled = tmp_path / "mislabeled.pt"
     torch.save(payload, mislabeled)
     with pytest.raises(RuntimeError, match=r"Error\(s\) in loading state_dict"):
-        export_module.load_policy(mislabeled, precision="float32")
+        load_policy(mislabeled, precision="float32")

@@ -11,7 +11,8 @@ from time import perf_counter
 from typing import Protocol
 
 import torch
-from ccg_models_export import TENSOR_INPUT_NAMES, DeploymentManifest
+from ccg_models_export.contracts.contract import TENSOR_INPUT_NAMES
+from ccg_models_export.contracts.deployment_contract import DeploymentManifest
 from ccg_models_export.release.release import (
     RELEASE_REPORT_FILENAME,
     verify_release_report,
@@ -69,6 +70,7 @@ class PolicyBackend(Protocol):
     """状态机回放唯一依赖的模型推理边界。"""
 
     name: str
+    supports_batch_inference: bool
     source_path: Path
     input_device: torch.device
     data_spec: DataSpec
@@ -275,6 +277,7 @@ class OrtPolicyBackend(_MeasuredBackend):
     """严格校验部署 manifest 后创建 ORT session 的固定容量 backend。"""
 
     name = "onnxruntime"
+    supports_batch_inference = False
 
     def __init__(self, package_path: Path, *, provider: str):
         super().__init__()
@@ -351,16 +354,17 @@ class OrtPolicyBackend(_MeasuredBackend):
         batch: Mapping[str, object],
         action_keys: Sequence[str],
     ) -> torch.Tensor:
-        legal_mask = _require_tensor(batch, "action_legal_mask").detach().cpu().bool()
-        self.contract.validate_host_action_order(action_keys, legal_mask)
-        inputs = build_fixed_ort_inputs(batch, self.contract)
+        return self._run_fixed(self._fixed_inputs(batch, action_keys, device=self.input_device))
+
+    def _fixed_inputs(self, batch, action_keys, *, device) -> dict[str, torch.Tensor]:
+        self.contract.validate_host_action_order(action_keys, _require_tensor(batch, "action_legal_mask"))
+        inputs = build_fixed_ort_inputs(batch, self.contract, device=device)
+        return dict(zip(TENSOR_INPUT_NAMES, inputs, strict=True))
+
+    def _run_fixed(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
         started_at = self._start_measurement()
         try:
-            output = run_ort_tensors(
-                self.session,
-                dict(zip(TENSOR_INPUT_NAMES, inputs, strict=True)),
-                ("raw_logits",),
-            )[0]
+            output = run_ort_tensors(self.session, inputs, ("raw_logits",))[0]
         finally:
             self._finish_measurement(started_at)
         if not torch.isfinite(output).all():
@@ -400,11 +404,12 @@ class ParityPolicyBackend:
     """同一决策点执行 PT/ORT 并记录差异，继续返回参考 logits 以完成整条轨迹。"""
 
     name = "pytorch+onnxruntime-parity"
+    supports_batch_inference = False
 
     def __init__(
         self,
         reference: PolicyBackend,
-        compared: PolicyBackend,
+        compared: OrtPolicyBackend,
         *,
         tolerance: float = 1e-4,
     ):
@@ -436,42 +441,20 @@ class ParityPolicyBackend:
         batch: Mapping[str, object],
         action_keys: Sequence[str],
     ) -> torch.Tensor:
-        # 完全因果布局下 position id 按序列长度生成，动态 PT 与固定容量
-        # ORT 不再逐 token 等价；parity 统一使用同一份固定容量输入双跑，
-        # 并放在 reference 的 device 上（ORT 侧会自行搬回 CPU）。
-        fixed_batch = batch
-        contract = getattr(self.compared, "contract", None)
-        if getattr(contract, "capacity", None) is not None:
-            fixed_batch = _to_fixed_capacity_batch(
-                batch,
-                contract,
-                device=self.reference.input_device,
-            )
-        reference_logits = self.reference.raw_logits(fixed_batch, action_keys)
-        compared_logits = self.compared.raw_logits(fixed_batch, action_keys)
-        row = _compare_logits_values(
-            reference_logits,
-            compared_logits,
-            action_keys,
-        )
-        legal_mask = (
-            _require_tensor(fixed_batch, "action_legal_mask")
-            .detach()
-            .cpu()
-            .bool()
-        )
-        reference_final = _apply_host_policy(
-            reference_logits.detach().cpu(),
-            batch,
-            self.repetition,
-            legal_mask,
-        )
-        compared_final = _apply_host_policy(
-            compared_logits.detach().cpu(),
-            batch,
-            self.repetition,
-            legal_mask,
-        )
+        # 两端共享一次补位和部署精度舍入，PT 输入编码器按约定读取 FP32。
+        inputs = self.compared._fixed_inputs(batch, action_keys, device=self.input_device)
+        reference_batch = dict(batch)
+        reference_batch.update({
+            name: value.float() if value.is_floating_point() else value
+            for name, value in inputs.items()
+        })
+        reference_logits = self.reference.raw_logits(reference_batch, action_keys)
+        compared_logits = self.compared._run_fixed(inputs)
+        reference_cpu = reference_logits.detach().cpu()
+        row = _compare_logits_values(reference_cpu, compared_logits, action_keys)
+        legal_mask = _require_tensor(batch, "action_legal_mask").detach().cpu()
+        reference_final = _apply_host_policy(reference_cpu, batch, self.repetition, legal_mask)
+        compared_final = _apply_host_policy(compared_logits, batch, self.repetition, legal_mask)
         reference_selection = int(reference_final.argmax(dim=-1).item())
         compared_selection = int(compared_final.argmax(dim=-1).item())
         row.update(
@@ -548,16 +531,12 @@ def build_fixed_ort_inputs(
     scene_mask = _require_tensor(batch, "scene_mask")
     if scene_mask.ndim != 2 or scene_mask.shape[0] != 1:
         raise ValueError("ONNX fixed inputs require a single scene_mask row")
-    # ContextEncoder 已删除单样本过期场景；固定右 padding 输入也原样复制。
-    scene_mask_cpu = scene_mask.detach().cpu()
+    # 场景物理宽度和有效上下文预算分别校验。
     scene_length = int(scene_mask.shape[1])
     history_length = int(_require_tensor(batch, "history_skill_ids").shape[1])
     dead_mask = _require_tensor(batch, "history_dead_mask")
     dead_length = int(dead_mask.shape[1])
-    valid_tokens = (scene_mask_cpu.sum(dim=1) + 2 * _require_tensor(batch, "history_mask").detach().cpu().sum(dim=1)
-                    + dead_mask.detach().cpu().sum(dim=1) + 1)
-    if bool((valid_tokens > contract.capacity.context_capacity).any()):
-        raise ValueError("live valid context exceeds ONNX context_capacity")
+    lengths = {"scene": scene_length, "history": history_length, "dead": dead_length}
     if scene_length > contract.capacity.scene_capacity:
         raise ValueError(
             "live scene exceeds ONNX capacity: "
@@ -585,7 +564,6 @@ def build_fixed_ort_inputs(
         target = torch.full(spec.shape, field.padding_value, dtype=onnx_torch_dtype(spec.dtype), device=device)
         source = source.to(dtype=target.dtype)
         if field.sequence_axis is not None:
-            lengths = {"scene": scene_length, "history": history_length, "dead": dead_length}
             indices = [slice(None)] * target.ndim
             indices[field.sequence_axis] = slice(None, lengths[field.sequence_group])
             target[tuple(indices)] = source
@@ -601,79 +579,13 @@ def build_fixed_ort_inputs(
     return result
 
 
-def _to_fixed_capacity_batch(
-    batch: Mapping[str, object],
-    contract,
-    *,
-    device: torch.device,
-) -> dict[str, torch.Tensor]:
-    """把动态 batch 补位成 manifest 固定容量 batch，供 PT/ORT 同容量对比。
-
-    固定容量张量直接构造在 reference 的 device 上：PT reference 直接消费；
-    ORT 侧 ``build_fixed_ort_inputs`` 会自行搬回 CPU，传 CUDA 张量安全。
-    """
-    fixed_inputs = build_fixed_ort_inputs(batch, contract, device=device)
-    fixed_batch = {
-        name: value.float() if value.is_floating_point() else value
-        for name, value in zip(TENSOR_INPUT_NAMES, fixed_inputs, strict=True)
-    }
-    fixed_batch["action_legal_mask"] = (
-        _require_tensor(batch, "action_legal_mask").detach().cpu().bool()
-    )
-    for key in ("history_action_keys", "action_keys"):
-        if key in batch:
-            fixed_batch[key] = batch[key]
-    return fixed_batch
-
-
-def compare_backend_logits(
-    reference: PolicyBackend,
-    compared: PolicyBackend,
-    batch: Mapping[str, object],
-    action_keys: Sequence[str],
-    *,
-    tolerance: float = 1e-4,
-) -> dict[str, object]:
-    """比较同一决策点，并在失败时指出首个动作及两个 logit。
-
-    待比较后端持有部署契约时使用同一份固定容量张量双跑；
-    逻辑位置排除 padding，额外由部署矩阵验证动态输入等价。
-    """
-    comparison_batch = batch
-    contract = getattr(compared, "contract", None)
-    if getattr(contract, "capacity", None) is not None:
-        comparison_batch = _to_fixed_capacity_batch(
-            batch,
-            contract,
-            device=reference.input_device,
-        )
-    result = _compare_logits_values(
-        reference.raw_logits(comparison_batch, action_keys),
-        compared.raw_logits(comparison_batch, action_keys),
-        action_keys,
-    )
-    max_difference = float(result["max_abs_diff"])
-    if max_difference > tolerance or not result["top1_match"] or not result["top3_set_match"]:
-        raise AssertionError(
-            "policy backend parity failed: "
-            f"compared={result['max_diff_action']!r}, "
-            f"reference_logit={result['reference_logit']:.8f}, "
-            f"compared_logit={result['compared_logit']:.8f}, "
-            f"max_abs_diff={result['max_abs_diff']:.8f}, "
-            f"reference_top1={result['reference_top1']!r}, "
-            f"compared_top1={result['compared_top1']!r}, "
-            f"top3_set_match={result['top3_set_match']}"
-        )
-    return result
-
-
 def _compare_logits_values(
     reference_logits: torch.Tensor,
     compared_logits: torch.Tensor,
     action_keys: Sequence[str],
 ) -> dict[str, object]:
-    reference_row = reference_logits[0].detach().cpu().float()
-    compared_row = compared_logits[0].detach().cpu().float()
+    reference_row = reference_logits[0]
+    compared_row = compared_logits[0]
     if reference_row.shape != compared_row.shape:
         raise AssertionError(
             "policy backend logit shape mismatch: "

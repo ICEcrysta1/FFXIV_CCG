@@ -9,7 +9,7 @@ from collections import Counter
 from common.context.contracts import SCENE_EPSILON, SLIDECAST_WINDOW_SECONDS
 from common.game.models import ActionKind
 
-from ..config import GcdDetectionConfig
+from ..config.config import GcdDetectionConfig
 from ..config.constants import (
     MOVE_DIST_THRESHOLD,
     POTION_BUFF_ID,

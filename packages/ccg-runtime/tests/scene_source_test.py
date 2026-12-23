@@ -170,7 +170,7 @@ def test_readonly_cache_consumers_do_not_load_conversion_yaml(scene_cache, monke
     import builtins
 
     from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
-    from ccg_fflogs_convert.config import CONVERT_DEFAULT_CONFIG_PATH
+    from ccg_fflogs_convert.config.config import CONVERT_DEFAULT_CONFIG_PATH
 
     from common.policy.data.cache.prepared_sources import (
         select_prepared_training_sources,
@@ -375,8 +375,8 @@ def test_default_replay_uses_saved_contract_without_recompiling(
         scene_mode="cache", device="cpu", use_kv_cache=False,
     )
     assert config.scene_json_path == expected
-    reader = replay_module._load_replay_cache(
-        config, "black_mage", contract.create_normalizer(), engine=object(),
+    reader = replay_module.ReplayCacheStore(max_shards=2).load(
+        config, job_tag="black_mage", normalizer=contract.create_normalizer(), engine=object(),
         expected_action_space=saved_actions,
         expected_skill_vocab=contract.create_skill_vocab(),
     )
@@ -423,7 +423,7 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
     compiled = []
     monkeypatch.setattr(
         cache_compile, "_compile_raw_source_worker",
-        lambda task, **_kw: compiled.append(task[0]) or (str(task[0]), 1, 1),
+        lambda path, **_kw: compiled.append(path) or (1, 1),
     )
     assert cache_compile.precompile_raw_training_caches(
         [source], job_tag="black_mage", normalizer=normalizer, cache_dir=cache_dir,
@@ -451,6 +451,33 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
     )
     assert ActionSpace.from_data_spec(DataSpec.from_dataset(dataset)) == saved_actions
     assert before == {path: path.read_bytes() for path in cache_dir.rglob("*.pt")}
+
+
+def test_replay_reloads_replaced_shards_after_reader_eviction(scene_cache):
+    from ccg_models_replay.replay import ReplayCacheStore
+
+    _, cache_dir, create = scene_cache
+    source = create("FRU/90-100/first.json.br")
+    other = create("FRU/90-100/second.json.br")
+    store = ReplayCacheStore(max_shards=2, max_readers=1)
+
+    def load(path):
+        config = SimpleNamespace(scene_json_path=path, cache_dir=cache_dir, cache_shard_size=768, cache_max_shards=2)
+        return store.load(
+            config, job_tag="black_mage", normalizer=Normalizer(), engine=object(),
+            expected_action_space=ActionSpace.from_job_tag("black_mage"),
+            expected_skill_vocab=SkillVocab.build_from_job_tag("black_mage"),
+        )
+
+    reader = load(source)
+    assert reader.sample(0)["current_state_abs_values"].item() == 0
+    load(other)
+    sample = _scene_sample()
+    sample["current_state_abs_values"].fill_(7)
+    new_shard = reader.shard_paths[0].with_suffix(".tmp")
+    torch.save({"cache_format": CACHE_FORMAT, "samples": [sample]}, new_shard)
+    new_shard.replace(reader.shard_paths[0])
+    assert load(source).sample(0)["current_state_abs_values"].item() == 7
 
 
 @pytest.mark.parametrize("existing_cache", [False, True])
@@ -596,25 +623,22 @@ def test_compiled_cache_compares_caller_config_map_without_reading_yaml(scene_ca
 def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(scene_cache, monkeypatch):
     from ccg_fflogs_convert.cache import cache_compile
 
-    from common.policy.data.cache.source_selection import RawTrainingPathGroup
-
     root, cache_dir, create = scene_cache
     stale = create("FRU/90-100/stale.json.br")
     current = create("FRU/90-100/current.json.br")
+    validation = create("VAL/FRU/val.json.br")
     expected = {"movement": {"speed": 0.5}}
-    for source, speed in ((stale, 0.6), (current, 0.5)):
+    for source, speed in ((stale, 0.6), (current, 0.5), (validation, 0.5)):
         artifact = cache_path_for_source(cache_dir, source)
         payload = safe_torch_load(artifact, safe_globals=(TrainingSchema, StateFeatureGroup))
         payload["config_dependencies"] = {"movement": {"speed": speed}}
         torch.save(payload, artifact)
-    groups = (RawTrainingPathGroup("FRU", 1, (stale, current)),)
-    monkeypatch.setattr(cache_compile, "select_training_raw_path_groups", lambda *_a: groups)
     monkeypatch.setattr(cache_compile, "build_conversion_config_dependencies", lambda *_a, **_kw: expected)
     monkeypatch.setattr(cache_compile, "precompile_raw_training_caches", lambda *_a, **_kw: pytest.fail("同组有效缓存已满足配额"))
-    assert cache_compile.prepare_training_caches(
-        root, max_files=1, job_tag="black_mage", int_dtype=torch.int32, float_dtype=torch.float32,
-        cache_dir=cache_dir, shard_size=768,
-    ) == [current]
+    assert cache_compile.prepare_training_and_validation_caches(
+        root, max_files=1, validation_files=1, job_tag="black_mage", int_dtype=torch.int32,
+        float_dtype=torch.float32, cache_dir=cache_dir, shard_size=768,
+    ) == ([current], [validation])
 
 
 def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(scene_cache, tmp_path, monkeypatch):
@@ -631,13 +655,13 @@ def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(
                         lambda *_a, **_kw: load_yaml_mapping(config_path))
     compiled = []
 
-    def compile_worker(task, *, engine):
+    def compile_worker(path, *, engine, config_dependencies, **_kwargs):
         assert engine.job_tag == "black_mage"
         payload = safe_torch_load(artifact, safe_globals=(TrainingSchema, StateFeatureGroup))
-        payload["config_dependencies"] = task[-1]
+        payload["config_dependencies"] = config_dependencies
         torch.save(payload, artifact)
-        compiled.append(task[0])
-        return str(task[0]), 1, 1
+        compiled.append(path)
+        return 1, 1
 
     monkeypatch.setattr(cache_compile, "_compile_raw_source_worker", compile_worker)
     args = {"job_tag": "black_mage", "normalizer": Normalizer(), "int_dtype": torch.int32,
@@ -669,14 +693,14 @@ def test_conversion_inventory_only_reloads_changed_and_new_caches(scene_cache, m
                 "expected_action_space": actions, "expected_skill_vocab": vocab,
                 "engine": SimpleNamespace(job_tag="black_mage", capacity=2)}
     assert cache_compile.precompile_raw_training_caches(sources, **args) == sources
-    original_load = cache_load._load_cache
+    original_load = cache_load.load_raw_compiled_cache
     reads, compiled = [], []
 
     def load(source, **kwargs):
         reads.append(source)
         return original_load(source, **kwargs)
 
-    monkeypatch.setattr(cache_load, "_load_cache", load)
+    monkeypatch.setattr(cache_load, "load_raw_compiled_cache", load)
     assert cache_compile.precompile_raw_training_caches(sources, **args) == sources
     assert reads == []
 
@@ -688,9 +712,9 @@ def test_conversion_inventory_only_reloads_changed_and_new_caches(scene_cache, m
     new = create("FRU/90-100/z-new.json.br", invalid="missing")
     expected = {sources[1], sources[2], sources[3], new}
 
-    def compile_worker(task, *, engine):
-        compiled.append(Path(task[0]))
-        return str(task[0]), 1, 1
+    def compile_worker(path, **_kwargs):
+        compiled.append(path)
+        return 1, 1
 
     monkeypatch.setattr(cache_compile, "_compile_raw_source_worker", compile_worker)
     # 模拟 worker 只报告成功却未写入有效文件，复核后只能计入未变化的第一份。

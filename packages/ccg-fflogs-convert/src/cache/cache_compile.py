@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 import os
 from collections import deque
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import nullcontext
 from dataclasses import replace
+from functools import partial
 from itertools import islice
 from pathlib import Path
 
@@ -39,69 +40,11 @@ from ..training.history_bank import build_history_bank
 from ..training.quality_supervision import source_ranking
 from ..training.sample_builder import TrainingSampleBuilder
 from .cache_config import build_conversion_config_dependencies
-from .cache_load import RAW_CONVERSION_VERSION, ConversionCacheInventory
+from .cache_load import ConversionCacheInventory
 from .cache_writer import write_compiled_cache_stream
 from .process_compile import ProcessCompilePool
 
 logger = logging.getLogger(__name__)
-
-
-def prepare_training_caches(
-    data_dir: Path,
-    *,
-    max_files: int | None = None,
-    job_tag: str,
-    int_dtype,
-    float_dtype,
-    cache_dir: Path | None,
-    shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
-    max_workers: int = 1,
-    max_shards: int = DEFAULT_CACHE_MAX_SHARDS,
-    downtime_gap_seconds: float = DEFAULT_DOWNTIME_GAP_SECONDS,
-) -> list[Path]:
-    """选择 raw JSON、编译 cache，并从同副本候选补齐失败文件。"""
-    groups = select_training_raw_path_groups(data_dir, max_files)
-    if not groups:
-        return []
-    return _compile_training_path_groups(
-        groups,
-        job_tag=job_tag,
-        downtime_gap_seconds=downtime_gap_seconds,
-        int_dtype=int_dtype,
-        float_dtype=float_dtype,
-        cache_dir=cache_dir,
-        shard_size=shard_size,
-        max_workers=max_workers,
-        max_shards=max_shards,
-    )
-
-
-def prepare_validation_caches(
-    data_dir: Path,
-    *,
-    max_files: int,
-    job_tag: str,
-    int_dtype,
-    float_dtype,
-    cache_dir: Path | None,
-    shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
-    max_workers: int = 1,
-    max_shards: int = DEFAULT_CACHE_MAX_SHARDS,
-    downtime_gap_seconds: float = DEFAULT_DOWNTIME_GAP_SECONDS,
-) -> list[Path]:
-    """按副本固定配额编译 VAL；已有 PT 优先，同副本候选补位，缺额报错。"""
-    groups = select_validation_raw_path_groups(data_dir, max_files)
-    return _compile_training_path_groups(
-        groups,
-        job_tag=job_tag,
-        downtime_gap_seconds=downtime_gap_seconds,
-        int_dtype=int_dtype,
-        float_dtype=float_dtype,
-        cache_dir=cache_dir,
-        shard_size=shard_size,
-        max_workers=max_workers,
-        max_shards=max_shards,
-    )
 
 
 def prepare_training_and_validation_caches(
@@ -366,72 +309,55 @@ def precompile_raw_training_caches(
             downtime_gap_seconds=downtime_gap_seconds,
         )
 
-    # 在启动工作线程前建立公共目录，避免并发首次创建改变 Windows 路径解析结果。
     cache_dir.mkdir(parents=True, exist_ok=True)
     worker_count = min(int(max_workers), len(missing))
     if engine is not None:
         worker_count = min(worker_count, engine.capacity)
-    process_count = min(worker_count, max(1, len(os.sched_getaffinity(0))))
-    logger.info(
-        "raw JSON 缓存编译: %d 个源文件, %d 个 Python %s共享一个状态机引擎, 在途上限=%d",
-        len(missing), process_count if worker_count > 1 else 1,
-        "进程" if worker_count > 1 else "线程", worker_count,
+    compile_source = partial(
+        _compile_raw_source_worker,
+        job_tag=job_tag, source=source, encounter=encounter,
+        downtime_gap_seconds=downtime_gap_seconds, cache_dir=cache_dir,
+        int_dtype=int_dtype, float_dtype=float_dtype, shard_size=shard_size,
+        normalizer_contract=normalizer.normalization_contract,
+        skill_vocab=expected_skill_vocab, config_dependencies=config_dependencies,
     )
-    normalizer_contract = normalizer.normalization_contract
-    tasks = (
-        (
-            source_path,
-            job_tag,
-            source,
-            encounter,
-            float(downtime_gap_seconds),
-            cache_dir,
-            _dtype_name(int_dtype),
-            _dtype_name(float_dtype),
-            normalizer_contract,
-            int(shard_size),
-            tuple(expected_skill_vocab),
-            config_dependencies,
-        )
-        for source_path in missing
-    )
-
-    results: list[tuple[str, int, int]] = []
+    results: list[tuple[Path, int, int]] = []
     failed_count = 0
-    # Python 进程数受可用 CPU 限制；总在途任务仍由用户的并发上限约束。
-    # 子进程只请求父进程的共享状态机，不复制 Rust 引擎或跨进程传完整历史前缀。
+
+    def collect(path, get_result):
+        nonlocal failed_count
+        try:
+            samples, shards = get_result()
+            if samples > 0 and not inventory.is_current(path):
+                raise ValueError("编译后的缓存未通过复核")
+            results.append((path, samples, shards))
+        except Exception as exc:  # noqa: BLE001 -- 单份日志失败时保留其余任务的结果
+            failed_count += 1
+            _log_compile_failure(path, exc)
+
     owner = InProcessEngine(job_tag, capacity=worker_count) if engine is None else nullcontext(engine)
     with owner as shared_engine:
-        executor = (
-            ProcessCompilePool(engine=shared_engine, job_tag=job_tag, max_processes=process_count)
-            if worker_count > 1
-            else ThreadPoolExecutor(max_workers=1, thread_name_prefix="fflogs-convert")
-        )
-        with executor:
-            def submit_task(task):
-                if worker_count > 1:
-                    return executor.submit(task)
-                return executor.submit(_compile_raw_source_worker, task, engine=shared_engine)
-
-            future_sources = {
-                submit_task(task): Path(task[0])
-                for task in islice(tasks, worker_count)
-            }
-            while future_sources:
-                completed, _ = wait(future_sources, return_when=FIRST_COMPLETED)
-                for future in completed:
-                    source_path = future_sources.pop(future)
-                    try:
-                        result = future.result()
-                        if result[1] > 0 and not inventory.is_current(source_path):
-                            raise ValueError("编译后的缓存未通过复核")
-                        results.append(result)
-                    except Exception as exc:  # noqa: BLE001 -- 单份日志失败时保留其余任务的结果
-                        failed_count += 1
-                        _log_compile_failure(source_path, exc)
-                    task = next(tasks, None)
-                    if task is not None:
-                        future_sources[submit_task(task)] = Path(task[0])
+        if worker_count == 1:
+            logger.info("raw JSON 缓存编译: %d 个源文件，串行处理", len(missing))
+            for path in missing:
+                collect(path, partial(compile_source, path, engine=shared_engine))
+        else:
+            # 进程数受可用 CPU 限制，在途任务数由用户配置和共享引擎容量决定。
+            process_count = min(worker_count, max(1, len(os.sched_getaffinity(0))))
+            logger.info(
+                "raw JSON 缓存编译: %d 个源文件，%d 个进程共享状态机引擎，在途上限=%d",
+                len(missing), process_count, worker_count,
+            )
+            sources = iter(missing)
+            with ProcessCompilePool(engine=shared_engine, job_tag=job_tag, max_processes=process_count) as pool:
+                pending = {pool.submit(compile_source, path): path for path in islice(sources, worker_count)}
+                while pending:
+                    completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in completed:
+                        collect(pending.pop(future), future.result)
+                        path = next(sources, None)
+                        if path is not None:
+                            pending[pool.submit(compile_source, path)] = path
 
     if failed_count:
         logger.error(
@@ -441,8 +367,7 @@ def precompile_raw_training_caches(
 
     inventory.save()
 
-    for source_path, sample_count, shard_count in sorted(results):
-        path = Path(source_path)
+    for path, sample_count, shard_count in sorted(results):
         if sample_count <= 0:
             logger.info("raw JSON 无可识别动作，跳过 %s", path.name)
             continue
@@ -456,26 +381,24 @@ def precompile_raw_training_caches(
     return sorted(set(valid_paths), key=lambda path: str(path).casefold())
 
 
-def _compile_raw_source_worker(task, *, engine: InProcessEngine) -> tuple[str, int, int]:
-    (
-        source_path,
-        job_tag,
-        source,
-        encounter,
-        downtime_gap_seconds,
-        cache_dir,
-        int_dtype_name,
-        float_dtype_name,
-        normalizer_contract,
-        shard_size,
-        vocab_entries,
-        config_dependencies,
-    ) = task
-    source_path = Path(source_path)
-    int_dtype = _dtype_from_name(int_dtype_name)
-    float_dtype = _dtype_from_name(float_dtype_name)
+def _compile_raw_source_worker(
+    source_path: Path,
+    *,
+    engine: InProcessEngine,
+    job_tag: str,
+    source: int | None,
+    encounter: str | None,
+    downtime_gap_seconds: float,
+    cache_dir: Path,
+    int_dtype,
+    float_dtype,
+    normalizer_contract: dict[str, object],
+    shard_size: int,
+    skill_vocab: SkillVocab,
+    config_dependencies: dict[str, object],
+) -> tuple[int, int]:
     worker_normalizer = Normalizer.from_contract(normalizer_contract)
-    worker_normalizer.ensure_job_resources(str(job_tag))
+    worker_normalizer.ensure_job_resources(job_tag)
     source_stamp = FileInventory.snapshot([source_path])
     signature = build_cache_signature(
         source_path,
@@ -483,24 +406,21 @@ def _compile_raw_source_worker(task, *, engine: InProcessEngine) -> tuple[str, i
         float_dtype=float_dtype,
         normalizer=worker_normalizer,
         shard_size=shard_size,
-        conversion_version=RAW_CONVERSION_VERSION,
     )
     training_payload, _ignored_skill_counts = convert_raw_file(
         source_path,
-        job_tag=str(job_tag),
-        source=None if source is None else int(source),
-        encounter=None if encounter is None else str(encounter),
-        downtime_gap=float(downtime_gap_seconds),
+        job_tag=job_tag,
+        source=source,
+        encounter=encounter,
+        downtime_gap=downtime_gap_seconds,
         engine=engine,
-        deduplicate_history=True,
     )
     if training_payload is None:
-        return str(source_path), 0, 0
+        return 0, 0
 
     reader = TrainingSourceReader(training_payload)
     ranking = source_ranking(source_path, reader.ranking)
     worker_normalizer.register_schema(reader.schema)
-    skill_vocab = SkillVocab.from_entries(vocab_entries)
     torch = import_torch()
     history_bank = build_history_bank(
         reader,
@@ -526,7 +446,7 @@ def _compile_raw_source_worker(task, *, engine: InProcessEngine) -> tuple[str, i
             yield sample_builder.build_batch(reader, start, min(start + shard_size, reader.num_samples))
 
     write_compiled_cache_stream(
-        cache_path_for_source(Path(cache_dir), source_path),
+        cache_path_for_source(cache_dir, source_path),
         source_path,
         source_stamp=source_stamp,
         signature=signature,
@@ -539,11 +459,10 @@ def _compile_raw_source_worker(task, *, engine: InProcessEngine) -> tuple[str, i
         history_bank=history_bank,
     )
     shard_count = (reader.num_samples + shard_size - 1) // shard_size
-    return str(source_path), reader.num_samples, shard_count
+    return reader.num_samples, shard_count
 
 
-def _log_compile_failure(source_path, exc: Exception) -> None:
-    source_path = Path(source_path)
+def _log_compile_failure(source_path: Path, exc: Exception) -> None:
     logger.error(
         "raw JSON 缓存编译失败，跳过并继续: source=%s error=%s",
         source_path,
@@ -554,15 +473,3 @@ def _log_compile_failure(source_path, exc: Exception) -> None:
         source_path,
         exc_info=(type(exc), exc, exc.__traceback__),
     )
-
-
-def _dtype_name(dtype) -> str:
-    return str(dtype).removeprefix("torch.")
-
-
-def _dtype_from_name(name: str):
-    torch = import_torch()
-    try:
-        return getattr(torch, name)
-    except AttributeError as exc:
-        raise ValueError(f"unsupported torch dtype in cache worker: {name!r}") from exc

@@ -7,13 +7,15 @@ from pathlib import Path
 from ccg_runtime.file_inventory import FileInventory
 from ccg_runtime.json_io import JSON_BROTLI_SUFFIX, atomic_write_json, read_json
 
-from common.configuration.environment import resolve_project_path
+from common.configuration.environment import (
+    resolve_project_job_tag,
+    resolve_project_path,
+)
 from common.data.layout import find_source_stage, percentile_directory
 from common.policy.config import (
     PROJECT_ROOT,
     load_policy_config,
     resolve_policy_model_config_path,
-    resolve_policy_model_job_tag,
 )
 
 from ..api.client import FFLogsV2Client
@@ -33,8 +35,8 @@ from .single import _fetch_contents
 logger = logging.getLogger(__name__)
 
 
-def resolve_batch_target(alias: str, spec_name: str | None) -> tuple[int, Path, str]:
-    """按副本代号和当前模型定位下载目录及职业。"""
+def resolve_batch_target(alias: str) -> tuple[int, Path]:
+    """按副本代号和当前模型定位战斗与下载目录。"""
     target = resolve_download_encounter(alias)
     model_path = resolve_policy_model_config_path()
     configured_source = resolve_project_path(
@@ -43,17 +45,14 @@ def resolve_batch_target(alias: str, spec_name: str | None) -> tuple[int, Path, 
     stage = find_source_stage(configured_source)
     if stage is None:
         raise ValueError(f"模型输入目录不属于 raw/annotated 阶段：{configured_source}")
-    if spec_name is None:
-        job_tag = resolve_policy_model_job_tag(model_path)
-        spec_name = "".join(part.capitalize() for part in job_tag.split("_"))
-    logger.info("副本 %s：Zone %d / Encounter %d / %s，职业 %s",
-                target.alias, target.zone_id, target.encounter_id, target.group, spec_name)
-    return target.encounter_id, stage.with_name("raw") / target.alias, spec_name
+    logger.info("副本 %s：Zone %d / Encounter %d / %s",
+                target.alias, target.zone_id, target.encounter_id, target.group)
+    return target.encounter_id, stage.with_name("raw") / target.alias
 
 
 def download_batch(
     training_client: FFLogsV2Client, validation_client: FFLogsV2Client, *,
-    encounter: int, output: Path, spec_name: str, count: int, metric: str,
+    encounter: int, output: Path, spec_name: str | None, count: int, metric: str,
     partition: int | None, bracket: int, max_pages: int, mode: str,
 ) -> None:
     """国服训练均分十档，另取美服高分验证数据；失败只在同档补位。"""
@@ -61,11 +60,14 @@ def download_batch(
         raise ValueError("批量下载需要分别绑定 CN 训练与 NA 验证数据源")
     if output.parent.name != "raw" or output.name == "VAL":
         raise ValueError("--output 必须指向 raw/<副本> 目录")
+    if spec_name is None:
+        job_tag = resolve_project_job_tag(project_root=PROJECT_ROOT)
+        spec_name = "".join(part.capitalize() for part in job_tag.split("_"))
     quotas = _allocate_percentile_quotas(count)
     validation_count = math.ceil(count * load_validation_ratio())
     validation_dir = output.parent / "VAL" / output.name
     details = training_client.get_encounter_details(encounter)
-    print(f"\n{details['name']}：国服训练目标 {count} 份，按历史百分位分配：")
+    print(f"\n{details['name']}（{spec_name}）：国服训练目标 {count} 份，按历史百分位分配：")
     for bucket, target in quotas.items():
         print(f"  {bucket}: {target}")
     selection = {

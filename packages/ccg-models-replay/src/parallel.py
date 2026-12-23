@@ -29,12 +29,14 @@ def collate_live_batches(samples):
         raise ValueError("cannot collate empty live batches")
     if any(sample.keys() != samples[0].keys() for sample in samples[1:]):
         raise ValueError("live batch fields must match across replay queues")
+    if any(value.shape[0] != 1 for sample in samples for value in sample.values() if isinstance(value, torch.Tensor)):
+        raise ValueError("each replay request must contain exactly one row")
+    if len(samples) == 1:
+        return samples[0]
     result = {}
     for key in samples[0]:
         values = [sample[key] for sample in samples]
         if isinstance(values[0], torch.Tensor):
-            if any(value.shape[0] != 1 for value in values):
-                raise ValueError("each replay request must contain exactly one row")
             field = MODEL_INPUT_FIELDS_BY_NAME.get(key)
             if field is not None and field.sequence_axis is not None:
                 result[key] = torch.nn.utils.rnn.pad_sequence(
@@ -53,17 +55,13 @@ class TrainingPolicyBackend:
 
     supports_batch_inference = True
 
-    def __init__(self, model, *, data_spec, device, precision):
+    def __init__(self, model, *, device, precision):
         self.model = model
-        self.data_spec = data_spec
         self.input_device = device
         self.precision = precision
-        self.model_config = model.config
 
     def configure_cache(self, enabled):
-        configure = getattr(self.model, "enable_kv_cache", None)
-        if callable(configure):
-            configure(enabled)
+        self.model.enable_kv_cache(enabled)
 
     def raw_logits(self, batch, action_keys):
         with autocast_context(self.input_device, self.precision):
@@ -87,19 +85,8 @@ class _PolicyClient:
         self._cache_enabled = bool(enabled)
         self._cache_generation += 1
 
-    @property
-    def _kv_cache_enabled(self):
-        return self._cache_enabled
-
     def raw_logits(self, batch, action_keys):
         return self._coordinator.request(self, batch, tuple(action_keys))
-
-    def eval(self):
-        # 满足 PPG 的模型调用契约；实际模型只由调度器的调用线程操作。
-        return self
-
-    def __call__(self, batch):
-        return {"logits": self.raw_logits(batch, self.data_spec.action_keys)}
 
 
 class _InferenceCoordinator:
@@ -161,9 +148,12 @@ class _InferenceCoordinator:
 
     def _infer(self, requests):
         # 固定 batch=1 的部署包保留契约，状态机仍可跨队列并行。
-        shared = all(r[0]._backend is requests[0][0]._backend for r in requests)
-        backend = requests[0][0]._backend
-        groups = [requests] if shared and getattr(backend, "supports_batch_inference", False) else [[r] for r in requests]
+        first = requests[0][0]
+        shared = first._backend.supports_batch_inference and all(
+            client._backend is first._backend and client._cache_enabled == first._cache_enabled
+            for client, *_ in requests
+        )
+        groups = [requests] if shared else [[request] for request in requests]
         for group in groups:
             try:
                 self._infer_group(group)
@@ -180,14 +170,9 @@ class _InferenceCoordinator:
 
     def _infer_group(self, group):
         backend = group[0][0]._backend
-        flags = {client._cache_enabled for client, *_ in group}
-        if len(flags) != 1:
-            for request in group:
-                self._infer([request])
-            return
         layout = (id(backend), tuple((c._slot, c._cache_generation, c._cache_enabled) for c, *_ in group))
         if layout != self.cache_layout:
-            backend.configure_cache(next(iter(flags)))
+            backend.configure_cache(group[0][0]._cache_enabled)
             self.cache_layout = layout
         keys = group[0][2]
         if any(request[2] != keys for request in group):

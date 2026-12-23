@@ -28,51 +28,36 @@ REPLAY_SKILL_IGNORED_FIELDS = frozenset(
 )
 
 
+@dataclass
 class SceneTemplateProvider:
-    """完整 raw scene 的容器适配；查询和事实调度只由 scene_state 持有。"""
+    """模型使用完整场景张量，轨迹调度使用同一份数据生成的场景事实。"""
 
-    def __init__(self, reader, *, initial_sample_index=0, enabled=True, backend=None):
+    tokens: tuple[torch.Tensor, torch.Tensor]
+    facts: SceneFactScheduler
+
+    @classmethod
+    def from_reader(cls, reader, *, initial_sample_index=0, enabled=True):
         if reader.num_samples <= 0:
             raise ValueError("scene cache has no samples")
         if not 0 <= initial_sample_index < reader.num_samples:
             raise ValueError(f"scene sample index {initial_sample_index} out of range: {reader.num_samples} samples")
-        self._backend = backend
-        scene_dim = reader.schema.scene_feature_dim()
-        if enabled:
-            self._scene_abs_values, self._scene_types = reader.scene_tokens(
-                initial_sample_index, float_dtype=torch.float32, int_dtype=torch.int32,
-            )
-        else:
-            self._scene_abs_values = torch.zeros((0, scene_dim), dtype=torch.float32)
-            self._scene_types = torch.zeros((0,), dtype=torch.int32)
-        if enabled and self._scene_abs_values.shape[0] == 0:
+        if not enabled:
+            return cls.empty(reader.schema.scene_feature_dim())
+        values, types = reader.scene_tokens(
+            initial_sample_index, float_dtype=torch.float32, int_dtype=torch.int32,
+        )
+        if values.shape[0] == 0:
             raise ValueError("scene cache has no usable scene tokens")
-        if self._scene_abs_values.dtype != torch.float32:
+        if values.dtype != torch.float32:
             raise ValueError("raw scene cache must use float32")
-        self._facts = SceneFactScheduler(_scene_context_from_tensors(
-            reader.schema, self._scene_abs_values, self._scene_types,
-        ))
+        facts = SceneFactScheduler(_scene_context_from_tensors(reader.schema, values, types))
+        return cls((values, types), facts)
 
-    def reset(self) -> None:
-        self._facts.reset()
-
-    def at_time(self, time_seconds: float):
-        del time_seconds
-        return self._scene_abs_values, self._scene_types
-
-    def state_at(self, time_seconds: float):
-        return self._facts.state_at(time_seconds)
-
-    def sync_state(self, state):
-        if self._backend is not None:
-            self._facts.sync_through(self._backend, state.timestamp)
-        return state
-
-    def last_targetable_end(self) -> float:
-        return self._facts.lookup.last_targetable_end()
-
-    def next_state_event_after(self, time_seconds: float) -> float | None:
-        return self._facts.next_event_after(time_seconds)
+    @classmethod
+    def empty(cls, scene_dim: int):
+        if scene_dim <= 0:
+            raise ValueError("empty scene requires a positive scene dimension")
+        return cls((torch.empty((0, scene_dim), dtype=torch.float32), torch.empty(0, dtype=torch.int32)), SceneFactScheduler(None))
 
 
 def _scene_context_from_tensors(schema, values, types):
@@ -108,16 +93,11 @@ class _CachedHistoryFeatureRow:
     action_key: str
 
 
-def observe_live_context(backend, state, next_observation_timestamp: float | None = None):
+def observe_live_context(backend, state):
     """按当前决策和下次 GCD 请求时刻读取一次完整上下文。"""
     timestamp = state.timestamp
-    next_timestamp = (
-        timestamp + gcd_request_delay(state)
-        if next_observation_timestamp is None
-        else max(timestamp, float(next_observation_timestamp))
-    )
     return backend.observe_at(
-        timestamp, format="vector", next_observation_timestamp=next_timestamp,
+        timestamp, format="vector", next_observation_timestamp=timestamp + gcd_request_delay(state),
     ).context
 
 
@@ -140,8 +120,8 @@ class LiveBatchBuilder:
         device,
         max_history: int | None = None,
         model_config,
-        action_keys=None,
-        action_is_gcd=None,
+        action_keys,
+        action_is_gcd,
     ):
         self._backend = backend
         self._vocab = vocab
@@ -154,17 +134,12 @@ class LiveBatchBuilder:
         self._device = device
         self._max_history = max_history
         self._model_config = model_config
-        self._action_keys = (
-            None
-            if action_keys is None
-            else tuple(str(key) for key in action_keys)
-        )
-        if self._action_keys is None or action_is_gcd is None:
-            raise ValueError("live batch requires the saved action vocabulary and kinds")
+        self._action_keys = tuple(action_keys)
         kinds = tuple(action_is_gcd)
         if len(kinds) != len(self._action_keys) or any(type(value) is not bool for value in kinds):
             raise ValueError("saved action kinds must be boolean and align with action vocabulary")
-        self._action_kinds = dict(zip(self._action_keys, kinds, strict=True))
+        self._gcd_mask = torch.tensor(kinds, dtype=torch.bool)
+        self._ogcd_mask = ~self._gcd_mask
         self._layout = schema.state_layout(self._action_keys)
         self._context_encoder = ContextEncoder(
             normalizer, schema, layout=self._layout,
@@ -188,22 +163,13 @@ class LiveBatchBuilder:
             raise RuntimeError("live context metadata requires a successfully built context")
         return {"history_cursor": self._history_cursor}
 
-    def build(
-        self,
-        state,
-        *,
-        max_history: int | None = None,
-        next_observation_timestamp: float | None = None,
-    ):
-        sync_state = getattr(self._scene_provider, "sync_state", None)
-        if callable(sync_state):
-            state = sync_state(state)
-        canonical = observe_live_context(self._backend, state, next_observation_timestamp)
+    def build(self, state, *, max_history: int | None = None):
+        canonical = observe_live_context(self._backend, state)
         return self.build_from_canonical(
             canonical,
             gcd_phase=is_gcd_decision(state.context["gcd_remaining_seconds"]),
             max_history=self._max_history if max_history is None else max_history,
-            history_markers=getattr(self._backend, "history_markers", ()),
+            history_markers=self._backend.history_markers,
         )
 
     def build_from_canonical(
@@ -217,15 +183,15 @@ class LiveBatchBuilder:
         """复用决策上下文和调用方阶段；调度计时不从模型特征反推。"""
         if canonical.get("schema_version") != self._schema.context_schema_version:
             raise ValueError("live canonical context schema version differs from saved input contract")
-        canonical = rewrite_scene_player_state(canonical, scene_state_at=self._scene_provider.state_at)
+        canonical = rewrite_scene_player_state(canonical, scene_state_at=self._scene_provider.facts.state_at)
         # 元数据始终校验；历史数值仅解析未命中的不可变行，保留增量缓存收益。
         history_context = canonical["state_history_context"]
         validate_state_feature_keys(history_context, self._layout)
         current_state = read_state_tokens(canonical["current_state_context"], self._layout)
-        action_keys = tuple(str(key) for key in canonical["action_keys"])
+        action_keys = tuple(canonical["action_keys"])
         if not action_keys or len(set(action_keys)) != len(action_keys):
             raise ValueError("live action vocabulary must be nonempty and unique")
-        if self._action_keys is not None and action_keys != self._action_keys:
+        if action_keys != self._action_keys:
             raise ValueError("live action order differs from policy DataSpec")
         current_tokens = canonical["current_state_context"]["tokens"]
         if len(current_tokens) != 1:
@@ -288,11 +254,7 @@ class LiveBatchBuilder:
         action_legal_mask = torch.tensor(canonical["action_legal_mask"], dtype=torch.bool)
         if action_legal_mask.shape != (len(action_keys),):
             raise ValueError("live action legality width differs from action vocabulary")
-        try:
-            phase_mask = torch.tensor([self._action_kinds[key] == gcd_phase for key in action_keys], dtype=torch.bool)
-        except KeyError as exc:
-            raise ValueError("live action is absent from the configured action space") from exc
-        action_legal_mask &= phase_mask
+        action_legal_mask &= self._gcd_mask if gcd_phase else self._ogcd_mask
 
         history_length = len(history_action_keys)
         batch = {
@@ -367,7 +329,7 @@ class LiveBatchBuilder:
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """每个验证副本只把固定 scene 张量搬到目标设备一次。"""
         if self._cached_scene_batch is None:
-            scene_abs_values, scene_types = self._scene_provider.at_time(0.0)
+            scene_abs_values, scene_types = self._scene_provider.tokens
             self._scene_end_times = scene_window_end_times(scene_abs_values, scene_types, self._schema)
             scene_abs_values = scene_abs_values.unsqueeze(0).to(self._device)
             scene_types = scene_types.unsqueeze(0).to(self._device)

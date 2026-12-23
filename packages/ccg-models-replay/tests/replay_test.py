@@ -19,6 +19,7 @@ from ccg_models_replay.replay import (
     ReplaySnapshot,
 )
 from ccg_runtime.inprocess_backend import InProcessEngine
+from ccg_runtime.scene_state import SceneFactScheduler
 
 from common.policy.data import SkillVocab
 from common.policy.model import RepetitionConfig
@@ -28,7 +29,7 @@ _FAKE_GCD_SKILL = SimpleNamespace(key="fire", kind=SimpleNamespace(value="gcd"))
 _FAKE_OGCD_SKILL = SimpleNamespace(key="ogcd_wait", kind=SimpleNamespace(value="ogcd"))
 
 
-@pytest.mark.parametrize("scene_mode,initial_time", [("cache", None), ("none", None), ("cache", 0.0)])
+@pytest.mark.parametrize("scene_mode,initial_time", [("cache", None), ("none", None), ("cache", 0.0), ("cache", -1.5)])
 def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mode, initial_time):
     """真实会话、场景同步和预读首个技能贯通，不需要训练或模型推理。"""
     from dataclasses import asdict
@@ -88,45 +89,26 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
 
 
 class _FakeBackend:
-    """最小绝对时间后端桩：驱动回放的 observe/submit/advance 接口。"""
+    history_markers = ()
 
-    def __init__(self, state, skill):
-        self.state = SimpleNamespace(**vars(state))
-        self.state.ogcd_wait_boundary_pending = getattr(
-            state,
-            "ogcd_wait_boundary_pending",
-            False,
+    def __init__(self, *, gcd_remaining=0.0, fight_remaining=600.0):
+        self.state = SimpleNamespace(
+            time=0.0, gcd_remaining=gcd_remaining, fight_remaining=fight_remaining, gcd_index=0,
         )
-        self._skill = skill
         self.history = []
 
-    def advance_to(self, timestamp):
-        state = self.state
-        seconds = float(timestamp) - float(state.time)
-        self.state = SimpleNamespace(
-            time=float(timestamp),
-            gcd_remaining=max(0.0, state.gcd_remaining - seconds),
-            downtime_remaining=0.0,
-            natural_mp_tick_progress=0.0,
-            cooldowns={},
-            statuses={},
-            dots={},
-            fight_remaining=getattr(state, "fight_remaining", 600.0),
-            ogcd_wait_boundary_pending=state.ogcd_wait_boundary_pending,
-            gcd_index=getattr(state, "gcd_index", 0),
-            current_gcd=2.5,
-        )
-        return SimpleNamespace(timestamp=float(timestamp), next_scheduled_event_time=None)
+    def apply_external_events(self, events):
+        return SimpleNamespace(accepted=True)
 
     def observe_at(self, timestamp, *, format="seconds", next_observation_timestamp=None):
-        del next_observation_timestamp
-        self.state.time = float(timestamp)
+        self.state.gcd_remaining = max(0.0, self.state.gcd_remaining - (timestamp - self.state.time))
+        self.state.time = timestamp
         if format == "vector":
             context = {"skill_history_context": list(self.history)}
         else:
             context = {
                 "time_seconds": self.state.time,
-                "gcd_index": getattr(self.state, "gcd_index", 0),
+                "gcd_index": self.state.gcd_index,
                 "current_gcd_seconds": 2.5,
                 "gcd_remaining_seconds": self.state.gcd_remaining,
                 "cast_remaining_seconds": 0.0,
@@ -138,7 +120,7 @@ class _FakeBackend:
         del kwargs
         self.state.time = float(timestamp)
         if action == "fire":
-            self.state.gcd_index = getattr(self.state, "gcd_index", 0) + 1
+            self.state.gcd_index += 1
         self.history.append({"skill_key": action})
         return SimpleNamespace(
             accepted=True,
@@ -164,7 +146,7 @@ def test_replay_compiles_missing_cache_and_retries(monkeypatch, tmp_path):
     )
     normalizer = SimpleNamespace(
         ensure_job_resources=lambda _job_tag: None,
-        normalization_contract={"version": 1},
+        cache_signature={"version": 1},
     )
     reader = object()
     load_calls = []
@@ -184,8 +166,9 @@ def test_replay_compiles_missing_cache_and_retries(monkeypatch, tmp_path):
     engine = object()
     action_space = replay_module.ActionSpace.from_job_tag("black_mage")
     vocab = SkillVocab.build_from_job_tag("black_mage")
-    assert replay_module._load_replay_cache(
-        config, "black_mage", normalizer, engine=engine, expected_action_space=action_space,
+    store = ReplayCacheStore(max_shards=24)
+    assert store.load(
+        config, job_tag="black_mage", normalizer=normalizer, engine=engine, expected_action_space=action_space,
         expected_skill_vocab=vocab,
     ) is reader
     assert len(load_calls) == 2
@@ -202,7 +185,6 @@ def test_replay_compiles_missing_cache_and_retries(monkeypatch, tmp_path):
                 "float_dtype": torch.float32,
                 "cache_dir": config.cache_dir,
                 "shard_size": 768,
-                "max_workers": 1,
                 "max_shards": 24,
                 "engine": engine,
             },
@@ -220,13 +202,13 @@ def test_replay_cache_store_reuses_reader_for_unchanged_scene(monkeypatch, tmp_p
         cache_shard_size=768,
         cache_max_shards=24,
     )
-    normalizer = SimpleNamespace(cache_signature={"version": 1})
+    normalizer = SimpleNamespace(cache_signature={"version": 1}, ensure_job_resources=lambda _job: None)
     reader = object()
     load_calls = []
 
     monkeypatch.setattr(
         replay_module,
-        "_load_replay_cache",
+        "load_raw_compiled_cache",
         lambda *args, **kwargs: load_calls.append((args, kwargs)) or reader,
     )
 
@@ -296,28 +278,6 @@ def test_replay_session_reset_reinitializes_backend_and_state_machine(constructo
     assert session._state_machine is None
 
 
-def test_replay_reset_for_trajectory_resets_scene_provider_before_session():
-    replay = object.__new__(AutoregressiveReplay)
-    calls = []
-
-    class FakeSceneProvider:
-        def reset(self):
-            calls.append("scene")
-
-    class FakeSession:
-        def reset(self, config, *, initial_timestamp):
-            del config, initial_timestamp
-            calls.append("session")
-
-    replay.scene_provider = FakeSceneProvider()
-    replay._session = FakeSession()
-    replay.config = SimpleNamespace(use_kv_cache=True)
-    replay._state_machine = SimpleNamespace(observe_at=lambda timestamp: calls.append(("observe", timestamp)) or timestamp)
-
-    assert replay._reset_for_trajectory(initial_timestamp=3.5) == 3.5
-    assert calls == ["scene", "session", ("observe", 3.5)]
-
-
 @pytest.fixture
 def constructor_config(tmp_path):
     return AutoregressiveReplayConfig(
@@ -346,8 +306,9 @@ def test_replay_requires_session_before_loading_scene(constructor_config):
 @pytest.mark.parametrize("use_kv_cache", [False, True])
 def test_replay_uses_session_normalizer_for_batch_builder(monkeypatch, constructor_config, use_kv_cache):
     session_normalizer = object()
-    schema = SimpleNamespace()
+    schema = SimpleNamespace(scene_feature_dim=lambda: 3)
     reader = SimpleNamespace(
+        num_samples=1,
         job_tag="black_mage",
         schema=schema,
         skill_feature_names=("kind",),
@@ -395,7 +356,6 @@ def test_replay_uses_session_normalizer_for_batch_builder(monkeypatch, construct
         captured["batch_normalizer"] = kwargs["normalizer"]
         return object()
 
-    monkeypatch.setattr(replay_module, "SceneTemplateProvider", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(replay_module, "LiveBatchBuilder", fake_batch_builder)
 
     AutoregressiveReplay(config, session=session)
@@ -528,7 +488,7 @@ def scripted_replay(constructor_config):
     replay.config = replace(
         constructor_config, initial_action=None, scene_duration_seconds=None, max_history=None, max_steps=2, max_gcds=1,
     )
-    replay.scene_provider = SimpleNamespace(reset=lambda: None, sync_state=lambda _state: None)
+    replay._scene = SceneFactScheduler(None)
     replay.backend = SimpleNamespace(configure_cache=lambda _enabled: None)
     return replay
 
@@ -542,65 +502,7 @@ def test_replay_waits_until_early_gcd_decision(scripted_replay):
         }[action_key],
     )
 
-    state = SimpleNamespace(
-        time=0.0,
-        gcd_remaining=1.0,
-        fight_remaining=600.0,
-        ogcd_wait_boundary_pending=False,
-    )
-
-    class ScriptedBackend:
-        def __init__(self, initial_state):
-            self.state = initial_state
-            self.actions = []
-            self.history = []
-
-        def observe_at(self, timestamp, *, format="seconds", next_observation_timestamp=None):
-            del next_observation_timestamp
-            self.state.time = float(timestamp)
-            context = (
-                {"skill_history_context": list(self.history)}
-                if format == "vector"
-                else {
-                    "time_seconds": self.state.time,
-                    "gcd_index": 0,
-                    "gcd_remaining_seconds": self.state.gcd_remaining,
-                    "cast_remaining_seconds": 0.0,
-                    "fight_remaining_seconds": self.state.fight_remaining,
-                    "current_gcd_seconds": 2.5,
-                }
-            )
-            return SimpleNamespace(
-                timestamp=self.state.time,
-                context=context,
-                next_scheduled_event_time=None,
-            )
-
-        def submit_action(self, timestamp, action_key):
-            self.actions.append((action_key, "submit"))
-            self.state.time = float(timestamp)
-            self.history.append({"skill_key": action_key})
-            return SimpleNamespace(
-                accepted=True,
-                queued=False,
-                reason="",
-                accepted_timestamp=float(timestamp),
-                effect_timestamp=float(timestamp),
-            )
-
-        def record_policy_action(self, timestamp, action_key, next_observation_timestamp):
-            del next_observation_timestamp
-            self.actions.append((action_key, "policy"))
-            self.state.time = float(timestamp)
-            self.history.append({"skill_key": action_key})
-
-        def advance_to(self, timestamp):
-            delta = float(timestamp) - float(self.state.time)
-            self.state.time = float(timestamp)
-            self.state.gcd_remaining = max(0.0, self.state.gcd_remaining - delta)
-            return SimpleNamespace(timestamp=self.state.time, next_scheduled_event_time=None)
-
-    replay._state_machine = ScriptedBackend(state)
+    replay._state_machine = _FakeBackend(gcd_remaining=1.0)
     seen_restrictions = []
 
     def predict(_canonical, *, gcd_phase, gcd_step, **_kwargs):
@@ -676,17 +578,7 @@ def test_replay_no_legal_candidate_waits_until_next_event_and_continues(scripted
     replay = scripted_replay
     replay.skill_book = SimpleNamespace(get=lambda _key: _FAKE_GCD_SKILL)
 
-    initial_state = SimpleNamespace(
-        time=0.0,
-        gcd_remaining=0.5,
-        downtime_remaining=0.0,
-        natural_mp_tick_progress=0.0,
-        cooldowns={},
-        statuses={},
-        dots={},
-        fight_remaining=600.0,
-    )
-    replay._state_machine = _FakeBackend(initial_state, _FAKE_GCD_SKILL)
+    replay._state_machine = _FakeBackend(gcd_remaining=0.5)
 
     def predict(_canonical, *, gcd_step, **_kwargs):
         if replay._state_machine.state.gcd_remaining > 0.0:
@@ -704,17 +596,7 @@ def test_replay_no_legal_candidate_reports_finished_fight(scripted_replay):
     replay = scripted_replay
     replay.config = replace(replay.config, max_steps=1)
 
-    state = SimpleNamespace(
-        time=600.0,
-        fight_remaining=0.0,
-        gcd_remaining=0.0,
-        downtime_remaining=0.0,
-        natural_mp_tick_progress=3.0,  # mp tick 已完成，避免产生等待事件
-        cooldowns={},
-        statuses={},
-        dots={},
-    )
-    replay._state_machine = _FakeBackend(state, _FAKE_GCD_SKILL)
+    replay._state_machine = _FakeBackend(fight_remaining=0.0)
     replay._predict_from_canonical = lambda *_args, **_kwargs: (_ for _ in ()).throw(
         NoLegalActionError("finished")
     )
@@ -727,17 +609,7 @@ def test_replay_rejects_unreached_max_gcd_target(scripted_replay):
     replay = scripted_replay
     replay.skill_book = SimpleNamespace(get=lambda _key: _FAKE_OGCD_SKILL)
 
-    state = SimpleNamespace(
-        time=0.0,
-        fight_remaining=600.0,
-        gcd_remaining=0.0,
-        downtime_remaining=0.0,
-        natural_mp_tick_progress=0.0,
-        cooldowns={},
-        statuses={},
-        dots={},
-    )
-    replay._state_machine = _FakeBackend(state, _FAKE_OGCD_SKILL)
+    replay._state_machine = _FakeBackend()
     replay._predict_from_canonical = lambda *_args, **_kwargs: ReplayRow(
         0,
         "amplifier",
