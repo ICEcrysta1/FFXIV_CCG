@@ -6,7 +6,6 @@ from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig
 from ccg_config.training import RunConfig
@@ -14,8 +13,9 @@ from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.schema import TrainingSchema
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import ModelInputContract
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from tests.training._causal_fixtures import make_state_groups
 from training.loop.checkpoint import _save_checkpoint, _validate_resume_checkpoint
@@ -387,7 +387,6 @@ def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
 
     from training.loop.checkpoint import _save_checkpoint
 
-    torch = pytest.importorskip("torch")
     model = torch.nn.Linear(1, 1)
     optimizer = torch.optim.AdamW(model.parameters())
     config = RunConfig(

@@ -28,7 +28,7 @@ def _action_penalty_indices(
 
 def _build_repetition_mask_cpu(batch: dict[str, Any], config: RepetitionConfig):
     """在输入准备阶段解析最近非 wait 动作，输出匹配复用静态查找表。"""
-    import torch
+    from ccg_kernels.pytorch.backend import torch
 
     shape = batch["action_legal_mask"].shape[:2]
     actions = batch.get("action_keys")
@@ -88,7 +88,7 @@ def build_repetition_penalty_mask(
     device,
 ):
     """返回 `[batch, action]` 的连续重复输出掩码。"""
-    import torch
+    from ccg_kernels.pytorch.backend import torch
 
     mask = batch.get("repetition_penalty_mask")
     if isinstance(mask, torch.Tensor) and batch.get("repetition_penalty_config") == config:

@@ -4,8 +4,6 @@ import io
 from pathlib import Path
 
 import pytest
-import torch
-from ccg_config.precision import load_precision_config
 from ccg_contracts.action_space import ActionSpace
 from ccg_data.cache.compiled_cache import (
     CACHE_FORMAT,
@@ -13,7 +11,9 @@ from ccg_data.cache.compiled_cache import (
 )
 from ccg_data.cache.scene_source import find_prepared_scene_source
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_runtime.pytorch.serialization import safe_torch_load
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_kernels.pytorch.serialization import safe_torch_load
 
 from tests import _scene_cache_fixtures as fixtures
 from tests._scene_cache_fixtures import _scene_sample
@@ -66,11 +66,11 @@ def test_readonly_cache_consumers_do_not_load_conversion_yaml(scene_cache, monke
         return original_open(file, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", open_with_broken_conversion_config)
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
     actions = ActionSpace.from_job_tag("black_mage")
-    args = {"int_dtype": precision.resolve_int_dtype(), "float_dtype": precision.resolve_float_dtype(),
+    args = {"int_dtype": precision.int_dtype, "float_dtype": precision.float_dtype,
                 "cache_dir": cache_dir}
     assert _select(root, cache_dir) == source
     assert select_prepared_training_sources(root, max_files=1, job_tag="black_mage", shard_size=768, **args) == [source]

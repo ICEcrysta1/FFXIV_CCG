@@ -9,17 +9,11 @@ from datetime import datetime
 from pathlib import Path
 
 from ccg_config.tensorboard import TensorBoardConfig, resolve_tensorboard_root
+from ccg_kernels.pytorch.tensorboard import resolve_summary_writer
 
 from .tensorboard_labels import tensorboard_tag
 
 _ACTIVE_WRITER_CLOSE_CALLBACKS: dict[int, Callable[[], None]] = {}
-
-
-def _resolve_summary_writer():
-    """延迟导入可选依赖，使未启用 TensorBoard 的路径不受影响。"""
-    from torch.utils.tensorboard import SummaryWriter
-
-    return SummaryWriter
 
 
 def create_tensorboard_writer(
@@ -36,7 +30,7 @@ def create_tensorboard_writer(
     root = resolve_tensorboard_root(output_dir, model_variant)
 
     try:
-        summary_writer = _resolve_summary_writer()
+        summary_writer = resolve_summary_writer()
     except ImportError as exc:
         raise RuntimeError(
             "TensorBoard is enabled but its dependency is missing. Run `uv sync --locked`."

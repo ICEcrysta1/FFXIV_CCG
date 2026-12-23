@@ -10,8 +10,7 @@ from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import asdict, is_dataclass
 
-import torch
-from torch import nn
+from ccg_kernels.pytorch.backend import nn, torch
 
 from .tensorboard_labels import tensorboard_tag
 

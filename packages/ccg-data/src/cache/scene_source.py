@@ -4,9 +4,9 @@ import logging
 import pickle
 from pathlib import Path
 
-from ccg_config.precision import load_precision_config
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_runtime.data.layout import PERCENTILE_BUCKETS, find_dataset_json_files
 
 from ..encoding.normalizer import Normalizer
@@ -34,9 +34,9 @@ def find_prepared_scene_source(
     if normalizer is None:
         normalizer = Normalizer()
     normalizer.ensure_job_resources(job_tag)
-    precision = load_precision_config()
-    int_dtype = precision.resolve_int_dtype()
-    float_dtype = precision.resolve_float_dtype()
+    precision = load_tensor_dtypes()
+    int_dtype = precision.int_dtype
+    float_dtype = precision.float_dtype
     shard_cache = CompiledShardCache(1)
     for source in candidates:
         reader = load_compiled_cache_for_source(

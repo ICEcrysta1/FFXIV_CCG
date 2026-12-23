@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-import torch
 from ccg_config.normalization import NormalizerConfig
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
@@ -18,6 +17,7 @@ from ccg_contracts.schema import (
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import NORMALIZER_CONTRACT_VERSION, Normalizer
+from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import ModelInputContract
 
 
@@ -124,3 +124,76 @@ def make_state_layout(actions=("ice", "fire", "wait")):
         make_state_groups({"player_state": ("previous_action_after.mp", "request_state.time_seconds")}, actions),
         ("previous_action_after", "request_state"), actions,
     )
+
+
+def make_kv_model(
+    *,
+    norm_first: bool = True,
+    full_attention_residuals: bool = False,
+    activation: str = "gelu",
+    n_heads: int = 2,
+    num_kv_heads: int = 1,
+    qk_norm_scale: float = 1.2,
+):
+    from common.policy.model import CausalPolicyModel
+
+    data_spec = make_data_spec(
+        num_actions=3,
+        base_state_dim=3, state_dim=9,
+        scene_dim=2,
+        skill_feature_dim=2,
+        num_scene_types=1,
+        action_to_vocab_id=(1, 2, 3), action_keys=("fire_iii", "fire_iv", "blizzard_iii"),
+        action_is_gcd=(True, True, True),
+        skill_feature_names=("potency", "cast_time.seconds"),
+    )
+    model = CausalPolicyModel(
+        data_spec,
+        ModelConfig(
+            d_model=16,
+            n_layers=2,
+            n_heads=n_heads,
+            num_kv_heads=num_kv_heads,
+            qk_norm_scale=qk_norm_scale,
+            ff_dim=32,
+            dropout=0.0,
+            transformer_norm_first=norm_first,
+            transformer_activation=activation,
+            full_attention_residuals=full_attention_residuals,
+        ),
+        vocab_size=8,
+    )
+    return model.eval()
+
+
+def make_kv_batch(history_length: int, *, current_state_offset: float = 0.0, changed_history: bool = False):
+    history_features = torch.arange(history_length * 2, dtype=torch.float32).reshape(
+        1, history_length, 2
+    )
+    history_states = torch.arange(history_length * 3, dtype=torch.float32).reshape(
+        1, history_length, 3
+    )
+    if changed_history and history_length:
+        history_features[:, 0, 0] += 100.0
+    current_state = torch.tensor([[0.1 + current_state_offset, 0.2, 0.3]])
+    history_resets = torch.zeros_like(history_states, dtype=torch.bool)
+    history_resets[:, :1] = True
+    return {
+        "history_skill_ids": torch.ones((1, history_length), dtype=torch.long),
+        "history_skill_features": history_features,
+        "history_state_vectors": torch.cat((history_states, torch.zeros((1, history_length, 6))), dim=-1),
+        "history_state_null_mask": torch.zeros(
+            (1, history_length, 3), dtype=torch.bool
+        ),
+        "history_state_reset_mask": history_resets,
+        "history_dead_positions": torch.empty((1, 0), dtype=torch.long),
+        "history_dead_mask": torch.zeros((1, 0), dtype=torch.bool),
+        "history_mask": torch.ones((1, history_length), dtype=torch.bool),
+        "current_state_vectors": torch.cat((current_state, torch.zeros((1, 6))), dim=-1),
+        "current_state_null_mask": torch.zeros((1, 3), dtype=torch.bool),
+        "current_state_reset_mask": torch.full_like(current_state, history_length == 0, dtype=torch.bool),
+        "action_legal_mask": torch.ones((1, 3), dtype=torch.bool),
+        "scene_vectors": torch.tensor([[[0.25, 0.5], [0.75, 1.0]]]),
+        "scene_types": torch.zeros((1, 2), dtype=torch.long),
+        "scene_mask": torch.ones((1, 2), dtype=torch.bool),
+    }

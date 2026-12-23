@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
 from ccg_cli import menu
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_analysis import analysis as analysis_main
 from ccg_models_analysis.outputs import attention as attention_output
 from matplotlib.colors import Normalize

@@ -6,11 +6,12 @@ import random
 from copy import deepcopy
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_data.collator import TrainingCollator
-from ccg_data.encoding.context_encoding import ContextEncoder, raw_state_delta
+from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_kernels.normalization.state import raw_state_delta
+from ccg_kernels.pytorch.backend import torch
 
 from common.policy.model import repetition as repetition_module
 from tests.training._causal_fixtures import (
@@ -22,7 +23,6 @@ from tests.training._common_fixtures import make_dataset, make_demo_pt
 
 
 def test_compact_collator_deduplicates_copied_bank_by_explicit_id(tmp_path):
-    pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="bank_id_demo")
     dataset = make_dataset([pt_path])
     original = dataset[1]
@@ -42,7 +42,6 @@ def test_compact_collator_deduplicates_copied_bank_by_explicit_id(tmp_path):
 
 
 def test_training_collator_pads_history_and_scene_lengths(tmp_path):
-    pytest.importorskip("torch")
     short_pt = make_demo_pt(tmp_path, ["fire_iii"], fight_id="short_demo")
     long_pt = make_demo_pt(
         tmp_path,
@@ -79,7 +78,6 @@ def test_training_collator_pads_history_and_scene_lengths(tmp_path):
 def test_training_collator_rejects_invalid_quality_supervision_on_cpu(
     tmp_path, levels, status, percentile, error,
 ):
-    torch = pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="invalid_quality")
     sample = make_dataset([pt_path])[0]
     sample = {
@@ -97,7 +95,6 @@ def test_training_collator_rejects_invalid_quality_supervision_on_cpu(
 def test_unweighted_dataloader_accepts_tagged_sample_without_percentile(
     tmp_path, collator_options,
 ):
-    torch = pytest.importorskip("torch")
     from training.loop.loss import compose_training_loss
 
     pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="legacy_tagged_quality")
@@ -128,7 +125,6 @@ def test_unweighted_dataloader_accepts_tagged_sample_without_percentile(
     ([3], "unannotated", "available annotation"),
 ])
 def test_unweighted_collator_still_rejects_invalid_quality_labels(tmp_path, levels, status, error):
-    torch = pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="invalid_unweighted_quality")
     sample = make_dataset([pt_path])[0]
     sample = {
@@ -143,7 +139,6 @@ def test_unweighted_collator_still_rejects_invalid_quality_labels(tmp_path, leve
 
 
 def test_training_collator_allows_unknown_percentile_for_untagged_samples(tmp_path):
-    torch = pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="unknown_quality")
     sample = make_dataset([pt_path])[0]
     samples = [
@@ -168,7 +163,6 @@ def test_quality_padding_preserves_cast_broadcast_and_device(
     source_device, default_device, int_dtype_name,
 ):
     """padding 保留逐行转换，不能由首行 dtype 截断后续标签，也不改变广播输入。"""
-    torch = pytest.importorskip("torch")
     from ccg_data.collator import _collate_quality_supervision
 
     if "cuda" in (source_device, default_device) and not torch.cuda.is_available():
@@ -184,7 +178,7 @@ def test_quality_padding_preserves_cast_broadcast_and_device(
     int_dtype = getattr(torch, int_dtype_name)
     with torch.device(default_device):
         batch = _collate_quality_supervision(
-            samples, torch=torch, int_dtype=int_dtype, float_dtype=torch.float32,
+            samples, int_dtype=int_dtype, float_dtype=torch.float32,
         )
 
     assert batch["quality_label_levels"].tolist() == [[1, 0], [257, 3], [2, 0], [1, 3], [0, 0], [0, 0]]
@@ -199,24 +193,22 @@ def test_quality_padding_preserves_cast_broadcast_and_device(
 @pytest.mark.parametrize("shape", [(2, 1), (0, 2), (2, 0), (1, 2, 1), (0, 1, 0)])
 def test_quality_padding_rejects_shapes_that_cannot_broadcast_to_one_row(shape):
     """不能通过 flatten 意外接受原先切片赋值拒绝的标签矩阵。"""
-    torch = pytest.importorskip("torch")
     from ccg_data.collator import _collate_quality_supervision
 
     samples = [{"quality_label_levels": torch.ones(shape, dtype=torch.int32), "metadata": {}}]
     with pytest.raises(RuntimeError, match="expand"):
         _collate_quality_supervision(
-            samples, torch=torch, int_dtype=torch.int32, float_dtype=torch.float32,
+            samples, int_dtype=torch.int32, float_dtype=torch.float32,
         )
 
 
 def test_quality_padding_preserves_all_empty_and_missing_labels():
-    torch = pytest.importorskip("torch")
     from ccg_data.collator import _collate_quality_supervision
 
     batch = _collate_quality_supervision(
         [{"quality_label_levels": torch.empty((1, 0), dtype=torch.int64), "metadata": {}},
          {"metadata": {}}],
-        torch=torch, int_dtype=torch.int32, float_dtype=torch.float32,
+        int_dtype=torch.int32, float_dtype=torch.float32,
     )
     assert batch["quality_label_levels"].shape == batch["quality_label_mask"].shape == (2, 0)
     assert batch["quality_label_levels"].dtype == torch.int32
@@ -369,7 +361,6 @@ def test_training_collator_requires_current_state_action_values(tmp_path):
 
 
 def test_training_collator_preserves_dynamic_action_values_from_state(tmp_path):
-    torch = pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="dynamic_value_batch_demo")
     sample = dict(make_dataset([pt_path])[0])
     runtime_values = torch.arange(len(sample["action_keys"]), dtype=sample["action_values"].dtype)
@@ -379,7 +370,6 @@ def test_training_collator_preserves_dynamic_action_values_from_state(tmp_path):
 
 
 def test_training_collator_truncates_only_early_history_and_preserves_scene(tmp_path):
-    torch = pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="history_demo")
     dataset = make_dataset([pt_path])
     sample = dict(dataset[1])
@@ -430,7 +420,6 @@ def test_training_collator_truncates_only_early_history_and_preserves_scene(tmp_
 
 
 def test_training_collator_preserves_fixed_output_order_and_label_mapping(tmp_path):
-    torch = pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="fixed_action_demo")
     dataset = make_dataset([pt_path])
     samples = [dataset[1], dataset[0]]

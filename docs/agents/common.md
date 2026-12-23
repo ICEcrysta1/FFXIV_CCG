@@ -10,38 +10,18 @@
 FFXIV_CCG/
 └── common/                                           跨顶层共享组件，按职责分包；模块内部 helper 留在所属顶层模块
     ├── policy/                                       跨预训练、GRPO、回放和 ONNX 共用的策略模型
-    │   ├── model/                                    按注意力、网络层和执行路径分类的策略模型组件
-    │   │   ├── attention/                            注意力计算、可见性 mask 与位置编码
+    │   ├── model/                                    策略模型、输入层与训练和推理的编排
+    │   │   ├── layers/                               场景、技能和状态输入投影
     │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── attention_masks.py                因果可见性、padding、cache 后缀 mask 与分析矩阵构建
-    │   │   │   ├── attention_utils.py                Q/K/V 投影、CUDA 训练的 MHA 合并投影、头维度整形与 Transformer 层收尾辅助
-    │   │   │   ├── attention_variants.py             因果注意力的手工、SDPA、变长头宽对齐及重算执行路径
-    │   │   │   ├── grouped_attention.py              MQA/GQA 投影、CUDA 训练合并 Q/K/V 投影与按 KV 组 SDPA 适配
-    │   │   │   └── position_encoding.py              唯一 RoPE 实现；一次编码共享 FP32 三角函数表
-    │   │   ├── layers/                               输入投影、Transformer 层、激活与残差结构
-    │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── activation.py                     Transformer 主干 FFN 激活算法：选项校验、门控判定、隐层宽度折算与门控合成
-    │   │   │   ├── attention_residual.py             Full Attention Residual 深度聚合器
-    │   │   │   ├── hyper_connections_cuda.py         CUDA 训练专用 HC 系数与 Sinkhorn 的 Triton 前后向核、首层广播梯度归约、支持尾列的四路投影梯度分组归约、投影与读流 RMS 梯度累加及残差混合反向核
-    │   │   │   ├── input_encoder.py                  技能、状态与 scene 独立内容投影；死亡使用独立 FP32 embedding 并按动作边界插入，content 与 role 相加后统一无参数 RMSNorm，历史/当前状态共享参数，生成交错布局和逻辑位置，BC 训练可在投影前压紧有效行
-    │   │   │   ├── residual_mix.py                   Hyper-Connections 多路残差、动态 pre/post 混合、Sinkhorn 归一化、CUDA 训练融合前后向与重算及 CPU 局部重算，供 attention/FFN 共用
-    │   │   │   ├── swiglu_cuda.py                    CUDA BF16 训练复用 dropout 掩码，融合激活裁剪、门控和两路投影的梯度写回
-    │   │   │   └── transformer.py                    无参数 RMSNorm Transformer 层、FFN 激活/门控、CUDA 双投影合并与门控前后向融合、CPU 局部重算、整块重算开关和逐层运行诊断，不依赖分析 trace
-    │   │   ├── execution/                            训练、KV-cache 与分析共用的模型执行组件
-    │   │   │   ├── __init__.py                       轻量包入口
-    │   │   │   ├── causal_encoder.py                 单一因果层/encoder 执行、变长注意力能力检查、复用紧凑输入的样本边界，按有效长度分档捕获与重放训练主干 CUDA 图、Hyper-Connections 多路残差与跨子层 pre 传递、激活重算及 Full AttnRes，供训练、cache 与 trace 共用
-    │   │   │   ├── kv_cache.py                       推理专用 scene/history prefix 分层 KV-Cache，分别记录历史动作数与独立 token 数
-    │   │   │   └── trace.py                          逐层 hidden 提取与可选的逐头注意力矩阵。仅提取 hidden 时复用 SDPA
-    │   │   ├── __init__.py                           策略模型组件导出入口
+    │   │   │   └── input_encoder.py                  技能、状态与 scene 独立内容投影；死亡使用独立 FP32 embedding 并按动作边界插入，content 与 role 相加后统一无参数 RMSNorm，历史/当前状态共享参数，生成交错布局和逻辑位置，BC 训练可在投影前压紧有效行
+    │   │   ├── __init__.py                           导出 CausalPolicyModel
     │   │   ├── model.py                              固定动作因果策略模型，trace 通过 collect_attention 控制注意力采集，独立无 bias 动作头、FP32 softcap 与 checkpoint 架构校验，输入技能 embedding 和输出头分别训练
     │   │   └── repetition.py                         连续重复动作软惩罚策略
     │   └── __init__.py                               策略共享层入口，不隐式导入可选依赖
     ├── training/                                     跨 BC 与 GRPO 共用的优化器、训练指标与监控组件
     │   ├── __init__.py                               轻量包入口，不隐式加载计算或监控依赖
-    │   ├── master_weights.py                         低精度模型的 FP32 主权重与优化器状态，保留小更新、兼容旧状态迁移并完整保存恢复累计值
     │   ├── metrics.py                                设备端指标累积与集中 CPU 读取
-    │   ├── muon_cuda.py                              CUDA Muon 动量更新与方向打包、权重衰减与参数写回的 Triton 融合核
-    │   ├── optimizer.py                              BC/GRPO 共用的 AdamW 或主干 Muon + 辅助 AdamW 装配、CUDA 同形矩阵分批更新、参数分组、调度与状态保存恢复
+    │   ├── optimizer.py                              按模型参数名称和共享关系划分 Muon 与 AdamW 参数组，调用算子包构建优化器
     │   ├── tensorboard.py                            BC 与 GRPO 共用的可选 SummaryWriter，创建运行目录并写入有限数值标量
     │   ├── tensorboard_labels.py                     BC/GRPO 共用的中文展示标签；按实际参数路径动态生成层号，保留原始参数路径与动作标识，不修改训练指标键
     │   └── tensorboard_monitor.py                    BC/GRPO 模型诊断：真实输入结构图、确定性有界权重/梯度分布、输入技能/独立输出头 Projector、配置 Text/HParams 和 BC 验证混淆矩阵/PR 曲线
@@ -118,7 +98,7 @@ FFXIV_CCG/
 ├── packages/
 │   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择、下载、标注、转换、模型分析、ONNX 导出、回放和 TensorBoard 启停
 │   ├── ccg-config/                                   uv 工作区成员，统一读取 Python 端的 YAML 和根目录 .env，装配游戏、策略与训练配置
-│   │   ├── pyproject.toml                            将 ccg_config 映射到 src/，声明 python-dotenv、PyYAML 和可选的 PyTorch 依赖
+│   │   ├── pyproject.toml                            将 ccg_config 映射到 src/，声明 python-dotenv 和 PyYAML 依赖
 │   │   ├── src/
 │   │   │   ├── __init__.py                           轻量包入口
 │   │   │   ├── action_quality.py                     解析标注分析器的路径与资源限制，以及训练损失的排名衰减曲线与等级权重
@@ -131,7 +111,7 @@ FFXIV_CCG/
 │   │   │   ├── oversampling.py                       职业模型的过采样动作模式、忽略动作和序列权重解析
 │   │   │   ├── policy.py                             按职业和模型变体合并策略清单，校验 ModelConfig 与 BC 和 GRPO 共用的 PolicyRunConfig，解析设备、checkpoint 与缓存路径
 │   │   │   ├── policy_actions.py                     独立 policy 控制动作定义与校验
-│   │   │   ├── precision.py                          模型与缓存张量精度、别名和 FP32 边界，按需解析 PyTorch dtype 与 checkpoint 参数精度
+│   │   │   ├── precision.py                          校验模型与缓存精度配置，统一精度别名和 FP32 边界
 │   │   │   ├── project.py                            统一读取 YAML 映射和根目录 .env，解析项目路径、并发数与端口，装配系统和职业配置，缓存 schema 与决策时序
 │   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
 │   │   │   ├── replay.py                             自回归回放配置数据类
@@ -151,7 +131,7 @@ FFXIV_CCG/
 │   │   │   └── skill_vocab.py                        正式技能与 policy 动作组成的模型技能词表
 │   │   └── tests/                                    状态布局、动作、词表与模型输入规格测试
 │   ├── ccg-data/                                     uv 工作区成员，负责训练数据选择、缓存读写格式、样本合批和模型输入编码
-│   │   ├── pyproject.toml                            将 ccg_data 映射到 src/，声明配置、契约、运行工具和 PyTorch 依赖
+│   │   ├── pyproject.toml                            声明配置、契约、运行工具和 ccg-kernels 依赖
 │   │   ├── src/
 │   │   │   ├── cache/                                转换、训练和回放共享的数据来源与缓存格式
 │   │   │   │   ├── __init__.py                       轻量包入口
@@ -161,9 +141,9 @@ FFXIV_CCG/
 │   │   │   │   └── source_selection.py               转换与训练共用的副本比例配额、区间均分和同区间失败补位候选顺序
 │   │   │   ├── encoding/                             模型外的输入编码与历史窗口
 │   │   │   │   ├── __init__.py                       轻量包入口
-│   │   │   │   ├── context_encoding.py               FP32 窗口提取、绝对状态编码、时间重锚、差分与场景裁剪，缩放由 normalizer 处理
+│   │   │   │   ├── context_encoding.py               窗口提取、绝对状态编码、时间重锚与场景裁剪，使用共享归一化算子
 │   │   │   │   ├── history_window.py                 完整历史游标到分段窗口长度的纯函数；场景、状态／动作和死亡事件共享预算，超限保留最近 K 条动作后重新累积
-│   │   │   │   ├── normalizer.py                     字段归一化规则与统一 FP32 截断/除法入口；保存相对时间与绝对时长尺度、职业单位及独立技能状态的注册充能上限
+│   │   │   │   ├── normalizer.py                     字段缩放规则、时间尺度、职业单位和技能充能上限，调用共享 FP32 归一化算子
 │   │   │   │   └── state_features.py                 canonical 状态的唯一 reader 与编码后唯一拼接器；拒绝错序、非有限值和非二值可用性
 │   │   │   ├── __init__.py                           轻量包入口
 │   │   │   ├── collator.py                           按 `history_bank_id` 合并历史引用，补齐历史和场景，预计算可见场景宽度、历史动作数、死亡标记数和有效 token 总数，堆叠当前状态和固定动作监督
@@ -178,6 +158,87 @@ FFXIV_CCG/
 │   ├── ccg-fight-engine-black-mage/                  黑魔职业库与黑魔回放基线
 │   ├── ccg-fight-engine-machinist/                   机工职业库与机工回放基线
 │   ├── ccg-fight-engine-python/                      装配核心及两个职业库的 PyO3 原生扩展
+│   ├── ccg-kernels/                                  uv 工作区的 PyTorch 和 Triton 算子包，按技术分类
+│   │   ├── pyproject.toml                            声明 PyTorch CUDA 构建、Triton 和配置、契约依赖
+│   │   ├── src/
+│   │   │   ├── __init__.py                           轻量包入口，不初始化 PyTorch 或 CUDA
+│   │   │   ├── adamw/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── optimizer.py                      AdamW 构造与低精度参数的主权重选择
+│   │   │   ├── attention/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   ├── attention_masks.py                因果可见性、补齐、KV 后缀和分段掩码
+│   │   │   │   ├── attention_utils.py                Q/K/V 投影、训练合并投影与头维度拆合
+│   │   │   │   ├── attention_variants.py             变长 FlashAttention、SDPA、显式权重与重算
+│   │   │   │   └── grouped_attention.py              MQA/GQA 投影、按 KV 分组计算与掩码适配
+│   │   │   ├── attnres/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── attention_residual.py             Full AttnRes 的深度聚合与梯度重算
+│   │   │   ├── causal/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   ├── encoder.py                        因果层和整序列编码、残差流、压紧训练与 CUDA 图入口
+│   │   │   │   └── trace.py                          逐层隐藏状态和可选的逐头注意力矩阵
+│   │   │   ├── cuda_graph/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── training.py                       按有效 token 数分档捕获与重放 CUDA 前反向图，复用显存池
+│   │   │   ├── kv_cache/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── prefix.py                         前缀匹配、逐层 K/V 创建与追加、当前状态单独读出
+│   │   │   ├── losses/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   ├── action_quality.py                 按质量标注和排名计算交叉熵及辅助损失的逐样本权重
+│   │   │   │   ├── grpo.py                           相对贪心基线的组内优势、裁剪策略损失、KL 和熵
+│   │   │   │   ├── primary.py                        FP32 逐样本交叉熵与加权归约
+│   │   │   │   └── value_preference.py               高价值目标相对低价值合法动作的排序损失
+│   │   │   ├── master_weights/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── optimizer.py                      低精度模型的 FP32 主权重、梯度传递和优化器状态恢复
+│   │   │   ├── mhc/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   ├── hyper_connections_cuda.py         Triton 系数与 Sinkhorn 前反向、首层广播、投影、读流与混合梯度归约
+│   │   │   │   └── residual_mix.py                   多路残差的动态混合、训练融合路径选择与局部重算
+│   │   │   ├── muon/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   ├── muon_cuda.py                      Triton 动量打包、权重衰减和矩阵更新写回
+│   │   │   │   └── optimizer.py                      同形矩阵批量 Newton-Schulz 更新及 Muon 与 AdamW 的组合状态
+│   │   │   ├── normalization/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   ├── features.py                       技能、状态和场景特征的 FP32 截断和缩放
+│   │   │   │   ├── qk.py                             RoPE 后逐头 Q/K 归一化和变长训练的融合编译路径
+│   │   │   │   ├── rms.py                            常规和压紧输入共用的无参数 RMSNorm
+│   │   │   │   └── state.py                          FP32 状态差分、空值与缺失前驱的重置掩码
+│   │   │   ├── onnx/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── tensors.py                        通过 DLPack 和 I/O Binding 执行 ORT 推理，保持张量精度
+│   │   │   ├── packing/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── sequence.py                       逻辑位置编号、死亡标记布局、样本边界和序列压紧
+│   │   │   ├── preln/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── transformer.py                    Transformer 子层、无参数 RMSNorm、FFN 重算开关和残差收尾
+│   │   │   ├── pytorch/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   ├── backend.py                        供业务模块直接导入的原生 torch、nn、函数、重算与数据加载对象
+│   │   │   │   ├── execution.py                      批次设备迁移和按精度选择 autocast 上下文
+│   │   │   │   ├── fields.py                         按字段契约解析 dtype 并检查张量形状与类型
+│   │   │   │   ├── precision.py                      将配置精度解析成张量类型，读取 checkpoint 的参数精度
+│   │   │   │   ├── serialization.py                  以 weights_only 和类型允许列表读取缓存与 checkpoint，处理跨平台路径
+│   │   │   │   └── tensorboard.py                    按需加载 PyTorch 的 SummaryWriter
+│   │   │   ├── relu/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── activation.py                     非门控前馈层选用的原生 ReLU 和 GELU
+│   │   │   ├── rope/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   └── position_encoding.py              旋转位置编码与层间共享的 FP32 三角函数表
+│   │   │   ├── sampling/
+│   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   ├── logits.py                         动作分数的 FP32 softcap、合法性过滤、排序与采样
+│   │   │   │   └── top_p.py                          回放与策略更新共用的概率截断和归一化，更新时保留已采样动作
+│   │   │   └── swiglu/
+│   │   │       ├── __init__.py                       子包入口
+│   │   │       ├── activation.py                     FP32 门控裁剪、双投影合并、编译激活与 dropout 自动求导
+│   │   │       └── swiglu_cuda.py                    BF16 训练复用原生 dropout 掩码，融合两路投影的梯度写回
+│   │   └── tests/                                    对应各算子目录的数值、梯度和执行路径回归
 │   ├── ccg-models/                                   uv 工作区成员，管理策略模型的 checkpoint 输入契约
 │   │   ├── pyproject.toml                            将 ccg_models 映射到 src/，声明配置、契约和数据包依赖
 │   │   ├── src/
@@ -187,7 +248,7 @@ FFXIV_CCG/
 │   ├── ccg-models-analysis/                          uv 工作区成员，负责模型分析、缓存补编译与分析图输出
 │   ├── ccg-models-export/                            uv 工作区成员，负责 ONNX 导出、部署契约、ORT 运行时验证与发布状态校验
 │   ├── ccg-models-replay/                            uv 工作区成员，负责模型自回归回放、并行轨迹调度、PPG 评估和 PT/ORT 一致性验证
-│   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、战斗引擎适配、PyTorch 与 ONNX Runtime 执行及场景调度
+│   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、战斗引擎适配、ONNX Runtime 会话及场景调度
 │   └── ccg-tensorboard/                              uv 工作区成员，负责 BC 和 GRPO 的 TensorBoard 服务、就绪检查和进程回收
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交

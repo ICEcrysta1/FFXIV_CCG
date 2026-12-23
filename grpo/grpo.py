@@ -22,9 +22,9 @@ from ccg_config.policy import (
     resolve_policy_model_config_path,
     resolve_policy_model_identity,
 )
-from ccg_config.precision import load_precision_config
 from ccg_config.project import resolve_project_path
 from ccg_data.cache.prepared_sources import select_prepared_training_sources
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
 from grpo.config import load_grpo_run_config
 from grpo.trainer import run_grpo_training
@@ -37,13 +37,13 @@ def _load_grpo_scenes(config, max_files: int | None) -> list[Path]:
     if config.job_tag is None:
         raise ValueError("GRPO job_tag is required for real training scenes")
 
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
     return select_prepared_training_sources(
         config.raw_data_dir,
         max_files=max_files,
         job_tag=config.job_tag,
-        int_dtype=precision.resolve_int_dtype(),
-        float_dtype=precision.resolve_float_dtype(),
+        int_dtype=precision.int_dtype,
+        float_dtype=precision.float_dtype,
         cache_dir=resolve_policy_cache_dir(config.job_tag),
         shard_size=config.compiled_cache_shard_size,
         max_shards=config.compiled_cache_max_shards,

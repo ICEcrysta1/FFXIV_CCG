@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-import torch
 from ccg_contracts.context_fields import (
     CURRENT_STATE_RAW_FIELDS,
     ENCODING_BANK_FIELDS,
@@ -13,38 +12,13 @@ from ccg_contracts.context_fields import (
     tensor_dimensions,
 )
 from ccg_contracts.schema import StateFeatureLayout, TrainingSchema
-from torch import nn
+from ccg_kernels.normalization.features import normalize_values
+from ccg_kernels.normalization.state import validate_raw_state
+from ccg_kernels.pytorch.backend import nn, torch
+from ccg_kernels.pytorch.fields import validate_tensor
 
-from .normalizer import Normalizer, _normalize_values
+from .normalizer import Normalizer
 from .state_features import assemble_state_inputs
-
-
-def raw_state_delta(
-    values: torch.Tensor,
-    nulls: torch.Tensor,
-    previous_values: torch.Tensor | None = None,
-    previous_nulls: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """已知前驱求差；没有前驱或前驱缺失时保留 ABS 并显式标记 reset。"""
-    _validate_raw_state(values, nulls)
-    if (previous_values is None) != (previous_nulls is None):
-        raise ValueError("previous_values and previous_nulls must be provided together")
-    known = ~nulls
-    if previous_values is None:
-        return values.masked_fill(nulls, 0.0), known
-    _validate_raw_state(previous_values, previous_nulls)
-    if previous_values.shape != values.shape or previous_values.device != values.device:
-        raise ValueError("previous state must have the same shape and device")
-    reset = known & previous_nulls
-    delta = torch.where(reset, values, values - previous_values)
-    return delta.masked_fill(nulls, 0.0), reset
-
-
-def _validate_raw_state(values: torch.Tensor, nulls: torch.Tensor) -> None:
-    if values.dtype != torch.float32:
-        raise ValueError("raw state values must remain FP32 before context encoding")
-    if nulls.dtype != torch.bool or nulls.shape != values.shape or nulls.device != values.device:
-        raise ValueError("raw state null masks must be boolean with matching shape and device")
 
 
 class ContextEncoder(nn.Module):
@@ -105,7 +79,7 @@ class ContextEncoder(nn.Module):
             raise ValueError("ContextEncoder requires raw states and scenes; an encoded batch cannot be encoded twice")
         current_abs = batch["current_state_abs_values"]
         current_null = batch["current_state_null_mask"]
-        _validate_raw_state(current_abs, current_null)
+        validate_raw_state(current_abs, current_null)
         if current_abs.ndim != 2 or current_abs.shape[-1] != self.base_state_dim:
             raise ValueError("current raw states must have shape [batch, base_state_dim]")
         if current_abs.device != self.state_divisors.device or self.state_divisors.dtype != torch.float32:
@@ -117,13 +91,13 @@ class ContextEncoder(nn.Module):
         dimensions = tensor_dimensions(self, batch=current_abs.shape[0], history=history_mask.shape[1],
                                        skill_feature_dim=dense["history_skill_features"].shape[-1])
         for field in CURRENT_STATE_RAW_FIELDS:
-            field.validate_tensor(batch[field.name], dimensions, torch=torch)
+            validate_tensor(field, batch[field.name], dimensions)
         for field in HISTORY_RAW_FIELDS:
-            field.validate_tensor(dense[field.name], dimensions, torch=torch,
+            validate_tensor(field, dense[field.name], dimensions,
                                   float_dtype=dense["history_skill_features"].dtype)
         history_abs = dense["history_state_abs_values"]
         history_null = dense["history_state_null_mask"]
-        _validate_raw_state(history_abs, history_null)
+        validate_raw_state(history_abs, history_null)
         if history_abs.shape != (*history_mask.shape, self.base_state_dim):
             raise ValueError("history raw states must have shape [batch, history, base_state_dim]")
         has_history = history_mask.any(dim=1)
@@ -183,19 +157,19 @@ class ContextEncoder(nn.Module):
         return {"history_" + name: batch["history_bank_" + name][safe_indices] for name in names}
 
     def _encode_state(self, absolute, delta, nulls, reset, anchor):
-        _validate_raw_state(delta, nulls)
+        validate_raw_state(delta, nulls)
         if reset.dtype != torch.bool or reset.shape != absolute.shape or reset.device != absolute.device:
             raise ValueError("state reset masks must be boolean with matching shape and device")
         reset = reset & self.state_time_mask & ~nulls
         absolute = torch.where(self.state_time_mask, absolute - anchor, absolute)
         bounded = torch.minimum(torch.maximum(absolute, self.state_absolute_lower), self.state_absolute_upper)
         values = torch.where(self.state_time_mask & ~reset, delta, bounded)
-        values = _normalize_values(values, self.state_divisors)
+        values = normalize_values(values, self.state_divisors)
         return values.masked_fill(nulls, -1.0), reset
 
     def _encode_skill_state(self, values):
         """技能表逐快照保留绝对值，只应用注册字段的归一化尺度。"""
-        return _normalize_values(values, self.skill_state_divisors,
+        return normalize_values(values, self.skill_state_divisors,
                                  lower=self.skill_state_lower, upper=self.skill_state_upper)
 
     def _encode_scene(self, batch, anchor):
@@ -229,8 +203,8 @@ class ContextEncoder(nn.Module):
             (self.scene_end_indices, torch.diff(ends, dim=1, prepend=torch.zeros_like(ends[:, :1])), self.time_scale),
             (self.scene_duration_indices, ends - starts, self.duration_scale),
         ):
-            values.scatter_(-1, indices[types][..., None], _normalize_values(encoded, scale)[..., None])
-        counts = _normalize_values(values, self.target_count_max, lower=0.0, upper=self.target_count_max)
+            values.scatter_(-1, indices[types][..., None], normalize_values(encoded, scale)[..., None])
+        counts = normalize_values(values, self.target_count_max, lower=0.0, upper=self.target_count_max)
         values = torch.where(self.scene_count_mask[types], counts, values)
         values = values.masked_fill(~self.scene_feature_mask[types] | ~mask[..., None], 0.0)
         types = types.masked_fill(~mask, 0)

@@ -8,10 +8,10 @@ from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
-import torch
 from ccg_config.policy import PolicyRunConfig
 from ccg_contracts.data_spec import DataSpec
-from ccg_runtime.pytorch.serialization import safe_torch_load, stringify_paths
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load, stringify_paths
 
 from .config import GrpoConfig
 

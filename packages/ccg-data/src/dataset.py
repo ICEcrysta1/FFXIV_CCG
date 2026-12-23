@@ -13,7 +13,7 @@ from ccg_contracts.context_fields import (
     RAW_SCENE_FIELDS,
 )
 from ccg_contracts.skill_vocab import SkillVocab
-from torch.utils.data import Dataset
+from ccg_kernels.pytorch.backend import Dataset
 
 from .cache.compiled_cache import (
     DEFAULT_CACHE_MAX_SHARDS,

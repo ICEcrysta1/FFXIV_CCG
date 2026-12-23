@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import torch
+from ccg_kernels.pytorch.backend import torch
 from matplotlib import colormaps
 
 from ..context import AnalysisContext, analysis_batches

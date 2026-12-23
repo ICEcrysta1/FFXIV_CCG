@@ -16,7 +16,6 @@ from ccg_data.cache.compiled_cache import (
     pack_compiled_shard,
 )
 from ccg_runtime.data.file_inventory import FileInventory
-from ccg_runtime.pytorch.dependencies import import_torch
 
 
 def write_compiled_cache_stream(
@@ -40,7 +39,8 @@ def write_compiled_cache_stream(
     if num_samples < 0:
         raise ValueError("compiled cache num_samples must be >= 0")
 
-    torch = import_torch()
+    from ccg_kernels.pytorch.backend import torch
+
     cache_path = Path(cache_path)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     shard_files: list[str] = []

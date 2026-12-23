@@ -2,13 +2,13 @@
 
 from types import SimpleNamespace
 
-from ccg_config.precision import load_precision_config
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
 )
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_runtime.data.json_io import atomic_write_json
 
 from tests import _scene_cache_fixtures as fixtures
@@ -24,9 +24,9 @@ def test_conversion_inventory_only_reloads_changed_and_new_caches(scene_cache, m
     sources = [create(f"FRU/90-100/{name}.json.br") for name in ("a", "b", "c", "d")]
     actions = ActionSpace.from_job_tag("black_mage")
     vocab = SkillVocab.build_from_job_tag("black_mage")
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
     args = {"job_tag": "black_mage", "normalizer": Normalizer(), "cache_dir": cache_dir, "shard_size": 768,
-                "int_dtype": precision.resolve_int_dtype(), "float_dtype": precision.resolve_float_dtype(),
+                "int_dtype": precision.int_dtype, "float_dtype": precision.float_dtype,
                 "expected_action_space": actions, "expected_skill_vocab": vocab,
                 "engine": SimpleNamespace(job_tag="black_mage", capacity=2)}
     assert compiler.precompile_raw_training_caches(sources, **args) == sources

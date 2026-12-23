@@ -6,7 +6,6 @@ from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.policy import (
     load_model_config,
     load_policy_config,
@@ -14,6 +13,7 @@ from ccg_config.policy import (
 )
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay import config as replay_config_module
 from ccg_models_replay.config import load_replay_config
 from ccg_runtime.data.json_io import atomic_write_json

@@ -15,22 +15,9 @@ from ccg_config.normalization import (
 )
 from ccg_config.policy_actions import load_policy_actions
 from ccg_config.precision import FP32_MAX, FP32_MIN_NORMAL
-from ccg_runtime.pytorch.dependencies import import_torch
 
 # 4：字段单位统一声明，分别保存相对时间与绝对时长尺度，并冻结技能状态的注册充能上限。
 NORMALIZER_CONTRACT_VERSION = 4
-
-
-def _normalize_values(values, divisor, *, lower=None, upper=None):
-    """所有特征共用 FP32 截断与除法，不将已损失精度的原料静默转型。"""
-    torch = import_torch()
-    if values.dtype != torch.float32 or (
-        isinstance(divisor, torch.Tensor) and divisor.dtype != torch.float32
-    ):
-        raise ValueError("normalization values and divisors must be FP32")
-    if lower is not None or upper is not None:
-        values = values.clamp(min=lower, max=upper)
-    return values / divisor
 
 
 class Normalizer:
@@ -285,6 +272,9 @@ class Normalizer:
 
     def normalize_skill_features(self, tensor, feature_names):
         """按 skill 字段名归一化技能数值特征。"""
+        from ccg_kernels.normalization.features import normalize_values
+        from ccg_kernels.pytorch.backend import torch
+
         removed = {"time_seconds", "available_charges", "next_cooldown_seconds"}
         if any(str(name).rsplit(".", 1)[-1] in removed for name in feature_names):
             raise ValueError("removed skill time/charge features; rebuild old input artifacts")
@@ -298,16 +288,16 @@ class Normalizer:
             charge_limits = tensor[..., names.index("max_charges") : names.index("max_charges") + 1]
             if not bool((charge_limits.isfinite() & (charge_limits > 0)).all()):
                 raise ValueError("skill max_charges must be finite and positive")
-        if tensor.dtype != import_torch().float32:
+        if tensor.dtype != torch.float32:
             raise ValueError("skill normalization values must be FP32")
         for index, feature_name in enumerate(feature_names):
             if feature_name == "max_charges":
-                result[..., index : index + 1] = _normalize_values(
+                result[..., index : index + 1] = normalize_values(
                     tensor[..., index : index + 1], charge_limits,
                 )
                 continue
             rule = self._field_rule(str(feature_name))
-            result[..., index : index + 1] = _normalize_values(
+            result[..., index : index + 1] = normalize_values(
                 tensor[..., index : index + 1], rule.divisor,
                 lower=rule.absolute_lower, upper=rule.absolute_upper,
             )

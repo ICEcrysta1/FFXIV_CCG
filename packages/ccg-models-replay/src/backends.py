@@ -10,15 +10,9 @@ from pathlib import Path
 from time import perf_counter
 from typing import Protocol
 
-import torch
 from ccg_config.onnx import ORT_PROVIDER_CUDA
 from ccg_config.policy import ModelConfig
-from ccg_config.precision import (
-    PRECISION_BF16,
-    PRECISION_FLOAT16,
-    checkpoint_parameter_dtype,
-    model_dtype,
-)
+from ccg_config.precision import PRECISION_BF16, PRECISION_FLOAT16
 from ccg_config.repetition import (
     RepetitionConfig,
     parse_repetition_config,
@@ -27,6 +21,11 @@ from ccg_config.repetition import (
 from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.onnx.tensors import run_ort_tensors
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import autocast_context
+from ccg_kernels.pytorch.precision import checkpoint_parameter_dtype, model_dtype
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import ModelInputContract
 from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
 from ccg_models_export.contracts.deployment_contract import DeploymentManifest
@@ -36,9 +35,6 @@ from ccg_models_export.release.evidence import (
 )
 from ccg_models_export.runtime.precision import onnx_torch_dtype
 from ccg_runtime.onnx.session import create_ort_session
-from ccg_runtime.onnx.tensors import run_ort_tensors
-from ccg_runtime.pytorch.execution import autocast_context
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from common.policy.model import CausalPolicyModel
 

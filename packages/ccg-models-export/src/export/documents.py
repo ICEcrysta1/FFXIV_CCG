@@ -6,7 +6,7 @@ import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
-import torch
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.onnx.session import is_cpu_fallback_disabled
 
 from ..contracts.capacity import OUTPUT_NAMES, TENSOR_INPUT_NAMES

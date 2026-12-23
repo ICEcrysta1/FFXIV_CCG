@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
@@ -21,6 +20,7 @@ from ccg_contracts.schema import (
     TrainingSchema,
 )
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay.context import (
     LiveBatchBuilder,
     SceneTemplateProvider,
@@ -963,7 +963,7 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
     """保留旧基线，迁移技能状态两列后继续逐项验收其余非状态输入。"""
     from copy import deepcopy
 
-    import torch
+    from ccg_kernels.pytorch.backend import torch
     from ccg_runtime.data.json_io import read_json
 
     from tests._replay_baseline import capture_cases

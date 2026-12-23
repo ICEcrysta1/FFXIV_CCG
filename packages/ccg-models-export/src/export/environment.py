@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import torch
 from ccg_config.onnx import ORT_PROVIDER_CUDA
 from ccg_config.precision import PRECISION_BF16, PRECISION_FLOAT16
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.onnx.session import resolve_ort_providers
 
 

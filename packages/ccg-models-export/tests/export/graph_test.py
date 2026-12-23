@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 import pytest
-import torch
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.runtime.precision import (
     parity_max_abs_tolerance,
     precision_onnx_data_type,

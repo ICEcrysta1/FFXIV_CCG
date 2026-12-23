@@ -12,7 +12,6 @@ from ccg_config.policy import (
     resolve_policy_model_config_path,
     resolve_policy_model_identity,
 )
-from ccg_config.precision import load_precision_config
 from ccg_config.project import resolve_env_int
 from ccg_config.training import load_run_config
 from ccg_data.encoding.normalizer import Normalizer
@@ -20,6 +19,7 @@ from ccg_fflogs_convert.cache.compiler import (
     precompile_raw_training_caches,
     prepare_training_and_validation_caches,
 )
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_runtime.data.json_io import is_json_file
 from ccg_runtime.data.layout import find_dataset_json_files
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY
@@ -64,15 +64,15 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if not 1 <= workers <= MAX_QUEUE_CAPACITY:
         parameter = "CONVERT_FFLOGS_WORKERS" if args.workers is None else "--workers"
         parser.error(f"{parameter} must be between 1 and {MAX_QUEUE_CAPACITY}")
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
     if by_quota:
         valid_paths, validation_paths = prepare_training_and_validation_caches(
             raw_root,
             max_files=run_config.max_files if args.max_files is None else args.max_files,
             validation_files=run_config.validation_files,
             job_tag=resolved_job_tag,
-            int_dtype=precision.resolve_int_dtype(),
-            float_dtype=precision.resolve_float_dtype(),
+            int_dtype=precision.int_dtype,
+            float_dtype=precision.float_dtype,
             cache_dir=cache_dir,
             shard_size=shard_size,
             max_workers=workers,
@@ -95,8 +95,8 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         encounter=args.encounter,
         downtime_gap_seconds=downtime_gap,
         normalizer=Normalizer(),
-        int_dtype=precision.resolve_int_dtype(),
-        float_dtype=precision.resolve_float_dtype(),
+        int_dtype=precision.int_dtype,
+        float_dtype=precision.float_dtype,
         cache_dir=cache_dir,
         shard_size=shard_size,
         max_workers=workers,

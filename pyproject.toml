@@ -10,6 +10,7 @@ dependencies = [
     "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
+    "ccg-kernels",
     "ccg-models",
     "ccg-models-analysis",
     "ccg-models-export",
@@ -20,7 +21,6 @@ dependencies = [
     "matplotlib>=3.7",
     "numpy>=1.24",
     "tensorboard>=2.14",
-    "torch==2.12.0+cu132",
 ]
 
 [dependency-groups]
@@ -43,6 +43,7 @@ members = [
     "packages/ccg-fflogs-action-quality",
     "packages/ccg-fflogs-convert",
     "packages/ccg-fflogs-download",
+    "packages/ccg-kernels",
     "packages/ccg-models",
     "packages/ccg-models-analysis",
     "packages/ccg-models-export",
@@ -59,6 +60,7 @@ ccg-data = { workspace = true }
 ccg-fflogs-action-quality = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-fflogs-download = { workspace = true }
+ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }
 ccg-models-analysis = { workspace = true }
 ccg-models-export = { workspace = true }
@@ -66,7 +68,6 @@ ccg-models-replay = { workspace = true }
 ccg-runtime = { workspace = true }
 ccg-tensorboard = { workspace = true }
 fight-engine-native = { path = "packages/ccg-fight-engine-python" }
-torch = { index = "pytorch-cu132" }
 
 [[tool.uv.index]]
 name = "pytorch-cu132"

@@ -5,7 +5,6 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-import torch
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION, SKILL_STATE_FIELDS
 from ccg_contracts.schema import TRAINING_SAMPLE_SCHEMA_VERSION
@@ -13,6 +12,7 @@ from ccg_contracts.skill_vocab import SkillVocab
 from ccg_fflogs_convert.source.reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
 from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
+from ccg_kernels.pytorch.backend import torch
 
 from tests.helpers import build_test_scene_context, targetable_window_token
 
@@ -53,12 +53,12 @@ def _builder(reader, **kwargs):
     kwargs.setdefault("float_dtype", torch.float32)
     if "history_bank" not in kwargs:
         kwargs["history_bank"] = build_history_bank(
-            reader, torch=torch, normalizer=None,
+            reader, normalizer=None,
             skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
             skill_feature_names=reader.skill_feature_names,
             int_dtype=torch.int32, float_dtype=kwargs["float_dtype"],
         )
-    return TrainingSampleBuilder(torch=torch, int_dtype=torch.int32,
+    return TrainingSampleBuilder(int_dtype=torch.int32,
                                  num_actions=reader.num_actions, **kwargs)
 
 
@@ -139,7 +139,7 @@ def test_sample_rejects_misaligned_fixed_output_label():
 def test_compile_builds_full_history_bank_without_read_window():
     reader = TrainingSourceReader(_source(history_length=5))
     vocab = SkillVocab.build_from_job_tag(reader.job_tag)
-    bank = build_history_bank(reader, torch=torch, normalizer=None, skill_vocab=vocab,
+    bank = build_history_bank(reader, normalizer=None, skill_vocab=vocab,
                               skill_feature_names=reader.skill_feature_names,
                               int_dtype=torch.int32, float_dtype=torch.float32)
     assert bank["skill_ids"].shape[0] == 6
@@ -187,7 +187,7 @@ def test_execution_metrics_are_independent_of_model_state_and_not_model_features
     context["state_history_context"]["tokens"][0]["target_buff_state"] = [1.0, 2.0]
     reader = TrainingSourceReader(payload)
     sample = _builder(reader).build(reader, 1)
-    bank = build_history_bank(reader, torch=torch, normalizer=None,
+    bank = build_history_bank(reader, normalizer=None,
                               skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
                               skill_feature_names=reader.skill_feature_names,
                               int_dtype=torch.int32, float_dtype=torch.float32)
@@ -199,7 +199,7 @@ def test_execution_metrics_are_independent_of_model_state_and_not_model_features
 def _bank_for_payload(payload):
     reader = TrainingSourceReader(payload)
     return build_history_bank(
-        reader, torch=torch, normalizer=None,
+        reader, normalizer=None,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
         skill_feature_names=reader.skill_feature_names,
         int_dtype=torch.int32, float_dtype=torch.float32,
@@ -262,7 +262,7 @@ def test_raw_state_bank_preserves_signed_mp_bool_and_damage_deltas_without_norma
     normalizer.ensure_job_resources(reader.job_tag)
     normalizer.register_schema(reader.schema)
     bank = build_history_bank(
-        reader, torch=torch, normalizer=normalizer,
+        reader, normalizer=normalizer,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
         skill_feature_names=reader.skill_feature_names,
         int_dtype=torch.int32, float_dtype=torch.bfloat16,

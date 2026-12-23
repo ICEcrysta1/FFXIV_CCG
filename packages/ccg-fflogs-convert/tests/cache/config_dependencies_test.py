@@ -206,9 +206,9 @@ def test_policy_action_order_requires_rebuild(config_root):
 
 def test_normalizer_and_precision_are_checked_by_existing_cache_signature(config_root):
     """精度和归一化仍由正式签名校验，配置快照不重复保存第二份。"""
-    from ccg_config.precision import load_precision_config
     from ccg_data.cache.compiled_cache import build_cache_signature
     from ccg_data.encoding.normalizer import Normalizer
+    from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
     saved = dependencies()
     source = config_root / "source.json.br"
@@ -217,9 +217,9 @@ def test_normalizer_and_precision_are_checked_by_existing_cache_signature(config
     normalizer_path = config_root / "config/policy/normalizer.yaml"
 
     def signature():
-        precision = load_precision_config(precision_path)
+        precision = load_tensor_dtypes(precision_path)
         return build_cache_signature(
-            source, int_dtype=precision.resolve_int_dtype(), float_dtype=precision.resolve_float_dtype(),
+            source, int_dtype=precision.int_dtype, float_dtype=precision.float_dtype,
             normalizer=Normalizer(config_path=normalizer_path),
         )
 

@@ -6,13 +6,13 @@ import random
 from bisect import bisect_right
 from collections.abc import Mapping
 
-from ccg_config.precision import load_precision_config
 from ccg_contracts.context_fields import (
     CURRENT_STATE_RAW_FIELDS,
     ENCODING_BANK_FIELDS,
     RAW_SCENE_FIELDS,
 )
-from ccg_runtime.pytorch.dependencies import import_torch
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
 from .encoding.history_window import fit_history_suffix_length
 
@@ -43,13 +43,12 @@ class TrainingCollator:
         self._require_quality_percentile = bool(require_quality_percentile)
         self._plan_packing = plan_packing
         self._rng = rng or random
-        precision = load_precision_config() if (int_dtype is None or index_dtype is None or float_dtype is None) else None
-        self._int_dtype = int_dtype if int_dtype is not None else precision.resolve_int_dtype()
-        self._index_dtype = index_dtype if index_dtype is not None else precision.resolve_index_dtype()
-        self._float_dtype = float_dtype if float_dtype is not None else precision.resolve_float_dtype()
+        precision = load_tensor_dtypes() if (int_dtype is None or index_dtype is None or float_dtype is None) else None
+        self._int_dtype = int_dtype if int_dtype is not None else precision.int_dtype
+        self._index_dtype = index_dtype if index_dtype is not None else precision.index_dtype
+        self._float_dtype = float_dtype if float_dtype is not None else precision.float_dtype
 
     def __call__(self, samples: list[dict[str, object]]) -> dict[str, object]:
-        torch = import_torch()
         if not samples:
             return {}
 
@@ -70,7 +69,7 @@ class TrainingCollator:
         dead_positions = [_history_dead_positions(sample) for sample in samples]
 
         quality_supervision = _collate_quality_supervision(
-            samples, torch=torch, int_dtype=self._int_dtype, float_dtype=self._float_dtype,
+            samples, int_dtype=self._int_dtype, float_dtype=self._float_dtype,
         )
 
         batch = {
@@ -92,21 +91,21 @@ class TrainingCollator:
             key = field.name
             batch[key] = torch.stack([sample[key] for sample in samples])
         _validate_quality_supervision(
-            batch, torch=torch, require_percentile=self._require_quality_percentile,
+            batch, require_percentile=self._require_quality_percentile,
         )
-        bank, history_ends = _merge_history_banks(samples, torch=torch)
+        bank, history_ends = _merge_history_banks(samples)
         batch["history_lengths"] = torch.tensor(history_lengths, dtype=self._index_dtype)
         batch["history_ends"] = torch.tensor(history_ends, dtype=self._index_dtype)
         for key, value in bank.items():
             batch[f"history_bank_{key}"] = value
-        batch["history_mask"] = _build_length_mask(history_lengths, torch=torch)
+        batch["history_mask"] = _build_length_mask(history_lengths)
         batch["history_dead_positions"] = torch.nn.utils.rnn.pad_sequence(
             [torch.tensor(positions, dtype=self._index_dtype) for positions in dead_positions],
             batch_first=True,
         )
         dead_lengths = [len(positions) for positions in dead_positions]
-        batch["history_dead_mask"] = _build_length_mask(dead_lengths, torch=torch)
-        batch["scene_mask"] = _build_length_mask(scene_lengths, torch=torch)
+        batch["history_dead_mask"] = _build_length_mask(dead_lengths)
+        batch["scene_mask"] = _build_length_mask(scene_lengths)
         if self._plan_packing:
             # 在随机裁短后按实际锚点重算可见数，供 CUDA 直接分配紧凑输出。
             visible = []
@@ -148,7 +147,7 @@ class TrainingCollator:
 
 
 def _collate_quality_supervision(
-    samples: list[dict[str, object]], *, torch, int_dtype, float_dtype,
+    samples: list[dict[str, object]], *, int_dtype, float_dtype,
 ) -> dict[str, object]:
     """统一组装可变长质量标签、标注可用性和来源排名。"""
     empty = torch.empty(0, dtype=int_dtype)
@@ -161,7 +160,7 @@ def _collate_quality_supervision(
         ) for levels in quality_levels],
         batch_first=True,
     )
-    quality_label_mask = _build_length_mask(quality_lengths, torch=torch)
+    quality_label_mask = _build_length_mask(quality_lengths)
     quality_statuses = [sample["metadata"].get("quality_label_status", "unannotated") for sample in samples]
     return {
         "quality_label_levels": padded_quality_levels,
@@ -182,7 +181,7 @@ def _collate_quality_supervision(
 
 
 def _validate_quality_supervision(
-    batch: Mapping[str, object], *, torch, require_percentile: bool,
+    batch: Mapping[str, object], *, require_percentile: bool,
 ) -> None:
     """在 CPU 数据入口校验静态监督字段，损失计算不再读取设备标量。"""
     levels = batch["quality_label_levels"]
@@ -206,12 +205,12 @@ def _validate_quality_supervision(
         raise ValueError("attributed quality labels require a percentile within [0, 100]")
 
 
-def _build_length_mask(lengths: list[int], *, torch):
+def _build_length_mask(lengths: list[int]):
     """一次广播生成整个 batch 的右侧 padding mask，支持全空序列。"""
     return torch.arange(max(lengths)).unsqueeze(0) < torch.tensor(lengths).unsqueeze(1)
 
 
-def _merge_history_banks(samples: list[dict[str, object]], *, torch):
+def _merge_history_banks(samples: list[dict[str, object]]):
     """按显式 source bank ID 合并；同 source 即使样本被复制也只合并一次。"""
     groups: dict[str, int] = {}
     ordered: list[dict[str, object]] = []

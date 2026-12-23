@@ -6,11 +6,11 @@ from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_fflogs_convert.cache import compiler
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay.batch_replay import run_replays
 from ccg_models_replay.parallel import ParallelRollouts
 from ccg_runtime.data.json_io import atomic_write_json

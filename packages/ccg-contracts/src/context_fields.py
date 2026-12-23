@@ -33,31 +33,9 @@ class TensorField:
             return "dead"
         return "history" if "history" in self.axes or "bank" in self.axes else None
 
-    def torch_dtype(self, torch, *, float_dtype=None, index_dtype=None):
-        """仅在调用端传入 torch，字段声明自身不初始化运行时。"""
-        if self.dtype == "float":
-            return float_dtype if float_dtype is not None else torch.float32
-        if self.dtype == "index":
-            return index_dtype if index_dtype is not None else torch.int64
-        return torch.float32 if self.dtype == "float32" else torch.bool
-
     def resolve_shape(self, dimensions: Mapping[str, int | str], *, stage: str | None = None) -> tuple[int | str, ...]:
         axes = self.cache_axes if stage == "cache" and self.cache_axes is not None else self.axes
         return tuple(dimensions[axis] for axis in axes)
-
-    def validate_tensor(self, value, dimensions, *, torch, float_dtype=None, index_dtype=None, stage=None) -> None:
-        """只检查结构，不读取设备标量；有限值检查留在 CPU 原料边界。"""
-        shape = self.resolve_shape(dimensions, stage=stage)
-        if not isinstance(value, torch.Tensor) or value.ndim != len(shape):
-            raise ValueError(f"{self.name} must have shape {shape}")
-        if any(isinstance(size, int) and value.shape[index] != size for index, size in enumerate(shape)):
-            raise ValueError(f"{self.name} must have shape {shape}, got {tuple(value.shape)}")
-        if self.dtype == "index" and index_dtype is None:
-            valid_dtype = value.dtype in (torch.int32, torch.int64)
-        else:
-            valid_dtype = value.dtype == self.torch_dtype(torch, float_dtype=float_dtype, index_dtype=index_dtype)
-        if not valid_dtype:
-            raise ValueError(f"{self.name} has invalid dtype {value.dtype}")
 
 
 def tensor_dimensions(data_spec, *, batch=None, scene=None, history=None, dead=None, bank=None, skill_feature_dim=None) -> dict[str, int | str]:

@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
-import torch
 from ccg_data.collator import TrainingCollator
+from ccg_kernels.pytorch.backend import torch
 from matplotlib import colormaps
 from matplotlib.colors import Normalize
 

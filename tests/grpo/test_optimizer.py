@@ -7,10 +7,9 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig, PolicyRunConfig
-from torch import nn
+from ccg_kernels.pytorch.backend import nn, torch
 
 import grpo.trainer as trainer_module
 from common.training.optimizer import build_optimizer

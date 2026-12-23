@@ -30,7 +30,6 @@ from ccg_data.cache.source_selection import (
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_runtime.data.file_inventory import FileInventory
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
-from ccg_runtime.pytorch.dependencies import import_torch
 
 from ..source.ranking import source_ranking
 from ..source.raw_file import convert_raw_file
@@ -412,10 +411,8 @@ def _compile_raw_source_worker(
     reader = TrainingSourceReader(training_payload)
     ranking = source_ranking(source_path, reader.ranking)
     worker_normalizer.register_schema(reader.schema)
-    torch = import_torch()
     history_bank = build_history_bank(
         reader,
-        torch=torch,
         normalizer=worker_normalizer,
         skill_vocab=skill_vocab,
         skill_feature_names=reader.skill_feature_names,
@@ -423,7 +420,6 @@ def _compile_raw_source_worker(
         float_dtype=float_dtype,
     )
     sample_builder = TrainingSampleBuilder(
-        torch=torch,
         int_dtype=int_dtype,
         float_dtype=float_dtype,
         num_actions=reader.num_actions,

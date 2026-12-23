@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_config.tensorboard import TensorBoardConfig
+from ccg_kernels.pytorch.backend import torch
 
 from common.policy.model import CausalPolicyModel
 from common.policy.model.repetition import prepare_repetition_penalty
@@ -24,8 +24,8 @@ def test_real_graph_preserves_repetition_rng_and_runtime_state(
     """图包含重复惩罚，且 GQA、低精度追踪不改变正式训练的运行时状态。"""
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("需要 CUDA 验证训练使用的 BF16 图追踪")
+    from ccg_kernels.pytorch.tensorboard import resolve_summary_writer
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
-    from torch.utils.tensorboard import SummaryWriter
 
     spec = make_data_spec()
     repetition = RepetitionConfig(mode="blacklist", skills=("first",), penalty=2.5)
@@ -77,6 +77,7 @@ def test_real_graph_preserves_repetition_rng_and_runtime_state(
     cuda_rng = torch.cuda.get_rng_state().clone() if device == "cuda" else None
 
     config = TensorBoardConfig(enabled=True)
+    SummaryWriter = resolve_summary_writer()
     with SummaryWriter(str(tmp_path)) as writer:
         monitor = TensorBoardMonitor(writer, config, model=model)
         actual_add_graph = writer.add_graph

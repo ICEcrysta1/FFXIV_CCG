@@ -7,13 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-import torch
 from ccg_config.policy import validate_policy_model_variant
-from ccg_config.precision import (
-    checkpoint_parameter_dtype,
-    load_precision_config,
-    model_dtype,
-)
 from ccg_config.project import (
     resolve_env_path,
     resolve_project_job_tag,
@@ -27,9 +21,15 @@ from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import autocast_context, move_batch
+from ccg_kernels.pytorch.precision import (
+    checkpoint_parameter_dtype,
+    load_tensor_dtypes,
+    model_dtype,
+)
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import ModelInputContract
-from ccg_runtime.pytorch.execution import autocast_context, move_batch
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from common.policy.model import CausalPolicyModel
 
@@ -212,13 +212,13 @@ def _load_analysis_dataset(
     expected_action_space: ActionSpace,
 ) -> TrainingDataset:
     """读取分析缓存，缺失或过期时补编译后重试。"""
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
     cache_options = {
         "job_tag": job_tag,
         "normalizer": normalizer,
         "expected_action_space": expected_action_space,
-        "int_dtype": precision.resolve_int_dtype(),
-        "float_dtype": precision.resolve_float_dtype(),
+        "int_dtype": precision.int_dtype,
+        "float_dtype": precision.float_dtype,
         "cache_dir": cache_dir,
     }
 

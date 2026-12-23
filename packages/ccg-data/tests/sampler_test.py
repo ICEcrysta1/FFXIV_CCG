@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import pytest
-from ccg_config.precision import load_precision_config
 from ccg_config.training import RunConfig, load_run_config
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_data.sampler import ShardBatchSampler, WeightedShardBatchSampler
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
 from tests.training._common_fixtures import (
     enabled_black_mage_config,
@@ -17,7 +16,6 @@ from training.loop import build_dataloaders
 
 
 def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path, monkeypatch):
-    pytest.importorskip("torch")
     first_pt = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="loader_first")
     second_pt = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="loader_second")
     config_path = enabled_black_mage_config(tmp_path)
@@ -29,7 +27,7 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path,
         compiled_cache_shard_size=4,
         oversampling=load_run_config(config_path).oversampling,
     )
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
     cache_dir = tmp_path / "cache"
     for source_path in (first_pt, second_pt):
         from tests.training._common_fixtures import _TEST_TRAINING_PAYLOADS
@@ -40,8 +38,8 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path,
             cache_dir,
             {
                 "normalizer": Normalizer(),
-                "int_dtype": precision.resolve_int_dtype(),
-                "float_dtype": precision.resolve_float_dtype(),
+                "int_dtype": precision.int_dtype,
+                "float_dtype": precision.float_dtype,
                 "compiled_cache_shard_size": config.compiled_cache_shard_size,
             },
         )
@@ -49,8 +47,8 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path,
         [first_pt],
         config,
         validation_paths=[second_pt],
-        int_dtype=precision.resolve_int_dtype(),
-        float_dtype=precision.resolve_float_dtype(),
+        int_dtype=precision.int_dtype,
+        float_dtype=precision.float_dtype,
         cache_dir=cache_dir,
     )
 

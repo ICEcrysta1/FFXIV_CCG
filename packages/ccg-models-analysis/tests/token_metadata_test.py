@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_analysis import context as analysis_context
 from ccg_models_analysis import features, token_metadata
 from ccg_models_analysis.outputs import history_embedding

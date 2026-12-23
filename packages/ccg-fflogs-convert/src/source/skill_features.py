@@ -66,7 +66,9 @@ def derive_skill_feature_names(reader: TrainingSourceReader) -> tuple[str, ...]:
     return tuple(sorted((*SKILL_NUMERIC_FEATURES, *resource_names)))
 
 
-def build_skill_feature_matrix(rows: list[dict[str, object]], *, feature_names: tuple[str, ...], torch, dtype):
+def build_skill_feature_matrix(rows: list[dict[str, object]], *, feature_names: tuple[str, ...], dtype):
+    from ccg_kernels.pytorch.backend import torch
+
     if not feature_names:
         return torch.zeros((len(rows), 0), dtype=dtype)
     if not rows:

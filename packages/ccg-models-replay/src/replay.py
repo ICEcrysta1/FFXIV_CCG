@@ -7,11 +7,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
-import torch
 from ccg_config.game import SkillBook
 from ccg_config.project import decision_timing, load_project_config
 from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.action_space import ActionSpace
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.sampling.logits import sample_action
 from ccg_runtime.data.json_io import read_json
 from ccg_runtime.engine.backend import InProcessEngine
 from ccg_runtime.engine.types import ObservationResult
@@ -511,17 +512,10 @@ class AutoregressiveReplay:
         legal = legal_mask.tolist()
         if not any(legal):
             raise NoLegalActionError("live state has no legal action")
-        legal_logits = logits.masked_fill(~legal_mask, float("-inf"))
-        order = torch.argsort(legal_logits, descending=True)
-        if self.config.temperature == 0.0:
-            probabilities = torch.softmax(legal_logits, dim=-1)
-            selected_index = int(order[0].item())
-        else:
-            probabilities = torch.softmax(legal_logits / self.config.temperature, dim=-1)
-            probabilities = _apply_top_p(probabilities, order, self.config.top_p)
-            selected_index = int(torch.multinomial(
-                probabilities, 1, generator=self._sampling_generator,
-            ).item())
+        selected_index, probabilities, order = sample_action(
+            logits, legal_mask, temperature=self.config.temperature,
+            top_p=self.config.top_p, generator=self._sampling_generator,
+        )
         if self._record_decision is not None:
             self._record_decision(
                 batch, self.batcher.context_metadata, action_keys, selected_index, probabilities[selected_index],
@@ -592,23 +586,3 @@ def _create_backend(config: AutoregressiveReplayConfig) -> PolicyBackend:
         use_kv_cache=config.use_kv_cache,
         precision=config.policy_precision,
     )
-
-
-def _apply_top_p(
-    probabilities: torch.Tensor,
-    descending_order: torch.Tensor,
-    top_p: float,
-) -> torch.Tensor:
-    """保留累计概率达到 top-p 的最小动作集合，并重新归一化。"""
-    if top_p >= 1.0:
-        return probabilities
-
-    sorted_probabilities = probabilities[descending_order]
-    cumulative_probabilities = torch.cumsum(sorted_probabilities, dim=-1)
-    keep_sorted = torch.ones_like(sorted_probabilities, dtype=torch.bool)
-    keep_sorted[1:] = cumulative_probabilities[:-1] < top_p
-    kept_indices = descending_order[keep_sorted]
-
-    filtered_probabilities = torch.zeros_like(probabilities)
-    filtered_probabilities[kept_indices] = probabilities[kept_indices]
-    return filtered_probabilities / filtered_probabilities.sum()

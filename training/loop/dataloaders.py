@@ -16,7 +16,7 @@ from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_data.oversampling import SequenceOversampler, build_sample_weights
 from ccg_data.sampler import ShardBatchSampler, WeightedShardBatchSampler
-from torch.utils.data import DataLoader
+from ccg_kernels.pytorch.backend import DataLoader
 
 logger = logging.getLogger(__name__)
 

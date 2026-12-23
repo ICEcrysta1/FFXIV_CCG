@@ -156,7 +156,7 @@ FFXIV_CCG/
 │   │   │   └── evidence.py                           校验部署清单与发布证据，登记 parity 并审计状态，允许 ORT 后端复用已核验的清单
 │   │   ├── runtime/                                  部署精度、目标环境和 PyTorch 与 ORT 一致性验收
 │   │   │   ├── __init__.py                           运行时子包入口
-│   │   │   ├── precision.py                          复用 ccg_config.precision 的模型精度，映射 ORT 与 TensorProto 类型并定义一致性门槛
+│   │   │   ├── precision.py                          按共享张量精度映射 ORT 与 TensorProto 类型并定义一致性门槛
 │   │   │   ├── targets.py                            按导出时的 ORT 版本生成 Python 和 .NET 部署目标
 │   │   │   └── validation.py                         动态长度与固定容量的 CPU/CUDA/ORT padding 矩阵验收
 │   │   ├── __init__.py                               ONNX 模型导出包入口
@@ -181,7 +181,7 @@ FFXIV_CCG/
 │   │   └── scheduler.py                              直接调度引擎队列和场景事实，按绝对时间处理动作占用、场景边界和无合法动作时的下一事件
 │   └── tests/                                        回放配置、场景上下文、轨迹调度、历史消融、PPG 与 PT/ORT 一致性测试
 ├── packages/ccg-runtime/                             数据处理、训练、分析、导出和回放共享的运行工具
-│   ├── pyproject.toml                                将 ccg_runtime 映射到 src/，声明工作区依赖与可选的 PyTorch 依赖
+│   ├── pyproject.toml                                声明配置、契约、Brotli 和原生引擎依赖
 │   ├── src/
 │   │   ├── __init__.py                               轻量包入口，不隐式导入可选依赖
 │   │   ├── data/                                     数据文件与字段处理
@@ -194,19 +194,13 @@ FFXIV_CCG/
 │   │   │   ├── __init__.py                           引擎适配包入口
 │   │   │   ├── backend.py                            InProcessEngine 共享职业规则，InProcessBackend 持有队列句柄，replay_policy_sequence 处理本地与跨进程的批量请求和帧包解码
 │   │   │   └── types.py                              状态机的不可变返回类型和外部事件回执的历史标记
-│   │   ├── onnx/                                     导出和回放共用的 ONNX Runtime 执行接口
+│   │   ├── onnx/                                     导出和回放共用的 ONNX Runtime 会话
 │   │   │   ├── __init__.py                           轻量包入口
-│   │   │   ├── session.py                            选择执行提供程序，配置并核验 ORT 会话
-│   │   │   └── tensors.py                            通过 DLPack 与 I/O Binding 执行推理，保持张量类型和精度
-│   │   ├── pytorch/                                  PyTorch 依赖、执行与序列化
-│   │   │   ├── __init__.py                           轻量包入口，不提前加载 PyTorch
-│   │   │   ├── dependencies.py                       延迟导入 PyTorch 并报告缺失依赖
-│   │   │   ├── execution.py                          将批次中的张量移到目标设备，按计算精度创建 autocast 上下文
-│   │   │   └── serialization.py                      通过 weights_only 和路径类型允许列表读取 checkpoint 与缓存，支持按需读取元数据和保存前将路径转为字符串
+│   │   │   └── session.py                            选择执行提供程序，配置并核验 ORT 会话
 │   │   └── scene/                                    场景状态与事实调度
 │   │       ├── __init__.py                           场景工具包入口
 │   │       └── state.py                              按时间排列场景事件，实时同步与批量回放共用事件和起始状态，按冻结时间合成状态字段
-│   └── tests/                                        按 data、engine、pytorch 和 scene 分类的运行工具测试
+│   └── tests/                                        按 data、engine、onnx 和 scene 分类的运行工具测试
 ├── packages/ccg-tensorboard/                         BC 与 GRPO 共用的 TensorBoard 服务
 │   ├── pyproject.toml                                uv 工作区成员 ccg-tensorboard 的包配置，setuptools 将 ccg_tensorboard 映射到 src/
 │   ├── src/

@@ -7,7 +7,6 @@ from collections import OrderedDict
 from pathlib import Path
 from threading import RLock
 
-from ccg_config.precision import load_precision_config
 from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
@@ -19,6 +18,7 @@ from ccg_data.cache.compiled_cache import (
 )
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_runtime.data.file_inventory import FileInventory
 from ccg_runtime.engine.backend import InProcessEngine
 
@@ -35,9 +35,9 @@ class ReplayCacheStore:
         self._max_readers = max_readers
         self._shard_cache = CompiledShardCache(max_shards)
         self._readers: OrderedDict[Path, tuple[tuple, dict, CompiledCacheReader]] = OrderedDict()
-        precision = load_precision_config()
-        self._int_dtype = precision.resolve_int_dtype()
-        self._float_dtype = precision.resolve_float_dtype()
+        precision = load_tensor_dtypes()
+        self._int_dtype = precision.int_dtype
+        self._float_dtype = precision.float_dtype
 
     def load(
         self,

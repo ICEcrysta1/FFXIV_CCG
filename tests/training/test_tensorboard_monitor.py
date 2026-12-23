@@ -1,21 +1,23 @@
 """验证真实事件、Projector 文件及诊断采样的边界与副作用。"""
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.tensorboard import TensorBoardConfig
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.tensorboard import resolve_summary_writer
 from google.protobuf import text_format
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 from tensorboard.plugins.custom_scalar.layout_pb2 import Layout
 from tensorboard.plugins.projector.projector_config_pb2 import ProjectorConfig
-from torch.utils.tensorboard import SummaryWriter
 
 from common.policy.model import CausalPolicyModel
 from common.training.tensorboard import write_scalar_metrics
 from common.training.tensorboard_labels import tensorboard_tag
 from common.training.tensorboard_monitor import TensorBoardMonitor
 from tests.training._causal_fixtures import make_batch, make_data_spec
+
+SummaryWriter = resolve_summary_writer()
 
 
 def _model(n_layers=1):

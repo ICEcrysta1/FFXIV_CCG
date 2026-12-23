@@ -9,7 +9,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import torch
 from ccg_contracts.context_fields import (
     MODEL_INPUT_FIELDS,
     RAW_ONLY_FIELD_NAMES,
@@ -17,8 +16,10 @@ from ccg_contracts.context_fields import (
 )
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.schema import StateFeatureLayout
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.fields import validate_tensor
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import ModelInputContract
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 # 轨迹的完整历史游标独立于模型 batch 保存，拒绝旧传输结构。
 GRPO_ROLLOUT_FORMAT = 7
@@ -112,7 +113,7 @@ def _validate_encoded_context(batch: Mapping[str, object], metadata: object, dat
     )
     for field in MODEL_INPUT_FIELDS:
         value = batch.get(field.name)
-        field.validate_tensor(value, dimensions, torch=torch, float_dtype=torch.float32)
+        validate_tensor(field, value, dimensions, float_dtype=torch.float32)
         if value.device.type != "cpu":
             raise ValueError("GRPO rollout storage requires CPU tensors")
     dead_positions = batch["history_dead_positions"][dead_mask]

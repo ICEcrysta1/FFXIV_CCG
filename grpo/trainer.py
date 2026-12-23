@@ -9,7 +9,6 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 
-import torch
 from ccg_config.policy import (
     PolicyRunConfig,
     resolve_policy_cache_dir,
@@ -18,6 +17,8 @@ from ccg_config.policy import (
 )
 from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.action_space import ActionSpace
+from ccg_kernels.losses.grpo import compute_baseline_relative_advantages
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay.backends import PyTorchPolicyBackend
 from ccg_models_replay.cache import ReplayCacheStore
 from ccg_models_replay.parallel import ParallelRollouts
@@ -43,7 +44,6 @@ from .update import (
     _update_policy,
     _weighted_advantage_mean,
     _weighted_advantage_std,
-    compute_baseline_relative_advantages,
 )
 
 logger = logging.getLogger(__name__)

@@ -8,8 +8,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-import torch
 from ccg_config.onnx import OnnxExportConfig, minimum_empty_action_budget
+from ccg_kernels.onnx.tensors import run_ort_tensors
+from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import TOKEN_ENCODING_CONTRACT
 from ccg_models_export.contracts.capacity import (
     TENSOR_INPUT_NAMES,
@@ -43,7 +44,6 @@ from ccg_models_replay.backends import (
     PyTorchPolicyBackend,
 )
 from ccg_runtime.onnx.session import create_ort_session
-from ccg_runtime.onnx.tensors import run_ort_tensors
 
 from tests._onnx_export_fixtures import (
     CHECKPOINT_PATH,

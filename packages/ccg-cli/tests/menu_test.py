@@ -87,7 +87,7 @@ def test_resume_unchanged_data_does_not_prompt_or_force(monkeypatch, monitor):
 
 
 def test_noninteractive_resume_never_reads_stdin(monkeypatch, monitor, tmp_path):
-    import torch
+    from ccg_kernels.pytorch.backend import torch
 
     saved = tmp_path / "saved.pt"
     torch.save({"epoch": 2}, saved)
@@ -129,7 +129,7 @@ def test_checkpoint_selection_sorts_best_last_and_keeps_grpo_namespace(monkeypat
 
 
 def test_grpo_checkpoint_is_rejected_for_bc_resume(monkeypatch, tmp_path):
-    import torch
+    from ccg_kernels.pytorch.backend import torch
 
     saved = tmp_path / "grpo.pt"
     torch.save({"grpo_checkpoint": True}, saved)

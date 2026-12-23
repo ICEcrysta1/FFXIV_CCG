@@ -3,8 +3,6 @@
 from dataclasses import asdict
 
 import pytest
-import torch
-from ccg_config.precision import load_precision_config
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
 from ccg_contracts.schema import (
@@ -20,8 +18,10 @@ from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
 )
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_runtime.data.json_io import atomic_write_json
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 
 def _scene_data_spec():
@@ -74,7 +74,7 @@ def scene_cache(tmp_path):
     cache_dir = tmp_path / ".cache"
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
 
     def create(relative, *, invalid=None, legacy=False, cache_normalizer=None):
         source = root / relative
@@ -89,20 +89,20 @@ def scene_cache(tmp_path):
         torch.save({"cache_format": CACHE_FORMAT, "samples": [_scene_sample()]}, shard)
         signature = build_cache_signature(
             source, normalizer=normalizer if cache_normalizer is None else cache_normalizer,
-            int_dtype=precision.resolve_int_dtype(),
-            float_dtype=precision.resolve_float_dtype(), shard_size=768,
+            int_dtype=precision.int_dtype,
+            float_dtype=precision.float_dtype, shard_size=768,
         )
         # 有效基线遵守当前 schema 和矩阵形状，使损坏测试能进入各自要覆盖的读取边界。
         bank = {
-            "skill_ids": torch.zeros(1, dtype=precision.resolve_int_dtype()),
-            "skill_features": torch.zeros(1, 1, dtype=precision.resolve_float_dtype()),
+            "skill_ids": torch.zeros(1, dtype=precision.int_dtype),
+            "skill_features": torch.zeros(1, 1, dtype=precision.float_dtype),
             "state_abs_values": torch.zeros(1, 1, dtype=torch.float32),
             "state_delta_values": torch.zeros(1, 1, dtype=torch.float32),
             "state_null_mask": torch.zeros(1, 1, dtype=torch.bool),
             "state_delta_reset_mask": torch.zeros(1, 1, dtype=torch.bool),
             "state_skill_state": torch.zeros(1, 6 * _scene_data_spec()["num_actions"], dtype=torch.float32),
-            "skill_potencies": torch.zeros(1, dtype=precision.resolve_float_dtype()),
-            "cumulative_dot_potencies": torch.zeros(1, dtype=precision.resolve_float_dtype()),
+            "skill_potencies": torch.zeros(1, dtype=precision.float_dtype),
+            "cumulative_dot_potencies": torch.zeros(1, dtype=precision.float_dtype),
             "action_keys": [""],
         }
         actions = _scene_data_spec()

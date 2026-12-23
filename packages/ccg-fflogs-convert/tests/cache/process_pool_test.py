@@ -15,6 +15,7 @@ import pytest
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache import compiler, process_pool
 from ccg_fflogs_convert.cache.compiler import precompile_raw_training_caches
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.engine.backend import InProcessEngine, replay_policy_sequence
 
@@ -182,7 +183,7 @@ def test_process_pool_rejects_mismatched_engine(job_tag, count):
 
 def _child_diagnostics():
     """在真正的 spawn worker 内检查运行时，避免只验证父进程配置。"""
-    import torch
+    from ccg_kernels.pytorch.backend import torch
     from ccg_runtime.engine import backend
 
     return {
@@ -303,7 +304,6 @@ def test_process_failures_match_serial_and_preserve_borrowed_engine(
     tmp_path, monkeypatch, caplog, cs_backend,
 ):
     """子进程的单文件异常沿用原文案，并释放自己的队列后继续后续源。"""
-    torch = pytest.importorskip("torch")
     good = _write_source(tmp_path / "good.json.br")
     empty = _write_source(tmp_path / "empty.json.br", events=[])
     bad_brotli = tmp_path / "bad_brotli.json.br"

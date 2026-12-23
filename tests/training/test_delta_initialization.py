@@ -1,10 +1,9 @@
 """新增 ABS reset 投影不改变 4×256 模型公共参数的种子初始化。"""
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
-from torch import nn
+from ccg_kernels.pytorch.backend import nn, torch
 
 from common.policy.model.layers import input_encoder
 from common.policy.model.model import CausalPolicyModel

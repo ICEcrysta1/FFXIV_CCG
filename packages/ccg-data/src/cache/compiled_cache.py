@@ -27,9 +27,8 @@ from ccg_contracts.schema import (
     read_history_markers,
 )
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_runtime.data.layout import map_dataset_output_path
-from ccg_runtime.pytorch.dependencies import import_torch
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from ..encoding.normalizer import Normalizer
 
@@ -101,7 +100,9 @@ _SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action
                    "label_cast_time_seconds", "raw_event_index")
 
 
-def _pack_scalars(rows, names, torch):
+def _pack_scalars(rows, names):
+    from ccg_kernels.pytorch.backend import torch
+
     """纯数值列按 Python 原始精度保存，含 None 的列保留每行的原始类型。"""
     columns = {}
     for name in names:
@@ -122,7 +123,8 @@ def pack_compiled_shard(samples: list[dict[str, object]], *, shard_index: int) -
                 "scene_types", "quality_labels", "quality_label_levels"}
     if any(sample.keys() != expected for sample in samples):
         raise ValueError("compiled sample fields do not match the column layout")
-    torch = import_torch()
+    from ccg_kernels.pytorch.backend import torch
+
     first = samples[0]
     keys = first["action_keys"]
     metadata = [sample["metadata"] for sample in samples]
@@ -140,8 +142,8 @@ def pack_compiled_shard(samples: list[dict[str, object]], *, shard_index: int) -
         "shard_index": shard_index,
         "action_keys": keys,
         "columns": {name: torch.stack([sample[name] for sample in samples]) for name in _TENSOR_COLUMNS},
-        "fields": _pack_scalars(samples, _SCALAR_COLUMNS, torch),
-        "metadata": _pack_scalars(metadata, metadata[0], torch),
+        "fields": _pack_scalars(samples, _SCALAR_COLUMNS),
+        "metadata": _pack_scalars(metadata, metadata[0]),
         "quality_labels": {i: row["quality_labels"] for i, row in enumerate(samples) if row["quality_labels"]},
         "quality_label_levels": torch.cat(levels),
         "quality_offsets": list(accumulate((value.numel() for value in levels), initial=0)),
@@ -169,7 +171,9 @@ def _column_lengths(offsets, count, total):
     return [b - a for a, b in pairwise(offsets)]
 
 
-def _scalar_columns(columns, count, torch):
+def _scalar_columns(columns, count):
+    from ccg_kernels.pytorch.backend import torch
+
     if not isinstance(columns, dict) or not columns:
         raise ValueError("missing compiled shard scalar columns")
     result = {}
@@ -299,7 +303,9 @@ class CompiledCacheReader:
                 f"bank_size={bank_size} max={max_bank_size} "
                 f"num_samples={self._num_samples}"
             )
-        torch = import_torch()
+        from ccg_kernels.pytorch.backend import torch
+        from ccg_kernels.pytorch.fields import tensor_dtype, validate_tensor
+
         dimensions = tensor_dimensions(self._data_spec, bank=bank_size)
         for spec in HISTORY_BANK_FIELDS:
             key = spec.name
@@ -312,12 +318,12 @@ class CompiledCacheReader:
                 raise ValueError(f"compiled cache history_bank field length mismatch: {key}")
             if key == "skill_features":
                 # 旧低精度技能 bank 交给上层重编译，不能在读取时转型掩盖精度损失。
-                spec.validate_tensor(field, dimensions, torch=torch, stage="cache")
+                validate_tensor(spec, field, dimensions, stage="cache")
         for spec in STATE_BANK_FIELDS:
             key = spec.name
             value = history_bank[key]
-            dtype = spec.torch_dtype(torch)
-            spec.validate_tensor(value, dimensions, torch=torch, stage="cache")
+            dtype = tensor_dtype(spec)
+            validate_tensor(spec, value, dimensions, stage="cache")
             if dtype == torch.float32 and not bool(torch.isfinite(value).all()):
                 raise ValueError(f"compiled cache history_bank {key} must be finite")
             if bool(value[0].any()):
@@ -423,7 +429,8 @@ class CompiledCacheReader:
         return markers
 
     def scene_tokens(self, sample_idx: int, *, float_dtype, int_dtype):
-        torch = import_torch()
+        from ccg_kernels.pytorch.backend import torch
+
         sample = self.sample(sample_idx)
         return (
             torch.as_tensor(sample["scene_vectors"], dtype=float_dtype),
@@ -488,17 +495,22 @@ class CompiledCacheReader:
                 raise ValueError("compiled sample label must match its fixed output action index")
         return samples
 
-    def _validate_scene(self, scene, types, torch):
+    def _validate_scene(self, scene, types):
+        from ccg_kernels.pytorch.backend import torch
+
         if not isinstance(scene, torch.Tensor) or scene.ndim != 2 or scene.shape[-1] != self._data_spec.scene_dim or scene.dtype != torch.float32 or not bool(torch.isfinite(scene).all()):
             raise ValueError("compiled sample scene_vectors must be raw finite FP32 values")
         if not isinstance(types, torch.Tensor) or types.shape != (scene.shape[0],) or types.dtype not in (torch.int32, torch.int64):
             raise ValueError("compiled sample scene_types shape or dtype mismatch")
 
-    def _validate_tensors(self, columns, torch, *, count=None):
+    def _validate_tensors(self, columns, *, count=None):
+        from ccg_kernels.pytorch.backend import torch
+        from ccg_kernels.pytorch.fields import validate_tensor
+
         dimensions = tensor_dimensions(self._data_spec, batch=count)
         for spec in CURRENT_STATE_RAW_FIELDS:
             value = columns.get(spec.name)
-            spec.validate_tensor(value, dimensions, torch=torch, stage="cache" if count is None else "raw")
+            validate_tensor(spec, value, dimensions, stage="cache" if count is None else "raw")
             if spec.dtype == "float32" and not bool(torch.isfinite(value).all()):
                 raise ValueError(f"compiled sample {spec.name} must have dtype {torch.float32} and finite values")
         if bool(columns["current_state_null_mask"][..., self._request_time_index].any()):
@@ -515,32 +527,32 @@ class CompiledCacheReader:
             raise TypeError("compiled cache shard samples must be a list")
         if len(samples) != count:
             raise ValueError("compiled cache shard sample count mismatch")
-        torch = import_torch()
         for sample in samples:
             if not isinstance(sample, dict) or tuple(sample.get("action_keys", ())) != self.action_keys:
                 raise ValueError("compiled sample output action order mismatch")
-            self._validate_tensors(sample, torch)
-            self._validate_scene(sample.get("scene_vectors"), sample.get("scene_types"), torch)
+            self._validate_tensors(sample)
+            self._validate_scene(sample.get("scene_vectors"), sample.get("scene_types"))
         return samples
 
     def _decode_columns(self, payload, count):
-        torch = import_torch()
+        from ccg_kernels.pytorch.backend import torch
+
         if tuple(payload.get("action_keys", ())) != self.action_keys:
             raise ValueError("compiled sample output action order mismatch")
         columns = payload.get("columns")
         if not isinstance(columns, dict) or columns.keys() != set(_TENSOR_COLUMNS):
             raise ValueError("invalid compiled shard tensor columns")
-        self._validate_tensors(columns, torch, count=count)
-        fields = _scalar_columns(payload.get("fields"), count, torch)
+        self._validate_tensors(columns, count=count)
+        fields = _scalar_columns(payload.get("fields"), count)
         if fields.keys() != set(_SCALAR_COLUMNS):
             raise ValueError("invalid compiled shard sample fields")
-        metadata = _scalar_columns(payload.get("metadata"), count, torch)
+        metadata = _scalar_columns(payload.get("metadata"), count)
         variable = "scene_rows" in payload
         if variable != ("scene_offsets" in payload) or (variable and "scene_vectors" in payload):
             raise ValueError("invalid compiled shard scene layout")
         scene = payload.get("scene_rows" if variable else "scene_vectors")
         types = payload.get("scene_types")
-        self._validate_scene(scene, types, torch)
+        self._validate_scene(scene, types)
         if variable:
             lengths = _column_lengths(payload["scene_offsets"], count, len(scene))
             fields["scene_vectors"] = scene.split(lengths)

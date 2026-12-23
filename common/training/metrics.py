@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 
-import torch
+from ccg_kernels.pytorch.backend import torch
 
 
 class MetricAccumulator:

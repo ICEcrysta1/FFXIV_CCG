@@ -6,11 +6,11 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from itertools import islice
 from threading import Condition
 
-import torch
 from ccg_config.project import load_root_dotenv, resolve_env_int
 from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import autocast_context
 from ccg_runtime.engine.backend import InProcessEngine
-from ccg_runtime.pytorch.execution import autocast_context
 
 
 def replay_worker_count() -> int:

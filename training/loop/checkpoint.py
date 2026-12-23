@@ -8,15 +8,15 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-import torch
 from ccg_config.training import RunConfig
 from ccg_contracts.data_spec import DataSpec
-from ccg_models.input_contract import ModelInputContract
-from ccg_runtime.pytorch.serialization import (
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import (
     read_checkpoint_metadata,
     safe_torch_load,
     stringify_paths,
 )
+from ccg_models.input_contract import ModelInputContract
 
 from common.policy.model import CausalPolicyModel
 

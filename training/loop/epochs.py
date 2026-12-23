@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 
-import torch
 from ccg_config.action_quality import ActionQualityLossConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_config.training import ValuePreferenceConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_runtime.pytorch.execution import autocast_context, move_batch
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import autocast_context, move_batch
 
 from common.policy.model.repetition import prepare_repetition_penalty
 from common.training.metrics import MetricAccumulator

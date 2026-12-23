@@ -6,8 +6,9 @@ import math
 from collections.abc import Mapping
 from pathlib import Path
 
-import torch
-from ccg_config.precision import PRECISION_BF16, SUPPORTED_PRECISIONS, model_dtype
+from ccg_config.precision import PRECISION_BF16, SUPPORTED_PRECISIONS
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.precision import model_dtype
 
 from ..contracts.capacity import OUTPUT_NAMES, TENSOR_INPUT_NAMES, make_inputs
 from ..io.artifacts import file_sha256, normalize_torch_reports
@@ -324,7 +325,7 @@ def _is_rope_frequency_initializer(
     """
     if initializer.data_type != float_data_type:
         return False
-    from common.policy.model.attention.position_encoding import (
+    from ccg_kernels.rope.position_encoding import (
         RotaryPositionEncoding,
     )
 

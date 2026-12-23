@@ -5,13 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-import torch
 from ccg_config.action_quality import ActionQualityLossConfig
 from ccg_config.training import ValuePreferenceConfig
-
-from .losses.action_quality import action_quality_sample_weights
-from .losses.primary import primary_loss
-from .losses.value_preference import compute_value_preference_loss
+from ccg_kernels.losses.action_quality import action_quality_sample_weights
+from ccg_kernels.losses.primary import primary_loss
+from ccg_kernels.losses.value_preference import compute_value_preference_loss
+from ccg_kernels.pytorch.backend import torch
 
 
 @dataclass(frozen=True)

@@ -10,10 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.action_quality import ActionQualityLossConfig
 from ccg_config.policy import ModelConfig
-from ccg_config.precision import model_dtype
 from ccg_config.repetition import (
     RepetitionConfig,
     repetition_config_from_checkpoint,
@@ -25,21 +23,22 @@ from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache import source_selection as cache_paths_module
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.attention.attention_masks import build_causal_attention_mask
+from ccg_kernels.attnres.attention_residual import FullAttentionResidual
+from ccg_kernels.causal.trace import trace_encoder
+from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
+from ccg_kernels.pytorch.backend import checkpoint, nn, torch
+from ccg_kernels.pytorch.precision import model_dtype
+from ccg_kernels.pytorch.serialization import safe_torch_load
+from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
+from ccg_kernels.swiglu.activation import activation_hidden
 from ccg_models.input_contract import ModelInputContract
-from ccg_runtime.pytorch.serialization import safe_torch_load
-from torch import nn
 
 import training.loop as training_module
 import training.loop.checkpoint as checkpoint_module
 import training.loop.dataloaders as dataloaders_module
 import training.loop.training_loop as training_loop_impl
-from common.policy.model import build_causal_attention_mask
-from common.policy.model.attention.position_encoding import RotaryPositionEncoding
-from common.policy.model.execution.trace import trace_encoder
-from common.policy.model.layers.activation import activation_hidden
-from common.policy.model.layers.attention_residual import FullAttentionResidual
 from common.policy.model.layers.input_encoder import CausalInputEncoder
-from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
 from common.policy.model.repetition import apply_repetition_penalty
 from tests.training._causal_fixtures import (
     make_batch,
@@ -260,7 +259,7 @@ def test_model_and_trace_helpers_cover_error_and_norm_paths():
 
 
 def test_model_defaults_to_pre_norm_gelu_with_parameterless_rms():
-    from torch.nn import functional as F
+    from ccg_kernels.pytorch.backend import F
 
     from common.policy.model import CausalPolicyModel
 
@@ -284,7 +283,7 @@ def test_model_defaults_to_pre_norm_gelu_with_parameterless_rms():
 
 @pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
 def test_swiglu_limit_clamps_up_both_sides_and_gate_only_above_in_fp32(dtype):
-    from torch.nn import functional as F
+    from ccg_kernels.pytorch.backend import F
 
     gate = torch.tensor([-12., -2., 2., 12.], dtype=dtype, requires_grad=True)
     up = torch.tensor([-12., 12., -12., 12.], dtype=dtype, requires_grad=True)
@@ -354,7 +353,7 @@ def test_ffn_activation_checkpoint_preserves_forward_and_gradients(activation):
 def test_split_finish_layer_applies_ffn_dropout_once(norm_first, activation):
     from unittest.mock import patch
 
-    from common.policy.model.execution.causal_encoder import finish_layer
+    from ccg_kernels.preln.transformer import finish_layer
 
     layer = TraceableTransformerEncoderLayer(
         d_model=8,
@@ -392,7 +391,7 @@ def test_split_finish_layer_applies_ffn_dropout_once(norm_first, activation):
 
 def test_attention_block_checkpoint_matches_sdpa_checkpoint():
     """整块 attention checkpoint 与只重算 SDPA 的前向输出、梯度必须一致。"""
-    from common.policy.model.execution.causal_encoder import run_causal_encoder
+    from ccg_kernels.causal.encoder import run_causal_encoder
 
     layer_kwargs = {
         "d_model": 8,
@@ -453,7 +452,7 @@ def test_attention_block_checkpoint_matches_sdpa_checkpoint():
 def test_attention_activation_checkpoint_preserves_forward_and_gradients(num_kv_heads):
     from unittest.mock import patch
 
-    from common.policy.model.execution.causal_encoder import run_causal_encoder
+    from ccg_kernels.causal.encoder import run_causal_encoder
 
     torch.manual_seed(7)
     layer_kwargs = {
@@ -490,8 +489,8 @@ def test_attention_activation_checkpoint_preserves_forward_and_gradients(num_kv_
     }
     checkpointed_encoded = {**encoded, "tokens": checkpointed_input}
     with patch(
-        "common.policy.model.attention.attention_variants.checkpoint",
-        wraps=__import__("torch.utils.checkpoint", fromlist=["checkpoint"]).checkpoint,
+        "ccg_kernels.attention.attention_variants.checkpoint",
+        wraps=checkpoint,
     ) as attention_checkpoint, patch(
         "torch.nn.functional.scaled_dot_product_attention",
         wraps=torch.nn.functional.scaled_dot_product_attention,
@@ -527,7 +526,7 @@ def test_full_attention_residual_preserves_independent_sublayer_checkpoints(
     """局部深度聚合重算不改变 FFN/attention 的独立开关或 dropout 梯度。"""
     from unittest.mock import patch
 
-    from common.policy.model.execution.causal_encoder import run_causal_encoder
+    from ccg_kernels.causal.encoder import run_causal_encoder
 
     torch.manual_seed(7)
     layer_kwargs = {
@@ -572,21 +571,21 @@ def test_full_attention_residual_preserves_independent_sublayer_checkpoints(
 
     # 参考只关闭深度聚合的重算，保留相同训练模式与 dropout。
     with patch(
-        "common.policy.model.layers.attention_residual.checkpoint",
+        "ccg_kernels.attnres.attention_residual.checkpoint",
         side_effect=lambda function, *args, **_kwargs: function(*args),
     ):
         torch.manual_seed(123)
         eager_output = run_causal_encoder(eager, encoded)
 
     with patch(
-        "common.policy.model.execution.causal_encoder.checkpoint",
-        wraps=__import__("torch.utils.checkpoint", fromlist=["checkpoint"]).checkpoint,
+        "ccg_kernels.causal.encoder.checkpoint",
+        wraps=checkpoint,
     ) as block_checkpoint, patch(
-        "common.policy.model.layers.transformer.checkpoint",
-        wraps=__import__("torch.utils.checkpoint", fromlist=["checkpoint"]).checkpoint,
+        "ccg_kernels.preln.transformer.checkpoint",
+        wraps=checkpoint,
     ) as ffn_checkpoint, patch(
-        "common.policy.model.attention.attention_variants.checkpoint",
-        wraps=__import__("torch.utils.checkpoint", fromlist=["checkpoint"]).checkpoint,
+        "ccg_kernels.attention.attention_variants.checkpoint",
+        wraps=checkpoint,
     ) as attention_checkpoint:
         torch.manual_seed(123)
         checkpointed_output = run_causal_encoder(checkpointed, checkpointed_encoded)
@@ -611,7 +610,7 @@ def test_full_attention_residual_checkpoint_preserves_partial_layer_granularity(
     from copy import deepcopy
     from unittest.mock import patch
 
-    from common.policy.model.execution.causal_encoder import run_causal_encoder
+    from ccg_kernels.causal.encoder import run_causal_encoder
 
     layer_kwargs = {
         "d_model": 8,
@@ -644,21 +643,21 @@ def test_full_attention_residual_checkpoint_preserves_partial_layer_granularity(
 
     }
     with patch(
-        "common.policy.model.layers.attention_residual.checkpoint",
+        "ccg_kernels.attnres.attention_residual.checkpoint",
         side_effect=lambda function, *args, **_kwargs: function(*args),
     ):
         torch.manual_seed(29)
         expected = run_causal_encoder(reference, {**encoded, "tokens": reference_tokens})[0]
 
     with patch(
-        "common.policy.model.execution.causal_encoder.checkpoint",
-        wraps=__import__("torch.utils.checkpoint", fromlist=["checkpoint"]).checkpoint,
+        "ccg_kernels.causal.encoder.checkpoint",
+        wraps=checkpoint,
     ) as block_checkpoint, patch(
-        "common.policy.model.layers.transformer.checkpoint",
-        wraps=__import__("torch.utils.checkpoint", fromlist=["checkpoint"]).checkpoint,
+        "ccg_kernels.preln.transformer.checkpoint",
+        wraps=checkpoint,
     ) as ffn_checkpoint, patch(
-        "common.policy.model.attention.attention_variants.checkpoint",
-        wraps=__import__("torch.utils.checkpoint", fromlist=["checkpoint"]).checkpoint,
+        "ccg_kernels.attention.attention_variants.checkpoint",
+        wraps=checkpoint,
     ) as attention_checkpoint:
         torch.manual_seed(29)
         output = run_causal_encoder(encoder, encoded)
@@ -1851,7 +1850,7 @@ def test_read_checkpoint_epoch_uses_mmap_without_loading_storages(tmp_path, monk
         calls.update(kwargs)
         return {"epoch": 4}
 
-    monkeypatch.setattr("ccg_runtime.pytorch.serialization.safe_torch_load", fake_safe_torch_load)
+    monkeypatch.setattr("ccg_kernels.pytorch.serialization.safe_torch_load", fake_safe_torch_load)
 
     checkpoint_path = tmp_path / "epoch_004.pt"
     assert training_module.read_checkpoint_epoch(checkpoint_path) == 4

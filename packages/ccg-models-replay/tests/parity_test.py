@@ -8,12 +8,12 @@ from threading import get_ident
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.repetition import RepetitionConfig
 from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay import parity as parity_module
 
 

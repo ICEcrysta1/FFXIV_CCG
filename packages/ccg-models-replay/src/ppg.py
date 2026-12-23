@@ -6,8 +6,8 @@ import logging
 import math
 from dataclasses import dataclass
 
-import torch
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.engine.backend import InProcessBackend
 from ccg_runtime.scene.state import SceneFactScheduler
 

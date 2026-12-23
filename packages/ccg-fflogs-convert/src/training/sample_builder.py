@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ccg_data.encoding.context_encoding import raw_state_delta
+from ccg_kernels.normalization.state import raw_state_delta
+from ccg_kernels.pytorch.backend import torch
 
 from .history_bank import history_reference
 
@@ -15,7 +16,6 @@ class TrainingSampleBuilder:
     def __init__(
         self,
         *,
-        torch,
         int_dtype,
         float_dtype,
         num_actions: int,
@@ -23,7 +23,6 @@ class TrainingSampleBuilder:
         ranking: dict[str, object] | None = None,
         annotation_status: str = "unannotated",
     ):
-        self._torch = torch
         self._int_dtype = int_dtype
         self._float_dtype = float_dtype
         self._num_actions = num_actions
@@ -35,7 +34,7 @@ class TrainingSampleBuilder:
         history_end, history_length = history_reference(reader, sample_idx)
         current_state = reader.current_state_matrix(
             sample_idx,
-            dtype=self._torch.float32,
+            dtype=torch.float32,
         )
         current_abs = current_state.base_values[0]
         previous_abs = self._history_bank["state_abs_values"][history_end - 1] if history_length else None
@@ -45,7 +44,7 @@ class TrainingSampleBuilder:
         )
         scene_vectors, scene_types = reader.scene_tokens(
             sample_idx,
-            float_dtype=self._torch.float32,
+            float_dtype=torch.float32,
             int_dtype=self._int_dtype,
         )
         return self._assemble_sample(
@@ -64,16 +63,16 @@ class TrainingSampleBuilder:
 
     def build_batch(self, reader, start: int, end: int) -> list[dict[str, object]]:
         """按分片批量求 raw 差分和监督张量，样本字段保持独立且只持有本片 storage。"""
-        current_state = reader.current_state_batch(start, end, dtype=self._torch.float32)
+        current_state = reader.current_state_batch(start, end, dtype=torch.float32)
         if start == end:
             return []
         references = [history_reference(reader, index) for index in range(start, end)]
-        previous_indices = self._torch.tensor(
-            [history_end - 1 for history_end, _length in references], dtype=self._torch.int64,
+        previous_indices = torch.tensor(
+            [history_end - 1 for history_end, _length in references], dtype=torch.int64,
         )
         previous_abs = self._history_bank["state_abs_values"].index_select(0, previous_indices)
         previous_null = self._history_bank["state_null_mask"].index_select(0, previous_indices)
-        no_history = self._torch.tensor([length == 0 for _end, length in references], dtype=self._torch.bool)
+        no_history = torch.tensor([length == 0 for _end, length in references], dtype=torch.bool)
         # padding 的 null 为 false；无前驱样本必须视作全部前驱未知，不能直接借用 padding mask。
         previous_null |= no_history[:, None]
         current_delta, current_reset = raw_state_delta(
@@ -82,7 +81,7 @@ class TrainingSampleBuilder:
         action_values = reader.action_values_batch(start, end, dtype=self._float_dtype)
         legal_masks = reader.action_legal_mask_batch(start, end)
         scene_vectors, scene_types = reader.scene_tokens(
-            start, float_dtype=self._torch.float32, int_dtype=self._int_dtype,
+            start, float_dtype=torch.float32, int_dtype=self._int_dtype,
         )
         batch_size = end - start
         # repeat 分配不重叠区域，某样本原地修改 scene 时不能影响同片其他样本。
@@ -160,7 +159,7 @@ class TrainingSampleBuilder:
             "label_cast_time_seconds": label.get("cast_time_seconds"),
             "raw_event_index": label.get("raw_event_index"),
             "quality_labels": quality_labels,
-            "quality_label_levels": self._torch.tensor(severity_levels, dtype=self._int_dtype),
+            "quality_label_levels": torch.tensor(severity_levels, dtype=self._int_dtype),
         }
         sample.update({"history_end": history_end, "history_length": history_length})
         return sample

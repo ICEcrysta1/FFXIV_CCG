@@ -43,7 +43,7 @@ def test_grpo_tensorboard_does_not_inherit_bc_switch(monkeypatch, tmp_path):
 def test_disabled_writer_does_not_import_optional_dependency(monkeypatch, tmp_path):
     monkeypatch.setattr(
         tensorboard,
-        "_resolve_summary_writer",
+        "resolve_summary_writer",
         lambda: pytest.fail("disabled TensorBoard must not import SummaryWriter"),
     )
 
@@ -68,7 +68,7 @@ def test_writer_uses_distinct_run_directories(monkeypatch, tmp_path):
         def close(self):
             self.closed = True
 
-    monkeypatch.setattr(tensorboard, "_resolve_summary_writer", lambda: FakeSummaryWriter)
+    monkeypatch.setattr(tensorboard, "resolve_summary_writer", lambda: FakeSummaryWriter)
     config = TensorBoardConfig(enabled=True, flush_secs=17)
 
     output_dir = tmp_path / "artifacts" / "checkpoints" / "black_mage" / "artzip_bc"
@@ -101,7 +101,7 @@ def test_enabled_writer_reports_missing_tensorboard_dependency(monkeypatch, tmp_
     def missing_dependency():
         raise ImportError("No module named tensorboard")
 
-    monkeypatch.setattr(tensorboard, "_resolve_summary_writer", missing_dependency)
+    monkeypatch.setattr(tensorboard, "resolve_summary_writer", missing_dependency)
 
     with pytest.raises(RuntimeError, match="dependency is missing"):
         tensorboard.create_tensorboard_writer(

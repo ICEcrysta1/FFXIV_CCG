@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.data.file_inventory import FileInventory
 
 from tests.helpers import (
@@ -113,7 +114,6 @@ def _batch_source():
 
 
 def _batch_components(int_dtype_name="int32", float_dtype_name="float32"):
-    import torch
     from ccg_contracts.skill_vocab import SkillVocab
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
@@ -123,14 +123,14 @@ def _batch_components(int_dtype_name="int32", float_dtype_name="float32"):
     reader = TrainingSourceReader(payload)
     int_dtype, float_dtype = getattr(torch, int_dtype_name), getattr(torch, float_dtype_name)
     bank = build_history_bank(
-        reader, torch=torch, normalizer=None, skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
+        reader, normalizer=None, skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
         skill_feature_names=reader.skill_feature_names, int_dtype=int_dtype, float_dtype=float_dtype,
     )
     builder = TrainingSampleBuilder(
-        torch=torch, int_dtype=int_dtype, float_dtype=float_dtype, num_actions=reader.num_actions,
+        int_dtype=int_dtype, float_dtype=float_dtype, num_actions=reader.num_actions,
         history_bank=bank, ranking=reader.ranking, annotation_status=reader.annotation_status,
     )
-    return torch, payload, reader, bank, builder
+    return payload, reader, bank, builder
 
 
 def test_death_marker_prefix_is_independent_of_equal_skill_history_lengths():
@@ -186,7 +186,7 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
     from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
 
-    torch, payload, _, bank, builder = _batch_components()
+    payload, _, bank, builder = _batch_components()
     payload["history_markers"] = [
         {"token": "<dead/>", "timestamp": 2.0, "after_history_length": 1, "step": 3},
         {"token": "<dead/>", "timestamp": 4.0, "after_history_length": 3, "step": 5},
@@ -247,7 +247,7 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
     )
     from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
 
-    torch, _, source, bank, builder = _batch_components("int64", "bfloat16")
+    _, source, bank, builder = _batch_components("int64", "bfloat16")
     rows = builder.build_batch(source, 0, source.num_samples)
     for key in ("scene_vectors", "scene_types"):
         rows[1][key] = rows[1][key][:0]
@@ -276,7 +276,6 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
 
 
 def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(tmp_path):
-    import torch
     from ccg_contracts.action_space import ActionSpace
     from ccg_data.collator import TrainingCollator
     from ccg_data.dataset import TrainingDataset
@@ -349,7 +348,6 @@ def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(
 
 
 def _assert_compiled_equal(left, right):
-    import torch
 
     if isinstance(left, torch.Tensor):
         assert isinstance(right, torch.Tensor)
@@ -374,7 +372,6 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
     float_dtype_name, normalize,
 ):
     """低精度缓存也必须保留技能数值差异，并能直接进入正式上下文编码。"""
-    import torch
     from ccg_config.normalization import NormalizerConfig
     from ccg_contracts.context_fields import ENCODING_BANK_FIELDS
     from ccg_contracts.skill_vocab import SkillVocab
@@ -399,14 +396,14 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
     normalizer = Normalizer(normalizer_config)
     normalizer.ensure_job_resources(reader.job_tag)
     bank = build_history_bank(
-        reader, torch=torch, normalizer=normalizer if normalize else None,
+        reader, normalizer=normalizer if normalize else None,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
         skill_feature_names=reader.skill_feature_names, int_dtype=torch.int32, float_dtype=float_dtype,
     )
     assert bank["skill_features"].dtype == torch.float32
     assert bank["skill_potencies"].dtype == bank["cumulative_dot_potencies"].dtype == float_dtype
     builder = TrainingSampleBuilder(
-        torch=torch, int_dtype=torch.int32, float_dtype=float_dtype, num_actions=reader.num_actions,
+        int_dtype=torch.int32, float_dtype=float_dtype, num_actions=reader.num_actions,
         history_bank=bank, ranking=reader.ranking, annotation_status=reader.annotation_status,
     )
     samples = builder.build_batch(reader, 0, 4)
@@ -440,7 +437,7 @@ def test_batch_compile_matches_each_sample_bitwise_across_shards_and_dtypes(
     int_dtype_name, float_dtype_name, shard_size,
 ):
     """逐样本构建为基准，跨 shard 的批量向量化不能改变任何字段或 dtype。"""
-    torch, _payload, reader, _bank, builder = _batch_components(int_dtype_name, float_dtype_name)
+    _payload, reader, _bank, builder = _batch_components(int_dtype_name, float_dtype_name)
     expected = [builder.build(reader, index) for index in range(reader.num_samples)]
     actual = []
     for start in range(0, reader.num_samples, shard_size):
@@ -471,7 +468,7 @@ def test_batch_compiled_tensor_mutation_keeps_other_samples_reader_source_and_ba
     int_dtype_name, float_dtype_name,
 ):
     """行视图允许共享 storage，但不能重叠；场景与监督 tensor 也不得串改样本。"""
-    torch, payload, reader, bank, builder = _batch_components(int_dtype_name, float_dtype_name)
+    payload, reader, bank, builder = _batch_components(int_dtype_name, float_dtype_name)
     samples = builder.build_batch(reader, 0, 3) + builder.build_batch(reader, 3, reader.num_samples)
     unchanged_samples = deepcopy(samples)
     unchanged_payload, unchanged_bank = deepcopy(payload), deepcopy(bank)
@@ -499,7 +496,7 @@ def test_batch_compiled_tensor_mutation_keeps_other_samples_reader_source_and_ba
 
 def test_cached_current_batch_returns_fresh_tensors_and_public_reader_still_reads_current_payload():
     """内部批量缓存不能通过返回值被改写，原公开单样本读取仍反映调用方修改。"""
-    torch, payload, reader, _bank, _builder = _batch_components()
+    payload, reader, _bank, _builder = _batch_components()
     first = reader.current_state_batch(0, 3, dtype=torch.float32)
     expected = [reader.current_state_matrix(index, dtype=torch.float32) for index in range(3)]
     first.base_values[0, 1] = -123.0
@@ -514,6 +511,6 @@ def test_cached_current_batch_returns_fresh_tensors_and_public_reader_still_read
 
 
 def test_batch_compile_empty_ranges_do_not_create_samples():
-    _torch, _payload, reader, _bank, builder = _batch_components()
+    _payload, reader, _bank, builder = _batch_components()
     assert builder.build_batch(reader, 0, 0) == []
     assert builder.build_batch(reader, reader.num_samples, reader.num_samples) == []

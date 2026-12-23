@@ -5,24 +5,24 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import nullcontext
 
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_contracts.data_spec import DataSpec
+from ccg_kernels.attnres.attention_residual import FullAttentionResidual
+from ccg_kernels.causal.encoder import run_causal_encoder
+from ccg_kernels.causal.trace import ModelTrace, trace_encoder
+from ccg_kernels.kv_cache.prefix import TransformerKVCache, encode_with_kv_cache
+from ccg_kernels.mhc.residual_mix import HyperConnections
+from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
+from ccg_kernels.pytorch.backend import nn, torch
+from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
+from ccg_kernels.sampling.logits import softcap
 from ccg_models.input_contract import (
     HYPER_CONNECTION_CONFIG_FIELDS,
     ModelInputContract,
 )
-from torch import nn
 
-from .attention.position_encoding import RotaryPositionEncoding
-from .execution.causal_encoder import run_causal_encoder
-from .execution.kv_cache import TransformerKVCache, encode_with_kv_cache
-from .execution.trace import ModelTrace, trace_encoder
-from .layers.attention_residual import FullAttentionResidual
 from .layers.input_encoder import CausalInputEncoder
-from .layers.residual_mix import HyperConnections
-from .layers.transformer import TraceableTransformerEncoderLayer
 from .repetition import apply_repetition_penalty
 
 
@@ -247,9 +247,7 @@ class CausalPolicyModel(nn.Module):
 
     def compute_action_logits(self, current_hidden: torch.Tensor) -> torch.Tensor:
         """训练、回放和 ONNX 共用独立动作头与 FP32 softcap，不含宿主后处理。"""
-        raw_logits = self.output_head(current_hidden)
-        cap = self.config.logit_softcap
-        return cap * torch.tanh(raw_logits.float() / cap)
+        return softcap(self.output_head(current_hidden), self.config.logit_softcap)
 
     def _score_current_hidden(self, current_hidden, batch):
         """先执行输出头与 softcap，再执行一次既有重复惩罚。"""

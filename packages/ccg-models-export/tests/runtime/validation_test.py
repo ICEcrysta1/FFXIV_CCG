@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-import torch
+from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import ModelInputContract
 from ccg_models_export.contracts.capacity import CapacityContract
 from ccg_models_export.contracts.deployment_profile import DeploymentProfile

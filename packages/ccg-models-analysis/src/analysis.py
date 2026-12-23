@@ -5,7 +5,6 @@ from __future__ import annotations
 import gc
 from pathlib import Path
 
-import torch
 from ccg_config.policy import (
     resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
@@ -13,6 +12,7 @@ from ccg_config.policy import (
     resolve_policy_model_identity,
 )
 from ccg_config.training import load_run_config
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.data.json_io import atomic_write_json
 
 from .context import load_model_analysis_context

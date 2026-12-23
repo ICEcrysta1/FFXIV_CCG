@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-import torch
+from ccg_kernels.pytorch.backend import torch
 
 from training.loop.epochs import train_epoch, validate
 

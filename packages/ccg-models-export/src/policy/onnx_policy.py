@@ -5,12 +5,10 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 
-import torch
 from ccg_contracts.context_fields import MODEL_INPUT_NAMES
-from torch import nn
-
-from common.policy.model.execution.causal_encoder import run_causal_encoder
-from common.policy.model.execution.trace import trace_encoder
+from ccg_kernels.causal.encoder import run_causal_encoder
+from ccg_kernels.causal.trace import trace_encoder
+from ccg_kernels.pytorch.backend import nn, torch
 
 
 class OnnxPolicy(nn.Module):

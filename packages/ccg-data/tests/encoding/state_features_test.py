@@ -5,8 +5,8 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-import torch
 from ccg_data.encoding.state_features import assemble_state_inputs, read_state_tokens
+from ccg_kernels.pytorch.backend import torch
 
 from tests.training._causal_fixtures import make_state_layout
 

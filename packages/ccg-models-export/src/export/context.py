@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-import torch
 from ccg_contracts.data_spec import DataSpec
+from ccg_kernels.pytorch.backend import torch
 
 from ..contracts.capacity import CapacityContract
 from ..contracts.deployment_contract import DeploymentContract

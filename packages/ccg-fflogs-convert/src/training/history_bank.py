@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ccg_data.encoding.context_encoding import raw_state_delta
+from ccg_kernels.normalization.state import raw_state_delta
 
 from ..source.skill_features import (
     SKILL_ID_FIELD,
@@ -54,7 +54,6 @@ class HistoryPrefixInterner:
 def build_history_bank(
     reader,
     *,
-    torch,
     normalizer,
     skill_vocab,
     skill_feature_names: tuple[str, ...],
@@ -67,6 +66,8 @@ def build_history_bank(
     排队动作可能让相邻样本共享同一历史长度，也可能在两次观测间结算多行；
     每个样本只保存实际历史长度对应的 end-exclusive 下标。
     """
+    from ccg_kernels.pytorch.backend import torch
+
     skill_rows: list[dict[str, object]] = []
     state_tokens: list[dict[str, object]] = []
     execution_metrics: list[dict[str, object]] = []
@@ -123,7 +124,6 @@ def build_history_bank(
     feature_matrix = build_skill_feature_matrix(
         skill_rows,
         feature_names=reader.skill_feature_names,
-        torch=torch,
         dtype=torch.float32,
     )
     if normalizer is not None:

@@ -5,8 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.onnx import OnnxExportConfig
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.export import environment as environment_module
 from ccg_models_export.export.api import export_package
 

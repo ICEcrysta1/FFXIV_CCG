@@ -8,10 +8,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
-from ccg_config.precision import model_dtype
+from ccg_kernels.pytorch.backend import nn, torch
+from ccg_kernels.pytorch.precision import model_dtype
 from ccg_models_analysis.outputs import loss_landscape as loss_output
-from torch import nn
 
 
 def test_loss_landscape_directions_are_filter_normalized_and_orthogonal():
@@ -175,10 +174,10 @@ def test_loss_landscape_rejects_invalid_options(kwargs, message):
 def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residuals):
     from ccg_config.repetition import RepetitionConfig
 
-    from tests.training.test_kv_cache import _make_batch, _make_model
+    from tests.training._causal_fixtures import make_kv_batch, make_kv_model
 
     torch.manual_seed(19)
-    model = _make_model(full_attention_residuals=full_attention_residuals)
+    model = make_kv_model(full_attention_residuals=full_attention_residuals)
     if not full_attention_residuals:
         # 使用差异明显的四路系数，确保缓存路径没有丢失跨子层的 pre_mix。
         with torch.no_grad():
@@ -186,8 +185,8 @@ def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residual
                 module.scale.copy_(torch.tensor([0.3, -0.2, 0.4]))
                 module.base.add_(torch.linspace(-0.4, 0.5, 24) * (index + 1))
     model.repetition = RepetitionConfig(mode="blacklist", skills=("fire_iv",), penalty=2.0)
-    first = {key: torch.cat((value, value), dim=0) for key, value in _make_batch(3).items()}
-    batches = (first, _make_batch(1))
+    first = {key: torch.cat((value, value), dim=0) for key, value in make_kv_batch(3).items()}
+    batches = (first, make_kv_batch(1))
     for index, batch in enumerate(batches):
         count = batch["current_state_vectors"].shape[0]
         batch["label_index"] = torch.full((count,), index)
@@ -218,10 +217,10 @@ def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residual
 
 
 def test_loss_landscape_restores_parameters_on_forward_failure(monkeypatch):
-    from tests.training.test_kv_cache import _make_batch, _make_model
+    from tests.training._causal_fixtures import make_kv_batch, make_kv_model
 
-    model = _make_model()
-    batch = _make_batch(2)
+    model = make_kv_model()
+    batch = make_kv_batch(2)
     batch["label_index"] = torch.tensor([0])
     context = SimpleNamespace(model=model, device=torch.device("cpu"), autocast=nullcontext,
                               encode_batch=lambda batch: batch)

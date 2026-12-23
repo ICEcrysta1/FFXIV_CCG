@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
+from ccg_kernels.pytorch.backend import torch
 
 from common.policy.model import CausalPolicyModel
 from common.policy.model.layers.input_encoder import (

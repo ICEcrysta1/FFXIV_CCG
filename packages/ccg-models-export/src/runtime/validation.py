@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-import torch
-from ccg_runtime.onnx.tensors import run_ort_tensors
+from ccg_kernels.onnx.tensors import run_ort_tensors
+from ccg_kernels.pytorch.backend import torch
 
 from ..contracts.capacity import (
     TENSOR_INPUT_NAMES,

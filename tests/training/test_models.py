@@ -4,63 +4,20 @@ from __future__ import annotations
 
 import pytest
 from ccg_config.policy import ModelConfig
-from ccg_config.precision import model_dtype
-from ccg_config.training import (
-    ValuePreferenceConfig,
-)
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
-from ccg_runtime.pytorch.execution import autocast_context, move_batch
+from ccg_kernels.attention.attention_masks import build_causal_attention_mask
+from ccg_kernels.losses.primary import primary_loss
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import autocast_context, move_batch
+from ccg_kernels.pytorch.precision import model_dtype
 
-from common.policy.model import (
-    CausalPolicyModel,
-    build_causal_attention_mask,
-)
-from common.policy.model.layers.input_encoder import build_position_ids
+from common.policy.model import CausalPolicyModel
 from tests.training._causal_fixtures import make_batch, make_data_spec
 from tests.training._common_fixtures import make_dataset as _make_dataset
 from tests.training._common_fixtures import make_demo_pt as _make_demo_pt
 from training.loop.dataloaders import _load_skill_values
-from training.loop.losses.primary import primary_loss
-from training.loop.losses.value_preference import (
-    compute_value_preference_loss,
-)
-
-
-@pytest.mark.parametrize("scale", (1.2, 0.9))
-def test_qk_rmsnorm_matches_independent_formula_and_gradients_at_small_norms(scale):
-    """零向量、极小向量与不同 head 幅度都遵循 epsilon 公式，并保持有限梯度。"""
-    torch = pytest.importorskip("torch")
-    from common.policy.model.attention.attention_utils import normalize_qk
-
-    torch.manual_seed(819)
-    raw_query = torch.randn(1, 4, 3, 8, dtype=torch.float32)
-    raw_key = torch.randn(1, 2, 3, 8, dtype=torch.float32)
-    raw_query[:, 0] = 0
-    raw_query[:, 1] *= 1e-10
-    raw_query[:, 2] *= 1e4
-    raw_key[:, 0] *= 1e-10
-    actual_inputs = tuple(tensor.clone().requires_grad_(True) for tensor in (raw_query, raw_key))
-    reference_inputs = tuple(tensor.clone().requires_grad_(True) for tensor in (raw_query, raw_key))
-    actual = normalize_qk(*actual_inputs, scale=scale)
-    epsilon = torch.finfo(torch.float32).eps
-    reference = tuple(
-        tensor * scale / (tensor.square().mean(-1, keepdim=True) + epsilon).sqrt()
-        for tensor in reference_inputs
-    )
-    for left, right in zip(actual, reference):
-        assert torch.isfinite(left).all()
-        torch.testing.assert_close(left, right, rtol=2e-6, atol=2e-6)
-    assert torch.count_nonzero(actual[0][:, 0]) == 0
-    # epsilon 会衰减极小向量，不把所有 head 无条件顶到固定 RMS。
-    assert (actual[0][:, 1].square().mean(-1).sqrt() < scale / 10).all()
-    targets = tuple(torch.randn_like(tensor) for tensor in actual)
-    actual_grad = torch.autograd.grad(sum((value * target).sum() for value, target in zip(actual, targets)), actual_inputs)
-    reference_grad = torch.autograd.grad(sum((value * target).sum() for value, target in zip(reference, targets)), reference_inputs)
-    for left, right in zip(actual_grad, reference_grad):
-        assert torch.isfinite(left).all()
-        torch.testing.assert_close(left, right, rtol=2e-6, atol=2e-6)
 
 
 @pytest.mark.parametrize("num_kv_heads,full_attention_residuals,scale", [
@@ -70,8 +27,7 @@ def test_qk_head_rmsnorm_follows_rope_and_matches_trace_attention(
     monkeypatch, num_kv_heads, full_attention_residuals, scale,
 ):
     """用实际 attention 边界与独立公式验证 head 范数、位置和 trace 权重。"""
-    torch = pytest.importorskip("torch")
-    from common.policy.model.execution import causal_encoder
+    from ccg_kernels.causal import encoder as causal_encoder
 
     torch.manual_seed(820)
     spec = make_data_spec()
@@ -155,8 +111,7 @@ def test_qk_normalization_preserves_recomputed_forward_and_gradients(
     num_kv_heads, full_attention_residuals, attention_block,
 ):
     """非默认 Q/K 尺度下，SDPA/整块/Full AttnRes 重算保留输入和所有参数梯度。"""
-    torch = pytest.importorskip("torch")
-    from common.policy.model.execution.causal_encoder import run_causal_encoder
+    from ccg_kernels.causal.encoder import run_causal_encoder
 
     torch.manual_seed(821)
     spec = make_data_spec()
@@ -207,7 +162,6 @@ def test_qk_normalization_preserves_recomputed_forward_and_gradients(
 
 
 def test_future_current_state_cannot_change_earlier_context_hidden():
-    torch = pytest.importorskip("torch")
     torch.manual_seed(73)
     spec = make_data_spec()
     model = CausalPolicyModel(
@@ -226,7 +180,6 @@ def test_future_current_state_cannot_change_earlier_context_hidden():
 
 
 def test_action_supervision_metadata_does_not_enter_transformer():
-    torch = pytest.importorskip("torch")
     torch.manual_seed(74)
     spec = make_data_spec()
     model = CausalPolicyModel(
@@ -244,7 +197,6 @@ def test_action_supervision_metadata_does_not_enter_transformer():
 
 
 def test_common_model_uses_pt_dimensions_and_job_route(tmp_path):
-    pytest.importorskip("torch")
     pt_path = _make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="model_demo")
     dataset = _make_dataset([pt_path])
     data_spec = DataSpec.from_dataset(dataset)
@@ -272,7 +224,6 @@ def test_common_model_uses_pt_dimensions_and_job_route(tmp_path):
 
 @pytest.mark.parametrize("precision", ("float32", "bf16"))
 def test_swiglu_training_updates_all_ffn_projections_with_checkpointing(tmp_path, precision):
-    torch = pytest.importorskip("torch")
     if precision == "bf16" and (
         not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()
     ):
@@ -321,34 +272,7 @@ def test_swiglu_training_updates_all_ffn_projections_with_checkpointing(tmp_path
         assert not torch.equal(before, after)
 
 
-def test_position_ids_are_logical_sequential_when_all_tokens_are_valid():
-    torch = pytest.importorskip("torch")
-    position_ids = build_position_ids(prefix_valid=torch.ones((1, 7), dtype=torch.bool))[0].tolist()
-    assert position_ids == [0, 1, 2, 3, 4, 5, 6, 7]
-
-
-def test_position_ids_ignore_right_padding_per_sample():
-    torch = pytest.importorskip("torch")
-    position_ids = build_position_ids(prefix_valid=torch.tensor([
-        [True] * 4 + [False] * 7,
-        [True] * 9 + [False] * 2,
-    ]))
-    assert position_ids.tolist() == [
-        [0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 4],
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 9],
-    ]
-
-
-def test_position_ids_count_valid_tokens_without_right_padding():
-    torch = pytest.importorskip("torch")
-    position_ids = build_position_ids(prefix_valid=torch.tensor([
-        [False, True, True, False, False, True, True, False, False, True, True],
-    ]))
-    assert position_ids.tolist() == [[0, 0, 1, 0, 0, 2, 3, 0, 0, 4, 5, 6]]
-
-
 def test_rope_logits_are_invariant_to_other_samples_right_padding():
-    torch = pytest.importorskip("torch")
     data_spec = make_data_spec(
         base_state_dim=3, scene_dim=2, skill_feature_dim=1,
         action_keys=("fire_iii", "fire_iv"),
@@ -435,7 +359,6 @@ def test_rope_logits_are_invariant_to_other_samples_right_padding():
 
 
 def test_causal_attention_mask_allows_only_current_and_earlier_tokens():
-    torch = pytest.importorskip("torch")
     mask = build_causal_attention_mask(token_count=6, device=torch.device("cpu"))
     assert mask.shape == (6, 6)
     torch.testing.assert_close(mask, torch.ones((6, 6), dtype=torch.bool).triu(1))
@@ -443,7 +366,6 @@ def test_causal_attention_mask_allows_only_current_and_earlier_tokens():
 
 
 def test_model_encode_with_attention_returns_per_head_weights():
-    torch = pytest.importorskip("torch")
     data_spec = make_data_spec(
         base_state_dim=3, scene_dim=2, skill_feature_dim=1,
         action_keys=("fire_iii", "fire_iv"),
@@ -471,42 +393,6 @@ def test_model_encode_with_attention_returns_per_head_weights():
     assert attentions[0].shape == (1, 2, encoded["tokens"].shape[1], encoded["tokens"].shape[1])
     assert encoded["current_state_position"] == 3
     assert encoded["tokens"].shape[1] == 4
-
-
-def test_value_preference_only_pushes_high_value_label_against_lower_value_legal_actions():
-    torch = pytest.importorskip("torch")
-    config = ValuePreferenceConfig(enabled=True, loss_weight=0.05, margin_scale=0.25)
-    batch = {
-        "action_values": torch.tensor([[2.0, 1.0, 1.0]]),
-        "action_legal_mask": torch.tensor([[True, True, True]]),
-        "label_index": torch.tensor([0]),
-    }
-
-    unranked = compute_value_preference_loss(
-        torch.zeros((1, 3)), batch, config
-    )
-    ranked = compute_value_preference_loss(
-        torch.tensor([[1.0, 0.0, 0.0]]), batch, config
-    )
-
-    assert ranked < unranked
-
-    batch["label_index"] = torch.tensor([1])
-    assert compute_value_preference_loss(
-        torch.zeros((1, 3)), batch, config
-    ).item() == pytest.approx(0.0)
-
-
-def test_value_preference_requires_runtime_job_values():
-    torch = pytest.importorskip("torch")
-    config = ValuePreferenceConfig(enabled=True, loss_weight=0.05, margin_scale=0.25)
-
-    with pytest.raises(ValueError, match="runtime action values"):
-        compute_value_preference_loss(
-            torch.zeros((1, 1)),
-            {"label_index": torch.tensor([0]), "action_legal_mask": torch.ones((1, 1), dtype=torch.bool)},
-            config,
-        )
 
 
 def test_value_preference_loads_values_from_job_yaml():

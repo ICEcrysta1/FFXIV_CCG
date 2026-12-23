@@ -7,7 +7,6 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
@@ -18,8 +17,9 @@ from ccg_contracts.schema import (
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import INPUT_CONTRACT_VERSION, ModelInputContract
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from common.policy.model import CausalPolicyModel
 from tests.training._causal_fixtures import make_state_groups

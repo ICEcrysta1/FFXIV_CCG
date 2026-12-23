@@ -33,8 +33,10 @@ import pytest
     "ccg_config.game",
     "ccg_config.precision",
     "ccg_runtime.onnx.session",
-    "ccg_runtime.onnx.tensors",
-    "ccg_runtime.pytorch.serialization",
+    "ccg_kernels.onnx.tensors",
+    "ccg_kernels",
+    "ccg_kernels.pytorch.precision",
+    "ccg_kernels.pytorch.serialization",
     "common.training",
     "ccg_config.optimizer",
     "common.training.tensorboard",
@@ -63,12 +65,20 @@ assert not unexpected, unexpected
     assert result.returncode == 0, result.stderr
 
 
-def test_common_does_not_import_application_modules():
-    """共享组件不能反向加载业务入口，包括函数内的延迟导入。"""
+def test_shared_dependencies_and_torch_entry_points():
+    """共享模块不能反向导入业务入口，PyTorch 和 Triton 由算子包统一加载。"""
     root = Path(__file__).resolve().parents[1]
-    forbidden = {"ccg_cli", "ccg_tensorboard", "training", "grpo"}
+    shared = root / "common"
+    kernels = root / "packages/ccg-kernels/src"
+    applications = {"ccg_cli", "ccg_tensorboard", "training", "grpo"}
     violations = []
-    for path in sorted((root / "common").rglob("*.py")):
+    sources = [shared, root / "training", root / "grpo", *(root / "packages").glob("ccg-*/src")]
+    for path in sorted(file for source in sources for file in source.rglob("*.py")):
+        forbidden = set() if path.is_relative_to(kernels) else {"torch", "triton"}
+        if path.is_relative_to(shared) or path.is_relative_to(kernels):
+            forbidden.update(applications)
+        if path.is_relative_to(kernels):
+            forbidden.add("common")
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]

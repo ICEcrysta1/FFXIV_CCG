@@ -4,19 +4,25 @@ from collections import Counter
 from copy import deepcopy
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
-from ccg_runtime.pytorch.execution import move_batch
-
-from common.policy.model import repetition as repetition_module
-from common.policy.model.attention import (
+from ccg_kernels.attention import (
     attention_variants as attention_variants_module,
 )
-from common.policy.model.attention.position_encoding import RotaryPositionEncoding
-from common.policy.model.execution import causal_encoder as causal
-from common.policy.model.layers.attention_residual import FullAttentionResidual
-from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
+from ccg_kernels.attention.attention_utils import (
+    kv_head_count,
+    project_qkv,
+    split_heads,
+)
+from ccg_kernels.attnres.attention_residual import FullAttentionResidual
+from ccg_kernels.causal import encoder as causal
+from ccg_kernels.normalization.qk import normalize_qk
+from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer, finish_layer
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import move_batch
+from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
+
+from common.policy.model import repetition as repetition_module
 from common.training.metrics import MetricAccumulator
 from tests.training._causal_fixtures import (
     make_batch,
@@ -45,12 +51,12 @@ def _encoded(tokens, prefix_length):
 
 def _reference_causal_layer(layer, encoded, rope):
     """用完整矩阵和显式 KV 扩展验证因果层的输出及梯度。"""
-    from common.policy.model.attention.attention_masks import build_allowed_mask
+    from ccg_kernels.attention.attention_masks import build_allowed_mask
     values = layer.norm1(encoded["tokens"]) if layer.norm_first else encoded["tokens"]
-    query, key, value = causal.project_qkv(layer.self_attn, values)
-    query, key = causal.rotate_qk(
-        rope, causal.split_heads(query, 4),
-        causal.split_heads(key, causal.kv_head_count(layer.self_attn)),
+    query, key, value = project_qkv(layer.self_attn, values)
+    query, key = rope(
+        split_heads(query, 4),
+        split_heads(key, kv_head_count(layer.self_attn)),
         encoded["position_ids"], encoded["position_ids"],
     )
     # 独立公式覆盖投影和 RoPE 后的逐 head RMSNorm，不复用正式 helper。
@@ -58,8 +64,8 @@ def _reference_causal_layer(layer, encoded, rope):
     key = key / (key.square().mean(-1, keepdim=True) + torch.finfo(key.dtype).eps).sqrt()
     query = query * layer.qk_norm_scale
     key = key * layer.qk_norm_scale
-    value = causal.split_heads(value, causal.kv_head_count(layer.self_attn))
-    factor = 4 // causal.kv_head_count(layer.self_attn)
+    value = split_heads(value, kv_head_count(layer.self_attn))
+    factor = 4 // kv_head_count(layer.self_attn)
     key = key.repeat_interleave(factor, dim=1)
     value = value.repeat_interleave(factor, dim=1)
     allowed = build_allowed_mask(
@@ -70,7 +76,7 @@ def _reference_causal_layer(layer, encoded, rope):
         query, key, value, attn_mask=allowed, dropout_p=0.0,
     )
     attended = layer.self_attn.out_proj(attended.transpose(1, 2).reshape_as(values))
-    return causal.finish_layer(layer, encoded["tokens"], attended)
+    return finish_layer(layer, encoded["tokens"], attended)
 
 
 @pytest.mark.parametrize("norm_first", (True, False))
@@ -172,51 +178,6 @@ def test_packed_current_state_matches_masked_attention_and_gradients(width, kv_h
         assert (actual - expected).norm() < 0.03 * expected.norm()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 计算图")
-@pytest.mark.parametrize("width", (64, 56))
-def test_packed_training_graph_replays_with_new_lengths_and_weights(width):
-    from common.policy.model import CausalPolicyModel
-
-    if not torch.cuda.is_bf16_supported() or not torch.backends.cuda.is_flash_attention_available():
-        pytest.skip("需要支持 BF16 和 FlashAttention 的显卡")
-    torch._dynamo.reset()
-    torch.manual_seed(42)
-    config = ModelConfig(
-        d_model=width, n_heads=4, num_kv_heads=1, n_layers=2, ff_dim=96, dropout=0.0,
-        transformer_activation="swiglu", full_attention_residuals=False,
-    )
-    encoder = CausalPolicyModel(make_data_spec(), config, vocab_size=3).encoder.cuda().train()
-    graph = causal.capture_training_graph(encoder, 3, 16, torch.bfloat16)
-    seen = []
-
-    def replay(*inputs):
-        output = graph(*inputs)
-        seen.append(output is not None)
-        return output
-
-    # 交替图的执行顺序，随后覆盖满长批次、尾批和超出捕获批量的动态路径。
-    for lengths in ([1, 4, 16], [9, 8, 10], [8, 7, 4], [16, 16, 16], [6], [7, 8, 6, 3]):
-        tokens = torch.randn(len(lengths), 16, width, device="cuda", requires_grad=True)
-        valid = torch.arange(16, device="cuda") < torch.tensor(lengths, device="cuda")[:, None] - 1
-        valid[:, -1] = True
-        probe = torch.randn_like(tokens[:, -1])
-        results = []
-        for runner in (replay, None):
-            encoded = {"tokens": tokens, "valid": valid}
-            if runner is not None:
-                encoded["_packed_count"] = sum(lengths)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                hidden = causal.run_causal_encoder(encoder, encoded, current_only=True, training_graph=runner)[0]
-            grads = torch.autograd.grad((hidden * probe).sum(), (tokens, *encoder.parameters()))
-            results.append((hidden, grads[0], torch.cat([g.flatten() for g in grads[1:]])))
-        assert results[0][1][~valid].count_nonzero() == 0
-        for actual, expected in zip(*results, strict=True):
-            assert (actual - expected).norm() < 0.03 * expected.norm()
-        with torch.no_grad():
-            encoder.layers[0].linear1.weight.mul_(0.8)
-    assert seen == [True, True, True, True, True, False]
-
-
 def test_shared_projections_and_single_causal_sdpa_run_once(monkeypatch):
     encoder = torch.nn.TransformerEncoder(_layer(), 1, enable_nested_tensor=False)
     encoder.rotary_position_encoding = RotaryPositionEncoding(2)
@@ -280,16 +241,15 @@ def test_full_attention_residual_aggregates_each_depth_once_and_preserves_trace(
         hidden = aggregate(sources, 0)
         expected_layers = []
         for index, layer in enumerate(reference.layers):
-            query, key, value = causal.project_qkv(layer.self_attn, layer.norm1(hidden))
-            query, key = causal.rotate_qk(
-                reference.rotary_position_encoding,
-                causal.split_heads(query, layer.self_attn.num_heads),
-                causal.split_heads(key, causal.kv_head_count(layer.self_attn)),
+            query, key, value = project_qkv(layer.self_attn, layer.norm1(hidden))
+            query, key = reference.rotary_position_encoding(
+                split_heads(query, layer.self_attn.num_heads),
+                split_heads(key, kv_head_count(layer.self_attn)),
                 encoded["position_ids"], encoded["position_ids"],
             )
-            query, key = causal.normalize_qk(query, key, scale=layer.qk_norm_scale)
+            query, key = normalize_qk(query, key, scale=layer.qk_norm_scale)
             attended, _ = attention_variants_module.run_head_attention(
-                layer, query, key, causal.split_heads(value, causal.kv_head_count(layer.self_attn)),
+                layer, query, key, split_heads(value, kv_head_count(layer.self_attn)),
                 key_valid=encoded["valid"], causal=True, collect_attention=False,
             )
             sources.append(layer.dropout1(attended))

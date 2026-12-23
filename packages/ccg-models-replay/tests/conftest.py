@@ -6,13 +6,13 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_fflogs_convert.cache import compiler
+from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import ModelInputContract
 from ccg_models_replay import parallel
 from ccg_runtime.data.json_io import atomic_write_json

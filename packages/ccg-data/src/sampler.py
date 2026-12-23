@@ -6,7 +6,7 @@ import math
 import random
 from collections.abc import Iterator, Sequence
 
-from torch.utils.data import Sampler
+from ccg_kernels.pytorch.backend import Sampler
 
 
 class ShardBatchSampler(Sampler[list[int]]):

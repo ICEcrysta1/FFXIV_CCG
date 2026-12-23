@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import torch
 from ccg_config.onnx import ORT_PROVIDER_CUDA
+from ccg_kernels.onnx.tensors import run_ort_tensors
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.onnx.session import create_ort_session
-from ccg_runtime.onnx.tensors import run_ort_tensors
 
 from ..contracts.capacity import OUTPUT_NAMES, TENSOR_INPUT_NAMES
 from ..runtime.precision import precision_tolerances

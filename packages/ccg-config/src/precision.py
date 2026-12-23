@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from .project import PROJECT_ROOT, load_yaml_mapping
-
-if TYPE_CHECKING:
-    import torch
 
 PRECISION_CONFIG_PATH = PROJECT_ROOT / "config" / "precision.yaml"
 
@@ -21,12 +16,12 @@ FP32_MAX = float.fromhex("0x1.fffffep+127")
 PRECISION_BF16 = "bf16"
 PRECISION_FLOAT32 = "float32"
 PRECISION_FLOAT16 = "float16"
-_MODEL_DTYPES = {
+MODEL_DTYPES = {
     PRECISION_BF16: "bfloat16",
     PRECISION_FLOAT32: "float32",
     PRECISION_FLOAT16: "float16",
 }
-SUPPORTED_PRECISIONS = tuple(_MODEL_DTYPES)
+SUPPORTED_PRECISIONS = tuple(MODEL_DTYPES)
 _PRECISION_ALIASES = {"bfloat16": PRECISION_BF16, "fp32": PRECISION_FLOAT32, "fp16": PRECISION_FLOAT16}
 
 
@@ -34,29 +29,9 @@ def normalize_model_precision(value: object, *, field_name: str = "training.prec
     """将 YAML 精度别名统一为模型和 checkpoint 使用的名称。"""
     name = str(value).strip().lower()
     name = _PRECISION_ALIASES.get(name, name)
-    if name not in _MODEL_DTYPES:
+    if name not in MODEL_DTYPES:
         raise ValueError(f"{field_name} must be one of {', '.join(SUPPORTED_PRECISIONS)}, got {value!r}")
     return name
-
-
-def _torch_dtype(name: str) -> torch.dtype:
-    import torch
-
-    return getattr(torch, name)
-
-
-def model_dtype(precision: object, *, field_name: str = "precision") -> torch.dtype:
-    """根据已规范化的模型精度解析参数和 autocast 使用的 dtype。"""
-    if not isinstance(precision, str) or precision not in _MODEL_DTYPES:
-        raise ValueError(f"unsupported {field_name}: {precision!r}")
-    return _torch_dtype(_MODEL_DTYPES[precision])
-
-
-def checkpoint_parameter_dtype(checkpoint: Mapping[str, object]) -> torch.dtype | None:
-    """允许旧权重缺少参数精度，显式覆盖计算精度时仍需校验已保存的值。"""
-    if "training_parameter_precision" not in checkpoint:
-        return None
-    return model_dtype(checkpoint["training_parameter_precision"], field_name="checkpoint training_parameter_precision")
 
 
 @dataclass(frozen=True)
@@ -74,16 +49,7 @@ class PrecisionConfig:
         if self.index_dtype != "int64":
             raise ValueError(f"precision.index_dtype must be int64, got {self.index_dtype!r}")
         precision = normalize_model_precision(self.float_dtype, field_name="precision.float_dtype")
-        object.__setattr__(self, "float_dtype", _MODEL_DTYPES[precision])
-
-    def resolve_int_dtype(self) -> torch.dtype:
-        return _torch_dtype(self.int_dtype)
-
-    def resolve_index_dtype(self) -> torch.dtype:
-        return _torch_dtype(self.index_dtype)
-
-    def resolve_float_dtype(self) -> torch.dtype:
-        return _torch_dtype(self.float_dtype)
+        object.__setattr__(self, "float_dtype", MODEL_DTYPES[precision])
 
 
 def load_precision_config(path: Path | None = None) -> PrecisionConfig:

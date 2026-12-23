@@ -9,11 +9,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.policy import PolicyRunConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
+from ccg_kernels.pytorch.backend import torch
 
 from grpo.checkpoint import _save_grpo_checkpoint
 from grpo.config import GrpoConfig, load_grpo_run_config
@@ -23,7 +23,6 @@ from grpo.trainer import run_grpo_training
 from grpo.update import (
     _update_policy,
     collate_grpo_decisions,
-    compute_baseline_relative_advantages,
     compute_grpo_loss,
 )
 from tests.training._causal_fixtures import make_data_spec, make_input_contract
@@ -153,31 +152,6 @@ def _store_decisions(tmp_path, decisions, advantages):
         )
     store.set_advantages(advantages)
     return store
-
-
-def test_baseline_relative_advantages_preserve_greedy_zero_point():
-    advantages = compute_baseline_relative_advantages(((-1.0, -2.0), (1.0, -1.0)))
-
-    assert torch.all(advantages[0] < 0)
-    assert advantages[1][0] > 0
-    assert advantages[1][1] < 0
-
-
-def test_baseline_relative_advantages_protect_low_variance_scale():
-    advantages = compute_baseline_relative_advantages(
-        ((1.0, 1.001, 0.999, 1.002), (-1.0, -1.001, -0.999, -1.002))
-    )
-
-    assert torch.isfinite(torch.cat(advantages)).all()
-    assert torch.all(advantages[0] > 0)
-    assert torch.all(advantages[1] < 0)
-    assert float(torch.cat(advantages).abs().max()) <= 5.0
-
-
-def test_baseline_relative_advantages_protect_identical_nonzero_group():
-    advantages = compute_baseline_relative_advantages(((2.0, 2.0, 2.0, 2.0),))
-
-    assert torch.equal(advantages[0], torch.full((4,), 5.0))
 
 
 def test_collate_grpo_decisions_right_pads_scene_and_history():
@@ -333,9 +307,9 @@ def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
     from dataclasses import replace
 
     from ccg_config.policy import ModelConfig
+    from ccg_kernels.pytorch.serialization import safe_torch_load
     from ccg_models.input_contract import ModelInputContract
     from ccg_models_replay.backends import PyTorchPolicyBackend
-    from ccg_runtime.pytorch.serialization import safe_torch_load
 
     from common.policy.model import CausalPolicyModel
     from tests.training._causal_fixtures import make_data_spec, make_input_contract
@@ -1043,7 +1017,7 @@ def test_grpo_store_validates_independent_window_metadata(tmp_path, metadata, er
 def test_grpo_cursor_roundtrips_after_history_reset_without_entering_model_batch(tmp_path):
     from dataclasses import replace
 
-    from ccg_runtime.pytorch.serialization import safe_torch_load
+    from ccg_kernels.pytorch.serialization import safe_torch_load
 
     decision = replace(_decision(history_length=8, scene_length=1, action_index=0),
                        context_metadata={"history_cursor": 301})
@@ -1076,7 +1050,7 @@ def test_grpo_store_rejects_window_metadata_inside_model_batch(tmp_path):
 
 @pytest.mark.parametrize("location", ["batch", "decision", "contract"])
 def test_grpo_store_rejects_same_width_action_order_drift_on_read(tmp_path, location):
-    from ccg_runtime.pytorch.serialization import safe_torch_load
+    from ccg_kernels.pytorch.serialization import safe_torch_load
 
     contract = _rollout_contract()
     store = GrpoRolloutStore(tmp_path, iteration=1, input_contract=contract)

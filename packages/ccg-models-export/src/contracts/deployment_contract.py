@@ -7,7 +7,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.precision import SUPPORTED_PRECISIONS
 from ccg_config.repetition import parse_repetition_config
@@ -17,6 +16,7 @@ from ccg_contracts.context_fields import (
 )
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import ModelInputContract, residual_composition_contract
 
 from ..io.artifacts import file_sha256

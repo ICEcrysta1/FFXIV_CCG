@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.context_fields import MODEL_INPUT_FIELDS, tensor_dimensions
 from ccg_contracts.data_spec import DataSpec
+from ccg_kernels.normalization.rms import normalize_tokens
+from ccg_kernels.packing.sequence import (
+    build_position_ids,
+    sequence_offsets,
+    source_layout,
+)
+from ccg_kernels.pytorch.backend import nn, torch
+from ccg_kernels.pytorch.fields import validate_tensor
 from ccg_models.input_contract import TOKEN_ENCODING_CONTRACT
-from torch import nn
 
 ROLE_SCENE = TOKEN_ENCODING_CONTRACT["role_ids"]["scene"]
 ROLE_STATE = TOKEN_ENCODING_CONTRACT["role_ids"]["state"]
@@ -73,7 +79,7 @@ class CausalInputEncoder(nn.Module):
             batch["current_state_reset_mask"],
         ).unsqueeze(1)
 
-        source_valid, source_positions = _source_layout(
+        source_valid, source_positions = source_layout(
             batch["scene_mask"], batch["history_mask"],
             batch["history_dead_positions"], batch["history_dead_mask"],
         )
@@ -96,7 +102,7 @@ class CausalInputEncoder(nn.Module):
         with torch.autocast(device_type=device.type, enabled=False):
             tokens = content_tokens + self.role_embed(role_ids).float()
             # 全部角色在 FP32 中合成和统一尺度，不去均值，也不引入仿射参数。
-            tokens = torch.nn.functional.rms_norm(tokens, (d_model,), eps=1e-5)
+            tokens = normalize_tokens(tokens)
 
         current_state_position = prefix_width
         current_state_positions = torch.full(
@@ -137,9 +143,9 @@ class CausalInputEncoder(nn.Module):
         history_count, dead_count = batch["_history_count"], batch["_death_count"]
         batch_size, scene_width = scene.shape
         scene_count = count - batch_size - 2 * history_count - dead_count
-        valid, positions = _source_layout(scene, history, batch["history_dead_positions"], dead)
+        valid, positions = source_layout(scene, history, batch["history_dead_positions"], dead)
         lengths = valid.sum(1, dtype=torch.int32) + 1
-        cu = torch.nn.functional.pad(lengths.cumsum(0, dtype=torch.int32), (1, 0))
+        cu = sequence_offsets(lengths)
         torch._assert_async(
             (cu[-1] == count) & (history.sum() == history_count) & (dead.sum() == dead_count)
             & (lengths <= self.config.context_capacity).all(),
@@ -182,7 +188,7 @@ class CausalInputEncoder(nn.Module):
         ))
         indices = torch.arange(count, device=history.device)
         inverse = torch.empty_like(order).scatter_(0, order, indices)
-        tokens = torch.nn.functional.rms_norm(content.index_select(0, inverse), (self.config.d_model,), eps=1e-5)
+        tokens = normalize_tokens(content.index_select(0, inverse))
         starts = cu[:-1].long()
         row_start = torch.zeros_like(indices).scatter_(0, starts, starts).cummax(0).values
         return {
@@ -234,7 +240,7 @@ class CausalInputEncoder(nn.Module):
             if field.name not in batch:
                 raise ValueError(f"missing model input: {field.name}")
             # 数值入口固定为 FP32，禁止在投影之前提前量化。
-            field.validate_tensor(batch[field.name], dimensions, torch=torch)
+            validate_tensor(field, batch[field.name], dimensions)
         if (batch["scene_mask"].device.type == "cpu"
                 and not torch.onnx.is_in_onnx_export() and not torch.compiler.is_compiling()):
             dead_mask = batch["history_dead_mask"]
@@ -255,14 +261,6 @@ class CausalInputEncoder(nn.Module):
             raise ValueError("action legal mask does not match the data spec")
 
 
-def build_position_ids(*, prefix_valid: torch.Tensor) -> torch.Tensor:
-    """压紧后的有效前缀连续编号，补齐位置为零，当前状态接在有效前缀之后。"""
-    prefix_counts = prefix_valid.to(torch.long).sum(dim=1)
-    positions = prefix_valid.to(torch.long).cumsum(dim=1) - 1
-    positions = positions.masked_fill(~prefix_valid, 0)
-    return torch.cat((positions, prefix_counts[:, None]), dim=1)
-
-
 def build_role_ids(
     *, scene_mask: torch.Tensor, history_mask: torch.Tensor, prefix_width: int,
     history_dead_positions: torch.Tensor | None = None, history_dead_mask: torch.Tensor | None = None,
@@ -272,22 +270,8 @@ def build_role_ids(
         history_dead_positions = torch.empty((scene_mask.shape[0], 0), dtype=torch.long, device=scene_mask.device)
     if history_dead_mask is None:
         history_dead_mask = torch.zeros_like(history_dead_positions, dtype=torch.bool)
-    valid, positions = _source_layout(scene_mask, history_mask, history_dead_positions, history_dead_mask)
+    valid, positions = source_layout(scene_mask, history_mask, history_dead_positions, history_dead_mask)
     return _pack_role_ids(positions, valid, prefix_width, scene_mask, history_mask, history_dead_mask)
-
-
-def _source_layout(scene_mask, history_mask, dead_positions, dead_mask):
-    """分别计算场景、动作对和离散死亡的压紧位置，保持同边界标记原顺序。"""
-    batch_size = scene_mask.shape[0]
-    scene_counts = scene_mask.to(torch.long).sum(dim=1)
-    action_indices = history_mask.to(torch.long).cumsum(dim=1) - 1
-    dead_before = ((dead_positions[:, None, :] <= action_indices[:, :, None]) & dead_mask[:, None, :]).sum(dim=-1)
-    state_positions = scene_counts[:, None] + 2 * action_indices + dead_before
-    action_positions = torch.stack((state_positions, state_positions + 1), dim=-1).reshape(batch_size, -1)
-    marker_positions = scene_counts[:, None] + 2 * dead_positions + dead_mask.to(torch.long).cumsum(dim=1) - 1
-    valid = torch.cat((scene_mask, history_mask.repeat_interleave(2, dim=1), dead_mask), dim=1)
-    positions = torch.cat((scene_mask.to(torch.long).cumsum(dim=1) - 1, action_positions, marker_positions), dim=1)
-    return valid, positions.masked_fill(~valid, 0).to(torch.long)
 
 
 def _pack_role_ids(positions, valid, prefix_width, scene_mask, history_mask, dead_mask):

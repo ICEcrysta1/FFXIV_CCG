@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import ccg_models_replay.ppg as ppg_module
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
@@ -19,6 +18,7 @@ from ccg_contracts.schema import (
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay.context import LiveBatchBuilder, SceneTemplateProvider
 from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
 from ccg_models_replay.ppg import (

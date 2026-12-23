@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from ccg_contracts.output import SKILL_STATE_FIELDS
 from ccg_contracts.schema import StateFeatureLayout
-from ccg_runtime.pytorch.dependencies import import_torch
 
 
 @dataclass(frozen=True)
@@ -30,7 +29,8 @@ def validate_state_feature_keys(state_context: Mapping[str, object], layout: Sta
 
 def read_state_tokens(state_context: Mapping[str, object], layout: StateFeatureLayout) -> StateTokenTensors:
     """统一拒绝错序、非有限 FP32、未知请求时间及非法技能状态。"""
-    torch = import_torch()
+    from ccg_kernels.pytorch.backend import torch
+
     validate_state_feature_keys(state_context, layout)
     tokens = state_context.get("tokens")
     if not isinstance(tokens, (list, tuple)):
@@ -94,7 +94,8 @@ def read_state_tokens(state_context: Mapping[str, object], layout: StateFeatureL
 
 def assemble_state_inputs(encoded_base_values, skill_state, history_mask, layout: StateFeatureLayout):
     """技能状态保持绝对数值，和已编码基础值拼入同一个 S-Emb。"""
-    torch = import_torch()
+    from ccg_kernels.pytorch.backend import torch
+
     if encoded_base_values.dtype != torch.float32 or encoded_base_values.shape[-1] != layout.base_state_dim:
         raise ValueError("encoded base states must be FP32 with the layout base width")
     if (skill_state.dtype != torch.float32 or skill_state.device != encoded_base_values.device

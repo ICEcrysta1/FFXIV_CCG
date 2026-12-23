@@ -40,11 +40,11 @@ def _build_training_samples(fight_payload: dict[str, object]) -> dict[str, objec
 
 
 def make_dataset(source_paths: list[Path], **kwargs) -> TrainingDataset:
-    from ccg_config.precision import load_precision_config
+    from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
-    precision = load_precision_config()
-    kwargs.setdefault("int_dtype", precision.resolve_int_dtype())
-    kwargs.setdefault("float_dtype", precision.resolve_float_dtype())
+    precision = load_tensor_dtypes()
+    kwargs.setdefault("int_dtype", precision.int_dtype)
+    kwargs.setdefault("float_dtype", precision.float_dtype)
     kwargs.setdefault("normalizer", Normalizer())
     kwargs.setdefault("job_tag", "black_mage")
     kwargs.setdefault("expected_action_space", ActionSpace.from_job_tag(kwargs["job_tag"]))
@@ -186,7 +186,7 @@ def write_test_compiled_cache(
     cache_dir: Path,
     dataset_kwargs: dict[str, object],
 ) -> None:
-    import torch
+    from ccg_kernels.pytorch.backend import torch
 
     cache_dir = Path(cache_dir)
     cache_path = cache_path_for_source(cache_dir, source_path)
@@ -202,7 +202,6 @@ def write_test_compiled_cache(
     vocab = SkillVocab.build_from_job_tag(reader.job_tag)
     history_bank = build_history_bank(
         reader,
-        torch=torch,
         normalizer=normalizer,
         skill_vocab=vocab,
         skill_feature_names=reader.skill_feature_names,
@@ -210,7 +209,6 @@ def write_test_compiled_cache(
         float_dtype=float_dtype,
     )
     builder = TrainingSampleBuilder(
-        torch=torch,
         int_dtype=int_dtype,
         float_dtype=float_dtype,
         num_actions=reader.num_actions,

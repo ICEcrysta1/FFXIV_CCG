@@ -9,6 +9,7 @@ from ccg_contracts.action_space import ActionSpace
 from ccg_data.cache.compiled_cache import CompiledCacheReader
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
 
 from tests.training._common_fixtures import (
     make_dataset,
@@ -18,7 +19,6 @@ from tests.training._common_fixtures import (
 
 
 def test_training_dataset_accepts_single_and_multi_sample_pt_with_same_contract(tmp_path):
-    pytest.importorskip("torch")
     single_pt = make_demo_pt(tmp_path, ["fire_iii"], fight_id="single_demo")
     multi_pt = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="multi_demo")
 
@@ -29,7 +29,6 @@ def test_training_dataset_accepts_single_and_multi_sample_pt_with_same_contract(
 
 
 def test_training_dataset_returns_grouped_sample_and_uses_config_vocab(tmp_path):
-    pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="dataset_demo")
 
     dataset = make_dataset([pt_path])
@@ -55,7 +54,6 @@ def test_training_dataset_returns_grouped_sample_and_uses_config_vocab(tmp_path)
 
 
 def test_training_dataset_compiles_and_reuses_disk_cache(tmp_path):
-    pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="compiled_cache_demo")
     cache_dir = tmp_path / "cache"
 
@@ -84,7 +82,6 @@ def test_training_dataset_compiles_and_reuses_disk_cache(tmp_path):
 
 def test_training_dataset_requires_existing_compiled_cache(tmp_path):
     """只读数据集入口必须拒绝缺失缓存，不能回退为在线转换。"""
-    torch = pytest.importorskip("torch")
     source_path = tmp_path / "source.json"
     source_path.write_text("{}", encoding="utf-8")
 
@@ -101,7 +98,6 @@ def test_training_dataset_requires_existing_compiled_cache(tmp_path):
 
 
 def test_training_dataset_history_window_reuses_full_cache(tmp_path):
-    pytest.importorskip("torch")
     pt_path = make_demo_pt(
         tmp_path,
         ["fire_iii", "fire_iv", "fire_iv", "fire_iii"],
@@ -126,7 +122,6 @@ def test_training_dataset_history_window_reuses_full_cache(tmp_path):
 
 
 def test_training_dataset_cache_loads_shards_lazily_with_global_bound(tmp_path):
-    pytest.importorskip("torch")
     pt_path = make_demo_pt(
         tmp_path,
         ["fire_iii", "fire_iv", "fire_iv"],
@@ -152,7 +147,6 @@ def test_training_dataset_cache_loads_shards_lazily_with_global_bound(tmp_path):
 
 
 def test_training_dataset_batch_fetch_preserves_requested_order(tmp_path):
-    pytest.importorskip("torch")
     pt_path = make_demo_pt(
         tmp_path,
         ["fire_iii", "fire_iv", "fire_iv"],
@@ -178,7 +172,6 @@ def test_training_dataset_batch_fetch_preserves_requested_order(tmp_path):
 
 
 def test_training_dataset_treats_raw_skill_id_zero_as_real_ogcd_wait(tmp_path):
-    pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="ogcd_wait_demo")
 
     dataset = make_dataset([pt_path])
@@ -191,7 +184,6 @@ def test_training_dataset_treats_raw_skill_id_zero_as_real_ogcd_wait(tmp_path):
 
 
 def test_training_dataset_keeps_current_request_state_for_illegal_output_action(tmp_path):
-    torch = pytest.importorskip("torch")
     pt_path = make_illegal_action_pt(tmp_path)
 
     dataset = make_dataset([pt_path], normalizer=Normalizer())

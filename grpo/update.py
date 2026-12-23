@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-import torch
+from ccg_kernels.losses.grpo import clipped_policy_loss
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import autocast_context, move_batch
 from ccg_models_replay.parallel import collate_live_batches
-from ccg_runtime.pytorch.execution import autocast_context, move_batch
 
 from common.policy.model.repetition import (
     apply_repetition_penalty,
@@ -17,65 +18,13 @@ from common.training.tensorboard import write_scalar_metrics
 from common.training.tensorboard_monitor import TensorBoardMonitor
 
 from .config import GrpoConfig
-from .constants import ADVANTAGE_EPSILON, LOG_PROB_EPSILON
 from .storage import GrpoDecision, GrpoRolloutStore
-
-
-def compute_baseline_relative_advantages(
-    reward_deltas: Sequence[Sequence[float]],
-    *,
-    scale_floor_ratio: float = 0.1,
-    advantage_clip: float = 5.0,
-) -> tuple[torch.Tensor, ...]:
-    """按贪心零点计算优势，保留高于/低于基准的正负号。
-
-    组内标准差只负责反映相对离散程度；当采样结果几乎相同时，使用
-    奖励绝对量级的相对下限并限制最终优势，避免小方差把梯度放大到失真。
-    """
-    if not reward_deltas:
-        raise ValueError("GRPO requires at least one prompt group")
-    if scale_floor_ratio < 0.0:
-        raise ValueError("scale_floor_ratio must be >= 0")
-    if advantage_clip <= 0.0:
-        raise ValueError("advantage_clip must be > 0")
-    result: list[torch.Tensor] = []
-    for group in reward_deltas:
-        if not group:
-            raise ValueError("GRPO reward group must not be empty")
-        values = torch.tensor(tuple(float(value) for value in group), dtype=torch.float32)
-        std_scale = values.std(unbiased=False)
-        relative_scale_floor = values.abs().mean() * float(scale_floor_ratio)
-        scale = torch.maximum(std_scale, relative_scale_floor).clamp_min(
-            ADVANTAGE_EPSILON
-        )
-        result.append((values / scale).clamp(-float(advantage_clip), float(advantage_clip)))
-    return tuple(result)
 
 
 def collate_grpo_decisions(
     decisions: Sequence[GrpoDecision],
 ) -> dict[str, object]:
     return collate_live_batches([decision.batch for decision in decisions])
-
-
-def _top_p_probabilities_for_actions(
-    probabilities: torch.Tensor,
-    order: torch.Tensor,
-    selected_indices: torch.Tensor,
-    top_p: float,
-) -> torch.Tensor:
-    """应用 rollout 的 top-p，并强制保留已采样 action 以定义 ratio。"""
-    if top_p >= 1.0:
-        return probabilities
-    sorted_probabilities = probabilities.gather(1, order)
-    cumulative_probabilities = torch.cumsum(sorted_probabilities, dim=-1)
-    keep_sorted = torch.ones_like(sorted_probabilities, dtype=torch.bool)
-    keep_sorted[:, 1:] = cumulative_probabilities[:, :-1] < top_p
-    keep = torch.zeros_like(keep_sorted)
-    keep.scatter_(1, order, keep_sorted)
-    keep.scatter_(1, selected_indices.unsqueeze(1), True)
-    filtered = probabilities * keep
-    return filtered / filtered.sum(dim=-1, keepdim=True).clamp_min(LOG_PROB_EPSILON)
 
 
 def compute_grpo_loss(
@@ -95,60 +44,15 @@ def compute_grpo_loss(
     with autocast_context(device, precision):
         model_logits = model(batch)["logits"]
     logits = apply_repetition_penalty(model_logits, batch, repetition).float()
-    legal_mask = batch["action_legal_mask"].bool()
-    masked_logits = logits.masked_fill(~legal_mask, float("-inf"))
-    scaled_logits = masked_logits / grpo.temperature
-    probabilities = torch.softmax(scaled_logits, dim=-1)
-    order = torch.argsort(masked_logits, descending=True)
-    probabilities = _top_p_probabilities_for_actions(
-        probabilities,
-        order,
-        action_indices,
-        grpo.top_p,
-    )
-    selected = probabilities.gather(1, action_indices.unsqueeze(1)).squeeze(1)
-    new_logprobs = torch.log(selected.clamp_min(LOG_PROB_EPSILON))
-
-    ratio = torch.exp(new_logprobs - old_logprobs)
-    clipped_ratio = ratio.clamp(1.0 - grpo.clip_low, 1.0 + grpo.clip_high)
-    unclipped = ratio * advantages
-    clipped = clipped_ratio * advantages
-    surrogate = torch.minimum(unclipped, clipped)
-    policy_loss = -surrogate.mean()
-
-    log_ratio_ref_to_policy = old_logprobs - new_logprobs
-    kl = torch.expm1(log_ratio_ref_to_policy) - log_ratio_ref_to_policy
-    loss = policy_loss + grpo.kl_coefficient * kl.mean()
-
-    positive_probabilities = probabilities.clamp_min(LOG_PROB_EPSILON)
-    entropy = -(
-        probabilities * torch.log(positive_probabilities)
-    ).sum(dim=-1)
-    clipped_fraction = (
-        (ratio < 1.0 - grpo.clip_low) | (ratio > 1.0 + grpo.clip_high)
-    ).float()
     if diagnostics is not None:
-        # 复用损失的同一次前向；行为分布只保留合法动作，所有数据均脱离计算图。
-        diagnostics.update({
-            "model_logits": model_logits.detach(),
-            "policy/legal_logits": logits.detach()[legal_mask],
-            "policy/legal_probabilities": probabilities.detach()[legal_mask],
-            "policy/selected_probability": selected.detach(),
-            "policy/ratio": ratio.detach(),
-            "policy/kl": kl.detach(),
-            "policy/entropy": entropy.detach(),
-            "rollout/advantages": advantages.detach(),
-            "rollout/old_logprob": old_logprobs.detach(),
-            "rollout/action_index": action_indices.detach(),
-        })
-    return loss, {
-        "loss": loss.detach(),
-        "policy_loss": policy_loss.detach(),
-        "kl": kl.detach().mean(),
-        "entropy": entropy.detach().mean(),
-        "clip_fraction": clipped_fraction.detach().mean(),
-        "mean_ratio": ratio.detach().mean(),
-    }
+        diagnostics["model_logits"] = model_logits.detach()
+    return clipped_policy_loss(
+        logits, batch["action_legal_mask"].bool(),
+        action_indices=action_indices, old_logprobs=old_logprobs, advantages=advantages,
+        temperature=grpo.temperature, top_p=grpo.top_p,
+        clip_low=grpo.clip_low, clip_high=grpo.clip_high, kl_coefficient=grpo.kl_coefficient,
+        diagnostics=diagnostics,
+    )
 
 
 def _update_policy(

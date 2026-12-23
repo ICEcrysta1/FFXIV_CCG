@@ -6,7 +6,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.output import CANONICAL_CONTEXT_SCHEMA_VERSION
@@ -26,9 +25,10 @@ from ccg_data.cache.compiled_cache import (
 )
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_runtime.data.json_io import atomic_write_json
 from ccg_runtime.data.layout import map_dataset_output_path
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from tests import _scene_cache_fixtures as fixtures
 from tests.training._causal_fixtures import (
@@ -44,7 +44,6 @@ scene_cache = fixtures.scene_cache
 
 def test_compiled_history_and_current_state_use_compact_state_contract(tmp_path):
     """真实 Rust 转换生成的当前请求与完整历史 bank 必须同时采用新输入维度。"""
-    torch = pytest.importorskip("torch")
     source_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="seconds_contract")
     dataset = make_dataset([source_path])
     sample = dataset[1]
@@ -99,7 +98,6 @@ def test_compiled_history_and_current_state_use_compact_state_contract(tmp_path)
 @pytest.mark.parametrize("old_contract", ["cache_format", "conversion_version", "unstable_history_order", "movement_windows", "cumulative_state_format", "cumulative_state_conversion", "same_timestamp_revival", "ordinary_revival_only", "umbral_soul_downtime_only", "party_damage_only_downtime", "party_cast_only_recovery", "skill_time", "mp_ratio"])
 def test_previous_state_layout_cache_is_rejected(tmp_path, old_contract):
     """旧输入字段缓存不可复用，即使 raw 文件身份和其余编译参数一致。"""
-    torch = pytest.importorskip("torch")
 
     source_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="old_progress_cache")
     cache_path = cache_path_for_source(tmp_path / ".cache", source_path)
@@ -154,7 +152,6 @@ def test_previous_state_layout_cache_is_rejected(tmp_path, old_contract):
 
 
 def test_compiled_cache_manifest_uses_mmap_for_history_bank(tmp_path, monkeypatch):
-    pytest.importorskip("torch")
     pt_path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="manifest_mmap_demo")
     cache_dir = tmp_path / "cache"
     make_dataset([pt_path], cache_dir=cache_dir)
@@ -208,7 +205,6 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
     tmp_path, monkeypatch, corruption
 ):
     """有效 raw manifest 可读；只破坏指定字段后必须交给上层重编译。"""
-    torch = pytest.importorskip("torch")
     import importlib
 
     compiled_cache_module = importlib.import_module("ccg_data.cache.compiled_cache")
@@ -307,7 +303,6 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
 @pytest.mark.parametrize("scene_case", ["empty", "missing_values", "missing_types"])
 def test_compiled_scene_reader_keeps_empty_scenes_and_rejects_missing_fields(tmp_path, scene_case):
     """空场景保留宽度和请求 dtype；缺字段必须在读取 shard 时拒绝。"""
-    torch = pytest.importorskip("torch")
 
     source_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="scene_reader_boundary")
     dataset = make_dataset([source_path])
@@ -335,7 +330,6 @@ def test_compiled_scene_reader_keeps_empty_scenes_and_rejects_missing_fields(tmp
 
 def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatch):
     """空源缓存允许只保存 history bank 的 sentinel 行。"""
-    torch = pytest.importorskip("torch")
     import importlib
 
     compiled_cache_module = importlib.import_module("ccg_data.cache.compiled_cache")
@@ -413,7 +407,6 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
 @pytest.mark.parametrize("null_anchor", [False, True])
 def test_compiled_shard_requires_known_current_request_time(tmp_path, null_anchor, legacy):
     """真实分片的当前请求时间必须已知，否则读取阶段就拒绝重锚。"""
-    torch = pytest.importorskip("torch")
     source = make_demo_pt(tmp_path, ["fire_iii"], fight_id="current_anchor")
     reader = make_dataset([source])._readers[0]
     shard_path = reader.shard_paths[0]
@@ -437,7 +430,6 @@ def test_compiled_shard_requires_known_current_request_time(tmp_path, null_ancho
 @pytest.mark.parametrize("failure_stage", ["safe_torch_load", "CompiledCacheReader"])
 def test_compiled_cache_reader_does_not_swallow_memory_error(tmp_path, monkeypatch, failure_stage):
     """反序列化和 reader 构造的内存错误都不能被误判为缓存损坏。"""
-    pytest.importorskip("torch")
     import importlib
 
     compiled_cache_module = importlib.import_module("ccg_data.cache.compiled_cache")

@@ -7,10 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.repetition import RepetitionConfig
 from ccg_config.replay import AutoregressiveReplayConfig
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_replay import replay as replay_module
 from ccg_models_replay.replay import (
     AutoregressiveReplay,
@@ -421,16 +421,6 @@ def test_replay_waits_until_early_gcd_decision(scripted_replay):
 
     assert [row.action_key for row in rows] == ["ogcd_wait", "fire"]
     assert seen_restrictions == [False, True]
-
-
-def test_top_p_keeps_minimum_probability_nucleus():
-    probabilities = torch.tensor([0.5, 0.3, 0.2, 0.0])
-    descending_order = torch.argsort(probabilities, descending=True)
-
-    filtered = replay_module._apply_top_p(probabilities, descending_order, 0.75)
-
-    assert torch.allclose(filtered, torch.tensor([0.625, 0.375, 0.0, 0.0]))
-    assert replay_module._apply_top_p(probabilities, descending_order, 1.0) is probabilities
 
 
 def test_replay_history_ablation_guards(monkeypatch, tmp_path):

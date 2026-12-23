@@ -5,7 +5,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
@@ -14,10 +13,11 @@ from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
 )
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import ModelInputContract
 from ccg_models_replay import cache as cache_module
 from ccg_models_replay.cache import ReplayCacheStore
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from tests import _scene_cache_fixtures as fixtures
 from tests._scene_cache_fixtures import (

@@ -1,0 +1,17 @@
+[project]
+name = "ccg-kernels"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = ["ccg-config", "ccg-contracts", "torch==2.12.0+cu132", "triton"]
+
+[tool.uv.sources]
+ccg-config = { workspace = true }
+ccg-contracts = { workspace = true }
+torch = { index = "pytorch-cu132" }
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { ccg_kernels = "src" }

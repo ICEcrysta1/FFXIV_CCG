@@ -28,8 +28,8 @@ from ccg_fflogs_convert.extraction.action_quality import (
 from ccg_fflogs_convert.extraction.fight_payload import build_fight_payload
 from ccg_fflogs_convert.pipeline import convert_report_payload
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
-
-from training.loop.losses.action_quality import action_quality_sample_weights
+from ccg_kernels.losses.action_quality import action_quality_sample_weights
+from ccg_kernels.pytorch.backend import torch
 
 REASON = "blm.rotation-watchdog.suggestions.coldf3.content"
 
@@ -226,7 +226,6 @@ def test_compiled_pt_and_batch_keep_label_outside_model_inputs(
     cs_backend, cs_skill_book, tmp_path: Path, monkeypatch,
     annotation_status, with_labels, expected_status, percentile, bucket,
 ):
-    torch = pytest.importorskip("torch")
     labels = ([
         {"reason_id": REASON, "severity": "minor", "raw_event_index": 1},
         {"reason_id": "medium.error", "severity": "medium", "raw_event_index": 1},

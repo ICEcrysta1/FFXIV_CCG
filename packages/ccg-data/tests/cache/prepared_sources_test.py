@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ccg_config.precision import load_precision_config
 from ccg_data.cache import prepared_sources
 from ccg_data.cache.compiled_cache import CACHE_FORMAT, cache_path_for_source
 from ccg_data.cache.prepared_sources import (
@@ -14,6 +13,7 @@ from ccg_data.cache.prepared_sources import (
     select_prepared_validation_sources,
 )
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
 from tests.training._common_fixtures import make_demo_pt, write_test_compiled_cache
 
@@ -27,17 +27,17 @@ def test_validation_selector_reads_real_compiled_pt_from_val_layout(tmp_path):
     validation.parent.mkdir(parents=True)
     validation.write_text("{}", encoding="utf-8", newline="\n")
     cache_dir = tmp_path / ".cache"
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
     write_test_compiled_cache(
         validation, _TEST_TRAINING_PAYLOADS[source.resolve()], cache_dir,
         {"normalizer": Normalizer(),
-         "int_dtype": precision.resolve_int_dtype(),
-         "float_dtype": precision.resolve_float_dtype()},
+         "int_dtype": precision.int_dtype,
+         "float_dtype": precision.float_dtype},
     )
     assert select_prepared_validation_sources(
         cache_dir, data_dir=tmp_path / "annotated", max_files=1,
-        job_tag="black_mage", int_dtype=precision.resolve_int_dtype(),
-        float_dtype=precision.resolve_float_dtype(),
+        job_tag="black_mage", int_dtype=precision.int_dtype,
+        float_dtype=precision.float_dtype,
     ) == [validation]
 
 

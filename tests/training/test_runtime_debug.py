@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 
 import pytest
-import torch
 from ccg_config.training import RuntimeDebugConfig
+from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
 
-from common.policy.model.attention.position_encoding import RotaryPositionEncoding
-from common.policy.model.layers.transformer import TraceableTransformerEncoderLayer
 from training.runtime import (
     RuntimeDebugRecorder,
     aggregate_events,
@@ -77,7 +77,7 @@ def test_runtime_debug_writes_batch_context_and_aggregates(tmp_path, compact_his
 
 
 def test_runtime_debug_records_transformer_attention_and_ffn(tmp_path):
-    from common.policy.model.execution.causal_encoder import run_causal_encoder
+    from ccg_kernels.causal.encoder import run_causal_encoder
 
     output_path = tmp_path / "runtime_memory.jsonl"
     recorder = RuntimeDebugRecorder(

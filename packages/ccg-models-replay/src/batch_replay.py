@@ -3,8 +3,8 @@
 from itertools import chain
 from operator import attrgetter
 
-import torch
 from ccg_contracts.action_space import ActionSpace
+from ccg_kernels.pytorch.backend import torch
 
 from .cache import ReplayCacheStore
 from .parallel import ParallelRollouts

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-import torch
 from ccg_contracts.context_fields import (
     MODEL_INPUT_FIELDS,
     MODEL_INPUT_FIELDS_BY_NAME,
@@ -12,6 +11,7 @@ from ccg_contracts.context_fields import (
     tensor_dimensions,
 )
 from ccg_contracts.schema import StateFeatureLayout
+from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import TOKEN_ENCODING_CONTRACT
 
 TENSOR_INPUT_NAMES = MODEL_INPUT_NAMES

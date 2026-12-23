@@ -3,15 +3,15 @@
 from threading import get_ident
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import move_batch
 from ccg_models_replay import parallel
 from ccg_models_replay.parallel import ParallelRollouts, TrainingPolicyBackend
-from ccg_runtime.pytorch.execution import move_batch
 
 from common.policy.model import CausalPolicyModel
 

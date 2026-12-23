@@ -11,7 +11,6 @@ from pathlib import Path
 
 def capture_cases():
     """只用两个小型固定轨迹，经过真实桥接、raw bank 和正式 live 编码器。"""
-    import torch
     from ccg_config.game import SkillBook
     from ccg_config.policy import ModelConfig
     from ccg_config.project import load_project_config
@@ -23,6 +22,7 @@ def capture_cases():
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
     from ccg_fflogs_convert.training.replay_samples import build_training_samples
+    from ccg_kernels.pytorch.backend import torch
     from ccg_models_replay.context import (
         LiveBatchBuilder,
         SceneTemplateProvider,
@@ -74,7 +74,7 @@ def capture_cases():
                 reader = TrainingSourceReader(payload)
                 normalizer.register_schema(reader.schema)
                 bank = build_history_bank(
-                    reader, torch=torch, normalizer=normalizer, skill_vocab=vocabulary,
+                    reader, normalizer=normalizer, skill_vocab=vocabulary,
                     skill_feature_names=reader.skill_feature_names,
                     int_dtype=torch.int32, float_dtype=torch.float32,
                 )

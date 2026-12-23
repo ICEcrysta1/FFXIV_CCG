@@ -5,8 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_contracts.context_fields import MODEL_INPUT_FIELDS
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.contracts import capacity as tensor_contract_module
 from ccg_models_export.contracts.capacity import (
     CapacityContract,

@@ -9,7 +9,7 @@ import time
 from collections import deque
 from collections.abc import Mapping
 
-import torch
+from ccg_kernels.pytorch.backend import torch
 
 from common.training.metrics import MetricAccumulator
 

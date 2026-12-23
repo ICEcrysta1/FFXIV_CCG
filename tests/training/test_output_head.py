@@ -5,15 +5,14 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-import torch
-import torch.nn.functional as F
 from ccg_config.optimizer import OptimizerConfig
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
+from ccg_kernels.master_weights.optimizer import FP32MasterOptimizer
+from ccg_kernels.pytorch.backend import F, torch
 
 from common.policy.model import CausalPolicyModel
 from common.policy.model.repetition import apply_repetition_penalty
-from common.training.master_weights import FP32MasterOptimizer
 from common.training.optimizer import build_optimizer
 from tests.training._causal_fixtures import make_batch, make_checkpoint, make_data_spec
 

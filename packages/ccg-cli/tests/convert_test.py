@@ -60,7 +60,7 @@ def test_cli_rejects_workers_above_engine_capacity_before_compilation(
     def reject_work(*_args, **_kwargs):
         pytest.fail("越界并发数不得进入文件选择或缓存编译")
 
-    for name in ("_resolve_input_files", "load_precision_config", "precompile_raw_training_caches",
+    for name in ("_resolve_input_files", "load_tensor_dtypes", "precompile_raw_training_caches",
                  "prepare_training_and_validation_caches"):
         monkeypatch.setattr(convert_cli, name, reject_work)
     with pytest.raises(SystemExit) as error:

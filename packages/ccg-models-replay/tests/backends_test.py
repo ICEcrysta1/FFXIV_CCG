@@ -7,14 +7,14 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
-from ccg_config.precision import model_dtype
 from ccg_config.repetition import RepetitionConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.precision import model_dtype
 from ccg_models_replay import backends
 from ccg_models_replay import replay as replay_module
 from ccg_models_replay.backends import (
@@ -30,7 +30,7 @@ from tests.training._common_fixtures import make_dataset, make_demo_pt
 
 
 def test_replay_device_rejects_unavailable_cuda(monkeypatch):
-    monkeypatch.setattr("torch.cuda.is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(RuntimeError, match="CUDA is unavailable"):
         backends._resolve_torch_device("cuda")
 
@@ -578,10 +578,10 @@ def test_context_encoder_prunes_expired_scenes_before_onnx_padding(tmp_path):
     ort = pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxscript")
     from ccg_contracts.context_fields import MODEL_INPUT_FIELDS_BY_NAME
+    from ccg_kernels.onnx.tensors import run_ort_tensors
     from ccg_models_export.contracts.capacity import TENSOR_INPUT_NAMES
     from ccg_models_export.export.checkpoint import load_policy_contracts
     from ccg_models_replay.backends import build_fixed_ort_inputs
-    from ccg_runtime.onnx.tensors import run_ort_tensors
 
     from tests._onnx_export_fixtures import (
         _write_small_checkpoint,

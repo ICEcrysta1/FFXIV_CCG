@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 
 import pytest
-import torch
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.input_contract import INPUT_CONTRACT_VERSION
 from ccg_models_export.contracts.deployment_contract import DeploymentContract
 from ccg_models_export.export.checkpoint import load_policy, load_policy_contracts
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from tests._onnx_export_fixtures import _write_small_checkpoint, _write_small_profile
 

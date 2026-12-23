@@ -9,21 +9,21 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
-import torch
 from ccg_config.policy import resolve_policy_cache_dir
-from ccg_config.precision import load_precision_config, model_dtype
 from ccg_config.project import resolve_registered_job_tags
 from ccg_config.training import RunConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_models.input_contract import ModelInputContract
-from ccg_runtime.pytorch.execution import autocast_context
-
-from common.policy.model import CausalPolicyModel
-from common.policy.model.execution.causal_encoder import (
+from ccg_kernels.causal.encoder import (
     capture_training_graph,
     run_causal_encoder,
 )
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import autocast_context
+from ccg_kernels.pytorch.precision import load_tensor_dtypes, model_dtype
+from ccg_models.input_contract import ModelInputContract
+
+from common.policy.model import CausalPolicyModel
 from common.training.optimizer import build_optimizer
 from common.training.tensorboard import (
     close_tensorboard_writer,
@@ -94,13 +94,13 @@ def run_training(
     if not validation_paths:
         raise FileNotFoundError("no prepared VAL compiled caches supplied for validation")
 
-    precision = load_precision_config()
+    precision = load_tensor_dtypes()
     train_loader, val_loader, train_dataset, val_dataset = build_dataloaders(
         raw_paths,
         config,
         validation_paths=validation_paths,
-        int_dtype=precision.resolve_int_dtype(),
-        float_dtype=precision.resolve_float_dtype(),
+        int_dtype=precision.int_dtype,
+        float_dtype=precision.float_dtype,
         cache_dir=(resolve_policy_cache_dir(config.job_tag) if config.job_tag else None),
     )
     data_spec = DataSpec.from_dataset(train_dataset)

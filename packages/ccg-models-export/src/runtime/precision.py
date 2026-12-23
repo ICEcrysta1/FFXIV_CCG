@@ -4,13 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import torch
-from ccg_config.precision import (
-    PRECISION_BF16,
-    PRECISION_FLOAT16,
-    PRECISION_FLOAT32,
-    model_dtype,
-)
+from ccg_config.precision import PRECISION_BF16, PRECISION_FLOAT16, PRECISION_FLOAT32
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.precision import model_dtype
 
 
 @dataclass(frozen=True)

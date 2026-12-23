@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
-import torch
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_analysis.outputs import attention as attention_output
 
 from common.policy.model.layers.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE

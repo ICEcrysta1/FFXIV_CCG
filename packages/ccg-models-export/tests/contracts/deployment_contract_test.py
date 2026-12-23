@@ -8,8 +8,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
+from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import (
     INPUT_CONTRACT_VERSION,
     TOKEN_ENCODING_CONTRACT,

@@ -8,7 +8,6 @@ from threading import Barrier, Lock
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
@@ -23,8 +22,9 @@ from ccg_fflogs_convert.cache.compiler import (
     prepare_training_and_validation_caches,
 )
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_runtime.data.json_io import atomic_write_json
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from tests import _scene_cache_fixtures as fixtures
 from tests._scene_cache_fixtures import _cache_with_inactive_vocab
@@ -183,7 +183,6 @@ def test_precompile_rejects_workers_above_engine_capacity_before_loading_convers
 def test_raw_cache_compiler_only_writes_compiled_cache(
     cs_backend, cs_skill_book, tmp_path, monkeypatch, source_stage, replace_during,
 ):
-    torch = pytest.importorskip("torch")
     fight_payload = {
         "fight_id": "raw_cache_demo",
         "job_tag": "black_mage",
@@ -277,7 +276,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     from ccg_fflogs_convert.cache.config_dependencies import (
         build_conversion_config_dependencies,
     )
-    from ccg_runtime.pytorch.serialization import safe_torch_load
+    from ccg_kernels.pytorch.serialization import safe_torch_load
     stored = safe_torch_load(manifest)
     assert isinstance(stored["schema"], dict)
     assert stored["config_dependencies"] == build_conversion_config_dependencies(
@@ -343,7 +342,6 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
 
 
 def test_parallel_cache_compile_bounds_tasks_shares_engine_and_continues_after_failure(tmp_path, monkeypatch, caplog):
-    torch = pytest.importorskip("torch")
     bad_path = tmp_path / "bad.json.br"
     good_path = tmp_path / "good.json.br"
     bad_path.write_text("{}", encoding="utf-8")
@@ -531,7 +529,6 @@ def test_real_process_cache_compile_matches_serial_and_keeps_full_history(tmp_pa
 
     from ccg_runtime.engine.backend import InProcessEngine
 
-    torch = pytest.importorskip("torch")
     sources = []
     for index in range(4):
         source = tmp_path / "raw" / f"fight{index}.json.br"
@@ -622,7 +619,6 @@ def test_real_raw_cache_reused_across_windows_and_random_crops(tmp_path, monkeyp
         scene_window_end_times,
     )
 
-    torch = pytest.importorskip("torch")
     source = tmp_path / "raw" / "reuse.json.br"
     atomic_write_json(source, {
         "source_id": 10, "report_code": "REUSE", "fight_id": 1,
@@ -703,7 +699,7 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     import math
     from copy import deepcopy
 
-    import torch
+    from ccg_kernels.pytorch.backend import torch
     from ccg_models_replay.context import SceneTemplateProvider
     from ccg_runtime.scene.state import SceneStateLookup, rewrite_scene_player_state
 

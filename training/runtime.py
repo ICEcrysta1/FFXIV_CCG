@@ -9,8 +9,8 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
-import torch
 from ccg_config.training import RuntimeDebugConfig
+from ccg_kernels.pytorch.backend import torch
 
 logger = logging.getLogger(__name__)
 

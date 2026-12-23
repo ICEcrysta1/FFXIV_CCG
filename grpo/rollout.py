@@ -7,11 +7,11 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
-import torch
 from ccg_config.replay import AutoregressiveReplayConfig
+from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.sampling.top_p import LOG_PROB_EPSILON
 from ccg_models_replay.replay import AutoregressiveReplay, AutoregressiveReplaySession
 
-from .constants import LOG_PROB_EPSILON
 from .storage import GrpoDecision
 
 

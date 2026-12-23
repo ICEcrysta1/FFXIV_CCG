@@ -5,11 +5,12 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-import torch
 from ccg_config.policy import ModelConfig
 from ccg_config.repetition import RepetitionConfig
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.schema import StateFeatureLayout
+from ccg_kernels.attention.attention_variants import run_head_attention
+from ccg_kernels.pytorch.backend import torch
 from ccg_models_export.contracts.capacity import CapacityContract
 from ccg_models_export.policy.onnx_policy import OnnxPolicy
 from ccg_models_export.runtime.validation import (
@@ -18,7 +19,6 @@ from ccg_models_export.runtime.validation import (
 )
 
 from common.policy.model import CausalPolicyModel
-from common.policy.model.attention.attention_variants import run_head_attention
 from tests.training._causal_fixtures import make_state_groups
 
 TENSOR_INPUT_KEYS = (

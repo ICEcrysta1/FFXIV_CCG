@@ -9,8 +9,8 @@ from pathlib import Path
 
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
+from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_runtime.data.layout import find_source_stage
-from ccg_runtime.pytorch.serialization import safe_torch_load
 
 from ..encoding.normalizer import Normalizer
 from .compiled_cache import (
