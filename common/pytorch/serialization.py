@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path, PosixPath, PurePath, PureWindowsPath
 from typing import Any
 
@@ -54,3 +54,12 @@ def safe_torch_load(
         load_kwargs["mmap"] = True
     with torch.serialization.safe_globals(list(allowed_globals)):
         return torch.load(path, **load_kwargs)
+
+
+def read_checkpoint_metadata(path: Path) -> Mapping[str, object]:
+    """只读取 checkpoint 元数据，不加载权重 storage。"""
+    # meta 不分配权重，mmap 使目录扫描也不用读完整文件。
+    payload = safe_torch_load(path, mmap=True, map_location="meta")
+    if not isinstance(payload, Mapping):
+        raise TypeError(f"checkpoint must be a mapping: {path}")
+    return payload

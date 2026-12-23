@@ -5,7 +5,6 @@ import yaml
 from ccg_fflogs_convert.config import (
     load_convert_fflogs_config,
     load_convert_fflogs_job_config,
-    resolve_convert_fflogs_job_tag,
 )
 
 from common.configuration.environment import resolve_positive_worker_count
@@ -68,12 +67,6 @@ def test_convert_fflogs_job_config_loads_machinist_probe_skill():
     assert job_config.gcd_detection.probe_skill_game_id == 7411
     assert job_config.gcd_detection.haste_excluded_buff_game_ids == ()
     assert job_config.gcd_detection.fallback_seconds == pytest.approx(DEFAULT_BASE_GCD)
-
-
-def test_resolve_convert_fflogs_job_tag_prefers_explicit_then_unified_env(monkeypatch):
-    monkeypatch.setenv("FFXIV_JOB_TAG", "from_env")
-    assert resolve_convert_fflogs_job_tag("black_mage") == "black_mage"
-    assert resolve_convert_fflogs_job_tag(None) == "from_env"
 
 
 @pytest.mark.parametrize("invalid_value", [0, -1.0])

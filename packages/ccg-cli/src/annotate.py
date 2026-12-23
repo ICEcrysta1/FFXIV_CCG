@@ -15,7 +15,6 @@ from ccg_fflogs_action_quality.config import (
 )
 from ccg_fflogs_action_quality.node_pool import NodePool
 from ccg_fflogs_action_quality.runner import (
-    analyzer_commit,
     annotate_file,
     annotation_is_current,
     output_path_for_source,
@@ -49,7 +48,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     destinations = [output_path_for_source(path, args.output_root, args.source_root) for path in selected]
     if len(set(destinations)) != len(destinations):
         parser.error("multiple inputs map to the same output; use separate output roots")
-    commit = None if args.force else analyzer_commit(config)
+    commit = None if args.force else config.analyzer_commit
     if commit is None and not args.force:
         logger.warning("无法确认分析器 commit，本次不跳过已有标注")
 

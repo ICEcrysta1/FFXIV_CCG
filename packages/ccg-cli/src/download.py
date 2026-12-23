@@ -5,38 +5,58 @@ import logging
 import os
 import signal
 import sys
+from pathlib import Path
 
-from ccg_fflogs_download.api.client import FFLogsV2Client
-from ccg_fflogs_download.config.encounters import resolve_download_encounter
-from ccg_fflogs_download.config.environment import _load_dotenv
-from ccg_fflogs_download.config.validation import _validate_integer
-from ccg_fflogs_download.download.batch import _cmd_batch
-from ccg_fflogs_download.download.encounters import _cmd_encounters
-from ccg_fflogs_download.download.single import _cmd_single
+from ccg_fflogs_download import FFLogsV2Client
+from ccg_fflogs_download.config.validation import validate_integer
+from ccg_fflogs_download.download.batch import download_batch, resolve_batch_target
+from ccg_fflogs_download.download.single import download_single
+
+from common.configuration.environment import load_root_dotenv
+from common.game.config import PROJECT_ROOT
 
 logger = logging.getLogger(__name__)
 
 
+def _show_encounters(client: FFLogsV2Client, *, zone: int | None) -> None:
+    if zone is not None:
+        entries = client.get_zone_encounters(zone)
+        print(f"Zone {zone} encounters:")
+    else:
+        entries = client.get_zones()
+        if not entries:
+            print("无法获取区域列表")
+            return
+    print(f"{'ID':<6} 名称")
+    print("-" * 40)
+    for entry in entries:
+        print(f"{entry['id']:<6} {entry['name']}")
+
+
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    if args.command == "batch":
+    batch = args.command == "batch"
+    if batch:
         try:
             for field, minimum in (("count", 1), ("max_pages", 1), ("bracket", 0)):
-                _validate_integer(getattr(args, field), field, minimum=minimum)
+                validate_integer(getattr(args, field), field, minimum=minimum)
             if args.partition is not None:
-                _validate_integer(args.partition, "partition", minimum=1)
+                validate_integer(args.partition, "partition", minimum=1)
+            if args.target is not None:
+                if args.encounter is not None or args.output is not None or args.zone is not None:
+                    parser.error("副本代号不能与 --encounter、--zone 或 --output 同时使用")
+                encounter, output, spec_name = resolve_batch_target(args.target, args.spec_name)
+            elif args.encounter is not None:
+                if args.output is None:
+                    parser.error("batch 下载需要 --output raw/<副本>")
+                encounter, output, spec_name = args.encounter, Path(args.output), args.spec_name or "BlackMage"
+            elif args.zone is not None:
+                batch = False
+            else:
+                parser.error("需要副本代号、--encounter 或 --zone 参数")
         except (TypeError, ValueError) as error:
             parser.error(str(error))
-        if args.target is not None:
-            if args.encounter is not None or args.output is not None or args.zone is not None:
-                parser.error("副本代号不能与 --encounter、--zone 或 --output 同时使用")
-            try:
-                resolve_download_encounter(args.target)
-            except (TypeError, ValueError) as error:
-                parser.error(str(error))
-        elif args.encounter is not None and args.output is None:
-            parser.error("batch 下载需要 --output raw/<副本>")
 
-    _load_dotenv()
+    load_root_dotenv(PROJECT_ROOT)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -58,7 +78,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     clients = (
         (FFLogsV2Client(client_id, client_secret, server_region="CN"),
          FFLogsV2Client(client_id, client_secret, server_region="NA"))
-        if args.command == "batch" else (FFLogsV2Client(client_id, client_secret),)
+        if batch else (FFLogsV2Client(client_id, client_secret),)
     )
 
     def _on_interrupt(signum, frame):
@@ -68,12 +88,21 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
     previous_handler = signal.signal(signal.SIGINT, _on_interrupt)
     try:
-        if args.command == "batch":
-            _cmd_batch(clients[0], clients[1], args)
-        elif args.command == "encounters":
-            _cmd_encounters(clients[0], args)
+        if batch:
+            download_batch(
+                *clients, encounter=encounter, output=output, spec_name=spec_name, count=args.count,
+                metric=args.metric, partition=args.partition, bracket=args.bracket,
+                max_pages=args.max_pages, mode=args.mode,
+            )
+        elif args.command == "single":
+            path = download_single(
+                clients[0], url=args.url, report=args.report, fight_id=args.fight, source_id=args.source,
+                output=args.output, output_dir=args.output_dir,
+                mode="damage-only" if args.damage_only else "events-only" if args.events_only else "default",
+            )
+            print(f"输出文件: {path}")
         else:
-            _cmd_single(clients[0], args)
+            _show_encounters(clients[0], zone=args.zone)
     finally:
         signal.signal(signal.SIGINT, previous_handler)
         for client in clients:

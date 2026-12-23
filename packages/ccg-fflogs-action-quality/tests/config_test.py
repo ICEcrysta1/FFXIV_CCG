@@ -1,5 +1,7 @@
 """验证标注配置、并发预算与默认数据目录。"""
 
+from subprocess import CompletedProcess
+
 import pytest
 from ccg_fflogs_action_quality import config
 from ccg_runtime.json_io import atomic_write_json
@@ -8,6 +10,17 @@ from tests import _action_quality_fixtures as fixtures
 from training.config import load_run_config
 
 bridge_config = fixtures.bridge_config
+
+
+@pytest.mark.parametrize("status,expected", [
+    ("# branch.oid abc123\n# branch.head main\n", "abc123"),
+    ("# branch.oid abc123\n1 .M N... src/Parser.ts\n", None),
+    ("# branch.oid abc123\n? src/extra.ts\n", None),
+    ("# branch.oid (initial)\n", None),
+])
+def test_analyzer_version_requires_a_clean_tree(tmp_path, monkeypatch, status, expected):
+    monkeypatch.setattr(config.subprocess, "run", lambda args, **kw: CompletedProcess(args, 0, status))
+    assert config._analyzer_commit(tmp_path) == expected
 
 
 def test_dotenv_reuses_loader_and_environment_wins(tmp_path, monkeypatch):
@@ -24,6 +37,7 @@ def test_dotenv_reuses_loader_and_environment_wins(tmp_path, monkeypatch):
     monkeypatch.delenv("ACTION_QUALITY_NODE_MODULES", raising=False)
     monkeypatch.setenv("ACTION_QUALITY_MEMORY_MB", "1024")
     settings = config.load_bridge_config()
+    assert settings.analyzer_commit is None
     assert settings.node == "from-process"
     assert settings.node_modules == tmp_path / "engine/node_modules"
     assert settings.timeout == 9

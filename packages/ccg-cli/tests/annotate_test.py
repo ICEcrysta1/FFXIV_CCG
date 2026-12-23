@@ -36,7 +36,6 @@ def test_incremental_skip_requires_matching_source_and_engine(raw_file, bridge_c
     assert runner.annotation_is_current(raw_file, output, commit="test-commit")
 
     monkeypatch.setattr(cli, "load_bridge_config", lambda: bridge_config)
-    monkeypatch.setattr(cli, "analyzer_commit", lambda _config: "test-commit")
     monkeypatch.setattr(cli, "annotate_file", lambda *_args, **_kwargs: pytest.fail("valid output must skip Node"))
     assert menu.main(["--action", "annotate", str(raw_file)]) == 0
 
@@ -58,7 +57,6 @@ def test_cli_inventory_only_queues_stale_and_new_files(raw_file, bridge_config, 
         source.write_bytes(raw_file.read_bytes())
         runner.annotate_file(source, config=bridge_config)
     monkeypatch.setattr(cli, "load_bridge_config", lambda: bridge_config)
-    monkeypatch.setattr(cli, "analyzer_commit", lambda _config: "test-commit")
     assert menu.main(["--action", "annotate", str(raw_file.parent)]) == 0
 
     changed = read_json(sources[1])
@@ -93,6 +91,8 @@ def test_cli_inventory_only_queues_stale_and_new_files(raw_file, bridge_config, 
 
 def test_cli_force_and_bounded_parallel_workers(raw_file, bridge_config, monkeypatch):
     monkeypatch.setattr(config.os, "sched_getaffinity", lambda _pid: {0, 1})
+    fixtures.fake_process(monkeypatch)
+    runner.annotate_file(raw_file, config=bridge_config)
     second = raw_file.with_name("second.json.br")
     second.write_bytes(raw_file.read_bytes())
     barrier = Barrier(2, timeout=5)
@@ -104,7 +104,6 @@ def test_cli_force_and_bounded_parallel_workers(raw_file, bridge_config, monkeyp
         return source.with_name(source.name + ".annotated")
 
     monkeypatch.setattr(cli, "load_bridge_config", lambda: bridge_config)
-    monkeypatch.setattr(cli, "analyzer_commit", lambda _config: pytest.fail("--force must bypass reuse lookup"))
     monkeypatch.setattr(cli, "annotate_file", annotate)
     assert menu.main(["--action", "annotate", str(raw_file.parent), "--force"]) == 0
     assert set(called) == {raw_file, second}
@@ -131,7 +130,6 @@ def test_cli_repeated_interrupt_stops_running_nodes_and_pending_files(
     before = output.read_bytes()
     runtime = tmp_path / "blocked.cjs"
     runtime.write_text("setInterval(() => {}, 1000);", encoding="utf-8", newline="\n")
-    monkeypatch.setattr(runner, "RUNTIME", runtime)
     bridge_config.analyzer_root.mkdir()
     real_pool = cli.NodePool
     monkeypatch.setattr(cli, "NodePool", lambda settings, **kwargs: real_pool(settings, runtime=runtime, **kwargs))

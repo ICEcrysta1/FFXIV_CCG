@@ -24,6 +24,7 @@ from common.configuration.environment import (
     resolve_project_path,
 )
 from common.game.config import PROJECT_ROOT, load_project_config
+from common.policy.config import validate_policy_model_variant
 from common.policy.data import (
     ActionSpace,
     DataSpec,
@@ -138,35 +139,14 @@ class AnalysisContext(ModelAnalysisContext):
     layer_metadata: list[dict[str, np.ndarray]]
 
 
-def load_analysis_context(
+def extract_layer_features(
+    runtime: ModelAnalysisContext,
     *,
-    checkpoint_path: Path,
-    source_path: Path | None,
-    raw_root: Path,
-    cache_dir: Path,
-    max_history: int | None,
-    cache_shard_size: int,
-    cache_max_shards: int,
-    output_dir: Path,
     max_samples: int,
     max_tokens: int,
     batch_size: int,
-    device_name: str,
-    precision: str,
 ) -> AnalysisContext:
-    """加载 checkpoint/compiled cache 并提取每个 Transformer layer 的有效 token hidden。"""
-    runtime = _load_model_analysis_context(
-        checkpoint_path=checkpoint_path,
-        source_path=source_path,
-        raw_root=raw_root,
-        cache_dir=cache_dir,
-        max_history=max_history,
-        cache_shard_size=cache_shard_size,
-        cache_max_shards=cache_max_shards,
-        output_dir=output_dir,
-        device_name=device_name,
-        precision=precision,
-    )
+    """提取每层的有效 token 表征与对应的动作元数据。"""
     model = runtime.model
     dataset = runtime.dataset
     data_spec = runtime.data_spec
@@ -323,37 +303,10 @@ def _analysis_token_indices(current_mask: np.ndarray, limit: int) -> np.ndarray:
     return np.sort(np.concatenate((current, selected)))
 
 
-def load_loss_landscape_context(
+def load_model_analysis_context(
     *,
     checkpoint_path: Path,
-    source_path: Path | None,
-    raw_root: Path,
-    cache_dir: Path,
-    max_history: int | None,
-    cache_shard_size: int,
-    cache_max_shards: int,
-    output_dir: Path,
-    device_name: str,
-    precision: str,
-) -> ModelAnalysisContext:
-    """只加载损失地图所需模型与数据，不提取 hidden、attention 或 PCA 输入。"""
-    return _load_model_analysis_context(
-        checkpoint_path=checkpoint_path,
-        source_path=source_path,
-        raw_root=raw_root,
-        cache_dir=cache_dir,
-        max_history=max_history,
-        cache_shard_size=cache_shard_size,
-        cache_max_shards=cache_max_shards,
-        output_dir=output_dir,
-        device_name=device_name,
-        precision=precision,
-    )
-
-
-def _load_model_analysis_context(
-    *,
-    checkpoint_path: Path,
+    model_variant: str,
     source_path: Path | None,
     raw_root: Path,
     cache_dir: Path,
@@ -370,6 +323,9 @@ def _load_model_analysis_context(
     if precision != "float32" and device.type != "cuda":
         raise RuntimeError(f"model analysis precision {precision} requires CUDA")
     checkpoint = safe_torch_load(checkpoint_path)
+    if not isinstance(checkpoint, dict):
+        raise TypeError(f"checkpoint must be a mapping: {checkpoint_path}")
+    validate_policy_model_variant(checkpoint, model_variant, artifact_name="checkpoint")
     # 先拒绝旧输入契约，避免在旧 DataSpec 字段上变成不明确的 KeyError。
     model_config = CausalPolicyModel.checkpoint_model_config(checkpoint)
     data_spec = DataSpec.from_dict(checkpoint["data_spec"])
@@ -611,7 +567,7 @@ def _load_analysis_dataset(
     normalizer: Normalizer,
     expected_action_space: ActionSpace,
 ) -> TrainingDataset:
-    """读取分析用 cache；缺失或过期时调用转换 CLI 后重试。"""
+    """读取分析缓存，缺失或过期时补编译后重试。"""
     precision = load_precision_config()
     dataset_kwargs = {
         "normalizer": normalizer,
@@ -630,7 +586,7 @@ def _load_analysis_dataset(
     try:
         return TrainingDataset([source_path], **dataset_kwargs)
     except FileNotFoundError:
-        logger.info("模型分析 cache 缺失或过期，调用转换脚本: %s", source_path)
+        logger.info("模型分析缓存缺失或过期，补编译 %s", source_path)
         compile_raw_training_caches(
             source_paths=[source_path],
             cache_dir=cache_dir,

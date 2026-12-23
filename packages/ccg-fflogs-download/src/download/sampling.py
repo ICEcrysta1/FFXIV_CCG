@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from common.data.layout import PERCENTILE_BUCKETS
 
 from ..api.client import FFLogsV2Client
-from ..config.validation import _validate_integer
+from ..config.validation import validate_integer
 from ..contracts.rankings import (
     HistoricalReport,
     _historical_report_from_rank,
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 def _allocate_percentile_quotas(total: int) -> dict[str, int]:
     """均分总量；不能整除十时，余数按高档到低档每档加一。"""
-    total = _validate_integer(total, "count", minimum=1)
+    total = validate_integer(total, "count", minimum=1)
     base, remainder = divmod(total, 10)
     return {
         bucket: base + (index < remainder)
@@ -44,7 +44,7 @@ def _iter_historical_reports(
     每名角色每档先提供一份；同角色的其余历史记录留到跨角色候选用尽后补位。
     调用方配额完成即可停止，不提前收集所有报告。
     """
-    max_pages = _validate_integer(max_pages, "max_pages", minimum=1)
+    max_pages = validate_integer(max_pages, "max_pages", minimum=1)
     seen_characters = set()
     seen_character_ids = set()
     seen_reports = set()
@@ -82,7 +82,7 @@ def _iter_historical_reports(
                 logger.debug("跳过匿名报告")
                 continue
             try:
-                lodestone_id = _validate_integer(entry.get("lodestoneID", 0), "lodestone_id", minimum=0)
+                lodestone_id = validate_integer(entry.get("lodestoneID", 0), "lodestone_id", minimum=0)
             except (TypeError, ValueError):
                 continue
             server_id = (entry.get("server") or {}).get("id")

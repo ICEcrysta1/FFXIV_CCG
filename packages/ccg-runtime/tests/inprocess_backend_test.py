@@ -12,7 +12,7 @@ from threading import Barrier
 from types import ModuleType
 
 import pytest
-from ccg_fflogs_convert import build_training_samples
+from ccg_fflogs_convert.training.training import build_training_samples
 from ccg_runtime import inprocess_backend as backend_module
 from ccg_runtime.inprocess_backend import MAX_QUEUE_CAPACITY, InProcessEngine
 

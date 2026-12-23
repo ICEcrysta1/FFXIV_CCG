@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from ccg_fflogs_convert import (
-    annotate_action_movement,
-    build_fight_payload,
-    load_convert_fflogs_config,
-)
+from ccg_fflogs_convert.config import load_convert_fflogs_config
+from ccg_fflogs_convert.extraction.extraction import annotate_action_movement
+from ccg_fflogs_convert.extraction.fight_payload import build_fight_payload
 
 from tests.helpers import DEFAULT_BASE_GCD, raid_buff_window_token
 

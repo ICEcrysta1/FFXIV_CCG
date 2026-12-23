@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from common.context.contracts import SCENE_EPSILON
 from common.context.scene import (
     FORCED_MOVEMENT_CONTEXT_KEY,
     RAID_BUFF_WINDOW_CONTEXT_KEY,
@@ -16,7 +17,7 @@ from common.context.window import (
     feature_index_map,
 )
 
-from ..config.constants import SCENE_EPSILON, _round_time
+from ..config.constants import _round_time
 from .scene_builders import normalize_scene_context
 
 

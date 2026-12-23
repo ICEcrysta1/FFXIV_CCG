@@ -3,49 +3,53 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
-from ccg_models_export.config.config import load_export_config, load_parity_config
-from ccg_models_export.contracts.deployment_contract import DeploymentManifest
+from ccg_models_export.config.config import (
+    OnnxExportConfig,
+    load_export_config,
+    load_parity_config,
+)
 from ccg_models_export.export import export_from_config
-from ccg_models_export.export.environment import import_onnx_dependencies
+from ccg_models_export.export.environment import validate_export_environment
 from ccg_models_export.release.policy import validate_release_scenario_request
 from ccg_models_export.release.release import verify_release
-from ccg_models_export.runtime.ort_runtime import ORT_PROVIDER_CUDA
-from ccg_models_export.runtime.precision import PRECISION_BF16, parity_max_abs_tolerance
 from ccg_models_replay.batch_replay import run_replays
 from ccg_models_replay.config import load_replay_config
 from ccg_models_replay.outputs import write_markdown
 from ccg_models_replay.parity import run_rollout_parities
 
 
-def run(action: str, *, checkpoint: Path | None) -> int:
-    if action == "all":
-        return _run_all(checkpoint=checkpoint)
-    if action == "env":
-        check_environment(checkpoint=checkpoint)
-    elif action == "empty-parity":
-        run_parities(("empty",), checkpoint=checkpoint)
-    elif action == "scene-parity":
-        run_parities(("scene",), checkpoint=checkpoint)
+def run(action: str, **options) -> int:
+    config = load_export_config(**options)
+    if action in {"all", "graph"}:
+        try:
+            output = export_from_config(config)
+        except Exception as exc:  # noqa: BLE001 -- 导出失败时不能继续验收旧包
+            print(f"ONNX 导出失败，已停止发布流程：{exc}")
+            return 1
+        print(f"ONNX 图验证完成，仍需执行 rollout parity。部署包位于 {output}")
+        if action == "all":
+            return _validate_release(config)
+    elif action == "env":
+        check_environment(config)
+    elif action in {"empty-parity", "scene-parity"}:
+        run_parities(config, (action.removesuffix("-parity"),))
     elif action == "verify":
-        print_release_status(checkpoint=checkpoint)
+        print_release_status(config)
     elif action == "run":
-        run_onnx_replay(checkpoint=checkpoint)
+        run_onnx_replay(config)
     return 0
 
 
-def run_export(**options) -> Path:
-    return export_from_config(load_export_config(**options))
-
-
-def check_environment(*, checkpoint: Path | None = None) -> None:
-    """打印依赖版本并检查 BF16 导出所需的设备和 provider。"""
+def check_environment(config: OnnxExportConfig) -> None:
+    """按实际导出的精度、设备与执行提供程序验证环境。"""
     import torch
 
-    onnx, ort, onnxscript = import_onnx_dependencies()
-
-    config = load_export_config(checkpoint=checkpoint)
+    onnx, ort, onnxscript = validate_export_environment(
+        precision=config.precision,
+        ort_provider=config.ort_provider,
+        validation_devices=config.validation_devices,
+    )
     providers = ort.get_available_providers()
     print(f"torch={torch.__version__}")
     print(f"torch_cuda={torch.version.cuda}")
@@ -58,107 +62,58 @@ def check_environment(*, checkpoint: Path | None = None) -> None:
         "bf16_supported="
         f"{torch.cuda.is_available() and torch.cuda.is_bf16_supported()}"
     )
-    if config.precision != PRECISION_BF16:
-        return
-    if config.ort_provider != ORT_PROVIDER_CUDA or ORT_PROVIDER_CUDA not in providers:
-        raise RuntimeError("正式 BF16 流程要求 CUDAExecutionProvider")
-    if not torch.cuda.is_available():
-        raise RuntimeError("PyTorch CUDA 当前不可用")
-    if not torch.cuda.is_bf16_supported():
-        raise RuntimeError("当前 CUDA 设备不支持原生 BF16")
 
 
-def run_parities(scenarios, *, checkpoint: Path | None = None) -> None:
-    """先检查所有场景，再共用模型和引擎验收，完整汇报失败。"""
-    requests, failures = [], []
+def run_parities(config: OnnxExportConfig, scenarios: tuple[str, ...]) -> None:
+    """两个场景共用部署配置和模型，单独汇总每个场景的失败。"""
+    parity = load_parity_config()
+    configs, paths, failures = [], [], []
     for scenario in scenarios:
+        if scenario == "empty":
+            mode, steps, gcds = "empty", parity.empty_max_steps, parity.empty_max_gcds
+            output = parity.empty_report_path
+        elif scenario == "scene":
+            mode, steps, gcds = "cache", parity.scene_max_steps, None
+            output = parity.scene_report_path
+        else:
+            raise ValueError(f"unsupported parity scenario: {scenario}")
         try:
-            requests.append(_parity_request(scenario, checkpoint=checkpoint))
+            validate_release_scenario_request(scene_mode=mode, max_steps=steps, max_gcds=gcds)
+            replay = load_replay_config(
+                checkpoint=config.checkpoint_path,
+                backend="pytorch",
+                policy_precision=config.precision,
+                ort_provider=config.ort_provider,
+                scene_mode=mode,
+                max_steps=steps,
+                max_gcds=gcds,
+                temperature=0.0,
+                top_p=1.0,
+                use_kv_cache=False,
+            )
         except Exception as exc:  # noqa: BLE001 -- 单个场景准备失败时仍验收其余场景
             failures.append(f"{scenario}: {exc}")
-    if requests:
-        configs, settings = zip(*requests)
-        kwargs = {key: value for key, value in settings[0].items() if key != "output_path"}
-        if any({key: value for key, value in item.items() if key != "output_path"} != kwargs for item in settings):
-            raise ValueError("parallel release requests must use the same deployment contract")
+            continue
+        configs.append(replay)
+        paths.append(output)
+    if configs:
         try:
-            for path in run_rollout_parities(configs, output_paths=[item["output_path"] for item in settings], **kwargs):
+            for path in run_rollout_parities(
+                configs, output_paths=paths, onnx_package_path=config.output_dir,
+                provider=config.ort_provider, tolerance=parity.tolerance, release_gate=True,
+            ):
                 print(path)
-        except Exception as exc:  # noqa: BLE001 -- 批量回放错误与场景准备错误一起上报
+        except Exception as exc:  # noqa: BLE001 -- 与场景准备错误合并上报
             failures.append(str(exc))
     if failures:
         raise AssertionError("; ".join(failures))
 
 
-def _parity_request(scenario: str, *, checkpoint: Path | None = None):
-    export_config = load_export_config(checkpoint=checkpoint)
-    parity_config = load_parity_config()
-    if scenario == "empty":
-        scene_mode = "empty"
-        max_steps = parity_config.empty_max_steps
-        max_gcds = parity_config.empty_max_gcds
-        output_path = parity_config.empty_report_path
-    elif scenario == "scene":
-        scene_mode = "cache"
-        max_steps = parity_config.scene_max_steps
-        max_gcds = None
-        output_path = parity_config.scene_report_path
-    else:
-        raise ValueError(f"unsupported parity scenario: {scenario}")
-
-    validate_release_scenario_request(
-        scene_mode=scene_mode,
-        max_steps=max_steps,
-        max_gcds=max_gcds,
-    )
-
-    manifest = DeploymentManifest.load(
-        export_config.output_dir / "manifest.json",
-        verify_files=True,
-    )
-    manifest_precision = manifest.contract.precision
-    if export_config.precision != manifest_precision:
-        raise ValueError(
-            "configured export precision differs from the existing deployment package: "
-            f"{export_config.precision} != {manifest_precision}"
-        )
-    required_tolerance = parity_max_abs_tolerance(manifest_precision)
-    if (
-        parity_config.tolerance is not None
-        and parity_config.tolerance != required_tolerance
-    ):
-        raise ValueError(
-            "formal release parity tolerance is fixed by manifest precision: "
-            f"{manifest_precision} requires {required_tolerance}, got "
-            f"{parity_config.tolerance}"
-        )
-
-    replay_config = load_replay_config(
-        checkpoint=export_config.checkpoint_path,
-        backend="pytorch",
-        ort_provider=export_config.ort_provider,
-        scene_mode=scene_mode,
-        max_steps=max_steps,
-        max_gcds=max_gcds,
-        temperature=0.0,
-        top_p=1.0,
-        use_kv_cache=False,
-    )
-    return replay_config, {
-        "onnx_package_path": export_config.output_dir,
-        "provider": export_config.ort_provider,
-        "output_path": output_path,
-        "tolerance": required_tolerance,
-        "release_gate": True,
-    }
-
-
-def print_release_status(*, checkpoint: Path | None = None) -> None:
-    """校验当前包并显示发布状态；失败 parity 状态仍允许被审计。"""
-    config = load_export_config(checkpoint=checkpoint)
+def print_release_status(config: OnnxExportConfig, *, require_validated: bool = False) -> None:
+    """校验当前包并显示发布状态，失败的 parity 仍允许审计。"""
     report = verify_release(
         config.output_dir,
-        require_validated=False,
+        require_validated=require_validated,
         audit_history=True,
     )
     print(
@@ -174,9 +129,8 @@ def print_release_status(*, checkpoint: Path | None = None) -> None:
     )
 
 
-def run_onnx_replay(*, checkpoint: Path | None = None) -> None:
+def run_onnx_replay(export_config: OnnxExportConfig) -> None:
     """使用共享 `.env` 参数执行普通 ONNX Runtime 回放。"""
-    export_config = load_export_config(checkpoint=checkpoint)
     replay_config = load_replay_config(
         backend="onnxruntime",
         onnx_package=export_config.output_dir,
@@ -186,27 +140,15 @@ def run_onnx_replay(*, checkpoint: Path | None = None) -> None:
         print(write_markdown(result, replay_config.output_path))
 
 
-def _run_all(*, checkpoint: Path | None = None) -> int:
-    """顺序执行完整发布流程；各步骤统一接收可选的显式 checkpoint。"""
-    try:
-        check_environment(checkpoint=checkpoint)
-    except Exception as exc:  # noqa: BLE001 -- 依赖加载和设备初始化失败都必须阻止导出
-        print(f"ONNX 环境检查失败，已停止发布流程：{exc}")
-        return 1
-    try:
-        output = run_export(checkpoint=checkpoint)
-        print(f"ONNX 图验证完成，仍需执行 rollout parity。部署包位于 {output}")
-    except Exception as exc:  # noqa: BLE001 -- 任一导出阶段失败都应停止，避免验收旧包
-        print(f"ONNX 导出失败，已停止发布流程：{exc}")
-        return 1
+def _validate_release(config: OnnxExportConfig) -> int:
     failures: list[str] = []
     try:
-        run_parities(("empty", "scene"), checkpoint=checkpoint)
+        run_parities(config, ("empty", "scene"))
     except Exception as exc:  # noqa: BLE001 -- 回放失败后仍需审计发布状态
         failures.append(str(exc))
         print(f"parity 未通过，各场景验收结果已汇总：{exc}")
     try:
-        print_release_status(checkpoint=checkpoint)
+        print_release_status(config, require_validated=not failures)
     except Exception as exc:  # noqa: BLE001 -- 审计异常不能覆盖之前的验收错误
         failures.append(f"发布状态校验失败：{exc}")
     if failures:

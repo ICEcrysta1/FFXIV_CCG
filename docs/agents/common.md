@@ -22,7 +22,7 @@ FFXIV_CCG/
     │   └── window.py                                 scene 窗口 feature key 索引缓存与必填字段校验
     ├── data/                                         跨下载、标注、转换和模型缓存复用的数据目录约定
     │   ├── __init__.py                               轻量包入口
-    │   └── layout.py                                 raw/annotated/.cache 阶段、副本/百分位目录、Brotli JSON 发现与输出路径映射
+    │   └── layout.py                                 下载、标注、转换和训练共用的源阶段定位、副本与百分位目录、Brotli JSON 发现和输出路径映射
     ├── game/                                         跨顶层复用的游戏静态配置、定义与索引，不承载运行时战斗状态
     │   ├── __init__.py                               轻量包入口
     │   ├── config.py                                 系统/职业 YAML 配置装配、资源与状态/技能契约校验
@@ -85,7 +85,7 @@ FFXIV_CCG/
     │   ├── dependencies.py                           PyTorch 延迟导入与缺失依赖错误
     │   ├── precision.py                              统一 tensor 精度 YAML、别名与 dtype 解析
     │   ├── runtime.py                                batch 搬运、模型 dtype 与 autocast 上下文
-    │   └── serialization.py                          weights_only 安全读取、必要 Path 类型允许列表与保存前路径字符串化
+    │   └── serialization.py                          weights_only 安全读取、checkpoint 元数据按需读取、Path 类型允许列表与保存前路径字符串化
     ├── training/                                     跨 BC 与 GRPO 共用的优化器、训练指标与监控组件
     │   ├── __init__.py                               轻量包入口，不隐式加载计算或监控依赖
     │   ├── master_weights.py                         低精度模型的 FP32 主权重与优化器状态，保留小更新、兼容旧状态迁移并完整保存恢复累计值

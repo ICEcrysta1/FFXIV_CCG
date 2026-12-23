@@ -257,7 +257,7 @@ def test_replay_config_derives_onnx_package_from_explicit_checkpoint(monkeypatch
     package.mkdir(parents=True)
     (package / "manifest.json").write_text(
         '{"contract":{"job_tag":"black_mage","capacity":{"context_capacity":1024}},'
-        '"model":{"model_variant":"artzip"}}',
+        '"model":{"model_variant":"artzip","filename":"model.onnx"}}',
         encoding="utf-8",
     )
     default_package = tmp_path / "artifacts" / "exports" / "black_mage" / "artzip_bc"
@@ -271,6 +271,17 @@ def test_replay_config_derives_onnx_package_from_explicit_checkpoint(monkeypatch
 
     assert config.onnx_package_path == package.resolve()
     assert config.onnx_package_path != default_package.resolve()
+    model = package / "model.onnx"
+    model.touch()
+    assert load_replay_config(onnx_package=model).onnx_package_path == model.resolve()
+    wrong_model = package / "wrong.onnx"
+    wrong_model.touch()
+    with pytest.raises(ValueError, match="differs from manifest"):
+        load_replay_config(onnx_package=wrong_model)
+    with pytest.raises(FileNotFoundError, match="ONNX deployment manifest not found"):
+        load_replay_config(onnx_package=package / "missing.onnx")
+    with pytest.raises(FileNotFoundError, match="ONNX deployment manifest not found"):
+        load_replay_config(onnx_package=package / "missing-run")
 
 
 @pytest.mark.parametrize(

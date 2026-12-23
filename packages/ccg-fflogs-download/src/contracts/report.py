@@ -3,7 +3,7 @@
 from datetime import datetime
 
 from ..config.constants import DOWNLOAD_SCHEMA_VERSION
-from ..config.validation import _validate_integer
+from ..config.validation import validate_integer
 from .models import FightInfo, ReportMeta
 
 
@@ -113,7 +113,7 @@ def _build_download_payload(meta: ReportMeta, fight: FightInfo | None, source_id
             if memberships:
                 selected_actors[group].append({**actor, "fights": memberships})
     if source_id is not None:
-        source_id = _validate_integer(source_id, "source_id", minimum=1)
+        source_id = validate_integer(source_id, "source_id", minimum=1)
         if not any(actor["id"] == source_id for group in selected_actors.values() for actor in group):
             raise ValueError(f"选定战斗中不存在 source={source_id}")
     return {

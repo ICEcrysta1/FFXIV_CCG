@@ -2,22 +2,12 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const {execFileSync} = require('child_process');
 const {toJson} = require('./serialize.cjs');
 const {createReferences} = require('./references.cjs');
 const {extractCommon} = require('./extract/common.cjs');
 const {selectMeta} = require('./routing.cjs');
 const {createTimeline} = require('./time.cjs');
 const {captureAttribution, attachActions} = require('./attribution.cjs');
-
-function readCommit(analyzerRoot) {
-  try {
-    return execFileSync('git', ['-C', analyzerRoot, 'rev-parse', 'HEAD'], {encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore']}).trim() || null;
-  } catch {
-    return null;
-  }
-}
 
 async function analyze(request) {
   const load = name => require(path.join(request.analyzer_root, 'src', name));
@@ -77,12 +67,11 @@ async function analyze(request) {
     MACHINIST: () => require('./extract/machinist.cjs').extractMachinist(parser),
   };
   const specific = extractors[actor.job]?.() ?? {actionLabels: [], windowLabels: [], cycleLabels: [], cycles: [], observations: {}};
-  const commit = readCommit(request.analyzer_root);
   return {
     schema_version: 2, bridge_version: 4, status: 'annotated', training_ready: false,
     time_basis: {unit: 'ms', origin: 'pull_start', report_offset_ms: pull.timestamp - raw.start},
     source: {report_code: raw.report_code ?? raw.code, fight_id: raw.fight_id},
-    engine: {commit, runtime: process.version, encounter_module: encounterMeta ? pull.encounter.key : null,
+    engine: {runtime: process.version, encounter_module: encounterMeta ? pull.encounter.key : null,
       job_module: actor.job, modules: Object.keys(parser.container)},
     actor: {id: actor.id, name: actor.name, job: actor.job},
     pull: {id: pull.id, duration_ms: pull.duration,
@@ -100,4 +89,4 @@ async function analyze(request) {
   };
 }
 
-module.exports = {analyze, readCommit};
+module.exports = {analyze};

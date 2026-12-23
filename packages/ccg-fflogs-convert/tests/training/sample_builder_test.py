@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
+from ccg_runtime.file_inventory import FileInventory
 
 from tests.helpers import (
     build_test_scene_context,
@@ -198,7 +199,8 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
     cache = tmp_path / "markers.compiled.pt"
     shard_cache = CompiledShardCache()
     written = write_compiled_cache_stream(
-        cache, source, signature={}, config_dependencies={}, reader=source_reader,
+        cache, source, source_stamp=FileInventory.snapshot([source]),
+        signature={}, config_dependencies={}, reader=source_reader,
         sample_batches=(builder.build_batch(source_reader, start, min(start + 2, source_reader.num_samples))
                         for start in range(0, source_reader.num_samples, 2)),
         num_samples=source_reader.num_samples, vocab_signature=(), shard_size=2, history_bank=bank,
@@ -253,8 +255,11 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
     for key in ("scene_vectors", "scene_types"):
         rows[1][key] = rows[1][key][:0]
         rows[3][key] = rows[3][key][:1]
+    source_path = tmp_path / "source.json"
+    source_path.write_text("{}", encoding="utf-8")
     reader = write_compiled_cache_stream(
-        tmp_path / "mixed.compiled.pt", tmp_path / "source.json", signature={}, config_dependencies={},
+        tmp_path / "mixed.compiled.pt", source_path, source_stamp=FileInventory.snapshot([source_path]),
+        signature={}, config_dependencies={},
         reader=source, sample_batches=[rows], num_samples=len(rows), vocab_signature=(),
         shard_size=len(rows), history_bank=bank,
     )

@@ -10,7 +10,7 @@ def _validate_alphanumeric(value: str, field_name: str) -> str:
     return value
 
 
-def _validate_integer(value: int | str, field_name: str, *, minimum: int | None = None) -> int:
+def validate_integer(value: int | str, field_name: str, *, minimum: int | None = None) -> int:
     """把公开 API 的整数参数规范化为安全的 GraphQL Int 字面量。"""
     if isinstance(value, bool):
         raise TypeError(f"invalid {field_name}: {value!r}")
@@ -35,7 +35,7 @@ def _validate_integer_list(
     if not isinstance(values, (list, tuple)):
         raise TypeError(f"invalid {field_name}: {values!r}")
     return [
-        _validate_integer(value, f"{field_name}[{index}]", minimum=minimum)
+        validate_integer(value, f"{field_name}[{index}]", minimum=minimum)
         for index, value in enumerate(values)
     ]
 

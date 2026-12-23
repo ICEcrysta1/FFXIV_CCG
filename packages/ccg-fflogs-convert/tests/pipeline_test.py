@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ccg_fflogs_convert import convert_report_payload, load_job_project_config
+from ccg_fflogs_convert.pipeline import convert_report_payload
+from ccg_fflogs_convert.utils import load_job_project_config
 
 
 def test_convert_report_payload_uses_runtime_instant_cast_for_movement(cs_backend, cs_skill_book):

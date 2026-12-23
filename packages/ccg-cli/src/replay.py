@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+from pathlib import Path
 
 from ccg_models_replay import load_replay_config, run_replays, run_rollout_parities
 from ccg_models_replay.outputs import write_markdown
 
 
-def run(args: argparse.Namespace) -> None:
+def run(args: argparse.Namespace, *, checkpoint: Path | None) -> None:
     config = load_replay_config(
-        checkpoint=args.checkpoint,
+        checkpoint=checkpoint,
         backend=args.backend,
         onnx_package=args.onnx_package,
         ort_provider=args.ort_provider,

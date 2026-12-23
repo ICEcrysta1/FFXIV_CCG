@@ -12,7 +12,10 @@ from typing import Protocol
 
 import torch
 from ccg_models_export import TENSOR_INPUT_NAMES, DeploymentManifest
-from ccg_models_export.release.release import RELEASE_REPORT_FILENAME, verify_release
+from ccg_models_export.release.release import (
+    RELEASE_REPORT_FILENAME,
+    verify_release_report,
+)
 from ccg_models_export.runtime.ort_runtime import (
     ORT_PROVIDER_CUDA,
     create_ort_session,
@@ -276,13 +279,13 @@ class OrtPolicyBackend(_MeasuredBackend):
     def __init__(self, package_path: Path, *, provider: str):
         super().__init__()
         package_path = Path(package_path).resolve()
-        self.package_dir = package_path if package_path.is_dir() else package_path.parent
+        self.package_dir = package_path.parent if package_path.is_file() else package_path
         manifest_path = self.package_dir / "manifest.json"
         self.manifest = DeploymentManifest.load(manifest_path, verify_files=True)
         self.contract = self.manifest.contract
         release_path = self.package_dir / RELEASE_REPORT_FILENAME
         self.release = (
-            verify_release(self.package_dir, require_validated=False)
+            verify_release_report(self.package_dir, self.manifest, require_validated=False)
             if release_path.is_file()
             else None
         )

@@ -30,7 +30,6 @@ def compile_raw_training_caches(
 
     if normalizer is None:
         normalizer = Normalizer()
-    normalizer.ensure_job_resources(job_tag)
     precision = load_precision_config()
     paths = list(dict.fromkeys(Path(path).resolve() for path in source_paths))
     valid = precompile_raw_training_caches(

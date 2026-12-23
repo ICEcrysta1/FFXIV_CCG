@@ -17,7 +17,6 @@ from ccg_fflogs_convert.cache import precompile_raw_training_caches
 from ccg_fflogs_convert.cache import process_compile as process_compile_module
 from ccg_runtime.inprocess_backend import InProcessEngine
 from ccg_runtime.json_io import atomic_write_json
-from ccg_runtime.state_machine_types import ExternalEventResult
 
 from common.policy.data import Normalizer
 
@@ -34,10 +33,6 @@ class _FakeBackend:
         if kwargs.get("initial_timestamp") == -1:
             raise ValueError("invalid initial timestamp", -1)
         return kwargs.get("initial_timestamp", 0.0)
-
-    def apply_external_events(self, events):
-        self.calls.append(("facts", events))
-        return ExternalEventResult(True, "", "movement", 1.0, None)
 
     def replay_policy_sequence_packet(self, requests_json, facts_json, **kwargs):
         self.calls.append(("replay", requests_json, facts_json, kwargs))
@@ -108,11 +103,6 @@ def test_process_proxy_transfers_packed_context_and_releases_only_its_queue():
         backend = proxy.create_backend(max_history=None)
         assert backend.queue_id == 1 and engine.active_count == 1
         assert backend.init(initial_timestamp=1.0) == 1.0
-        result = backend.apply_external_events([{"timestamp": 1.0, "kind": "movement"}])
-        assert vars(result) == {
-            "accepted": True, "reason": "", "event_kind": "movement", "timestamp": 1.0,
-            "next_scheduled_event_time": None, "token": None, "history_cursor": None,
-        }
         frames = backend.replay_policy_sequence(
             [{"timestamp": 1.0, "action": "fire"}], [],
             fight_duration=10.0, policy_action_key="fire",
@@ -154,7 +144,6 @@ def test_invalid_rpc_request_preserves_exception_and_allows_next_queue(rpc_reque
 @pytest.mark.parametrize("operation,kwargs,exception,message", [
     ("create", {"kwargs": {"max_history": None}}, RuntimeError, "already owns"),
     ("init", {"kwargs": {"initial_timestamp": -1}}, ValueError, "invalid initial timestamp"),
-    ("facts", {}, KeyError, "events"),
     ("replay", {}, KeyError, "requests_json"),
 ])
 def test_failed_rpc_releases_existing_queue(operation, kwargs, exception, message):

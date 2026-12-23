@@ -49,6 +49,19 @@ struct ContextCache {
     wait_rows: BTreeMap<usize, (Arc<PolicyDecision>, Arc<ModelHistoryRow>)>,
 }
 
+// 回放独占模拟器和策略，已校验的两段前缀在本批内只会追加。
+#[derive(Default)]
+pub(super) struct ReplayCursor {
+    actions: usize,
+    waits: usize,
+}
+
+pub(super) enum HistoryWindow<'a> {
+    Full,
+    Delta(u64),
+    Replay(&'a mut ReplayCursor),
+}
+
 pub struct PolicySession {
     registry: Arc<PolicyActionRegistry>,
     entries: Vec<Arc<PolicyDecision>>,
@@ -136,7 +149,7 @@ impl PolicySession {
         simulator: &Simulator,
         next_observation_timestamp: f64,
     ) -> Result<Value, String> {
-        self.build_context(simulator, next_observation_timestamp, None)
+        self.build_context(simulator, next_observation_timestamp, HistoryWindow::Full)
     }
 
     pub fn build_vector_delta_context(
@@ -145,14 +158,18 @@ impl PolicySession {
         next_observation_timestamp: f64,
         after_sequence: u64,
     ) -> Result<Value, String> {
-        self.build_context(simulator, next_observation_timestamp, Some(after_sequence))
+        self.build_context(
+            simulator,
+            next_observation_timestamp,
+            HistoryWindow::Delta(after_sequence),
+        )
     }
 
-    fn build_context(
+    pub(super) fn build_context(
         &mut self,
         simulator: &Simulator,
         next_observation_timestamp: f64,
-        after_sequence: Option<u64>,
+        history: HistoryWindow<'_>,
     ) -> Result<Value, String> {
         let state = simulator.get_state();
         if !next_observation_timestamp.is_finite() || next_observation_timestamp < state.time() {
@@ -160,6 +177,15 @@ impl PolicySession {
                 "next observation timestamp must be finite and at or after current time".into(),
             );
         }
+        let (after_sequence, first_action, first_wait) = match &history {
+            HistoryWindow::Full => (None, 0, 0),
+            HistoryWindow::Delta(after) => (Some(*after), 0, 0),
+            HistoryWindow::Replay(cursor) => (
+                Some((cursor.actions + cursor.waits) as u64),
+                cursor.actions,
+                cursor.waits,
+            ),
+        };
         if let Some(after) = after_sequence {
             if simulator.history_limit().is_some() || self.history_limit.is_some() {
                 return Err(
@@ -217,9 +243,11 @@ impl PolicySession {
                 .map(|action| (action.key.clone(), action.value)),
         );
         let current = compose(&simulator.capture_model_state(&state)?, &self.registry)?;
-        let mut merged = Vec::new();
+        let actions = &state.history[first_action..];
+        let waits = &self.entries[first_wait..];
+        let mut merged = Vec::with_capacity(actions.len() + waits.len());
         let mut real_rows = BTreeMap::new();
-        for original in cache.output.collect_history(&state)? {
+        for original in cache.output.collect_history_rows(actions)? {
             let identity = Arc::as_ptr(&original) as usize;
             let row = if let Some((source, row)) = cache.real_rows.get(&identity)
                 && Arc::ptr_eq(source, &original)
@@ -236,7 +264,7 @@ impl PolicySession {
         }
         cache.real_rows = real_rows;
         let mut wait_rows = BTreeMap::new();
-        for decision in &self.entries {
+        for decision in waits {
             let identity = Arc::as_ptr(decision) as usize;
             let row = if let Some((source, row)) = cache.wait_rows.get(&identity)
                 && Arc::ptr_eq(source, decision)
@@ -291,22 +319,24 @@ impl PolicySession {
         {
             return Err("history sequence must be positive and unique".into());
         }
-        if let Some(after) = after_sequence {
-            if merged.len() as u64 != state.last_history_sequence
+        let rows = if let Some(after) = after_sequence {
+            let validated = (first_action + first_wait) as u64;
+            if validated + merged.len() as u64 != state.last_history_sequence
                 || merged
                     .iter()
                     .enumerate()
-                    .any(|(index, row)| row.sequence != index as u64 + 1)
+                    .any(|(index, row)| row.sequence != validated + index as u64 + 1)
             {
                 return Err(
                     "incremental history sequence must be contiguous from 1 to history_cursor"
                         .into(),
                 );
             }
-            merged.retain(|row| row.sequence > after);
+            &merged[(after - validated) as usize..]
         } else {
             trim(&mut merged, self.history_limit);
-        }
+            &merged[..]
+        };
         let action_values = cache
             .action_keys
             .iter()
@@ -317,10 +347,17 @@ impl PolicySession {
             &cache.action_keys,
             &action_values,
             &current,
-            Some(&merged),
+            Some(rows),
         )?;
         if let Some(after) = after_sequence {
             output["history_start"] = json!(after);
+        }
+        if let HistoryWindow::Replay(cursor) = history {
+            if !output["history_cursor"].is_u64() {
+                return Err("vector observation is missing history_cursor".into());
+            }
+            cursor.actions = state.history.len();
+            cursor.waits = self.entries.len();
         }
         Ok(output)
     }

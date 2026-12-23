@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from contextlib import contextmanager
 from pathlib import Path
 
 from ccg_runtime.json_io import atomic_write_json
@@ -71,19 +73,8 @@ def _check_existing_service(port: int, log_dir: Path) -> bool:
     return True
 
 
-def _write_record(
-    port: int,
-    log_dir: Path,
-    pid: int,
-    *,
-    owner_pid: int | None = None,
-    spawner_pid: int | None = None,
-    ready: bool = True,
-) -> None:
-    metadata = {"pid": pid, "log_dir": str(log_dir.resolve())}
-    if owner_pid is not None:
-        metadata.update(owner_pid=owner_pid, spawner_pid=spawner_pid, ready=ready)
-    atomic_write_json(_record_path(port), metadata)
+def _write_record(port: int, log_dir: Path, pid: int) -> None:
+    atomic_write_json(_record_path(port), {"pid": pid, "log_dir": str(log_dir.resolve())})
 
 
 def _read_record(port: int) -> dict[str, object] | None:
@@ -94,201 +85,78 @@ def _read_record(port: int) -> dict[str, object] | None:
     return metadata if isinstance(metadata, dict) else None
 
 
-def _stop_path(port: int, pid: int) -> Path:
-    return Path(tempfile.gettempdir()) / f"ffxiv-ccg-tensorboard-{port}-{pid}.stop"
-
-
-def stop_owned(owner_pid: int) -> None:
-    """仅请求关闭属于当前训练入口的后台服务。"""
-    port = resolve_tensorboard_port(project_root=PROJECT_ROOT)
-    metadata = _read_record(port)
-    if metadata is None or metadata.get("owner_pid") != owner_pid:
+def _stop(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
         return
-    pid = metadata.get("pid")
-    if not _pid_is_alive(pid):
-        _record_path(port).unlink(missing_ok=True)
-        return
-    _stop_path(port, pid).touch()
-    deadline = time.monotonic() + 5
-    while _pid_is_alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    if _pid_is_alive(pid):
-        raise RuntimeError(f"TensorBoard 关闭超时：pid={pid}")
-
-
-def _run_owned_worker(
-    command: list[str], *, port: int, log_dir: Path, owner_pid: int, spawner_pid: int
-) -> int:
-    """Web 进程由本 worker 持有；入口退出或发出停止请求时清理它。"""
-    if not _pid_is_alive(owner_pid):
-        return 0
-    child = subprocess.Popen(
-        command,
-        cwd=PROJECT_ROOT,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    stop_file = _stop_path(port, os.getpid())
+    if process.stdin is not None:
+        process.stdin.close()
+    else:
+        process.terminate()
     try:
-        _write_record(
-            port, log_dir, os.getpid(),
-            owner_pid=owner_pid, spawner_pid=spawner_pid, ready=False,
-        )
+        process.wait(timeout=7)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _run_owned_worker(port: int, log_dir: Path) -> int:
+    """训练入口正常关闭或意外退出都会关闭管道，监控进程负责回收网页服务。"""
+    child = subprocess.Popen(_command(port, log_dir), cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL)
+    try:
         while child.poll() is None:
-            metadata = _read_record(port)
-            ready = bool(
-                metadata
-                and metadata.get("pid") == os.getpid()
-                and metadata.get("ready")
-            )
-            if (
-                stop_file.exists()
-                or not _pid_is_alive(owner_pid)
-                or (not ready and not _pid_is_alive(spawner_pid))
-            ):
-                child.terminate()
-                try:
-                    child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
+            if select.select([sys.stdin], [], [], 0.25)[0]:
                 return 0
-            time.sleep(0.25)
         return child.returncode
     finally:
+        _stop(child)
         metadata = _read_record(port)
         if metadata and metadata.get("pid") == os.getpid():
             _record_path(port).unlink(missing_ok=True)
-        stop_file.unlink(missing_ok=True)
 
 
-def _start_owned_background(*, port: int, log_dir: Path, owner_pid: int) -> None:
+def _start_background(*, port: int, log_dir: Path, owned: bool = False) -> subprocess.Popen | None:
     if _check_existing_service(port, log_dir):
-        metadata = _read_record(port)
-        if (
-            metadata
-            and metadata.get("owner_pid") == owner_pid
-            and metadata.get("ready")
-        ):
-            print(f"TensorBoard 已在 http://127.0.0.1:{port} 运行。", flush=True)
-            return
-        raise RuntimeError(
-            f"端口 {port} 上的 TensorBoard 不属于当前训练入口；"
-            "请先关闭旧服务或修改 TENSORBOARD_PORT。"
-        )
-
-    descriptor, log_name = tempfile.mkstemp(
-        prefix="ffxiv-ccg-tensorboard-", suffix=".log"
-    )
-    log_path = Path(log_name)
-    worker_command = [
-        sys.executable,
-        "-m",
-        "ccg_tensorboard.server",
-        "--owner-pid",
-        str(owner_pid),
-        "--spawner-pid",
-        str(os.getpid()),
-        "--port",
-        str(port),
-        "--logdir",
-        str(log_dir),
-    ]
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as log_file:
-            subprocess.Popen(
-                worker_command,
-                cwd=PROJECT_ROOT,
-                stdin=subprocess.DEVNULL,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-    except Exception:
-        log_path.unlink(missing_ok=True)
-        raise
-
-    try:
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            metadata = _read_record(port)
-            if metadata and metadata.get("spawner_pid") == os.getpid():
-                worker_pid = metadata.get("pid")
-            else:
-                worker_pid = None
-            if worker_pid is not None and not _pid_is_alive(worker_pid):
-                detail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
-                raise RuntimeError(
-                    f"TensorBoard 启动失败（日志：{log_path}）：\n{detail}"
-                )
-            if worker_pid is not None and _is_ready(port):
-                _write_record(
-                    port,
-                    log_dir,
-                    worker_pid,
-                    owner_pid=owner_pid,
-                    spawner_pid=os.getpid(),
-                    ready=True,
-                )
-                print(f"TensorBoard 已就绪：http://127.0.0.1:{port}", flush=True)
-                return
-            time.sleep(0.25)
-        raise RuntimeError(f"TensorBoard 启动超时；请查看日志：{log_path}")
-    except BaseException:
-        metadata = _read_record(port)
-        if metadata and metadata.get("spawner_pid") == os.getpid():
-            _stop_path(port, metadata["pid"]).touch()
-        raise
-
-
-def _start_background(
-    command: list[str], *, port: int, log_dir: Path, owner_pid: int | None = None
-) -> None:
-    """启动后台服务并等待就绪，失败时保留日志供排查。"""
-    if owner_pid is not None:
-        _start_owned_background(port=port, log_dir=log_dir, owner_pid=owner_pid)
-        return
-    if _check_existing_service(port, log_dir):
+        if owned:
+            raise RuntimeError(f"端口 {port} 已有其他入口启动的 TensorBoard")
         print(f"TensorBoard 已在 http://127.0.0.1:{port} 运行。", flush=True)
-        return
+        return None
 
-    descriptor, log_name = tempfile.mkstemp(
-        prefix="ffxiv-ccg-tensorboard-", suffix=".log"
+    command = (
+        [sys.executable, "-m", "ccg_tensorboard.server", "--port", str(port), "--logdir", str(log_dir)]
+        if owned else _command(port, log_dir)
     )
+    descriptor, log_name = tempfile.mkstemp(prefix="ffxiv-ccg-tensorboard-", suffix=".log")
     log_path = Path(log_name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as log_file:
             process = subprocess.Popen(
                 command,
                 cwd=PROJECT_ROOT,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if owned else subprocess.DEVNULL,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-    except Exception:
+    except OSError:
         log_path.unlink(missing_ok=True)
         raise
 
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if _is_ready(port):
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            ready = _is_ready(port)
             if process.poll() is not None:
-                _check_existing_service(port, log_dir)
-                raise RuntimeError(f"TensorBoard 进程已退出；请查看日志：{log_path}")
-            try:
+                detail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+                raise RuntimeError(f"TensorBoard 启动失败（日志：{log_path}）：\n{detail}")
+            if ready:
                 _write_record(port, log_dir, process.pid)
-            except Exception:
-                process.terminate()
-                raise
-            print(f"TensorBoard 已就绪：http://127.0.0.1:{port}", flush=True)
-            return
-        if process.poll() is not None:
-            detail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
-            raise RuntimeError(f"TensorBoard 启动失败（日志：{log_path}）：\n{detail}")
-        time.sleep(0.25)
-    process.terminate()
-    raise RuntimeError(f"TensorBoard 启动超时；请查看日志：{log_path}")
+                print(f"TensorBoard 已就绪：http://127.0.0.1:{port}", flush=True)
+                return process
+            time.sleep(0.25)
+        raise RuntimeError(f"TensorBoard 启动超时；请查看日志：{log_path}")
+    except BaseException:
+        _stop(process)
+        raise
 
 
 def _command(port: int, log_dir: Path) -> list[str]:
@@ -298,17 +166,13 @@ def _command(port: int, log_dir: Path) -> list[str]:
     ]
 
 
-def start(
+def _settings(
     *,
     config: Path | None = None,
     logdir: Path | None = None,
-    background: bool = False,
-    open_browser: bool = False,
     if_enabled: bool = False,
     scope: str = "bc",
-    owner_pid: int | None = None,
-) -> int:
-    """按所选模型配置启动 TensorBoard，网页仅监听本机回环地址。"""
+) -> tuple[int, Path] | None:
     port = resolve_tensorboard_port(project_root=PROJECT_ROOT)
     config_path = resolve_policy_model_config_path(config)
     if scope == "bc":
@@ -323,7 +187,7 @@ def start(
         settings = run_config.tensorboard if scope == "bc" else load_grpo_config(config_path).tensorboard
         if not settings.enabled:
             print(f"当前模型未启用 {scope.upper()} TensorBoard，跳过 Web 监控。", flush=True)
-            return 0
+            return None
 
     log_dir = (
         resolve_project_path(logdir, project_root=PROJECT_ROOT)
@@ -331,26 +195,57 @@ def start(
         else resolve_tensorboard_root(run_config.output_dir, resolve_policy_model_variant(config_path))
     )
     log_dir.mkdir(parents=True, exist_ok=True)
-    command = _command(port, log_dir)
     print(f"TensorBoard 网页 http://127.0.0.1:{port}", flush=True)
     print(f"事件目录 {log_dir}", flush=True)
-    if background:
-        _start_background(command, port=port, log_dir=log_dir, owner_pid=owner_pid)
-        if open_browser:
-            webbrowser.open(f"http://127.0.0.1:{port}")
+    return port, log_dir
+
+
+def start(
+    *,
+    config: Path | None = None,
+    logdir: Path | None = None,
+    background: bool = False,
+    open_browser: bool = False,
+    if_enabled: bool = False,
+    scope: str = "bc",
+) -> int:
+    settings = _settings(config=config, logdir=logdir, if_enabled=if_enabled, scope=scope)
+    if settings is None:
         return 0
-    return subprocess.call(command, cwd=PROJECT_ROOT)
+    port, log_dir = settings
+    if not background:
+        return subprocess.call(_command(port, log_dir), cwd=PROJECT_ROOT)
+    _start_background(port=port, log_dir=log_dir)
+    if open_browser:
+        webbrowser.open(f"http://127.0.0.1:{port}")
+    return 0
+
+
+@contextmanager
+def training_monitor(scope: str):
+    """监控不可用时允许训练继续，退出时只回收本次启动的服务。"""
+    worker = None
+    try:
+        try:
+            settings = _settings(scope=scope, if_enabled=True)
+            if settings is not None:
+                port, log_dir = settings
+                worker = _start_background(port=port, log_dir=log_dir, owned=True)
+                webbrowser.open(f"http://127.0.0.1:{port}")
+        except Exception as error:  # noqa: BLE001 -- 监控配置和服务启动失败都不阻断训练
+            print(f"TensorBoard Web 监控启动失败，训练仍会继续。{error}", file=sys.stderr)
+        yield
+    finally:
+        if worker is not None:
+            try:
+                _stop(worker)
+            except OSError as error:
+                print(f"TensorBoard Web 监控关闭失败：{error}", file=sys.stderr)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="托管训练入口启动的 TensorBoard 子进程")
-    parser.add_argument("--owner-pid", type=int, required=True)
-    parser.add_argument("--spawner-pid", type=int, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--logdir", type=Path, required=True)
     args = parser.parse_args()
-    raise SystemExit(_run_owned_worker(
-        _command(args.port, args.logdir),
-        port=args.port, log_dir=args.logdir,
-        owner_pid=args.owner_pid, spawner_pid=args.spawner_pid,
-    ))
+    raise SystemExit(_run_owned_worker(args.port, args.logdir))

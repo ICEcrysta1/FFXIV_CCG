@@ -16,10 +16,8 @@ from __future__ import annotations
 import math
 from dataclasses import asdict
 
-from ccg_runtime.inprocess_backend import _build_death_token
 from ccg_runtime.scene_state import (
     SceneFactScheduler,
-    _state_facts,
     rewrite_scene_player_state,
 )
 from ccg_runtime.state_machine_types import ActionSubmissionResult
@@ -28,7 +26,7 @@ from common.context.contracts import SCENE_EPSILON
 from common.policy.data.schema import TRAINING_SAMPLE_SCHEMA_VERSION
 
 from ..config.constants import _round_time
-from ..scene.scene_context import (
+from ..scene import (
     build_scene_context_view,
     normalize_scene_context,
     resolve_anchor,
@@ -38,35 +36,13 @@ from .history_bank import HistoryPrefixInterner
 OGCD_WAIT_ACTION_KEY = "ogcd_wait"
 
 
-class _TrainingObserver:
-    """转换专用观测：先合成新增状态的场景字段，再恢复完整历史引用。"""
-
-    def __init__(self, backend, scheduler: SceneFactScheduler, *, incremental: bool):
-        self._backend = backend
-        self._scheduler = scheduler
-        self._history = HistoryPrefixInterner() if incremental else None
-        self._scene_view = build_scene_context_view(scheduler.scene_context) if incremental else None
-
-    def observe(self, *, timestamp: float, next_observation_timestamp: float) -> dict[str, object]:
-        if self._history is None:
-            observation = self._backend.observe_at(
-                timestamp, format="vector", next_observation_timestamp=next_observation_timestamp,
-            )
-        else:
-            observation = self._backend.observe_vector_delta_at(
-                timestamp, next_observation_timestamp=next_observation_timestamp,
-                after_sequence=self._history.cursor,
-            )
-        return self.restore(observation.context)
-
-    def restore(self, canonical: dict[str, object]) -> dict[str, object]:
-        context = rewrite_scene_player_state(dict(canonical), scene_state_at=self._scheduler.state_at)
-        if self._history is not None:
-            self._history.append_delta(context)
-            context["scene_context"] = self._scene_view
-        else:
-            context["scene_context"] = build_scene_context_view(self._scheduler.scene_context)
-        return context
+def _observe(backend, scheduler: SceneFactScheduler, timestamp: float, next_timestamp: float):
+    observation = backend.observe_at(
+        timestamp, format="vector", next_observation_timestamp=next_timestamp,
+    )
+    context = rewrite_scene_player_state(dict(observation.context), scene_state_at=scheduler.state_at)
+    context["scene_context"] = build_scene_context_view(scheduler.scene_context)
+    return context
 
 
 def build_training_samples(
@@ -98,7 +74,6 @@ def build_training_samples(
         return _training_payload(backend, fight_payload, scene_context, samples, resolved_sequence, history_markers)
 
     samples: list[dict[str, object]] = []
-    observer = _TrainingObserver(backend, scheduler, incremental=deduplicate_history)
     resolved_sequence: list[str] = []
     next_step_index = 1
     fact_index = 0
@@ -109,8 +84,7 @@ def build_training_samples(
         result = backend.apply_external_events(batch)
         if not result.accepted:
             raise ValueError(f"external facts rejected at {result.timestamp}: {result.reason}")
-        if result.token is not None and record_marker:
-            marker = _build_death_token(result)
+        if record_marker and (marker := result.history_marker()):
             marker["step"] = len(samples) + 1
             history_markers.append(marker)
 
@@ -145,7 +119,6 @@ def build_training_samples(
             backend,
             scheduler,
             skill_book,
-            observer=observer,
             sync_facts=sync_facts,
             cursor=cursor,
             next_action=raw_action,
@@ -164,7 +137,7 @@ def build_training_samples(
             backend,
             skill_book,
             raw_action,
-            observer=observer,
+            scheduler=scheduler,
             sync_facts=sync_facts,
             cursor=cursor,
             next_request_offset=next_request_offset,
@@ -190,8 +163,7 @@ def build_training_samples(
 
 def _replay_facts(scheduler, external_events: object, start: float) -> list[dict[str, object]]:
     """只在转换回放层合并提交计划；死亡与复活不属于场景窗口。"""
-    facts = [asdict(fact) for fact in _state_facts(start, scheduler.state_at(start), None)]
-    facts.extend(asdict(fact) for fact in scheduler.lookup.facts() if fact.timestamp > start)
+    facts = [asdict(fact) for fact in scheduler.facts_from(start)]
     if not isinstance(external_events, list):
         raise TypeError("external_events must be a list")
     for event in external_events:
@@ -250,7 +222,8 @@ def _collect_native_samples(
     frames = backend.replay_policy_sequence(
         requests, facts, fight_duration=fight_duration, policy_action_key=policy_action_key,
     )
-    observer = _TrainingObserver(backend, scheduler, incremental=True)
+    history = HistoryPrefixInterner()
+    scene_view = build_scene_context_view(scheduler.scene_context)
     samples: list[dict[str, object]] = []
     resolved_sequence: list[str] = []
     for frame in frames:
@@ -258,7 +231,9 @@ def _collect_native_samples(
         source_index = int(frame["source_index"])
         raw_action = actions[source_index]
         timestamp = float(frame["timestamp"])
-        context = observer.restore(frame["context"])
+        context = rewrite_scene_player_state(frame["context"], scene_state_at=scheduler.state_at)
+        history.append_delta(context)
+        context["scene_context"] = scene_view
         step_index = len(samples) + 1
         if frame["is_wait"]:
             action_key = policy_action_key
@@ -298,7 +273,7 @@ def _run_real_action(
     skill_book,
     raw_action: dict[str, object],
     *,
-    observer: _TrainingObserver,
+    scheduler: SceneFactScheduler,
     sync_facts,
     cursor: float,
     next_request_offset: float | None,
@@ -321,10 +296,7 @@ def _run_real_action(
     request_time, _ = _advance_to_with_facts(backend, sync_facts, logged_request, before_action=True)
 
     observation_timestamp = _resolve_next_observation(next_request_offset, request_time, fight_duration)
-    context = observer.observe(
-        timestamp=request_time,
-        next_observation_timestamp=observation_timestamp,
-    )
+    context = _observe(backend, scheduler, request_time, observation_timestamp)
     _assert_no_label_leak(
         context,
         expected_history_sequence=resolved_sequence,
@@ -398,7 +370,6 @@ def _build_ogcd_wait_sample(
     scheduler: SceneFactScheduler,
     skill_book,
     *,
-    observer: _TrainingObserver,
     sync_facts,
     cursor: float,
     next_action: dict[str, object],
@@ -426,10 +397,7 @@ def _build_ogcd_wait_sample(
         return None, cursor
 
     observation_timestamp = max(window_end, action_request_offset)
-    context = observer.observe(
-        timestamp=decision_time,
-        next_observation_timestamp=observation_timestamp,
-    )
+    context = _observe(backend, scheduler, decision_time, observation_timestamp)
     backend.record_policy_action(decision_time, policy_action_key, observation_timestamp)
     return _wait_sample(context, scheduler, decision_time, fight_duration, policy_action_key), cursor
 

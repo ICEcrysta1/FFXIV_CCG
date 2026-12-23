@@ -52,6 +52,15 @@ class ExternalEventResult:
     token: str | None = None
     history_cursor: int | None = None
 
+    def history_marker(self) -> dict[str, object] | None:
+        if not self.accepted or self.token is None:
+            return None
+        return {
+            "token": self.token,
+            "timestamp": self.timestamp,
+            "after_history_length": self.history_cursor,
+        }
+
 
 @dataclass(frozen=True)
 class PolicyDecisionResult:

@@ -15,7 +15,7 @@ from common.pytorch.runtime import autocast_context
 
 from .context import LiveBatchBuilder, SceneTemplateProvider
 from .parallel import ParallelRollouts, TrainingPolicyBackend
-from .replay import observe_replay_state, read_replay_cumulative_potency
+from .replay import read_replay_cumulative_potency
 from .scheduler import DecisionScheduler, gcd_request_delay, is_gcd_decision
 
 PPG_TIME_EPSILON = 1e-6
@@ -177,7 +177,7 @@ def evaluate_validation_ppg(
                 fight_remaining=fight_end_time - initial_time,
                 initial_timestamp=initial_time,
             )
-            state = observe_replay_state(backend, initial_time)
+            state = backend.observe_at(initial_time)
             scene_provider.sync_state(state)
             batcher = LiveBatchBuilder(
                 backend=backend,
@@ -306,7 +306,8 @@ def _run_rollout(
         raise ValueError("PPG normalization must be > 0")
 
     model.eval()
-    state = observe_replay_state(backend, 0.0)
+    scheduler = DecisionScheduler(backend, backend.observe_at)
+    state = backend.observe_at(0.0)
     output_gcds = 0
     action_count = 0
     max_actions = max(gcd_count * 16, gcd_count + 32)
@@ -332,9 +333,7 @@ def _run_rollout(
         legal_mask = batch["action_legal_mask"][0].bool()
         selected_index, has_legal_action = _select_legal_action(logits, legal_mask)
         if not has_legal_action:
-            advanced = DecisionScheduler(
-                backend, lambda timestamp: observe_replay_state(backend, timestamp),
-            ).advance_to_next_decision(state)
+            advanced = scheduler.advance_to_next_decision(state)
             if advanced is not None:
                 state = advanced
                 continue
@@ -345,30 +344,22 @@ def _run_rollout(
             if wait_seconds <= PPG_TIME_EPSILON:
                 raise RuntimeError("PPG selected ogcd_wait while GCD is already ready")
             backend.record_policy_action(
-                float(state.time),
+                state.timestamp,
                 OGCD_WAIT_ACTION_KEY,
-                float(state.time) + wait_seconds,
+                state.timestamp + wait_seconds,
             )
-            state = _advance_event_time(backend, state, wait_seconds)
+            state = scheduler.advance_by(state, wait_seconds)
             continue
-        action_kind = "gcd" if is_gcd_decision(state.gcd_remaining) else "ogcd"
-        previous_gcd_index = int(getattr(state, "gcd_index", 0))
-        submission = backend.submit_action(float(state.time), action_key)
+        action_kind = "gcd" if is_gcd_decision(state.context["gcd_remaining_seconds"]) else "ogcd"
+        previous_gcd_index = state.context["gcd_index"]
+        submission = backend.submit_action(state.timestamp, action_key)
         if not submission.accepted:
             raise RuntimeError(f"PPG action rejected: {action_key} ({submission.reason})")
-        state = observe_replay_state(backend, float(state.time))
-        state = _advance_after_action(
-            backend,
-            state,
-            submission,
-            action_kind=action_kind,
-        )
-        if int(getattr(state, "gcd_index", 0)) > previous_gcd_index:
+        state = scheduler.advance_submitted_action(state, submission, action_kind=action_kind)
+        if state.context["gcd_index"] > previous_gcd_index:
             output_gcds += 1
 
-    cumulative_potency, cumulative_dot_potency = read_replay_cumulative_potency(
-        backend, float(state.time)
-    )
+    cumulative_potency, cumulative_dot_potency = read_replay_cumulative_potency(state)
     total_potency = cumulative_potency + cumulative_dot_potency
     ppg = total_potency / float(output_gcds)
     return PpgResult(
@@ -399,14 +390,15 @@ def _run_rollout_until_time(
         raise ValueError("PPG normalization must be > 0")
 
     model.eval()
-    state = observe_replay_state(backend, 0.0)
-    initial_time = float(state.time)
+    scheduler = DecisionScheduler(backend, backend.observe_at, scene_provider)
+    state = backend.observe_at(0.0)
+    initial_time = state.timestamp
     output_gcds = 0
     action_count = 0
     max_actions = max(1024, int(max(1.0, end_time - initial_time) * 32.0))
     expected_action_keys = tuple(str(key) for key in expected_action_keys)
 
-    while float(state.time) < end_time - PPG_TIME_EPSILON:
+    while state.timestamp < end_time - PPG_TIME_EPSILON:
         action_count += 1
         if action_count > max_actions:
             raise RuntimeError(
@@ -426,9 +418,7 @@ def _run_rollout_until_time(
         legal_mask = batch["action_legal_mask"][0].bool()
         selected_index, has_legal_action = _select_legal_action(logits, legal_mask)
         if not has_legal_action:
-            advanced = DecisionScheduler(
-                backend, lambda timestamp: observe_replay_state(backend, timestamp), scene_provider,
-            ).advance_to_next_decision(state, end_time=end_time)
+            advanced = scheduler.advance_to_next_decision(state, end_time=end_time)
             if advanced is not None:
                 state = advanced
                 continue
@@ -436,7 +426,7 @@ def _run_rollout_until_time(
                 "验证 PPG 副本动作全非法，跳过本副本并记 PPG=0: "
                 "source=%s time=%.4f executed_gcds=%d",
                 source_label,
-                float(state.time),
+                state.timestamp,
                 output_gcds,
             )
             return PpgResult(
@@ -452,38 +442,22 @@ def _run_rollout_until_time(
             if wait_seconds <= PPG_TIME_EPSILON:
                 raise RuntimeError("validation PPG selected ogcd_wait while GCD is already ready")
             backend.record_policy_action(
-                float(state.time),
+                state.timestamp,
                 OGCD_WAIT_ACTION_KEY,
-                float(state.time) + wait_seconds,
+                state.timestamp + wait_seconds,
             )
-            state = _advance_event_time(
-                backend,
-                state,
-                wait_seconds,
-                scene_provider=scene_provider,
-                end_time=end_time,
-            )
+            state = scheduler.advance_by(state, wait_seconds, end_time=end_time)
             continue
-        action_kind = "gcd" if is_gcd_decision(state.gcd_remaining) else "ogcd"
-        previous_gcd_index = int(getattr(state, "gcd_index", 0))
-        submission = backend.submit_action(float(state.time), action_key)
+        action_kind = "gcd" if is_gcd_decision(state.context["gcd_remaining_seconds"]) else "ogcd"
+        previous_gcd_index = state.context["gcd_index"]
+        submission = backend.submit_action(state.timestamp, action_key)
         if not submission.accepted:
             raise RuntimeError(f"validation PPG action rejected: {action_key} ({submission.reason})")
-        state = observe_replay_state(backend, float(state.time))
-        state = _advance_after_action(
-            backend,
-            state,
-            submission,
-            action_kind=action_kind,
-            scene_provider=scene_provider,
-            end_time=end_time,
-        )
-        if int(getattr(state, "gcd_index", 0)) > previous_gcd_index:
+        state = scheduler.advance_submitted_action(state, submission, action_kind=action_kind, end_time=end_time)
+        if state.context["gcd_index"] > previous_gcd_index:
             output_gcds += 1
 
-    cumulative_potency, cumulative_dot_potency = read_replay_cumulative_potency(
-        backend, float(state.time)
-    )
+    cumulative_potency, cumulative_dot_potency = read_replay_cumulative_potency(state)
     total_potency = cumulative_potency + cumulative_dot_potency
     if output_gcds < 1:
         raise RuntimeError(
@@ -497,28 +471,6 @@ def _run_rollout_until_time(
         cumulative_dot_potency=cumulative_dot_potency,
         ppg=ppg,
         normalized_ppg=ppg / normalization,
-    )
-
-
-def _advance_after_action(
-    backend: InProcessBackend,
-    state,
-    submission,
-    *,
-    action_kind: str,
-    scene_provider=None,
-    end_time: float | None = None,
-):
-    """推进真实动作占用时间，并在 scene 边界或验证结束时停下。"""
-    return DecisionScheduler(
-        backend,
-        lambda timestamp: observe_replay_state(backend, timestamp),
-        scene_provider,
-    ).advance_submitted_action(
-        state,
-        submission,
-        action_kind=action_kind,
-        end_time=end_time,
     )
 
 
@@ -537,24 +489,3 @@ def _select_legal_action(
     )
     selected_value, has_legal_value = decision.cpu().tolist()
     return int(selected_value), bool(has_legal_value)
-
-
-def _advance_event_time(
-    backend: InProcessBackend,
-    state,
-    seconds: float,
-    *,
-    scene_provider=None,
-    interrupt_on_scene_event: bool = False,
-    end_time: float | None = None,
-):
-    return DecisionScheduler(
-        backend,
-        lambda timestamp: observe_replay_state(backend, timestamp),
-        scene_provider,
-    ).advance_by(
-        state,
-        seconds,
-        interrupt_on_scene_event=interrupt_on_scene_event,
-        end_time=end_time,
-    )

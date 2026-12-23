@@ -8,13 +8,13 @@ from threading import Barrier, Lock
 from types import SimpleNamespace
 
 import pytest
-from ccg_fflogs_convert import build_training_samples
 from ccg_fflogs_convert.cache import cache_compile as cache_compile_module
 from ccg_fflogs_convert.cache import (
     precompile_raw_training_caches,
     prepare_training_caches,
 )
 from ccg_fflogs_convert.cache.cache_load import load_raw_compiled_cache
+from ccg_fflogs_convert.training.training import build_training_samples
 from ccg_runtime.json_io import atomic_write_json
 
 from common.policy.data import ActionSpace, Normalizer
@@ -250,9 +250,12 @@ def test_precompile_rejects_workers_above_engine_capacity_before_loading_convers
         )
 
 
-@pytest.mark.parametrize("source_stage", ["raw", "annotated"])
+@pytest.mark.parametrize("source_stage,replace_during", [
+    ("raw", None), ("annotated", None), ("annotated", "convert"),
+    ("annotated", "write"), ("annotated", "publish"),
+])
 def test_raw_cache_compiler_only_writes_compiled_cache(
-    cs_backend, cs_skill_book, tmp_path, monkeypatch, source_stage,
+    cs_backend, cs_skill_book, tmp_path, monkeypatch, source_stage, replace_during,
 ):
     torch = pytest.importorskip("torch")
     fight_payload = {
@@ -282,11 +285,45 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     raw_path.write_text("{}", encoding="utf-8", newline="\n")
     raw_before = raw_path.read_bytes()
 
-    monkeypatch.setattr(
-        "ccg_fflogs_convert.cache.cache_compile.convert_raw_file",
-        lambda *_args, **_kwargs: (training_payload, {}),
-    )
     cache_dir = tmp_path / ".cache"
+    manifest = cache_path_for_source(cache_dir, raw_path)
+    shard = manifest.with_name(f"{manifest.stem}.shard-00000.pt")
+
+    def replace_source():
+        replacement = raw_path.with_suffix(".new")
+        replacement.write_bytes(b'{"new":true}')
+        replacement.replace(raw_path)
+
+    def convert(path, **kwargs):
+        if replace_during == "convert":
+            replace_source()
+        return training_payload, {}
+
+    monkeypatch.setattr(cache_compile_module, "convert_raw_file", convert)
+    if replace_during:
+        manifest.parent.mkdir(parents=True)
+        manifest.write_bytes(b"previous manifest")
+        shard.write_bytes(b"previous shard")
+    if replace_during == "write":
+        save = torch.save
+
+        def save_and_replace(payload, path, **kwargs):
+            save(payload, path, **kwargs)
+            if path.name == shard.name:
+                replace_source()
+
+        monkeypatch.setattr(torch, "save", save_and_replace)
+    if replace_during == "publish":
+        replace = Path.replace
+
+        def publish_and_replace(path, target):
+            result = replace(path, target)
+            if target == shard and path.name == shard.name:
+                replace_source()
+            return result
+
+        monkeypatch.setattr(Path, "replace", publish_and_replace)
+
     valid_paths = precompile_raw_training_caches(
         [raw_path],
         job_tag="black_mage",
@@ -299,9 +336,15 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
         max_workers=1,
     )
 
+    if replace_during:
+        assert raw_path.read_bytes() == b'{"new":true}'
+        assert valid_paths == []
+        assert set(manifest.parent.iterdir()) == {manifest, shard}
+        assert manifest.read_bytes() == b"previous manifest"
+        assert shard.read_bytes() == b"previous shard"
+        return
     assert valid_paths == [raw_path]
     assert raw_path.read_bytes() == raw_before
-    manifest = cache_path_for_source(cache_dir, raw_path)
     assert manifest.parent == cache_dir / "FRU" / "00-10"
     assert manifest.is_file()
     from ccg_fflogs_convert.cache.cache_config import (
@@ -442,6 +485,8 @@ def test_parallel_cache_compile_bounds_tasks_shares_engine_and_continues_after_f
     monkeypatch.setattr(cache_compile_module, "ProcessCompilePool", ProcessPool)
     monkeypatch.setattr(cache_compile_module.os, "sched_getaffinity", lambda _pid: {0, 1})
     monkeypatch.setattr(cache_compile_module, "wait", track_wait)
+    monkeypatch.setattr(cache_compile_module.ConversionCacheInventory, "is_current",
+                        lambda _inventory, path: path in started)
     with caplog.at_level("ERROR"):
         valid_paths = precompile_raw_training_caches(
             [bad_path, good_path, later_path, good_path],
@@ -769,7 +814,7 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
         assert restored.state_at(timestamp) == expected.state_at(timestamp)
     assert restored._facts.lookup.facts() == expected.facts()
     for index, (timestamp, key) in enumerate(actions):
-        restored.sync_state(SimpleNamespace(time=timestamp))
+        restored.sync_state(SimpleNamespace(timestamp=timestamp))
         current = cs_backend.observe_at(timestamp, format="vector", next_observation_timestamp=timestamp).context
         current = rewrite_scene_player_state(current, scene_state_at=restored.state_at)
         baseline = payload["samples"][index]["context"]

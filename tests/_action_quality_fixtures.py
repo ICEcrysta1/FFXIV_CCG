@@ -1,13 +1,10 @@
 """标注和命令行测试共用的输入、桥接配置和 Node 进程替身。"""
 
-import json
-import os
 import shutil
 import subprocess
-from types import SimpleNamespace
 
 import pytest
-from ccg_fflogs_action_quality import config, runner
+from ccg_fflogs_action_quality import config
 from ccg_fflogs_action_quality.node_pool import NodePool
 from ccg_runtime.json_io import atomic_write_json
 
@@ -26,15 +23,12 @@ def raw_file(tmp_path):
 
 @pytest.fixture
 def bridge_config(tmp_path):
-    return config.BridgeConfig(tmp_path / "engine", tmp_path / "deps", "node", 30, 2)
+    return config.BridgeConfig(tmp_path / "engine", tmp_path / "deps", "node", 30, 2, analyzer_commit="test-commit")
 
 
 def fake_process(monkeypatch, *, error=False, wrong_source=False, schema=2,
                  origin="pull_start", mutate=None):
-    def run(arguments, **kwargs):
-        assert arguments[1:] == [str(runner.RUNTIME)]
-        request = json.loads(kwargs["input"])
-        assert "FFLOGS_V2_CLIENT_SECRET" not in kwargs["env"]
+    def annotate(_pool, request, *, stop=None):
         analysis = {
             "schema_version": schema, "bridge_version": 4, "status": "annotated",
             "training_ready": False,
@@ -42,7 +36,7 @@ def fake_process(monkeypatch, *, error=False, wrong_source=False, schema=2,
                 "report_code": "wrong" if wrong_source else None,
                 "fight_id": 5,
             },
-            "engine": {"commit": "test-commit"},
+            "engine": {},
             "time_basis": {"unit": "ms", "origin": origin, "report_offset_ms": 1000},
             "actor": {"id": str(request["source_id"])},
             "module_errors": ["failed"] if error else [],
@@ -51,16 +45,9 @@ def fake_process(monkeypatch, *, error=False, wrong_source=False, schema=2,
         }
         if mutate is not None:
             mutate(analysis)
-        return SimpleNamespace(returncode=0, stdout=json.dumps(analysis), stderr="")
-    monkeypatch.setattr(runner, "_run_node", run)
+        return analysis
 
-    def pooled(_pool, request, *, stop=None):
-        environment = {key: value for key, value in os.environ.items()
-                       if key not in {"FFLOGS_V2_CLIENT_ID", "FFLOGS_V2_CLIENT_SECRET"}}
-        return json.loads(run([None, str(runner.RUNTIME)],
-                              input=json.dumps(request), env=environment).stdout)
-
-    monkeypatch.setattr(NodePool, "annotate", pooled)
+    monkeypatch.setattr(NodePool, "annotate", annotate)
 
 
 @pytest.fixture
@@ -82,7 +69,7 @@ def launched_nodes(monkeypatch):
         processes.append(process)
         return process
 
-    monkeypatch.setattr(runner.subprocess, "Popen", launch)
+    monkeypatch.setattr(subprocess, "Popen", launch)
     yield processes
     for process in processes:
         if process.poll() is None:

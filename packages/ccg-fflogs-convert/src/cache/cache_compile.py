@@ -11,6 +11,7 @@ from dataclasses import replace
 from itertools import islice
 from pathlib import Path
 
+from ccg_runtime.file_inventory import FileInventory
 from ccg_runtime.inprocess_backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
 from common.policy.data.cache.compiled_cache import (
@@ -62,13 +63,10 @@ def prepare_training_caches(
     groups = select_training_raw_path_groups(data_dir, max_files)
     if not groups:
         return []
-    normalizer = Normalizer()
-    normalizer.ensure_job_resources(job_tag)
     return _compile_training_path_groups(
         groups,
         job_tag=job_tag,
         downtime_gap_seconds=downtime_gap_seconds,
-        normalizer=normalizer,
         int_dtype=int_dtype,
         float_dtype=float_dtype,
         cache_dir=cache_dir,
@@ -93,13 +91,10 @@ def prepare_validation_caches(
 ) -> list[Path]:
     """按副本固定配额编译 VAL；已有 PT 优先，同副本候选补位，缺额报错。"""
     groups = select_validation_raw_path_groups(data_dir, max_files)
-    normalizer = Normalizer()
-    normalizer.ensure_job_resources(job_tag)
     return _compile_training_path_groups(
         groups,
         job_tag=job_tag,
         downtime_gap_seconds=downtime_gap_seconds,
-        normalizer=normalizer,
         int_dtype=int_dtype,
         float_dtype=float_dtype,
         cache_dir=cache_dir,
@@ -137,13 +132,10 @@ def prepare_training_and_validation_caches(
     )
     if not validation_groups:
         named_validation_groups = (RawTrainingPathGroup("VAL", validation_files, ()),)
-    normalizer = Normalizer()
-    normalizer.ensure_job_resources(job_tag)
     valid_paths = _compile_training_path_groups(
         training_groups + named_validation_groups,
         job_tag=job_tag,
         downtime_gap_seconds=downtime_gap_seconds,
-        normalizer=normalizer,
         int_dtype=int_dtype,
         float_dtype=float_dtype,
         cache_dir=cache_dir,
@@ -166,7 +158,6 @@ def _compile_training_path_groups(
     *,
     job_tag: str,
     downtime_gap_seconds: float,
-    normalizer: Normalizer,
     int_dtype,
     float_dtype,
     cache_dir: Path | None,
@@ -177,6 +168,8 @@ def _compile_training_path_groups(
     """先复用整组已有缓存，再逐轮编译缺额并从同副本候选补位。"""
     if cache_dir is None:
         raise ValueError("compiled cache directory is required for training selection")
+    normalizer = Normalizer()
+    normalizer.ensure_job_resources(job_tag)
     action_space = ActionSpace.from_job_tag(job_tag)
     skill_vocab = SkillVocab.build_from_job_tag(job_tag)
     config_dependencies = build_conversion_config_dependencies(
@@ -430,9 +423,9 @@ def precompile_raw_training_caches(
                     source_path = future_sources.pop(future)
                     try:
                         result = future.result()
+                        if result[1] > 0 and not inventory.is_current(source_path):
+                            raise ValueError("编译后的缓存未通过复核")
                         results.append(result)
-                        if result[1] > 0:
-                            inventory.is_current(source_path)
                     except Exception as exc:  # noqa: BLE001 -- 单份日志失败时保留其余任务的结果
                         failed_count += 1
                         _log_compile_failure(source_path, exc)
@@ -481,6 +474,17 @@ def _compile_raw_source_worker(task, *, engine: InProcessEngine) -> tuple[str, i
     source_path = Path(source_path)
     int_dtype = _dtype_from_name(int_dtype_name)
     float_dtype = _dtype_from_name(float_dtype_name)
+    worker_normalizer = Normalizer.from_contract(normalizer_contract)
+    worker_normalizer.ensure_job_resources(str(job_tag))
+    source_stamp = FileInventory.snapshot([source_path])
+    signature = build_cache_signature(
+        source_path,
+        int_dtype=int_dtype,
+        float_dtype=float_dtype,
+        normalizer=worker_normalizer,
+        shard_size=shard_size,
+        conversion_version=RAW_CONVERSION_VERSION,
+    )
     training_payload, _ignored_skill_counts = convert_raw_file(
         source_path,
         job_tag=str(job_tag),
@@ -495,8 +499,6 @@ def _compile_raw_source_worker(task, *, engine: InProcessEngine) -> tuple[str, i
 
     reader = TrainingSourceReader(training_payload)
     ranking = source_ranking(source_path, reader.ranking)
-    worker_normalizer = Normalizer.from_contract(normalizer_contract)
-    worker_normalizer.ensure_job_resources(str(job_tag))
     worker_normalizer.register_schema(reader.schema)
     skill_vocab = SkillVocab.from_entries(vocab_entries)
     torch = import_torch()
@@ -523,17 +525,10 @@ def _compile_raw_source_worker(task, *, engine: InProcessEngine) -> tuple[str, i
         for start in range(0, reader.num_samples, shard_size):
             yield sample_builder.build_batch(reader, start, min(start + shard_size, reader.num_samples))
 
-    signature = build_cache_signature(
-        source_path,
-        int_dtype=int_dtype,
-        float_dtype=float_dtype,
-        normalizer=worker_normalizer,
-        shard_size=shard_size,
-        conversion_version=RAW_CONVERSION_VERSION,
-    )
     write_compiled_cache_stream(
         cache_path_for_source(Path(cache_dir), source_path),
         source_path,
+        source_stamp=source_stamp,
         signature=signature,
         config_dependencies=config_dependencies,
         reader=reader,

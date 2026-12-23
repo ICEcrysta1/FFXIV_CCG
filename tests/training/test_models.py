@@ -7,10 +7,10 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
-from ccg_fflogs_convert.cache import select_training_raw_paths
 
 from common.policy.config import ModelConfig, resolve_policy_cache_dir
 from common.policy.data import DataSpec, SkillVocab
+from common.policy.data.cache.source_selection import select_training_raw_paths
 from common.policy.model import (
     CausalPolicyModel,
     build_causal_attention_mask,

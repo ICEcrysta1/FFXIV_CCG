@@ -1,6 +1,7 @@
 """批量回放的共享引擎、缓存与并发一致性测试。"""
 
 from dataclasses import replace
+from math import log
 from threading import Barrier
 from types import SimpleNamespace
 
@@ -72,7 +73,9 @@ def test_grpo_sampling_is_independent_of_worker_count(dataset, tmp_path):
                 temperature=1, record_decisions=True, session=session, sampling_seed=120 + index,
             )
             assert decisions
-            for decision in decisions:
+            for row, decision in zip(result.rows, decisions, strict=True):
+                assert decision.action_keys[decision.action_index] == row.action_key
+                assert decision.old_logprob == pytest.approx(log(row.probability))
                 cursor = decision.context_metadata["history_cursor"]
                 assert type(cursor) is int
                 assert cursor >= int(decision.batch["history_mask"].sum())

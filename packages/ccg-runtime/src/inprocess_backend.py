@@ -53,12 +53,6 @@ def _load_native_module() -> Any:
         return _NATIVE_MODULE
 
 
-def _build_death_token(result: ExternalEventResult) -> dict[str, object]:
-    """复用 Rust 死亡 token 装配；首次可见步号由转换回放层补充。"""
-    encoded = _load_native_module().death_token_packet(result.timestamp, result.history_cursor)
-    return pickle.loads(encoded)
-
-
 class InProcessEngine:
     """一个 Rust 引擎管理多个独立队列，供转换、验证和回放共同使用。
 
@@ -247,12 +241,8 @@ class InProcessBackend:
                 token=token,
                 history_cursor=history_cursor,
             )
-            if receipt.accepted and receipt.token == "<dead/>":
-                self._history_markers.append({
-                    "token": receipt.token,
-                    "timestamp": receipt.timestamp,
-                    "after_history_length": receipt.history_cursor,
-                })
+            if marker := receipt.history_marker():
+                self._history_markers.append(marker)
             return receipt
 
     def observe_at(

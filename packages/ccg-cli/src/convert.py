@@ -10,10 +10,6 @@ from ccg_fflogs_convert.cache import (
     precompile_raw_training_caches,
     prepare_training_and_validation_caches,
 )
-from ccg_fflogs_convert.config import (
-    load_convert_fflogs_dotenv,
-    resolve_convert_fflogs_job_tag,
-)
 from ccg_fflogs_convert.config.constants import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_runtime.inprocess_backend import MAX_QUEUE_CAPACITY
 from ccg_runtime.json_io import is_json_file
@@ -25,7 +21,6 @@ from common.policy.config import (
     resolve_policy_cache_dir,
     resolve_policy_model_config_path,
     resolve_policy_model_job_tag,
-    resolve_policy_model_variant,
 )
 from common.policy.data import Normalizer
 from common.pytorch.precision import load_precision_config
@@ -36,14 +31,18 @@ logger = logging.getLogger(__name__)
 
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """按配置选择训练与验证文件，或直接编译指定输入。"""
+    by_quota = not args.inputs and args.source is None and args.encounter is None
+    if args.max_files is not None:
+        if args.max_files < 1:
+            parser.error("--max-files 必须为正整数")
+        if not by_quota:
+            parser.error("--max-files 仅适用于按训练配额转换")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     downtime_gap = DEFAULT_DOWNTIME_GAP_SECONDS if args.downtime_gap is None else args.downtime_gap
-    load_convert_fflogs_dotenv()
     model_config_path = resolve_policy_model_config_path()
     run_config = load_run_config(model_config_path)
     configured_job_tag = resolve_policy_model_job_tag(model_config_path)
-    resolve_policy_model_variant(model_config_path)
-    resolved_job_tag = resolve_convert_fflogs_job_tag(args.job_tag)
+    resolved_job_tag = configured_job_tag if args.job_tag is None else args.job_tag.strip()
     if configured_job_tag != resolved_job_tag:
         raise ValueError(
             f"job_tag {resolved_job_tag!r} does not match training model job {configured_job_tag!r}"
@@ -70,7 +69,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         parameter = "CONVERT_FFLOGS_WORKERS" if args.workers is None else "--workers"
         parser.error(f"{parameter} must be between 1 and {MAX_QUEUE_CAPACITY}")
     precision = load_precision_config()
-    if args.training_selection:
+    if by_quota:
         valid_paths, validation_paths = prepare_training_and_validation_caches(
             raw_root,
             max_files=run_config.max_files if args.max_files is None else args.max_files,

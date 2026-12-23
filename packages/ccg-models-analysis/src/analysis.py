@@ -14,15 +14,13 @@ from common.policy.config import (
     resolve_policy_model_config_path,
     resolve_policy_model_job_tag,
     resolve_policy_model_variant,
-    validate_policy_model_variant,
 )
-from common.pytorch.serialization import safe_torch_load
 from training.config import load_run_config
 
 from .common import (
     configure_matplotlib,
-    load_analysis_context,
-    load_loss_landscape_context,
+    extract_layer_features,
+    load_model_analysis_context,
 )
 from .outputs import (
     plot_hidden_statistics,
@@ -58,26 +56,19 @@ def generate_analysis(
     checkpoint_path = checkpoint or resolve_policy_checkpoint_path(model_config_path)
     run_config = load_run_config(model_config_path)
     job_tag = resolve_policy_model_job_tag(model_config_path)
-    model_variant = resolve_policy_model_variant(model_config_path)
-    checkpoint_payload = safe_torch_load(checkpoint_path)
-    if not isinstance(checkpoint_payload, dict):
-        raise TypeError(f"checkpoint must be a mapping: {checkpoint_path}")
-    validate_policy_model_variant(
-        checkpoint_payload,
-        model_variant,
-        artifact_name="checkpoint",
+    runtime = load_model_analysis_context(
+        checkpoint_path=checkpoint_path,
+        model_variant=resolve_policy_model_variant(model_config_path),
+        source_path=raw_json,
+        raw_root=run_config.raw_data_dir,
+        cache_dir=resolve_policy_cache_dir(job_tag),
+        max_history=None,
+        cache_shard_size=run_config.compiled_cache_shard_size,
+        cache_max_shards=run_config.compiled_cache_max_shards,
+        output_dir=output,
+        device_name="cuda" if device == "auto" else device,
+        precision=run_config.precision,
     )
-    context_options = {
-        "checkpoint_path": checkpoint_path,
-        "raw_root": run_config.raw_data_dir,
-        "cache_dir": resolve_policy_cache_dir(job_tag),
-        "max_history": None,
-        "cache_shard_size": run_config.compiled_cache_shard_size,
-        "cache_max_shards": run_config.compiled_cache_max_shards,
-        "output_dir": output,
-        "device_name": "cuda" if device == "auto" else device,
-        "precision": run_config.precision,
-    }
     landscape_samples = max_samples if loss_landscape_max_samples is None else loss_landscape_max_samples
     landscape_options = {
         "resolution": loss_landscape_resolution,
@@ -87,15 +78,8 @@ def generate_analysis(
         "seed": loss_landscape_seed,
     }
     if loss_landscape_only:
-        context = load_loss_landscape_context(source_path=raw_json, **context_options)
-        return plot_loss_landscape(context, **landscape_options)
-    context = load_analysis_context(
-        source_path=raw_json,
-        max_samples=max_samples,
-        max_tokens=max_tokens,
-        batch_size=batch_size,
-        **context_options,
-    )
+        return plot_loss_landscape(runtime, **landscape_options)
+    context = extract_layer_features(runtime, max_samples=max_samples, max_tokens=max_tokens, batch_size=batch_size)
     outputs = []
     outputs.extend(plot_hidden_statistics(context))
     outputs.extend(plot_layer_pca(context))
@@ -119,20 +103,12 @@ def generate_analysis(
         "layer_current_state_counts": [int(mask.sum()) for mask in context.layer_current_state_masks],
     }
     if loss_landscape:
-        source_path = context.source_path
-        analysis_device = context.device
-        # loss 仍属于同一次导出，但不应继承 hidden/PCA/attention 的重对象。
-        # 先释放完整上下文，再以同一 YAML precision 加载轻量模型和 dataset。
+        # 先释放各层表征，损失地形沿用同一份权重和数据。
         del context
         gc.collect()
-        if analysis_device.type == "cuda":
+        if runtime.device.type == "cuda":
             torch.cuda.empty_cache()
-        loss_context = load_loss_landscape_context(source_path=source_path, **context_options)
-        outputs.extend(plot_loss_landscape(loss_context, **landscape_options))
-        del loss_context
-        gc.collect()
-        if analysis_device.type == "cuda":
-            torch.cuda.empty_cache()
+        outputs.extend(plot_loss_landscape(runtime, **landscape_options))
     metadata["loss_landscape"] = {
         "enabled": loss_landscape,
         "resolution": loss_landscape_resolution,

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from ccg_tensorboard import server as tensorboard_server
@@ -75,12 +76,12 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
     monkeypatch.setattr(
         tensorboard_server,
         "_start_background",
-        lambda command, *, port, log_dir, owner_pid: started.append((command, port, log_dir, owner_pid)),
+        lambda *, port, log_dir: started.append((port, log_dir)),
     )
     monkeypatch.setattr(tensorboard_server.webbrowser, "open", opened.append)
     options = {"background": True, "open_browser": True, "if_enabled": True}
     assert tensorboard_server.start(**options) == 0
-    assert started == [(command, 6017, expected_root, None)]
+    assert started == [(6017, expected_root)]
     assert opened == ["http://127.0.0.1:6017"]
 
     monkeypatch.setattr(
@@ -178,59 +179,34 @@ def test_background_server_waits_for_readiness(monkeypatch, tmp_path):
         return FakeProcess()
 
     monkeypatch.setattr(tensorboard_server.subprocess, "Popen", fake_popen)
-    tensorboard_server._start_background(
-        ["python", "-m", "tensorboard.main"], port=6017, log_dir=tmp_path
-    )
+    tensorboard_server._start_background(port=6017, log_dir=tmp_path)
     assert len(calls) == 1
     assert calls[0][1]["cwd"] == tmp_path
     assert records == [(6017, tmp_path, 42)]
 
 
-def test_owned_background_server_starts_worker(monkeypatch, tmp_path):
-    """托管服务传递进程归属和事件目录，以便训练结束时回收子进程。"""
-    monkeypatch.setattr(tensorboard_server, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(tensorboard_server.tempfile, "tempdir", str(tmp_path))
-    monkeypatch.setattr(
-        tensorboard_server, "_check_existing_service", lambda _port, _log_dir: False
-    )
-    spawner_pid = os.getpid()
-    monkeypatch.setattr(
-        tensorboard_server,
-        "_read_record",
-        lambda _port: {"pid": 42, "spawner_pid": spawner_pid},
-    )
-    monkeypatch.setattr(tensorboard_server, "_pid_is_alive", lambda pid: pid == 42)
+def test_training_monitor_closes_worker_pipe_and_reaps_on_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(tensorboard_server, "_settings", lambda **_kw: (6017, tmp_path))
+    monkeypatch.setattr(tensorboard_server, "_check_existing_service", lambda *_args: False)
     monkeypatch.setattr(tensorboard_server, "_is_ready", lambda _port: True)
-    records = []
-    monkeypatch.setattr(
-        tensorboard_server,
-        "_write_record",
-        lambda *args, **kwargs: records.append((args, kwargs)),
-    )
-    calls = []
-    monkeypatch.setattr(
-        tensorboard_server.subprocess,
-        "Popen",
-        lambda command, **kwargs: calls.append((command, kwargs)),
-    )
+    monkeypatch.setattr(tensorboard_server, "_record_path", lambda _port: tmp_path / "service.json")
+    monkeypatch.setattr(tensorboard_server.webbrowser, "open", lambda _url: True)
+    process = Mock(pid=42)
+    process.poll.return_value = None
+    popen = Mock(return_value=process)
+    monkeypatch.setattr(tensorboard_server.subprocess, "Popen", popen)
 
-    tensorboard_server._start_background(
-        ["python", "-m", "tensorboard.main"],
-        port=6017, log_dir=tmp_path, owner_pid=11,
-    )
-
-    assert len(calls) == 1
-    command, options = calls[0]
-    assert command == [
-        tensorboard_server.sys.executable, "-m", "ccg_tensorboard.server",
-        "--owner-pid", "11", "--spawner-pid", str(spawner_pid),
-        "--port", "6017", "--logdir", str(tmp_path),
-    ]
-    assert options["cwd"] == tmp_path
-    assert options["start_new_session"] is True
-    assert records == [
-        ((6017, tmp_path, 42), {"owner_pid": 11, "spawner_pid": spawner_pid, "ready": True})
-    ]
+    with pytest.raises(RuntimeError, match="training failed"), tensorboard_server.training_monitor("bc"):
+        assert popen.call_args.args[0] == [
+            tensorboard_server.sys.executable, "-m", "ccg_tensorboard.server",
+            "--port", "6017", "--logdir", str(tmp_path),
+        ]
+        assert popen.call_args.kwargs["stdin"] == tensorboard_server.subprocess.PIPE
+        assert tensorboard_server._read_record(6017)["pid"] == 42
+        raise RuntimeError("training failed")
+    process.stdin.close.assert_called_once()
+    process.wait.assert_called_once()
+    process.terminate.assert_not_called()
 
 
 def test_existing_server_must_match_event_directory(monkeypatch, tmp_path):
@@ -295,63 +271,26 @@ def test_background_server_reports_early_exit(monkeypatch, tmp_path):
 
     monkeypatch.setattr(tensorboard_server.subprocess, "Popen", fake_popen)
     with pytest.raises(RuntimeError, match="port already in use"):
-        tensorboard_server._start_background(["python"], port=6017, log_dir=tmp_path)
+        tensorboard_server._start_background(port=6017, log_dir=tmp_path)
 
 
-@pytest.mark.parametrize("exit_kind", ("owner", "spawner"))
-def test_owned_worker_closes_tensorboard_when_parent_exits(
-    monkeypatch, tmp_path, exit_kind
-):
+def test_owned_worker_closes_tensorboard_when_parent_exits(monkeypatch, tmp_path):
     record = tmp_path / "server.json"
-    stop_file = tmp_path / "server.stop"
+    record.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
     monkeypatch.setattr(tensorboard_server, "_record_path", lambda _port: record)
-    monkeypatch.setattr(tensorboard_server, "_stop_path", lambda _port, _pid: stop_file)
-    monkeypatch.setattr(tensorboard_server, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(tensorboard_server.os, "getpid", lambda: 42)
-    alive = {
-        11: [True, False] if exit_kind == "owner" else [True, True],
-        12: [False] if exit_kind == "spawner" else [True],
-    }
-    monkeypatch.setattr(
-        tensorboard_server, "_pid_is_alive", lambda pid: alive[pid].pop(0)
-    )
-    monkeypatch.setattr(tensorboard_server.time, "sleep", lambda _seconds: None)
-
-    class FakeProcess:
-        returncode = None
-        terminated = False
-
-        def poll(self):
-            return None
-
-        def terminate(self):
-            self.terminated = True
-
-        def wait(self, *, timeout):
-            assert timeout == 5
-            return 0
-
-    child = FakeProcess()
+    monkeypatch.setattr(tensorboard_server.select, "select", lambda *_args: ([0], [], []))
+    child = Mock(stdin=None)
+    child.poll.return_value = None
     monkeypatch.setattr(tensorboard_server.subprocess, "Popen", lambda *_args, **_kwargs: child)
-    assert tensorboard_server._run_owned_worker(
-        ["python"], port=6017, log_dir=tmp_path, owner_pid=11, spawner_pid=12
-    ) == 0
-    assert child.terminated
+    assert tensorboard_server._run_owned_worker(6017, tmp_path) == 0
+    child.terminate.assert_called_once()
+    child.wait.assert_called_once()
     assert not record.exists()
 
 
-def test_stop_owned_only_signals_matching_owner(monkeypatch, tmp_path):
-    record = tmp_path / "server.json"
-    stop_file = tmp_path / "server.stop"
-    monkeypatch.setattr(tensorboard_server, "_record_path", lambda _port: record)
-    monkeypatch.setattr(tensorboard_server, "_stop_path", lambda _port, _pid: stop_file)
-    alive = iter((True, False, False))
-    monkeypatch.setattr(tensorboard_server, "_pid_is_alive", lambda _pid: next(alive))
-    monkeypatch.setattr(tensorboard_server.time, "sleep", lambda _seconds: None)
-    record.write_text(json.dumps({"pid": 42, "owner_pid": 11}), encoding="utf-8")
-
-    monkeypatch.setenv("TENSORBOARD_PORT", "6017")
-    tensorboard_server.stop_owned(12)
-    assert not stop_file.exists()
-    tensorboard_server.stop_owned(11)
-    assert stop_file.exists()
+def test_training_cannot_stop_an_existing_service(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(tensorboard_server, "_settings", lambda **_kw: (6017, tmp_path))
+    monkeypatch.setattr(tensorboard_server, "_check_existing_service", lambda *_args: True)
+    monkeypatch.setattr(tensorboard_server, "_stop", lambda *_args: pytest.fail("不能关闭其他入口的进程"))
+    with tensorboard_server.training_monitor("bc"):
+        assert "训练仍会继续" in capsys.readouterr().err

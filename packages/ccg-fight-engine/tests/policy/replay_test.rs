@@ -11,6 +11,27 @@ use crate::engine::{initial_state, rules};
 use crate::outputs::legacy_model_state;
 
 #[test]
+fn replay_validates_and_includes_restored_history_on_the_first_frame() {
+    let baseline = policy_sessions();
+    let mut sim = Simulator::new(rules(&baseline, None), 0.0, None).unwrap();
+    let mut policy = PolicySession::new(policy_registry(&baseline, true), None);
+    policy.record(&mut sim, 0.0, "ogcd_wait", 1.0).unwrap();
+    let expected = policy.build_vector_delta_context(&sim, 5.0, 0).unwrap();
+    let mut snapshot = policy.create_snapshot();
+    let requests = r#"[{"timestamp":0,"skill_key":"instant"}]"#;
+
+    snapshot[0].history_sequence = 2;
+    policy.restore_snapshot(&snapshot);
+    let error = replay::run(&mut sim, &mut policy, requests, "[]", 5.0, "ogcd_wait").unwrap_err();
+    assert!(error.contains("contiguous"));
+
+    snapshot[0].history_sequence = 1;
+    policy.restore_snapshot(&snapshot);
+    let replay = replay::run(&mut sim, &mut policy, requests, "[]", 5.0, "ogcd_wait").unwrap();
+    assert_eq!(replay["observations"][0]["context"], expected);
+}
+
+#[test]
 fn policy_replay_preserves_external_batch_and_wait_order() {
     let baseline = policy_sessions();
     for scene in baseline["replays"].as_array().unwrap() {

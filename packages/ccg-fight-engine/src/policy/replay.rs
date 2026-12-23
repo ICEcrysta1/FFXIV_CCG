@@ -5,8 +5,9 @@
 //! 绝对时间策略回放：同步同刻场景事实，补充停止织入的等待并输出增量观测。
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
+use super::session::{HistoryWindow, ReplayCursor};
 use crate::config::ActionKind;
 use crate::engine::ActionRequest;
 use crate::engine::simulator::{ActionSubmissionResult, Simulator};
@@ -93,8 +94,8 @@ pub fn run(
         facts,
         fact_index: 0,
         synced_time: initial_time,
-        history_cursor: 0,
-        observations: Vec::new(),
+        history_cursor: ReplayCursor::default(),
+        observations: Vec::with_capacity(requests.len()),
         pending_markers: Vec::new(),
         pending_death: None,
     };
@@ -110,7 +111,7 @@ pub fn run(
                 if next_skill.kind != ActionKind::Ogcd || request.timestamp >= window_end - epsilon
                 {
                     let next_observation = window_end.max(request.timestamp);
-                    let context = replay.observe(decision_time, next_observation)?;
+                    let context = replay.observe(next_observation)?;
                     replay.policy.record(
                         replay.simulator,
                         decision_time,
@@ -125,7 +126,7 @@ pub fn run(
         let next_request = requests
             .get(index + 1)
             .map_or(fight_duration, |next| next.timestamp);
-        let context = replay.observe(request.timestamp, request.timestamp.max(next_request))?;
+        let context = replay.observe(request.timestamp.max(next_request))?;
         let submission = replay.simulator.submit_action(
             ActionRequest {
                 timestamp: request.timestamp,
@@ -143,21 +144,20 @@ pub fn run(
         if !submission.accepted {
             break;
         }
-        if replay.pending_death.is_some()
-            && requests
-                .get(index + 1)
-                .is_none_or(|next| next.timestamp != request.timestamp)
+        if requests
+            .get(index + 1)
+            .is_none_or(|next| next.timestamp != request.timestamp)
+            && let Some(death) = replay.pending_death.take()
         {
-            let death = replay
-                .pending_death
-                .take()
-                .expect("pending death was checked");
             replay.apply_facts(&death)?;
         }
         // 生效时刻只参与下一轮等待判断，不能抢先越过后续请求。
         cursor = submission.effect_timestamp.unwrap_or(request.timestamp);
     }
-    Ok(json!({"observations": replay.observations}))
+    Ok(Value::Object(Map::from_iter([(
+        "observations".into(),
+        Value::Array(replay.observations),
+    )])))
 }
 
 struct Replay<'a> {
@@ -166,7 +166,7 @@ struct Replay<'a> {
     facts: Vec<ExternalCombatEvent>,
     fact_index: usize,
     synced_time: f64,
-    history_cursor: u64,
+    history_cursor: ReplayCursor,
     observations: Vec<Value>,
     pending_markers: Vec<Value>,
     pending_death: Option<Vec<ExternalCombatEvent>>,
@@ -238,17 +238,12 @@ impl Replay<'_> {
         Ok(())
     }
 
-    fn observe(&mut self, timestamp: f64, next_observation: f64) -> Result<Value, String> {
-        self.simulator.advance_clock_to(timestamp)?;
-        let context = self.policy.build_vector_delta_context(
+    fn observe(&mut self, next_observation: f64) -> Result<Value, String> {
+        self.policy.build_context(
             self.simulator,
             next_observation,
-            self.history_cursor,
-        )?;
-        self.history_cursor = context["history_cursor"]
-            .as_u64()
-            .ok_or("vector observation is missing history_cursor")?;
-        Ok(context)
+            HistoryWindow::Replay(&mut self.history_cursor),
+        )
     }
 
     fn add_frame(
@@ -261,10 +256,11 @@ impl Replay<'_> {
     ) {
         let mut frame = json!({
             "source_index":source_index,"is_wait":is_wait,"timestamp":timestamp,
-            "context":context,"submission":submission,
         });
+        frame["context"] = context;
+        frame["submission"] = submission;
         if !self.pending_markers.is_empty() {
-            frame["history_markers"] = json!(std::mem::take(&mut self.pending_markers));
+            frame["history_markers"] = Value::Array(std::mem::take(&mut self.pending_markers));
         }
         self.observations.push(frame);
     }

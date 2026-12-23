@@ -136,12 +136,23 @@ class SceneFactScheduler:
         self._cursor = max(self._cursor, end)
         return due
 
+    def _initial_facts(self, timestamp: float) -> tuple[list[SceneFact], int]:
+        initial = _state_facts(timestamp, self.state_at(timestamp), None)
+        return initial, bisect_right(self._fact_times, timestamp)
+
+    def facts_from(self, timestamp: float) -> list[SceneFact]:
+        """取出回放起点的有效状态及其后的所有变化，不移动实时游标。"""
+        initial, start = self._initial_facts(_finite_number(timestamp, "scene start timestamp"))
+        initial.extend(self._facts[start:])
+        return initial
+
     def sync_through(self, backend, timestamp: float) -> None:
         """首次提交当前有效状态，之后按原始边界分批推进，不重放过去事实。"""
         timestamp = _finite_number(timestamp, "scene sync timestamp")
         if self._synced_time is None:
-            _submit_batch(backend, _state_facts(timestamp, self.state_at(timestamp), None))
-            self._cursor = bisect_right(self._fact_times, timestamp)
+            initial, start = self._initial_facts(timestamp)
+            _submit_batch(backend, initial)
+            self._cursor = start
         else:
             if timestamp < self._synced_time:
                 raise ValueError("scene fact cursor cannot move backwards; reset the trajectory first")

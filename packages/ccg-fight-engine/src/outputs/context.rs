@@ -89,13 +89,20 @@ impl OutputContextBuilder {
         let first = self
             .history_limit
             .map_or(0, |limit| state.history.len().saturating_sub(limit));
+        self.collect_history_rows(&state.history[first..])
+    }
+
+    pub(crate) fn collect_history_rows(
+        &self,
+        entries: &[Arc<ActionHistoryEntry>],
+    ) -> Result<Vec<Arc<ModelHistoryRow>>, String> {
         let mut cache = self
             .cache
             .lock()
             .map_err(|_| "output history cache is poisoned")?;
         let mut retained = BTreeMap::new();
-        let mut rows = Vec::new();
-        for entry in &state.history[first..] {
+        let mut rows = Vec::with_capacity(entries.len());
+        for entry in entries {
             let identity = Arc::as_ptr(entry) as usize;
             let row = if let Some((original, row)) = cache.entries.get(&identity)
                 && Arc::ptr_eq(original, entry)
@@ -157,13 +164,13 @@ impl OutputContextBuilder {
             cache.action_keys = action_keys.to_vec();
         }
         let mut retained = BTreeMap::new();
-        let mut history_tokens = Vec::new();
+        let mut history_tokens = Vec::with_capacity(history.len());
         for row in history {
             let identity = Arc::as_ptr(row) as usize;
-            let token = if let Some((original, token)) = cache.tokens.get(&identity)
-                && Arc::ptr_eq(original, row)
+            let token = if let Some((original, token)) = cache.tokens.remove(&identity)
+                && Arc::ptr_eq(&original, row)
             {
-                token.clone()
+                token
             } else {
                 self.tokens.build(&row.model_state, action_keys)?
             };
@@ -172,7 +179,7 @@ impl OutputContextBuilder {
         }
         cache.tokens = retained;
         drop(cache);
-        history_context.insert(self.schema.token_key.clone(), json!(history_tokens));
+        history_context.insert(self.schema.token_key.clone(), Value::Array(history_tokens));
         history_context.insert(
             "execution_metrics".into(),
             json!(
@@ -184,7 +191,7 @@ impl OutputContextBuilder {
         );
         current_context.insert(
             self.schema.token_key.clone(),
-            json!([self.tokens.build(current, action_keys)?]),
+            Value::Array(vec![self.tokens.build(current, action_keys)?]),
         );
         let legal = action_keys
             .iter()
@@ -197,20 +204,39 @@ impl OutputContextBuilder {
                     .ok_or_else(|| format!("frozen skill state is missing {key}"))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let context = json!({
-            "job_tag":self.job.runtime().resources.job_tag(),"schema_version":self.schema.canonical_schema_version,
-            "history_cursor":state.last_history_sequence,"scene_context":scene_context(&self.schema)?,
-            "skill_history_context":history.iter().map(|row| &row.skill).collect::<Vec<_>>(),
-            "state_history_context":history_context,"current_state_context":current_context,
-            "action_keys":action_keys,"action_legal_mask":legal,"action_values":action_values,
-        });
+        let mut context: Map<_, _> = Map::from_iter([
+            (
+                "job_tag".into(),
+                self.job.runtime().resources.job_tag().into(),
+            ),
+            (
+                "schema_version".into(),
+                json!(self.schema.canonical_schema_version),
+            ),
+            ("history_cursor".into(), state.last_history_sequence.into()),
+            ("scene_context".into(), scene_context(&self.schema)?),
+            (
+                "skill_history_context".into(),
+                Value::Array(history.iter().map(|row| row.skill.clone()).collect()),
+            ),
+            (
+                "state_history_context".into(),
+                Value::Object(history_context),
+            ),
+            (
+                "current_state_context".into(),
+                Value::Object(current_context),
+            ),
+            ("action_keys".into(), json!(action_keys)),
+            ("action_legal_mask".into(), legal.into()),
+            ("action_values".into(), json!(action_values)),
+        ]);
         self.schema
             .canonical_top_level_keys
             .iter()
             .map(|key| {
                 context
-                    .get(key)
-                    .cloned()
+                    .remove(key)
                     .map(|value| (key.clone(), value))
                     .ok_or_else(|| format!("canonical output is missing {key}"))
             })

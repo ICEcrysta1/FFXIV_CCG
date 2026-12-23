@@ -35,8 +35,8 @@ packages/ccg-fight-engine/
 │   │   └── format.rs                                秒/GCD 快照、canonical/tensor、场景与 schema 元数据
 │   ├── policy/
 │   │   ├── mod.rs                                   声明策略子模块，导出决策和会话类型
-│   │   ├── session.rs                               策略等待、冻结决策、合并历史、完整及增量向量观测
-│   │   └── replay.rs                                绝对时间批量请求与同刻事实、等待及死亡标记回放
+│   │   ├── session.rs                               策略等待、冻结决策和向量观测，按动作和等待游标合并批内新增历史
+│   │   └── replay.rs                                绝对时间批量请求与同刻事实、等待及死亡标记回放，首帧校验已有历史
 │   ├── state/
 │   │   ├── mod.rs                                   声明状态子模块，导出状态、事件和快照类型
 │   │   ├── combat.rs                                公共状态、职业状态容器、绝对截止时刻与不可变历史快照

@@ -34,7 +34,7 @@ class NodePool:
         if not math.isfinite(self._timeout) or self._timeout <= 0:
             raise ValueError("analysis timeout must be positive and finite")
         self._runtime = Path(runtime).resolve()
-        self._command = [config.node, "--expose-gc", str(self._runtime), "--pool"]
+        self._command = [config.node, "--expose-gc", str(self._runtime)]
         self._lock = Lock()
         self._start_lock = Lock()
         self._write_lock = Lock()
@@ -149,7 +149,7 @@ class NodePool:
                 "id": 0, "type": "init", "analyzer_root": str(self.config.analyzer_root),
                 "node_modules": str(self.config.node_modules), "workers": self.workers,
                 "timeout_seconds": self._timeout,
-                "memory_budget_mb": getattr(self.config, "memory_budget_mb", 2048),
+                "memory_budget_mb": self.config.memory_budget_mb,
             }, deadline, stop)
             self._wait(ready, deadline, stop)
             with self._lock:
@@ -244,7 +244,10 @@ class NodePool:
                     if not isinstance(error, dict):
                         error = {"message": "analysis worker failed"}
                     detail = str(error.get("stack") or error.get("message") or "analysis worker failed")
-                    future.set_exception(RuntimeError(f"analysis process failed:\n{detail}"))
+                    if error.get("name") == "TimeoutError":
+                        future.set_exception(subprocess.TimeoutExpired(self._command, self._timeout, stderr=detail))
+                    else:
+                        future.set_exception(RuntimeError(f"analysis process failed:\n{detail}"))
             self._fail(f"analysis pool stdout closed (exit={process.poll()})")
         except (OSError, ValueError, TypeError) as error:
             self._fail(f"analysis pool protocol failed: {error}")

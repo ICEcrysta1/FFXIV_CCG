@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
-import os
 import subprocess
 import sys
-from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from training.config import RunConfig
+    from training.loop.checkpoint import CheckpointCandidate
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 MENU_ENTRIES = (
@@ -22,7 +25,7 @@ MENU_ENTRIES = (
     ("replay", "模型自回归回放"),
 )
 ACTIONS = ("menu", *(action for action, _ in MENU_ENTRIES), "tensorboard")
-CHECKPOINT_ACTIONS = {"resume", "grpo", "export", "analysis", "replay"}
+CHECKPOINT_HELP = "可用 --checkpoint PATH 指定模型，省略时读取配置默认值。"
 
 
 def resolve_action(value: str, *, allow_number: bool = False) -> str:
@@ -45,111 +48,88 @@ def show_menu() -> str:
     return resolve_action(input("请输入选项编号："), allow_number=True)
 
 
-def checkpoint_target() -> dict:
-    # 延迟导入，使帮助和菜单展示不依赖 GPU 或 checkpoint 加载。
+def interactive_checkpoint(*, resumable_only: bool) -> tuple[CheckpointCandidate | None, RunConfig]:
     from common.policy.config import (
         resolve_policy_model_config_path,
         resolve_policy_model_job_tag,
         resolve_policy_model_variant,
     )
     from training.config import load_run_config
-    from training.loop.checkpoint import (
-        UNKNOWN_MAX_FILES,
-        collect_checkpoint_candidates,
-    )
+    from training.loop.checkpoint import collect_checkpoint_candidates
 
     config_path = resolve_policy_model_config_path()
     config = load_run_config(config_path)
+    print(f"\n当前配置：FFXIV_JOB_TAG={resolve_policy_model_job_tag(config_path)}，"
+          f"FFXIV_MODEL_VARIANT={resolve_policy_model_variant(config_path)}")
+    print(f"模型配置：{config_path}\nBC checkpoint 目录：{config.output_dir}")
+    print(f"训练数据上限为 {config.max_files}，验证数据份数为 {config.validation_files}（来自模型 YAML）")
 
-    def serialize(items, source):
-        return [{"path": str(item.path), "name": item.path.name, "epoch": item.epoch,
-                 "source": source, "output_dir": str(item.path.parent),
-                 "max_files": "unknown" if item.max_files is UNKNOWN_MAX_FILES else item.max_files,
-                 "validation_files": item.validation_files} for item in items]
-
-    resumable, rejected, skipped = collect_checkpoint_candidates(config.output_dir, max_epochs=config.max_epochs)
-    grpo = []
-    directories = sorted(path for path in config.output_dir.parent.glob(f"{config.output_dir.name}_grpo*") if path.is_dir())
-    skipped = list(skipped)
+    directories = [config.output_dir]
+    if not resumable_only:
+        for directory in sorted(config.output_dir.parent.glob(f"{config.output_dir.name}_grpo*")):
+            if directory.is_dir():
+                print(f"GRPO checkpoint 目录：{directory}")
+                directories.append(directory)
+    candidates = []
     for directory in directories:
         allowed, completed, invalid = collect_checkpoint_candidates(directory, max_epochs=config.max_epochs)
-        grpo.extend(serialize((*allowed, *completed), "grpo"))
-        skipped.extend(invalid)
-    return {"job_tag": resolve_policy_model_job_tag(config_path),
-            "model_variant": resolve_policy_model_variant(config_path), "config_path": str(config_path),
-            "output_dir": str(config.output_dir), "grpo_output_dir": [str(path) for path in directories],
-            "max_files": config.max_files, "validation_files": config.validation_files, "max_epochs": config.max_epochs,
-            "resumable": serialize(resumable, "bc"), "rejected": serialize(rejected, "bc"), "grpo": grpo,
-            "skipped": [{"name": item.path.name, "error": item.error} for item in skipped]}
+        for item in invalid:
+            print(f"跳过无法读取的 checkpoint：{item.path.name}（{item.error}）", file=sys.stderr)
+        if resumable_only:
+            candidates.extend(item for item in allowed if not item.is_grpo)
+            for item in completed:
+                if not item.is_grpo:
+                    print(f"已跳过不可续训的 checkpoint：{item.path.name}（epoch {item.epoch} 已达 training.max_epochs）")
+        else:
+            candidates.extend(allowed)
+            candidates.extend(completed)
+    if resumable_only and not candidates:
+        raise ValueError(f"没有可恢复的 BC checkpoint，需检查文件或提高 training.max_epochs={config.max_epochs}。")
+    return select_checkpoint(candidates), config
 
 
-def show_checkpoint_target(target: dict) -> None:
-    print(f"\n当前配置：FFXIV_JOB_TAG={target['job_tag']}，FFXIV_MODEL_VARIANT={target['model_variant']}")
-    print(f"模型配置：{target['config_path']}\nBC checkpoint 目录：{target['output_dir']}")
-    for directory in target["grpo_output_dir"]:
-        print(f"GRPO checkpoint 目录：{directory}")
-    print(f"训练数据上限：{target['max_files']}；验证数据份数：{target['validation_files']}（来自模型 YAML）")
-    for item in target["skipped"]:
-        print(f"跳过无法读取的 checkpoint：{item['name']}：{item['error']}", file=sys.stderr)
-
-
-def select_checkpoint(candidates: list[dict]) -> dict | None:
+def select_checkpoint(candidates: list[CheckpointCandidate]) -> CheckpointCandidate | None:
     if not candidates:
         raise ValueError("checkpoint 目录中没有可选择的 .pt 文件")
     entries = {}
     print("\n可用 checkpoint：")
-    for source, prefix, progress in (("bc", "", "epoch"), ("grpo", "a", "iteration")):
-        ordered = sorted((item for item in candidates if item["source"] == source),
-                         key=lambda item: (item["name"] == "best.pt", item["name"]))
+    for is_grpo, source, prefix, progress in ((False, "BC", "", "epoch"), (True, "GRPO", "a", "iteration")):
+        ordered = sorted((item for item in candidates if item.is_grpo == is_grpo),
+                         key=lambda item: (item.path.name == "best.pt", item.path.name))
         for index, item in enumerate(ordered, 1):
             key = f"{prefix}{index}"
             entries[key] = item
-            print(f"  {key:>3}. {item['name']}（{source.upper()}，{progress} {item['epoch']}，目录 {Path(item['output_dir']).name}）")
+            print(f"  {key:>3}. {item.path.name}（{source}，{progress} {item.epoch}，目录 {item.path.parent.name}）")
     choice = input("请输入 checkpoint 编号（如 1 或 a1，直接回车取消）：").strip().lower()
     if not choice:
         return None
     if choice not in entries:
-        raise ValueError(f"无效的 checkpoint 编号：{choice}（BC 使用 1、2、3；GRPO 使用 a1、a2、a3）")
+        raise ValueError(f"无效的 checkpoint 编号：{choice}（BC 使用 1、2、3，GRPO 使用 a1、a2、a3）")
     return entries[choice]
 
 
-def interactive_checkpoint(target: dict, *, resumable_only: bool) -> dict | None:
-    if resumable_only:
-        if not target["resumable"]:
-            raise ValueError(f"没有可恢复的 BC checkpoint；需检查文件或提高 training.max_epochs={target['max_epochs']}。")
-        for item in target["rejected"]:
-            print(f"已跳过不可续训的 checkpoint：{item['name']}（epoch {item['epoch']} 已达 training.max_epochs）")
-        candidates = target["resumable"]
-    else:
-        candidates = target["resumable"] + target["rejected"] + target["grpo"]
-    return select_checkpoint(candidates)
-
-
-def configured_checkpoint(requested: Path | None) -> dict:
+def configured_checkpoint(requested: Path | None) -> Path:
     from common.policy.config import (
         resolve_policy_checkpoint_path,
         resolve_policy_model_config_path,
     )
-    from common.pytorch.serialization import safe_torch_load
+    from common.pytorch.serialization import read_checkpoint_metadata
 
-    path = requested or resolve_policy_checkpoint_path(resolve_policy_model_config_path())
-    path = Path(path)
-    path = (PROJECT_ROOT / path).resolve() if not path.is_absolute() else path.resolve()
+    path = (PROJECT_ROOT / requested).resolve() if requested else resolve_policy_checkpoint_path(resolve_policy_model_config_path())
     if not path.is_file():
         raise ValueError(f"checkpoint 不存在：{path}")
-    payload = safe_torch_load(path, mmap=True, map_location="meta")
-    if not isinstance(payload, Mapping):
-        raise TypeError(f"checkpoint 必须为 mapping：{path}")
-    return {"path": str(path), "name": path.name, "source": "grpo" if payload.get("grpo_checkpoint") else "bc"}
+    if read_checkpoint_metadata(path).get("grpo_checkpoint"):
+        raise ValueError("恢复训练仅支持 BC checkpoint，GRPO checkpoint 可作为新的 GRPO 权重起点。")
+    return path
 
 
-def confirm_resume(selected: dict, target: dict) -> bool:
-    mismatches = [key for key in ("max_files", "validation_files")
-                  if key not in selected or selected[key] == "unknown" or selected[key] != target[key]]
+def confirm_resume(selected: CheckpointCandidate, config: RunConfig) -> bool:
+    mismatches = [key for key in ("max_files", "validation_files") if getattr(selected, key) != getattr(config, key)]
     if not mismatches:
         return False
     for key in mismatches:
-        print(f"checkpoint {selected['name']} 保存时的 training.{key}={selected.get(key, '未知')}，当前 YAML 为 {target[key]}；数据选择可能变化。")
+        print(f"checkpoint {selected.path.name} 保存时的 training.{key}={getattr(selected, key)}，"
+              f"当前 YAML 为 {getattr(config, key)}，数据选择可能变化。")
     if input("仍要强制继续吗？输入 Y 确认，直接回车或输入 N 取消：").strip().lower() != "y":
         raise OperationCancelled("已取消恢复训练。")
     return True
@@ -260,40 +240,21 @@ def run_conversion(argv: list[str]) -> None:
     parser.add_argument("--cache-root", type=Path, help="compiled cache 根目录")
     parser.add_argument("--shard-size", type=int, help="覆盖模型配置的缓存分片大小")
     parser.add_argument("--workers", type=int, help="转换并发数，省略时读取 .env 的 CONVERT_FFLOGS_WORKERS")
-    parser.add_argument("--training-selection", action="store_true", help="按训练和验证配额选择文件")
     parser.add_argument("--max-files", type=int, help="按配额转换时覆盖 training.max_files")
     parser.add_argument("--downtime-gap", type=float, help="判定停手窗口的全队对敌施法间隔阈值（秒）")
     args = parser.parse_args(argv)
-    explicit_inputs = bool(args.inputs) or args.source is not None or args.encounter is not None
-    if args.training_selection and explicit_inputs:
-        parser.error("--training-selection 不能与输入路径、--source 或 --encounter 一起使用")
-    args.training_selection = not explicit_inputs
-    if args.max_files is not None:
-        if args.max_files < 1:
-            parser.error("--max-files 必须为正整数")
-        if not args.training_selection:
-            parser.error("--max-files 仅适用于按训练配额转换")
 
     from . import convert
 
     convert.run(args, parser)
 
 
-def _policy_precision(value: str) -> str:
-    from ccg_models_export.runtime.precision import SUPPORTED_PRECISIONS
-
-    if value not in SUPPORTED_PRECISIONS:
-        raise argparse.ArgumentTypeError(f"必须是 {', '.join(SUPPORTED_PRECISIONS)} 之一")
-    return value
-
-
 def run_graph_export(argv: list[str], *, checkpoint: Path | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action export graph", description="导出并验证固定容量 ONNX policy")
-    parser.add_argument("--checkpoint", type=Path, default=checkpoint)
+    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action export graph", description="导出并验证固定容量 ONNX policy", epilog=CHECKPOINT_HELP)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--deployment-profile", type=Path, help="默认按 checkpoint 职业读取内置部署画像")
     parser.add_argument("--opset", type=int)
-    parser.add_argument("--precision", type=_policy_precision, help="导出精度（bf16、float32、float16）")
+    parser.add_argument("--precision", help="导出精度（bf16、float32、float16）")
     parser.add_argument("--ort-provider", help="临时覆盖根目录 .env 中的共用 ORT Provider")
     parser.add_argument("--validation-devices", help="临时覆盖根目录 .env，例如 cpu,cuda")
     parser.add_argument("--overwrite", action=argparse.BooleanOptionalAction)
@@ -301,9 +262,7 @@ def run_graph_export(argv: list[str], *, checkpoint: Path | None = None) -> int:
 
     from . import export
 
-    output = export.run_export(**vars(args))
-    print(f"ONNX graph package validated; rollout parity is still required: {output}")
-    return 0
+    return export.run("graph", checkpoint=checkpoint, **vars(args))
 
 
 def run_export(argv: list[str], *, checkpoint: Path | None = None) -> int:
@@ -311,25 +270,18 @@ def run_export(argv: list[str], *, checkpoint: Path | None = None) -> int:
         return run_graph_export(argv[1:], checkpoint=checkpoint)
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh --action export", description="执行 ONNX 导出和发布校验",
-        epilog="单独导出 ONNX 图可运行 %(prog)s graph --help 查看参数。",
+        epilog=CHECKPOINT_HELP + "单独导出 ONNX 图可运行 %(prog)s graph --help 查看参数。",
     )
     parser.add_argument("action", choices=("all", "env", "empty-parity", "scene-parity", "verify", "run"))
-    parser.add_argument("--checkpoint", type=Path, default=checkpoint, help="显式选择导出与验收使用的 checkpoint")
     args = parser.parse_args(argv)
 
     from . import export
 
-    return export.run(args.action, checkpoint=args.checkpoint)
+    return export.run(args.action, checkpoint=checkpoint)
 
 
 def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action analysis", description="生成模型科研分析 PNG")
-    parser.add_argument(
-        "--checkpoint",
-        type=Path,
-        default=checkpoint,
-        help="模型 checkpoint，默认使用模型配置下的权重路径",
-    )
+    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action analysis", description="生成模型科研分析 PNG", epilog=CHECKPOINT_HELP)
     parser.add_argument("--model-config", type=Path, default=None, help="模型 YAML，默认读取根目录 .env")
     parser.add_argument("--raw-json", type=Path, default=None, help="参考 JSON，优先读取 MODEL_ANALYSIS_SCENE_JSON，否则选择已有有效缓存（优先 90-100）")
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "artifacts/model_analysis")
@@ -377,14 +329,13 @@ def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
 
     from ccg_models_analysis.analysis import generate_analysis
 
-    for path in generate_analysis(**vars(args)):
+    for path in generate_analysis(checkpoint=checkpoint, **vars(args)):
         print(path)
 
 
 def run_replay(argv: list[str], *, checkpoint: Path | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action replay", description="使用状态机和 checkpoint 执行模型自回归回放")
+    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action replay", description="使用状态机和 checkpoint 执行模型自回归回放", epilog=CHECKPOINT_HELP)
     parser.add_argument("--backend", choices=("pytorch", "onnxruntime"))
-    parser.add_argument("--checkpoint", type=Path, default=checkpoint)
     parser.add_argument("--onnx-package", type=Path)
     parser.add_argument("--ort-provider")
     parser.add_argument(
@@ -420,7 +371,6 @@ def run_replay(argv: list[str], *, checkpoint: Path | None = None) -> None:
     parser.add_argument("--device", choices=("cpu", "cuda"))
     parser.add_argument(
         "--precision",
-        type=_policy_precision,
         help=(
             "PyTorch 回放权重精度（bf16、float32、float16），可用 --device cpu --precision float32 "
             "显式分析 BF16 checkpoint，ONNX 精度仍以 manifest 为准"
@@ -441,7 +391,7 @@ def run_replay(argv: list[str], *, checkpoint: Path | None = None) -> None:
 
     from . import replay
 
-    replay.run(args)
+    replay.run(args, checkpoint=checkpoint)
 
 
 def run_tensorboard(argv: list[str]) -> int:
@@ -455,22 +405,11 @@ def run_tensorboard(argv: list[str]) -> int:
     parser.add_argument("--open-browser", action="store_true", help="后台启动就绪后打开浏览器")
     parser.add_argument("--if-enabled", action="store_true", help="仅在训练配置启用 TensorBoard 时启动")
     parser.add_argument("--scope", choices=("bc", "grpo"), default="bc", help="选择 BC 或 GRPO 训练配置")
-    parser.add_argument("--owner-pid", type=int, help=argparse.SUPPRESS)
-    parser.add_argument("--stop-owned", action="store_true", help=argparse.SUPPRESS)
-    options = vars(parser.parse_args(argv))
-    stop = options.pop("stop_owned")
-    owner = options["owner_pid"]
-    if stop and not owner:
-        parser.error("--stop-owned 需要 --owner-pid")
-    if owner is not None and not (stop or options["background"]):
-        parser.error("--owner-pid 需要 --background")
+    args = parser.parse_args(argv)
 
     from ccg_tensorboard import server
 
-    if stop:
-        server.stop_owned(owner)
-        return 0
-    return server.start(**options)
+    return server.start(**vars(args))
 
 
 def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: bool = False,
@@ -496,64 +435,44 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
     if action == "convert":
         run_conversion(action_args or [])
         return 0
-    selected = None
-    selection = None
-    if action in CHECKPOINT_ACTIONS:
-        if interactive:
-            selection = checkpoint_target()
-            show_checkpoint_target(selection)
-            selected = interactive_checkpoint(selection, resumable_only=action == "resume")
-            if selected is None:
-                print("已取消操作。")
-                return 0
-        elif action in {"resume", "grpo"}:
-            selected = configured_checkpoint(checkpoint)
+    if interactive and action != "train":
+        selected, config = interactive_checkpoint(resumable_only=action == "resume")
+        if selected is None:
+            print("已取消操作。")
+            return 0
+        checkpoint = selected.path
+        if action == "resume" and not force_resume_data_mismatch:
+            force_resume_data_mismatch = confirm_resume(selected, config)
     if action == "export":
-        arguments = action_args or ["all"]
-        if arguments == ["all"] and selected is None:
-            selected = configured_checkpoint(checkpoint)
-        status = run_export(
-            arguments, checkpoint=Path(selected["path"]) if selected else checkpoint,
-        )
+        status = run_export(action_args or ["all"], checkpoint=checkpoint)
         if status == 2:
             raise RuntimeError("ONNX 图已导出，但 PT/ORT parity 门禁未通过，请检查 parity JSON 和 release_report.json。")
         return status
     if action in {"analysis", "replay"}:
         run = run_analysis if action == "analysis" else run_replay
-        run(
-            action_args or [],
-            checkpoint=Path(selected["path"]) if selected else checkpoint,
-        )
+        run(action_args or [], checkpoint=checkpoint)
         return 0
+
+    from ccg_tensorboard.server import training_monitor
+
+    module, arguments = "training.train", []
     if action == "resume":
-        if selected["source"] == "grpo":
-            raise ValueError("恢复训练仅支持 BC checkpoint；GRPO checkpoint 可作为新的 GRPO 权重起点。")
-        if interactive and not force_resume_data_mismatch:
-            force_resume_data_mismatch = confirm_resume(selected, selection)
-    modules = {
-        "train": ("training.train", []),
-        "resume": ("training.train", ["--resume", selected["path"]] if selected else []),
-        "grpo": ("grpo", ["--checkpoint", selected["path"]] if selected else []),
-    }
-    module, arguments = modules[action]
-    if action == "resume" and force_resume_data_mismatch:
-        arguments.append("--force-resume-data-mismatch")
-    owner = str(os.getpid())
-    monitor = ("ccg_cli", "--action", "tensorboard")
-    try:
-        scope = "grpo" if action == "grpo" else "bc"
-        if run_module(*monitor, "--background", "--open-browser", "--if-enabled", "--scope", scope, "--owner-pid", owner):
-            print("TensorBoard Web 监控启动失败；训练仍会继续。", file=sys.stderr)
+        if not interactive:
+            checkpoint = configured_checkpoint(checkpoint)
+        arguments = ["--resume", str(checkpoint)]
+        if force_resume_data_mismatch:
+            arguments.append("--force-resume-data-mismatch")
+    elif action == "grpo":
+        module = "grpo"
+        if checkpoint is not None:
+            arguments = ["--checkpoint", str(checkpoint)]
+    elif action != "train":
+        raise ValueError(f"未知操作：{action}")
+    with training_monitor("grpo" if action == "grpo" else "bc"):
         status = run_module(module, *arguments)
         if status != 0:
             raise RuntimeError(f"工具执行失败，Python 退出码：{status}")
-        return 0
-    finally:
-        try:
-            if run_module(*monitor, "--stop-owned", "--owner-pid", owner):
-                print("TensorBoard Web 监控关闭失败，请检查占用端口的进程。", file=sys.stderr)
-        except OSError as error:
-            print(f"TensorBoard Web 监控关闭失败：{error}", file=sys.stderr)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -561,19 +480,16 @@ def main(argv: list[str] | None = None) -> int:
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
         epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert、export、analysis、replay 或 tensorboard 的参数。",
     )
-    parser.add_argument("-h", "--help", action="store_true", help="显示帮助并退出")
     parser.add_argument("--action", default="menu", help=", ".join(ACTIONS))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")
     parser.add_argument("--force-resume-data-mismatch", action="store_true", help="明确允许续训数据份数变化")
     args, extra = parser.parse_known_args(argv)
-    if args.action.strip().lower() in {"fflogs", "annotate", "convert", "export", "analysis", "replay", "tensorboard"}:
-        if args.help:
-            extra.append("--help")
-    elif args.help:
-        parser.print_help()
-        return 0
-    elif extra:
-        parser.error(f"无法识别的参数 {' '.join(extra)}")
+    if args.action.strip().lower() in {"menu", "train", "resume", "grpo"}:
+        if "-h" in extra or "--help" in extra:
+            parser.print_help()
+            return 0
+        if extra:
+            parser.error(f"无法识别的参数 {' '.join(extra)}")
     try:
         action = resolve_action(args.action)
         interactive = action == "menu"

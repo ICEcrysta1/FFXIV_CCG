@@ -27,7 +27,7 @@ FFXIV_CCG/
     │   │   ├── primary.py                            主交叉熵损失，支持逐样本动作质量权重
     │   │   └── value_preference.py                   技能价值辅助排序损失，对同一目标应用动作质量权重
     │   ├── __init__.py                               预训练训练流程导出入口
-    │   ├── checkpoint.py                             checkpoint 保存、续训契约校验、最佳指标、scheduler/RNG 恢复和安全加载
+    │   ├── checkpoint.py                             checkpoint 保存、按元数据识别 BC 和 GRPO 候选、续训契约校验、最佳指标、scheduler/RNG 恢复和安全加载
     │   ├── dataloaders.py                            独立训练/验证缓存读取、职业动作价值定义校验、normalizer/collator、过采样、shard sampler 和 DataLoader 构造
     │   ├── epochs.py                                 单轮训练与验证，负责批次编码、损失、梯度/参数更新及样本加权指标，保留训练诊断与 TensorBoard 批次监控
     │   ├── loss.py                                   统一装配主损失和可选辅助损失，提供权重、开关与分项指标

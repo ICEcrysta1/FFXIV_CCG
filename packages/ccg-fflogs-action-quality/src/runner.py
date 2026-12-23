@@ -3,23 +3,18 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import subprocess
-import time
 from concurrent.futures import CancelledError
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING
 
 from ccg_runtime.json_io import atomic_write_json, read_json_bytes
 
-from common.data.layout import map_dataset_output_path
+from common.data.layout import find_source_stage, map_dataset_output_path
 
-from .config import RUNTIME, BridgeConfig, node_environment
-
-if TYPE_CHECKING:
-    from .node_pool import NodePool
+from .config import BridgeConfig
+from .node_pool import NodePool
 
 
 def _check_cancelled(stop: Event | None) -> None:
@@ -27,69 +22,10 @@ def _check_cancelled(stop: Event | None) -> None:
         raise CancelledError("标注已取消")
 
 
-def _run_node(arguments: list[str], *, input: str, timeout: float,
-              stop: Event | None = None, **kwargs) -> subprocess.CompletedProcess:
-    """短周期检查取消；所有退出路径都回收本次启动的 Node。"""
-    _check_cancelled(stop)
-    # 由 Python 统一处理终端中断，避免 Node 抢先退出被记作分析失败。
-    with subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, start_new_session=True, **kwargs) as process:
-        deadline = time.monotonic() + timeout
-        owner_pipe = None
-        try:
-            # communicate 会关闭 stdin；额外持有写端，使 Node 能独立检测 Python 退出。
-            owner_pipe = os.dup(process.stdin.fileno())
-            input += "\n"
-            while True:
-                _check_cancelled(stop)
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(arguments, timeout)
-                try:
-                    stdout, stderr = process.communicate(input=input, timeout=min(0.2, remaining))
-                    _check_cancelled(stop)
-                    return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
-                except subprocess.TimeoutExpired:
-                    # communicate 会保留尚未写完的输入及已读取的输出，重试时不重复提交。
-                    input = None
-        finally:
-            if owner_pipe is not None:
-                os.close(owner_pipe)
-            if process.poll() is None:
-                process.kill()
-            process.communicate()
-
-
 def _report_code(raw: dict) -> object:
     """与 Node 的 nullish fallback 保持相同的报告身份语义。"""
     code = raw.get("report_code")
     return code if code is not None else raw.get("code")
-
-
-def analyzer_commit(config: BridgeConfig) -> str | None:
-    """仅复用可确认且工作树干净的分析器版本。"""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(config.analyzer_root), "rev-parse", "HEAD"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=10, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if result.returncode != 0:
-        return None
-    commit = result.stdout.strip()
-    if not commit:
-        return None
-    try:
-        status = subprocess.run(
-            ["git", "-C", str(config.analyzer_root), "status", "--porcelain", "--untracked-files=no"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=10, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return commit if status.returncode == 0 and not status.stdout.strip() else None
 
 
 def annotation_is_current(source: Path, output: Path, *, commit: str | None) -> bool:
@@ -100,8 +36,7 @@ def annotation_is_current(source: Path, output: Path, *, commit: str | None) -> 
         raw_bytes = read_json_bytes(source)
         annotated_bytes = read_json_bytes(output).rstrip()
         raw = json.loads(raw_bytes)
-        if not isinstance(raw, dict) or "analysis" in raw:
-            return False
+        selected, job_tag = _validate_source(raw)
         # 正式 writer 仅在 raw 对象末尾追加 analysis；字节前缀相同即可证明
         # 全部原始字段一致，避免再创建一整份事件对象并逐字段比较。
         prefix = raw_bytes.rstrip()[:-1] + b',"analysis":'
@@ -115,41 +50,53 @@ def annotation_is_current(source: Path, output: Path, *, commit: str | None) -> 
             analysis = annotated.pop("analysis", None)
             if annotated != raw:
                 return False
-        if not isinstance(analysis, dict):
-            return False
-        if any(not isinstance(analysis.get(key), dict) for key in ("source", "actor", "engine", "time_basis")):
-            return False
-        selected = raw.get("source_id")
-        if isinstance(selected, bool) or not isinstance(selected, int) or selected <= 0:
-            return False
-        job_tag = _selected_job(raw, selected)
-        labels = analysis.get("fight_labels")
-        if not isinstance(labels, list) or any(
-            not isinstance(label, dict)
-            or "severity" not in label
-            or "severity_weight" in label
-            for label in labels
-        ):
-            return False
-        return (
-            raw.get("events_complete") is True
-            and bool(raw.get("events"))
-            and analysis.get("schema_version") == 2
-            and analysis.get("bridge_version") == 4
-            and analysis.get("status") == "annotated"
-            and analysis.get("training_ready") is False
-            and analysis.get("source", {}).get("fight_id") == raw.get("fight_id")
-            and analysis.get("source", {}).get("report_code") == _report_code(raw)
-            and analysis.get("actor", {}).get("id") == str(selected)
-            and analysis.get("job_tag") == job_tag
-            and analysis.get("engine", {}).get("commit") == commit
-            and analysis.get("time_basis", {}).get("unit") == "ms"
-            and analysis.get("time_basis", {}).get("origin") == "pull_start"
-            and analysis.get("module_errors") == []
-            and "severity_weights" not in analysis
-        )
+        _validate_analysis(analysis, raw, selected)
+        return analysis.get("job_tag") == job_tag and analysis["engine"].get("commit") == commit
     except (OSError, TypeError, ValueError, UnicodeError, KeyError):
         return False
+
+
+def _validate_analysis(analysis: dict, raw: dict, selected: int) -> None:
+    if not isinstance(analysis, dict):
+        raise TypeError("analysis result must be a JSON object")
+    for field in ("source", "time_basis", "actor", "engine"):
+        if not isinstance(analysis.get(field), dict):
+            raise TypeError(f"analysis {field} must be a JSON object")
+    suggestions = analysis.get("fight_labels")
+    if not isinstance(suggestions, list):
+        raise TypeError("analysis fight_labels must be a list")
+    for suggestion in suggestions:
+        if not isinstance(suggestion, dict):
+            raise TypeError("analysis fight label must be a JSON object")
+        if "severity" not in suggestion:
+            raise ValueError("analysis fight label lacks severity")
+    if (
+        analysis.get("schema_version") != 2
+        or analysis.get("bridge_version") != 4
+        or analysis["source"].get("fight_id") != raw.get("fight_id")
+        or analysis["source"].get("report_code") != _report_code(raw)
+    ):
+        raise ValueError("analysis source or schema mismatch")
+    if "severity_weights" in analysis or any("severity_weight" in label for label in suggestions):
+        raise ValueError("analysis contains obsolete model quality weights")
+    basis = analysis["time_basis"]
+    if basis.get("unit") != "ms" or basis.get("origin") != "pull_start":
+        raise ValueError("analysis time basis mismatch")
+    if analysis["actor"].get("id") != str(selected) or analysis.get("module_errors") != []:
+        raise ValueError("analysis actor mismatch or failed modules")
+    if analysis.get("status") != "annotated" or analysis.get("training_ready") is not False:
+        raise ValueError("analysis status mismatch")
+
+
+def _validate_source(raw: dict) -> tuple[int, str]:
+    if not isinstance(raw, dict) or not raw.get("events") or raw.get("events_complete") is not True:
+        raise ValueError("analysis requires a complete raw report with events")
+    if "analysis" in raw:
+        raise ValueError("input already contains analysis; select the original raw JSON")
+    selected = raw.get("source_id")
+    if isinstance(selected, bool) or not isinstance(selected, int) or selected <= 0:
+        raise ValueError("source_id must be a positive integer")
+    return selected, _selected_job(raw, selected)
 
 
 def _selected_job(raw: dict, source_id: int) -> str:
@@ -165,8 +112,8 @@ def _selected_job(raw: dict, source_id: int) -> str:
 def output_path_for_source(source: Path, output_root: Path | None, source_root: Path | None) -> Path:
     """仅决定评估阶段根目录，目录层级交由公共映射方法。"""
     if output_root is None:
-        stage = next((parent for parent in source.resolve().parents if parent.name == "raw"), None)
-        if stage is None:
+        stage = find_source_stage(source.resolve())
+        if stage is None or stage.name != "raw":
             raise ValueError("input outside raw requires --output-root")
         output_root = stage.parent / "annotated"
     output = map_dataset_output_path(source, output_root=output_root, source_root=source_root)
@@ -187,59 +134,13 @@ def annotate_file(
     output = output_path_for_source(source, output_root, source_root)
     content = read_json_bytes(source)
     raw = json.loads(content)
-    if not isinstance(raw, dict) or not raw.get("events") or raw.get("events_complete") is not True:
-        raise ValueError("analysis requires a complete raw report with events")
-    if "analysis" in raw:
-        raise ValueError("input already contains analysis; select the original raw JSON")
-    selected = raw.get("source_id")
-    if isinstance(selected, bool) or not isinstance(selected, int) or selected <= 0:
-        raise ValueError("source_id must be a positive integer")
-    job_tag = _selected_job(raw, selected)
-    request = {
-        "source": str(source), "analyzer_root": str(config.analyzer_root),
-        "node_modules": str(config.node_modules), "source_id": selected,
-    }
-    if pool is not None:
-        analysis = pool.annotate(request, stop=stop)
-    else:
-        result = _run_node(
-            [config.node, str(RUNTIME)],
-            input=json.dumps(request, ensure_ascii=False),
-            cwd=RUNTIME.parent, env=node_environment(), stop=stop,
-            text=True, encoding="utf-8", errors="replace", timeout=config.timeout,
-        )
-        if result.returncode:
-            raise RuntimeError(f"analysis process failed:\n{result.stderr.strip()}")
-        analysis = json.loads(result.stdout)
-    if not isinstance(analysis, dict):
-        raise TypeError("analysis result must be a JSON object")
-    for field in ("source", "time_basis", "actor"):
-        if not isinstance(analysis.get(field), dict):
-            raise TypeError(f"analysis {field} must be a JSON object")
-    suggestions = analysis.get("fight_labels")
-    if not isinstance(suggestions, list):
-        raise TypeError("analysis fight_labels must be a list")
-    for suggestion in suggestions:
-        if not isinstance(suggestion, dict):
-            raise TypeError("analysis fight label must be a JSON object")
-        if "severity" not in suggestion:
-            raise ValueError("analysis fight label lacks severity")
-    if (
-        analysis.get("schema_version") != 2
-        or analysis.get("bridge_version") != 4
-        or analysis.get("source", {}).get("fight_id") != raw.get("fight_id")
-        or analysis.get("source", {}).get("report_code") != _report_code(raw)
-    ):
-        raise ValueError("analysis source or schema mismatch")
-    if "severity_weights" in analysis or any("severity_weight" in label for label in suggestions):
-        raise ValueError("analysis contains obsolete model quality weights")
-    basis = analysis.get("time_basis", {})
-    if basis.get("unit") != "ms" or basis.get("origin") != "pull_start":
-        raise ValueError("analysis time basis mismatch")
-    if analysis.get("actor", {}).get("id") != str(selected) or analysis.get("module_errors"):
-        raise ValueError("analysis actor mismatch or failed modules")
+    selected, job_tag = _validate_source(raw)
+    with NodePool(config, workers=1) if pool is None else nullcontext(pool) as client:
+        analysis = client.annotate({"source": str(source), "source_id": selected}, stop=stop)
+    _validate_analysis(analysis, raw, selected)
     if read_json_bytes(source) != content:
         raise ValueError("raw input changed during analysis")
+    analysis["engine"]["commit"] = client.config.analyzer_commit
     analysis["job_tag"] = job_tag
     _check_cancelled(stop)
     atomic_write_json(output, {**raw, "analysis": analysis})

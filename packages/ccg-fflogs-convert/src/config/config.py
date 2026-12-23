@@ -6,7 +6,6 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from common.configuration.environment import load_root_dotenv, resolve_project_job_tag
 from common.configuration.yaml import load_yaml_mapping
 from common.game.config import PROJECT_ROOT
 
@@ -153,17 +152,6 @@ def load_convert_fflogs_job_config(
         gcd_detection=gcd_detection,
         movement_detection=default_config.movement_detection,
     )
-
-
-def resolve_convert_fflogs_job_tag(explicit_job_tag: str | None) -> str:
-    return resolve_project_job_tag(
-        project_root=PROJECT_ROOT,
-        explicit=explicit_job_tag,
-    )
-
-
-def load_convert_fflogs_dotenv(*, override: bool = False) -> Path | None:
-    return load_root_dotenv(PROJECT_ROOT, override=override)
 
 
 def _require_mapping(payload: dict[str, object], key: str, *, source: str) -> dict[str, object]:

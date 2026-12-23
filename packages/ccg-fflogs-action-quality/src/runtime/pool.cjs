@@ -140,7 +140,7 @@ function startPool() {
     }
     if (!Number.isFinite(request.timeout_seconds) || request.timeout_seconds <= 0
         || request.timeout_seconds * 1000 > 2147483647) throw new Error('分析超时必须为有效正数');
-    const memoryBudget = request.memory_budget_mb ?? 2048;
+    const memoryBudget = request.memory_budget_mb;
     if (!Number.isFinite(memoryBudget) || memoryBudget <= 0) throw new Error('分析内存预算必须为有效正数');
     if (typeof request.analyzer_root !== 'string' || typeof request.node_modules !== 'string') {
       throw new Error('分析器和依赖目录必须为字符串');
@@ -207,4 +207,4 @@ function startPool() {
   process.stdout.on('error', () => process.exit(1));
 }
 
-module.exports = {startPool};
+startPool();

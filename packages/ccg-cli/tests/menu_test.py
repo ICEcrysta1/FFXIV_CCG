@@ -4,26 +4,21 @@ from __future__ import annotations
 
 import pickle
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from ccg_cli import menu
+from ccg_tensorboard import server
 
-
-def selected_checkpoint(**changes):
-    result = {"name": "epoch_002.pt", "path": "unused.pt", "source": "bc", "output_dir": "checkpoints",
-              "epoch": 2, "max_files": 1280, "validation_files": 20}
-    result.update(changes)
-    return result
+from training.loop.checkpoint import CheckpointCandidate
 
 
 def prepare_resume(monkeypatch, *, validation_files=20):
-    selected = selected_checkpoint(validation_files=validation_files)
-    target = {"max_files": 1280, "validation_files": 20}
-    monkeypatch.setattr(menu, "checkpoint_target", lambda: target)
-    monkeypatch.setattr(menu, "show_checkpoint_target", lambda _target: None)
-    monkeypatch.setattr(menu, "interactive_checkpoint", lambda *_args, **_kwargs: selected)
-    return selected, target
+    selected = CheckpointCandidate(Path("unused.pt"), 2, 1280, validation_files, is_grpo=False)
+    config = SimpleNamespace(max_files=1280, validation_files=20)
+    monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: (selected, config))
 
 
 @pytest.mark.parametrize("saved_validation_files", [None, 15])
@@ -36,26 +31,38 @@ def test_resume_menu_prompts_for_validation_count_mismatch(monkeypatch, capsys, 
     assert "training.validation_files" in capsys.readouterr().out
 
 
-def test_resume_confirm_passes_force_and_reaps_monitor_on_training_error(monkeypatch):
-    prepare_resume(monkeypatch, validation_files=15)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "Y")
+@pytest.fixture
+def monitor(monkeypatch):
     calls = []
 
-    def run(module, *arguments, **kwargs):
-        calls.append((module, arguments, kwargs))
-        if module == "training.train":
-            raise RuntimeError("训练失败")
-        return 0
+    @contextmanager
+    def watch(scope):
+        calls.append(("start", scope))
+        try:
+            yield
+        finally:
+            calls.append(("stop", scope))
+
+    monkeypatch.setattr(server, "training_monitor", watch)
+    return calls
+
+
+def test_resume_confirm_passes_force_and_reaps_monitor_on_training_error(monkeypatch, monitor):
+    prepare_resume(monkeypatch, validation_files=15)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "Y")
+
+    def run(module, *arguments):
+        monitor.append((module, arguments))
+        raise RuntimeError("训练失败")
 
     monkeypatch.setattr(menu, "run_module", run)
     with pytest.raises(RuntimeError, match="训练失败"):
         menu.invoke_tool("resume", interactive=True)
-    assert "--force-resume-data-mismatch" in calls[1][1]
-    assert calls[0][0] == calls[-1][0] == "ccg_cli"
-    assert calls[0][1][:5] == ("--action", "tensorboard", "--background", "--open-browser", "--if-enabled")
-    assert calls[0][1][5:7] == ("--scope", "bc")
-    assert calls[-1][1][:3] == ("--action", "tensorboard", "--stop-owned")
-    assert calls[0][1][-1] == calls[-1][1][-1]
+    assert monitor == [
+        ("start", "bc"),
+        ("training.train", ("--resume", "unused.pt", "--force-resume-data-mismatch")),
+        ("stop", "bc"),
+    ]
 
 
 @pytest.mark.parametrize("action, scope, training_module", [
@@ -63,50 +70,39 @@ def test_resume_confirm_passes_force_and_reaps_monitor_on_training_error(monkeyp
     ("grpo", "grpo", "grpo"),
 ])
 def test_training_menu_uses_tensorboard_with_selected_scope(
-    monkeypatch, action, scope, training_module
+    monkeypatch, monitor, action, scope, training_module
 ):
-    monkeypatch.setattr(menu, "configured_checkpoint", lambda _path: selected_checkpoint())
-    calls = []
-    monkeypatch.setattr(
-        menu, "run_module",
-        lambda module, *args: calls.append((module, args)) or 0,
-    )
-
+    monkeypatch.setattr(menu, "run_module", lambda module, *args: monitor.append((module, args)) or 0)
     assert menu.invoke_tool(action) == 0
-
-    owner = str(menu.os.getpid())
-    assert calls[0] == ("ccg_cli", (
-        "--action", "tensorboard", "--background", "--open-browser", "--if-enabled",
-        "--scope", scope, "--owner-pid", owner,
-    ))
-    assert calls[1][0] == training_module
-    assert calls[2] == ("ccg_cli", ("--action", "tensorboard", "--stop-owned", "--owner-pid", owner))
+    assert monitor == [("start", scope), (training_module, ()), ("stop", scope)]
 
 
-def test_resume_unchanged_data_does_not_prompt_or_force(monkeypatch):
+def test_resume_unchanged_data_does_not_prompt_or_force(monkeypatch, monitor):
     prepare_resume(monkeypatch)
     monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("份数一致时不应询问"))
     calls = []
     monkeypatch.setattr(menu, "run_module", lambda module, *args, **kwargs: calls.append((module, args)) or 0)
     assert menu.invoke_tool("resume", interactive=True) == 0
-    assert calls[1] == ("training.train", ("--resume", "unused.pt"))
+    assert calls[0] == ("training.train", ("--resume", "unused.pt"))
 
 
-def test_noninteractive_resume_never_reads_stdin(monkeypatch):
+def test_noninteractive_resume_never_reads_stdin(monkeypatch, monitor, tmp_path):
+    import torch
+
+    saved = tmp_path / "saved.pt"
+    torch.save({"epoch": 2}, saved)
     monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("非交互 action 禁止读取 stdin"))
-    monkeypatch.setattr(menu, "configured_checkpoint", lambda _path: selected_checkpoint())
     calls = []
     monkeypatch.setattr(menu, "run_module", lambda module, *args, **kwargs: calls.append((module, args, kwargs)) or 0)
-    assert menu.main(["--action", "resume", "--checkpoint", "saved.pt", "--force-resume-data-mismatch"]) == 0
-    assert "--force-resume-data-mismatch" in calls[1][1]
+    assert menu.main(["--action", "resume", "--checkpoint", str(saved), "--force-resume-data-mismatch"]) == 0
+    assert "--force-resume-data-mismatch" in calls[0][1]
 
 
 @pytest.mark.parametrize("action, message", [("train", "工具执行失败，Python 退出码：2"),
                                             ("export", "ONNX 图已导出，但 PT/ORT parity 门禁未通过")])
-def test_tool_failure_returns_one_and_reports_error(monkeypatch, capsys, action, message):
-    monkeypatch.setattr(menu, "configured_checkpoint", lambda _path: selected_checkpoint())
+def test_tool_failure_returns_one_and_reports_error(monkeypatch, capsys, action, message, monitor):
     monkeypatch.setattr(menu, "run_export", lambda *_args, **_kwargs: 2)
-    monkeypatch.setattr(menu, "run_module", lambda module, *_args: 0 if module == "ccg_cli" else 2)
+    monkeypatch.setattr(menu, "run_module", lambda *_args: 2)
     assert menu.main(["--action", action]) == 1
     assert f"执行失败：{message}" in capsys.readouterr().err
 
@@ -116,25 +112,30 @@ def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, cap
         raise pickle.UnpicklingError("损坏的 checkpoint")
 
     monkeypatch.setattr(menu, "configured_checkpoint", load)
-    assert menu.main(["--action", "export"]) == 1
+    assert menu.main(["--action", "resume"]) == 1
     assert capsys.readouterr().err == "执行失败：损坏的 checkpoint\n"
 
 
 def test_checkpoint_selection_sorts_best_last_and_keeps_grpo_namespace(monkeypatch, capsys):
-    candidates = [selected_checkpoint(name="best.pt"), selected_checkpoint(),
-                  selected_checkpoint(name="grpo.pt", source="grpo")]
+    candidates = [
+        CheckpointCandidate(Path(name), 2, 1280, 20, is_grpo=name == "grpo.pt")
+        for name in ("best.pt", "epoch_002.pt", "grpo.pt")
+    ]
     monkeypatch.setattr("builtins.input", lambda _prompt: "A1")
-    assert menu.select_checkpoint(candidates)["source"] == "grpo"
+    assert menu.select_checkpoint(candidates) is candidates[2]
     output = capsys.readouterr().out
     assert output.index("epoch_002.pt") < output.index("best.pt") < output.index("grpo.pt")
     assert "a1." in output
 
 
-def test_grpo_checkpoint_is_rejected_for_bc_resume(monkeypatch):
-    monkeypatch.setattr(menu, "configured_checkpoint", lambda _path: selected_checkpoint(source="grpo"))
+def test_grpo_checkpoint_is_rejected_for_bc_resume(monkeypatch, tmp_path):
+    import torch
+
+    saved = tmp_path / "grpo.pt"
+    torch.save({"grpo_checkpoint": True}, saved)
     monkeypatch.setattr(menu, "run_module", lambda *_args, **_kwargs: pytest.fail("检查来源应早于监控和训练"))
     with pytest.raises(ValueError, match="仅支持 BC"):
-        menu.invoke_tool("resume")
+        menu.invoke_tool("resume", checkpoint=saved)
 
 
 def test_linux_shell_entrypoints_syntax_help_and_permissions(tmp_path):
@@ -154,3 +155,10 @@ def test_linux_shell_entrypoints_syntax_help_and_permissions(tmp_path):
         result = subprocess.run([str(isolated), "--help"], capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
         assert ("./setup.sh [--help]" if name == "setup.sh" else "--action") in result.stdout
+
+    for command in (["replay", "--precision", "float32"], ["export", "graph", "--precision", "bf16"]):
+        result = subprocess.run(
+            [str(tmp_path / "ffxiv_ccg.sh"), "--action", *command, "--help"],
+            capture_output=True, text=True, check=True,
+        )
+        assert "--precision" in result.stdout and "--checkpoint" in result.stdout

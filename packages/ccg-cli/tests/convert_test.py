@@ -18,13 +18,10 @@ def test_cli_training_selection_uses_model_quota(tmp_path, monkeypatch, workers)
         compiled_cache_max_shards=4,
     )
     calls = {}
-    monkeypatch.setattr(convert_cli, "load_convert_fflogs_dotenv", lambda: None)
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", str(workers))
     monkeypatch.setattr(convert_cli, "resolve_policy_model_config_path", lambda: tmp_path / "config.yaml")
     monkeypatch.setattr(convert_cli, "load_run_config", lambda _path: run_config)
     monkeypatch.setattr(convert_cli, "resolve_policy_model_job_tag", lambda _path: "black_mage")
-    monkeypatch.setattr(convert_cli, "resolve_policy_model_variant", lambda _path: "artzip")
-    monkeypatch.setattr(convert_cli, "resolve_convert_fflogs_job_tag", lambda _tag: "black_mage")
     monkeypatch.setattr(convert_cli, "resolve_policy_cache_dir", lambda _tag: tmp_path / ".cache")
 
     def prepare_both(path, **kwargs):
@@ -54,13 +51,10 @@ def test_cli_rejects_workers_above_engine_capacity_before_compilation(
         argv.append(str(tmp_path / "input.json.br"))
     if worker_source == "cli":
         argv.extend(["--workers", "101"])
-    monkeypatch.setattr(convert_cli, "load_convert_fflogs_dotenv", lambda: None)
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", "101" if worker_source == "env" else "4")
     monkeypatch.setattr(convert_cli, "resolve_policy_model_config_path", lambda: tmp_path / "config.yaml")
     monkeypatch.setattr(convert_cli, "load_run_config", lambda _path: run_config)
     monkeypatch.setattr(convert_cli, "resolve_policy_model_job_tag", lambda _path: "black_mage")
-    monkeypatch.setattr(convert_cli, "resolve_policy_model_variant", lambda _path: "artzip")
-    monkeypatch.setattr(convert_cli, "resolve_convert_fflogs_job_tag", lambda _tag: "black_mage")
     monkeypatch.setattr(convert_cli, "resolve_policy_cache_dir", lambda _tag: tmp_path / ".cache")
 
     def reject_work(*_args, **_kwargs):
@@ -87,13 +81,10 @@ def test_cli_fails_when_annotated_inputs_produce_no_compiled_cache(tmp_path, mon
         compiled_cache_max_shards=16,
     )
     argv = [str(run_config.raw_data_dir), "--cache-root", str(tmp_path / ".cache")]
-    monkeypatch.setattr(convert_cli, "load_convert_fflogs_dotenv", lambda: None)
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", "3")
     monkeypatch.setattr(convert_cli, "resolve_policy_model_config_path", lambda: tmp_path / "config.yaml")
     monkeypatch.setattr(convert_cli, "load_run_config", lambda _path: run_config)
     monkeypatch.setattr(convert_cli, "resolve_policy_model_job_tag", lambda _path: "black_mage")
-    monkeypatch.setattr(convert_cli, "resolve_policy_model_variant", lambda _path: "artzip")
-    monkeypatch.setattr(convert_cli, "resolve_convert_fflogs_job_tag", lambda _tag: "black_mage")
     calls = {}
     monkeypatch.setattr(
         convert_cli, "precompile_raw_training_caches",

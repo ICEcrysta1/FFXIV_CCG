@@ -6,8 +6,8 @@ from copy import deepcopy
 from itertools import pairwise
 
 import pytest
-from ccg_fflogs_convert import build_training_samples
 from ccg_fflogs_convert.training.history_bank import HistoryPrefixInterner
+from ccg_fflogs_convert.training.training import build_training_samples
 
 from tests.helpers import (
     build_test_history_context,
@@ -26,82 +26,17 @@ def _history_lists(context):
     )
 
 
-def _intern(interner, context, index=0):
-    interner.intern(context, sample_index=index, fight_id="history_regression")
-
-
-def test_history_interner_preserves_content_and_lists_for_equal_and_growing_prefixes():
-    """等长观测与一次新增多条均保留完整内容，只共享已冻结行。"""
-    interner = HistoryPrefixInterner()
-    previous = None
-    for sample_index, length in enumerate((0, 2, 2, 5)):
-        context = build_test_history_context(length)
-        original = deepcopy(context)
-        original_lists = _history_lists(context)
-        original_rows = [list(rows) for rows in original_lists]
-        _intern(interner, context, sample_index)
-
-        assert context == original
-        for field_index, rows in enumerate(_history_lists(context)):
-            assert type(rows) is list
-            assert rows is original_lists[field_index]
-            previous_rows = _history_lists(previous)[field_index] if previous else []
-            if previous is not None:
-                assert rows is not previous_rows
-            for row_index, row in enumerate(rows):
-                expected = (previous_rows[row_index] if row_index < len(previous_rows)
-                            else original_rows[field_index][row_index])
-                assert row is expected
-        previous = context
-
-
-@pytest.mark.parametrize("field_index", [0, 1, 2])
-@pytest.mark.parametrize("change", ["value", "reorder"])
-def test_history_interner_rejects_changed_or_reordered_prefixes(field_index, change):
-    """三个历史通道的旧行均不可被回填或重排，失败不应部分改写新观测。"""
-    interner = HistoryPrefixInterner()
-    _intern(interner, build_test_history_context(2))
-    context = build_test_history_context(3)
-    rows = _history_lists(context)[field_index]
-    if change == "reorder":
-        rows[0], rows[1] = rows[1], rows[0]
-    elif field_index == 0:
-        rows[0]["potency"] += 1.0
-    elif field_index == 1:
-        rows[0]["player_state"][0] += 1.0
-    else:
-        rows[0]["cumulative_dot_potency"] += 1.0
-    original_row_ids = [[id(row) for row in field] for field in _history_lists(context)]
-
-    with pytest.raises(ValueError, match="history prefix changed"):
-        _intern(interner, context, 1)
-
-    assert [[id(row) for row in field] for field in _history_lists(context)] == original_row_ids
-
-
-def test_history_interner_rejects_backwards_length():
-    interner = HistoryPrefixInterner()
-    _intern(interner, build_test_history_context(2))
-    with pytest.raises(ValueError, match="history length moved backwards"):
-        _intern(interner, build_test_history_context(1), 1)
-
-
-@pytest.mark.parametrize("field_index", [0, 1, 2])
-def test_history_interner_requires_matching_history_lengths(field_index):
-    context = build_test_history_context(2)
-    _history_lists(context)[field_index].pop()
-    with pytest.raises(ValueError, match="history length mismatch"):
-        _intern(HistoryPrefixInterner(), context)
-
-
 def test_history_interner_retains_one_large_state_vector_per_unique_history_row():
     """重复观测增加前缀引用，不能重复保留每行的大状态向量。"""
     interner = HistoryPrefixInterner()
     contexts = []
     lengths = [length for length in range(33) for _ in range(3)]
-    for sample_index, length in enumerate(lengths):
+    for length in lengths:
         context = build_test_history_context(length)
-        _intern(interner, context, sample_index)
+        context.update(history_start=interner.cursor, history_cursor=length)
+        for rows in _history_lists(context):
+            del rows[:interner.cursor]
+        interner.append_delta(context)
         contexts.append(context)
 
     state_rows = [row for context in contexts for row in _history_lists(context)[1]]

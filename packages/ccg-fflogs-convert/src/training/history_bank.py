@@ -54,43 +54,6 @@ class HistoryPrefixInterner:
         self._prefixes = deltas
         del context["history_start"]
 
-    def intern(self, context: dict[str, object], *, sample_index: int, fight_id: str) -> None:
-        state_context = context.get("state_history_context")
-        if not isinstance(state_context, dict):
-            raise TypeError("state_history_context must be a mapping")
-        prefixes = (
-            context.get("skill_history_context"),
-            state_context.get("tokens"),
-            state_context.get("execution_metrics"),
-        )
-        if any(not isinstance(rows, list) for rows in prefixes):
-            raise ValueError("skill/state/execution_metrics history must contain lists")
-        length = len(prefixes[0])
-        if any(len(rows) != length for rows in prefixes[1:]):
-            raise ValueError(f"skill/state/execution_metrics history length mismatch: sample={sample_index}")
-        previous_length = len(self._prefixes[0])
-        if length < previous_length:
-            raise ValueError(
-                "training history length moved backwards: "
-                f"sample={sample_index} actual={length} previous={previous_length}"
-            )
-
-        # 先验证三个前缀，再替换引用；等长观测和一次多条结算也必须验证旧行。
-        for field, previous, current in zip(
-            ("skill", "state", "execution_metrics"), self._prefixes, prefixes, strict=True,
-        ):
-            if any(not isinstance(row, dict) for row in current):
-                raise ValueError(f"history rows must contain mappings: sample={sample_index} field={field}")
-            for row_index, previous_row in enumerate(previous):
-                if current[row_index] != previous_row:
-                    raise ValueError(
-                        "training history prefix changed: "
-                        f"sample={sample_index} row={row_index} field={field} fight={fight_id}"
-                    )
-        for previous, current in zip(self._prefixes, prefixes, strict=True):
-            current[:previous_length] = previous
-        self._prefixes = prefixes
-
 
 def build_history_bank(
     reader,

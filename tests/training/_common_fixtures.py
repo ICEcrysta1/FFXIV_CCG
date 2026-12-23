@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ccg_fflogs_convert import build_training_samples
 from ccg_fflogs_convert.cache.cache_writer import write_compiled_cache_stream
 from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
 from ccg_fflogs_convert.training.history_bank import build_history_bank
 from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
+from ccg_fflogs_convert.training.training import build_training_samples
 from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
+from ccg_runtime.file_inventory import FileInventory
 from ccg_runtime.inprocess_backend import InProcessEngine
 
 from common.game.models import ActionKind
@@ -224,6 +225,7 @@ def write_test_compiled_cache(
     write_compiled_cache_stream(
         cache_path,
         source_path,
+        source_stamp=FileInventory.snapshot([source_path]),
         signature=signature,
         config_dependencies={},
         reader=reader,

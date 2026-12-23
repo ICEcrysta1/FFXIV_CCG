@@ -231,14 +231,14 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     monkeypatch.setattr(analysis_common, "find_prepared_scene_source", select)
     monkeypatch.setattr(analysis_common, "Normalizer", lambda: pytest.fail("分析不得从当前 YAML 重建归一化器"))
     monkeypatch.setattr(SkillVocab, "build_from_job_tag", lambda *_a, **_kw: pytest.fail("分析不得重建当前技能词表"))
-    kwargs = {"checkpoint_path": checkpoint, "source_path": None, "raw_root": tmp_path,
+    kwargs = {"checkpoint_path": checkpoint, "model_variant": "artzip", "source_path": None, "raw_root": tmp_path,
               "cache_dir": tmp_path / ".cache", "max_history": 4, "cache_shard_size": 512,
               "cache_max_shards": 2, "output_dir": tmp_path / "analysis", "device_name": "cpu", "precision": precision}
     if reordered_schema:
         with pytest.raises(ValueError, match="training state feature keys mismatch"):
-            analysis_common.load_loss_landscape_context(**kwargs)
+            analysis_common.load_model_analysis_context(**kwargs)
         return
-    context = analysis_common.load_loss_landscape_context(**kwargs)
+    context = analysis_common.load_model_analysis_context(**kwargs)
     assert context.vocab.to_dict() == saved.create_skill_vocab().to_dict()
     normalizer = seen["dataset"]["normalizer"]
     assert normalizer.normalization_contract == saved.normalizer_contract
@@ -284,8 +284,8 @@ def test_analysis_rejects_invalid_saved_parameter_precision(monkeypatch, tmp_pat
     ))
 
     with pytest.raises(ValueError, match="training_parameter_precision"):
-        analysis_common.load_loss_landscape_context(
-            checkpoint_path=checkpoint, source_path=None, raw_root=tmp_path,
+        analysis_common.load_model_analysis_context(
+            model_variant="artzip", checkpoint_path=checkpoint, source_path=None, raw_root=tmp_path,
             cache_dir=tmp_path / ".cache", max_history=4, cache_shard_size=512,
             cache_max_shards=2, output_dir=tmp_path / "analysis", device_name="cpu", precision="float32",
         )
@@ -375,14 +375,8 @@ def test_real_causal_trace_loads_metadata_and_keeps_current_query_under_token_ca
         def __getitem__(self, _index):
             return sample
     runtime.dataset = Dataset()
-    monkeypatch.setattr(analysis_common, "_load_model_analysis_context", lambda **_kwargs: runtime)
     monkeypatch.setattr(analysis_common, "TrainingCollator", lambda: (lambda _samples: batch))
-    context = analysis_common.load_analysis_context(
-        checkpoint_path=runtime.checkpoint_path, source_path=runtime.source_path,
-        raw_root=tmp_path, cache_dir=tmp_path, max_history=4, cache_shard_size=1,
-        cache_max_shards=1, output_dir=tmp_path, max_samples=1, max_tokens=1,
-        batch_size=1, device_name="cpu", precision="float32",
-    )
+    context = analysis_common.extract_layer_features(runtime, max_samples=1, max_tokens=1, batch_size=1)
     expected_logit = model(batch)["logits"][0, 0].item()
     for roles, metadata in zip(context.layer_roles, context.layer_metadata):
         assert roles.tolist() == [ROLE_STATE]
@@ -434,18 +428,12 @@ def test_analysis_token_budget_covers_late_decisions_and_keeps_metadata_aligned(
         system=SimpleNamespace(skills=()),
         job=SimpleNamespace(skills=(SimpleNamespace(key="a", potency=100), SimpleNamespace(key="b", potency=200))),
     ))
-    monkeypatch.setattr(analysis_common, "_load_model_analysis_context", lambda **_kwargs: runtime)
     monkeypatch.setattr(analysis_common, "TrainingCollator", lambda: collate)
     monkeypatch.setattr(analysis_common, "build_token_metadata", lambda _samples, *, batch, encoded, **_kwargs: {
         feature: np.broadcast_to(batch["sample_ids"].numpy()[:, None], encoded["padding_mask"].shape).copy()
         for feature in analysis_common.ANALYSIS_FEATURES
     })
-    context = analysis_common.load_analysis_context(
-        checkpoint_path=runtime.checkpoint_path, source_path=runtime.source_path,
-        raw_root=tmp_path, cache_dir=tmp_path, max_history=4, cache_shard_size=1,
-        cache_max_shards=1, output_dir=tmp_path, max_samples=4, max_tokens=max_tokens,
-        batch_size=batch_size, device_name="cpu", precision="float32",
-    )
+    context = analysis_common.extract_layer_features(runtime, max_samples=4, max_tokens=max_tokens, batch_size=batch_size)
     assert len(context.layer_vectors[0]) == max_tokens
     current = context.layer_current_state_masks[0]
     assert current.sum() == 4
@@ -455,8 +443,8 @@ def test_analysis_token_budget_covers_late_decisions_and_keeps_metadata_aligned(
 
 def test_model_analysis_rejects_bf16_without_cuda(tmp_path):
     with pytest.raises(RuntimeError, match="bf16 requires CUDA"):
-        analysis_common._load_model_analysis_context(
-            checkpoint_path=tmp_path / "unused.pt",
+        analysis_common.load_model_analysis_context(
+            model_variant="artzip", checkpoint_path=tmp_path / "unused.pt",
             source_path=tmp_path / "unused.json",
             raw_root=tmp_path,
             cache_dir=tmp_path / "cache",
@@ -471,11 +459,11 @@ def test_model_analysis_rejects_bf16_without_cuda(tmp_path):
 
 def test_model_analysis_rejects_old_checkpoint_contract_before_old_fields(monkeypatch, tmp_path):
     monkeypatch.setattr(analysis_common, "safe_torch_load", lambda _path: {
-        "input_contract": {"version": 9}, "data_spec": {"job_tag": "black_mage"},
+        "model_variant": "artzip", "input_contract": {"version": 9}, "data_spec": {"job_tag": "black_mage"},
     })
     with pytest.raises(ValueError, match="unsupported input contract version"):
-        analysis_common._load_model_analysis_context(
-            checkpoint_path=tmp_path / "old.pt", source_path=tmp_path / "source.json",
+        analysis_common.load_model_analysis_context(
+            model_variant="artzip", checkpoint_path=tmp_path / "old.pt", source_path=tmp_path / "source.json",
             raw_root=tmp_path, cache_dir=tmp_path, max_history=1,
             cache_shard_size=1, cache_max_shards=1, output_dir=tmp_path,
             device_name="cpu", precision="float32",

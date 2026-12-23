@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from ccg_fflogs_convert import (
+from ccg_fflogs_convert.pipeline import (
     convert_report_payload,
     convert_report_to_training_payload,
-    load_job_project_config,
 )
+from ccg_fflogs_convert.utils import load_job_project_config
 
 from tests.helpers import targetable_window_token
 
@@ -78,7 +78,7 @@ def test_party_downtime_uses_cast_boundaries_independently_of_damage(damage_amou
 @pytest.mark.parametrize("deduplicate_history", [False, True], ids=["public_replay", "native_replay"])
 def test_report_downtime_preserves_resumed_request_and_completes_training_conversion(cs_backend, deduplicate_history):
     """恢复首个读条在日志请求时刻通过完整转换，不为迁就停机窗口移动动作。"""
-    from ccg_fflogs_convert import build_skill_book
+    from ccg_fflogs_convert.utils import build_skill_book
 
     events = [
         {"type": "cast", "sourceID": 10, "targetID": 10, "timestamp": 0,
@@ -121,7 +121,7 @@ def test_report_downtime_preserves_resumed_request_and_completes_training_conver
 
 def test_report_pipeline_does_not_treat_player_death_gap_as_boss_downtime():
     """正式流水线使用本场八人完成施法，队友持续输出时个人死亡不关 Boss。"""
-    from ccg_fflogs_convert import build_skill_book
+    from ccg_fflogs_convert.utils import build_skill_book
 
     events = [
         {"type": "cast", "sourceID": 10, "targetID": 100, "timestamp": 2000,

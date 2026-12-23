@@ -17,7 +17,6 @@ from ccg_models_replay.replay import (
     ReplayResult,
     ReplayRow,
     ReplaySnapshot,
-    _resolve_device,
 )
 from ccg_runtime.inprocess_backend import InProcessEngine
 
@@ -130,6 +129,7 @@ class _FakeBackend:
                 "gcd_index": getattr(self.state, "gcd_index", 0),
                 "current_gcd_seconds": 2.5,
                 "gcd_remaining_seconds": self.state.gcd_remaining,
+                "cast_remaining_seconds": 0.0,
                 "fight_remaining_seconds": self.state.fight_remaining,
             }
         return SimpleNamespace(timestamp=self.state.time, context=context, next_scheduled_event_time=None)
@@ -152,12 +152,6 @@ class _FakeBackend:
         del next_observation_timestamp
         self.state.time = float(timestamp)
         self.history.append({"skill_key": action})
-
-
-def test_replay_device_rejects_unavailable_cuda(monkeypatch):
-    monkeypatch.setattr("torch.cuda.is_available", lambda: False)
-    with pytest.raises(RuntimeError, match="CUDA is unavailable"):
-        _resolve_device("cuda")
 
 
 def test_replay_compiles_missing_cache_and_retries(monkeypatch, tmp_path):
@@ -259,7 +253,7 @@ def test_replay_cache_store_reuses_reader_for_unchanged_scene(monkeypatch, tmp_p
     assert len(load_calls) == 3
 
 
-def test_replay_session_reset_reinitializes_backend_and_state_machine():
+def test_replay_session_reset_reinitializes_backend_and_state_machine(constructor_config):
     class FakeBackend:
         model_config = SimpleNamespace(context_capacity=33, history_reset_keep=8)
         input_device = torch.device("cpu")
@@ -286,12 +280,7 @@ def test_replay_session_reset_reinitializes_backend_and_state_machine():
     state_machine = session._state_machine = FakeStateMachine()
     session.data_spec = SimpleNamespace(job_tag="black_mage")
     session._closed = False
-    config = SimpleNamespace(
-        job_tag="black_mage",
-        use_kv_cache=False,
-        base_gcd=2.5,
-        max_history=768,
-    )
+    config = replace(constructor_config, scene_duration_seconds=None, base_gcd=2.5)
 
     session.reset(config)
     session.reset(config)
@@ -323,7 +312,7 @@ def test_replay_reset_for_trajectory_resets_scene_provider_before_session():
     replay.scene_provider = FakeSceneProvider()
     replay._session = FakeSession()
     replay.config = SimpleNamespace(use_kv_cache=True)
-    replay._observe_state = lambda timestamp: calls.append(("observe", timestamp)) or timestamp
+    replay._state_machine = SimpleNamespace(observe_at=lambda timestamp: calls.append(("observe", timestamp)) or timestamp)
 
     assert replay._reset_for_trajectory(initial_timestamp=3.5) == 3.5
     assert calls == ["scene", "session", ("observe", 3.5)]
@@ -396,7 +385,6 @@ def test_replay_uses_session_normalizer_for_batch_builder(monkeypatch, construct
         vocab=object(),
         normalizer=session_normalizer,
         skill_book=object(),
-        mp_tick_interval_seconds=None,
         state_machine=object(),
         load_reader=lambda _config: reader,
     )
@@ -454,7 +442,8 @@ def test_replay_constructor_failure_keeps_session_ownership_with_caller(construc
 def test_replay_prediction_modes_and_result_helpers(monkeypatch, tmp_path):
     replay = object.__new__(AutoregressiveReplay)
     replay.device = torch.device("cpu")
-    replay.precision = "float32"
+    replay._sampling_generator = None
+    replay._record_decision = None
     replay.config = SimpleNamespace(
         temperature=0.0,
         top_k=3,
@@ -467,7 +456,7 @@ def test_replay_prediction_modes_and_result_helpers(monkeypatch, tmp_path):
 
     class FakeBatcher:
         @staticmethod
-        def build(_state, *, max_history=None):
+        def build_from_canonical(_canonical, **_kwargs):
             return (
                 {
                     "action_legal_mask": torch.tensor([[True, False, True]]),
@@ -491,7 +480,7 @@ def test_replay_prediction_modes_and_result_helpers(monkeypatch, tmp_path):
 
     replay.batcher = FakeBatcher()
     replay.backend = FakeBackend()
-    row = replay._predict_row(SimpleNamespace(), gcd_step=2)
+    row = replay._predict_from_canonical({}, gcd_phase=True, gcd_step=2, max_history=8)
     assert row.action_key == "third"
     assert row.top_actions[0][0] == "third"
     assert row.top_actions[1][0] == "first"
@@ -514,17 +503,17 @@ def test_replay_prediction_modes_and_result_helpers(monkeypatch, tmp_path):
         return torch.tensor([2])
 
     monkeypatch.setattr(torch, "multinomial", fake_multinomial)
-    sampled = replay._predict_row(SimpleNamespace(), gcd_step=3, max_history=0)
+    sampled = replay._predict_from_canonical({}, gcd_phase=True, gcd_step=3, max_history=0)
     assert sampled.action_key == "third"
     assert torch.equal(sampled_probabilities[0], torch.tensor([0.0, 0.0, 1.0]))
     replay.batcher = SimpleNamespace(
-        build=lambda _state, *, max_history=None: (
+        build_from_canonical=lambda _canonical, **_kwargs: (
             {"action_legal_mask": torch.zeros((1, 3), dtype=torch.bool)},
             ["a", "b", "c"],
         )
     )
     with pytest.raises(RuntimeError, match="no legal action"):
-        replay._predict_row(SimpleNamespace(), gcd_step=0)
+        replay._predict_from_canonical({}, gcd_phase=True, gcd_step=0, max_history=8)
 
     result = replay._build_result([row], history_limit=2, is_history_ablation=True)
     assert isinstance(result, ReplayResult)
@@ -532,18 +521,20 @@ def test_replay_prediction_modes_and_result_helpers(monkeypatch, tmp_path):
     assert result.is_history_ablation is True
 
 
-def test_replay_waits_until_early_gcd_decision():
+@pytest.fixture
+def scripted_replay(constructor_config):
     replay = object.__new__(AutoregressiveReplay)
     replay._session = SimpleNamespace(reset=lambda _config, **_kwargs: None)
-    replay.config = SimpleNamespace(
-        initial_action=None,
-        max_steps=2,
-        max_gcds=1,
-        use_kv_cache=False,
+    replay.config = replace(
+        constructor_config, initial_action=None, scene_duration_seconds=None, max_history=None, max_steps=2, max_gcds=1,
     )
-    replay.scene_provider = None
-    replay._mp_tick_interval_seconds = None
+    replay.scene_provider = SimpleNamespace(reset=lambda: None, sync_state=lambda _state: None)
     replay.backend = SimpleNamespace(configure_cache=lambda _enabled: None)
+    return replay
+
+
+def test_replay_waits_until_early_gcd_decision(scripted_replay):
+    replay = scripted_replay
     replay.skill_book = SimpleNamespace(
         get=lambda action_key: {
             "ogcd_wait": _FAKE_OGCD_SKILL,
@@ -574,6 +565,7 @@ def test_replay_waits_until_early_gcd_decision():
                     "time_seconds": self.state.time,
                     "gcd_index": 0,
                     "gcd_remaining_seconds": self.state.gcd_remaining,
+                    "cast_remaining_seconds": 0.0,
                     "fight_remaining_seconds": self.state.fight_remaining,
                     "current_gcd_seconds": 2.5,
                 }
@@ -611,8 +603,7 @@ def test_replay_waits_until_early_gcd_decision():
     replay._state_machine = ScriptedBackend(state)
     seen_restrictions = []
 
-    def predict(_state, *, gcd_step):
-        gcd_phase = _state.gcd_remaining <= 0.050001
+    def predict(_canonical, *, gcd_phase, gcd_step, **_kwargs):
         seen_restrictions.append(gcd_phase)
         if gcd_phase:
             return ReplayRow(gcd_step, "fire", 1.0, (("fire", 1.0, 1.0, True),))
@@ -623,7 +614,7 @@ def test_replay_waits_until_early_gcd_decision():
             (("ogcd_wait", 1.0, 1.0, True),),
         )
 
-    replay._predict_row = predict
+    replay._predict_from_canonical = predict
     rows, _snapshots, _final_state = replay._generate_full_trajectory()
 
     assert [row.action_key for row in rows] == ["ogcd_wait", "fire"]
@@ -642,7 +633,10 @@ def test_top_p_keeps_minimum_probability_nucleus():
 
 def test_replay_history_ablation_guards(monkeypatch, tmp_path):
     replay = object.__new__(AutoregressiveReplay)
+    cache_settings = []
+    replay.backend = SimpleNamespace(configure_cache=cache_settings.append)
     replay.config = SimpleNamespace(
+        use_kv_cache=True,
         max_history=8,
         checkpoint_path=Path("checkpoint.pt"),
         scene_json_path=Path("scene.json"),
@@ -675,61 +669,11 @@ def test_replay_history_ablation_guards(monkeypatch, tmp_path):
     assert len(results) == 3
     assert results[1][1]["history_limit"] == 0
     assert seen_forbid_flags == [0, 2]
+    assert cache_settings == [False, True]
 
 
-def test_replay_event_timeline_advances_action_completion_and_gcd_window(cs_backend):
-    replay = object.__new__(AutoregressiveReplay)
-    replay.config = SimpleNamespace()
-    replay.scene_provider = None
-    replay._state_machine = cs_backend
-    replay.skill_book = SimpleNamespace(
-        get=lambda key: SimpleNamespace(
-            key=key,
-            kind=SimpleNamespace(value="gcd" if key == "fire_iii" else "ogcd"),
-        )
-    )
-    cs_backend.init(initial_timestamp=0.0)
-    initial = replay._observe_state(0.0)
-    swiftcast_result = cs_backend.submit_action(0.0, "swiftcast")
-    after_swiftcast = replay._advance_submitted_action(initial, "swiftcast", swiftcast_result)
-    assert after_swiftcast.time == pytest.approx(0.1)
-
-    gcd_result = cs_backend.submit_action(after_swiftcast.time, "fire_iii")
-    after_gcd = replay._advance_submitted_action(
-        replay._observe_state(after_swiftcast.time), "fire_iii", gcd_result
-    )
-    assert after_gcd.time == pytest.approx(0.15)
-    assert after_gcd.gcd_remaining == pytest.approx(2.45)
-
-    ogcd_result = cs_backend.submit_action(after_gcd.time, "amplifier")
-    after_ogcd = replay._advance_submitted_action(
-        replay._observe_state(after_gcd.time), "amplifier", ogcd_result
-    )
-    assert after_ogcd.time == pytest.approx(0.25)
-    assert after_ogcd.gcd_remaining == pytest.approx(2.35)
-
-    cs_backend.record_policy_action(after_ogcd.time, "ogcd_wait", 2.9)
-    after_window = replay._advance_event_time(
-        replay._observe_state(after_ogcd.time),
-        after_ogcd.gcd_remaining,
-        interrupt_on_scene_event=True,
-    )
-    assert after_window.time == pytest.approx(2.6)
-    assert after_window.gcd_remaining == pytest.approx(0.0)
-
-
-def test_replay_no_legal_candidate_waits_until_next_event_and_continues():
-    replay = object.__new__(AutoregressiveReplay)
-    replay._session = SimpleNamespace(reset=lambda _config, **_kwargs: None)
-    replay.config = SimpleNamespace(
-        initial_action=None,
-        initial_time_seconds=None,
-        max_steps=2,
-        max_gcds=1,
-        use_kv_cache=False,
-    )
-    replay.scene_provider = None
-    replay._mp_tick_interval_seconds = 3.0
+def test_replay_no_legal_candidate_waits_until_next_event_and_continues(scripted_replay):
+    replay = scripted_replay
     replay.skill_book = SimpleNamespace(get=lambda _key: _FAKE_GCD_SKILL)
 
     initial_state = SimpleNamespace(
@@ -743,31 +687,22 @@ def test_replay_no_legal_candidate_waits_until_next_event_and_continues():
         fight_remaining=600.0,
     )
     replay._state_machine = _FakeBackend(initial_state, _FAKE_GCD_SKILL)
-    replay.backend = SimpleNamespace(configure_cache=lambda _enabled: None)
 
-    def predict(state, *, gcd_step):
-        if state.gcd_remaining > 0.0:
+    def predict(_canonical, *, gcd_step, **_kwargs):
+        if replay._state_machine.state.gcd_remaining > 0.0:
             raise NoLegalActionError("locked")
         return ReplayRow(gcd_step, "fire", 1.0, (("fire", 1.0, 1.0, True),))
 
-    replay._predict_row = predict
+    replay._predict_from_canonical = predict
     rows, _snapshots, final_state = replay._generate_full_trajectory()
 
     assert [row.action_key for row in rows] == ["fire"]
-    assert final_state.time == pytest.approx(0.55)
+    assert final_state.timestamp == pytest.approx(0.55)
 
 
-def test_replay_no_legal_candidate_reports_finished_fight():
-    replay = object.__new__(AutoregressiveReplay)
-    replay._session = SimpleNamespace(reset=lambda _config, **_kwargs: None)
-    replay.config = SimpleNamespace(
-        initial_action=None,
-        max_steps=1,
-        max_gcds=1,
-        use_kv_cache=False,
-    )
-    replay.scene_provider = None
-    replay._mp_tick_interval_seconds = 3.0
+def test_replay_no_legal_candidate_reports_finished_fight(scripted_replay):
+    replay = scripted_replay
+    replay.config = replace(replay.config, max_steps=1)
 
     state = SimpleNamespace(
         time=600.0,
@@ -780,8 +715,7 @@ def test_replay_no_legal_candidate_reports_finished_fight():
         dots={},
     )
     replay._state_machine = _FakeBackend(state, _FAKE_GCD_SKILL)
-    replay.backend = SimpleNamespace(configure_cache=lambda _enabled: None)
-    replay._predict_row = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+    replay._predict_from_canonical = lambda *_args, **_kwargs: (_ for _ in ()).throw(
         NoLegalActionError("finished")
     )
 
@@ -789,18 +723,8 @@ def test_replay_no_legal_candidate_reports_finished_fight():
         replay._generate_full_trajectory()
 
 
-def test_replay_rejects_unreached_max_gcd_target():
-    replay = object.__new__(AutoregressiveReplay)
-    replay._session = SimpleNamespace(reset=lambda _config, **_kwargs: None)
-    replay.config = SimpleNamespace(
-        initial_action=None,
-        initial_time_seconds=None,
-        max_steps=2,
-        max_gcds=1,
-        use_kv_cache=False,
-    )
-    replay.scene_provider = None
-    replay._mp_tick_interval_seconds = 3.0
+def test_replay_rejects_unreached_max_gcd_target(scripted_replay):
+    replay = scripted_replay
     replay.skill_book = SimpleNamespace(get=lambda _key: _FAKE_OGCD_SKILL)
 
     state = SimpleNamespace(
@@ -814,8 +738,7 @@ def test_replay_rejects_unreached_max_gcd_target():
         dots={},
     )
     replay._state_machine = _FakeBackend(state, _FAKE_OGCD_SKILL)
-    replay.backend = SimpleNamespace(configure_cache=lambda _enabled: None)
-    replay._predict_row = lambda *_args, **_kwargs: ReplayRow(
+    replay._predict_from_canonical = lambda *_args, **_kwargs: ReplayRow(
         0,
         "amplifier",
         1.0,

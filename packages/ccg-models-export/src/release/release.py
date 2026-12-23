@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from collections.abc import Mapping
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -195,11 +194,10 @@ def record_parity_result(
             try:
                 target_path.unlink(missing_ok=True)
             except OSError as cleanup_exc:
-                note = (
+                exc.add_note(
                     f"failed to remove uncommitted parity evidence {target_path}: "
                     f"{cleanup_exc}"
                 )
-                _attach_exception_note(exc, note)
         raise
     return release_path
 
@@ -214,6 +212,20 @@ def verify_release(
     package_dir = Path(package_dir).resolve()
     manifest_path = package_dir / "manifest.json"
     manifest = DeploymentManifest.load(manifest_path, verify_files=True)
+    return verify_release_report(
+        package_dir, manifest, require_validated=require_validated, audit_history=audit_history,
+    )
+
+
+def verify_release_report(
+    package_dir: Path,
+    manifest: DeploymentManifest,
+    *,
+    require_validated: bool,
+    audit_history: bool = False,
+) -> dict[str, object]:
+    """用已完成文件校验的部署清单核对发布报告与证据。"""
+    manifest_path = package_dir / "manifest.json"
     release_path = package_dir / RELEASE_REPORT_FILENAME
     if not release_path.is_file():
         raise FileNotFoundError(f"deployment release report missing: {release_path}")
@@ -424,15 +436,6 @@ def _append_unique_evidence(
     ):
         return
     target.append(dict(evidence))
-
-
-def _attach_exception_note(exc: object, note: str) -> None:
-    """兼容 Python 3.10：无法附加异常 note 时至少写入 stderr。"""
-    add_note = getattr(exc, "add_note", None)
-    if callable(add_note):
-        add_note(note)
-        return
-    print(note, file=sys.stderr)
 
 
 def _evidence_entry(

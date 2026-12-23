@@ -28,6 +28,12 @@ from tests.training._common_fixtures import make_dataset, make_demo_pt
 from training import TrainingCollator
 
 
+def test_replay_device_rejects_unavailable_cuda(monkeypatch):
+    monkeypatch.setattr("torch.cuda.is_available", lambda: False)
+    with pytest.raises(RuntimeError, match="CUDA is unavailable"):
+        backends._resolve_torch_device("cuda")
+
+
 @pytest.mark.parametrize("metadata,precision,expected_dtype", [
     ({"training_parameter_precision": "float32"}, None, torch.float32),
     ({"training_parameter_precision": "float32"}, "bf16", torch.bfloat16),

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import RLock
-from types import SimpleNamespace
 from typing import Self
 
 import torch
@@ -15,8 +15,9 @@ from ccg_fflogs_convert.cache import (
     load_raw_compiled_cache,
     precompile_raw_training_caches,
 )
-from ccg_runtime.inprocess_backend import InProcessBackend, InProcessEngine
+from ccg_runtime.inprocess_backend import InProcessEngine
 from ccg_runtime.json_io import read_json
+from ccg_runtime.state_machine_types import ObservationResult
 
 from common.game.config import load_project_config
 from common.game.skills import SkillBook
@@ -36,7 +37,7 @@ from .backends import (
     validate_backend_vocab,
 )
 from .config import AutoregressiveReplayConfig
-from .context import LiveBatchBuilder, SceneTemplateProvider
+from .context import LiveBatchBuilder, SceneTemplateProvider, observe_live_context
 from .scheduler import (
     DecisionScheduler,
     decision_timing,
@@ -50,6 +51,14 @@ EVENT_TIME_EPSILON = 1e-6
 EVENT_SAFETY_MULTIPLIER = 32
 EVENT_SAFETY_LIMIT_WITHOUT_ACTION_CAP = 1_000_000
 logger = logging.getLogger(__name__)
+
+
+def _trajectory_end_time(config: AutoregressiveReplayConfig, initial_timestamp: float) -> float | None:
+    end = config.scene_duration_seconds
+    if config.max_duration_seconds is None:
+        return end
+    limit = initial_timestamp + config.max_duration_seconds
+    return limit if end is None else min(end, limit)
 
 
 def _load_scene_duration_seconds(scene_json_path: Path) -> float | None:
@@ -86,28 +95,9 @@ def _load_scene_duration_seconds(scene_json_path: Path) -> float | None:
     return max(durations) if durations else None
 
 
-def observe_replay_state(backend: InProcessBackend, timestamp: float):
-    """读取绝对时间秒制快照并提供回放所需的属性视图。"""
-    observation = backend.observe_at(float(timestamp), format="seconds")
-    payload = dict(observation.context)
-    payload["time"] = float(observation.timestamp)
-    payload["next_scheduled_event_time"] = observation.next_scheduled_event_time
-    aliases = {
-        "gcd_remaining_seconds": "gcd_remaining",
-        "cast_remaining_seconds": "cast_remaining",
-        "downtime_remaining_seconds": "downtime_remaining",
-        "fight_remaining_seconds": "fight_remaining",
-        "current_gcd_seconds": "current_gcd",
-    }
-    for source, target in aliases.items():
-        payload[target] = float(payload.get(source, 0.0) or 0.0)
-    return SimpleNamespace(**payload)
-
-
-def read_replay_cumulative_potency(backend: InProcessBackend, timestamp: float) -> tuple[float, float]:
-    """从秒制观测的独立真实执行 metadata 读取累计威力。"""
-    context = backend.observe_at(float(timestamp), format="seconds").context
-    metrics = context.get("execution_metrics", {})
+def read_replay_cumulative_potency(state: ObservationResult) -> tuple[float, float]:
+    """从最终秒制观测读取真实执行威力，不依赖模型输入或历史长度。"""
+    metrics = state.context.get("execution_metrics", {})
     try:
         return float(metrics["cumulative_potency"]), float(metrics["cumulative_dot_potency"])
     except (KeyError, ValueError, TypeError):
@@ -196,7 +186,7 @@ def _load_replay_cache(
     if reader is not None:
         return reader
 
-    logger.info("回放 cache 缺失或过期，调用转换脚本: %s", config.scene_json_path)
+    logger.info("回放缓存缺失或过期，补编译 %s", config.scene_json_path)
     precompile_raw_training_caches(
         [config.scene_json_path],
         job_tag=job_tag,
@@ -375,10 +365,6 @@ class AutoregressiveReplaySession:
         )
         project_config = load_project_config(job_tag=self.data_spec.job_tag)
         self.skill_book = SkillBook.from_project_config(project_config)
-        mp_recovery = getattr(project_config.system, "mp_recovery", None)
-        self.mp_tick_interval_seconds = (
-            float(mp_recovery.tick_interval_seconds) if mp_recovery is not None else None
-        )
         self._initial_config = config
         self._engine = engine
         self._state_machine = None
@@ -427,25 +413,15 @@ class AutoregressiveReplaySession:
                 f"replay session job_tag mismatch: {self.data_spec.job_tag!r} "
                 f"configured={config.job_tag!r}"
             )
-        self.backend.configure_cache(bool(getattr(config, "use_kv_cache", True)))
-        fight_remaining = None
-        scene_duration = getattr(config, "scene_duration_seconds", None)
-        max_duration = getattr(config, "max_duration_seconds", None)
-        if scene_duration is not None:
-            fight_end = float(scene_duration)
-            if max_duration is not None:
-                fight_end = min(
-                    fight_end,
-                    float(initial_timestamp) + float(max_duration),
-                )
-            fight_remaining = max(0.0, fight_end - float(initial_timestamp))
+        self.backend.configure_cache(config.use_kv_cache)
         init_kwargs = {
             "actual_base_gcd": config.base_gcd,
             "max_history": None,
             "initial_timestamp": initial_timestamp,
         }
-        if fight_remaining is not None:
-            init_kwargs["fight_remaining"] = fight_remaining
+        if config.scene_duration_seconds is not None:
+            fight_end = _trajectory_end_time(config, initial_timestamp)
+            init_kwargs["fight_remaining"] = max(0.0, fight_end - initial_timestamp)
         self.state_machine.init(**init_kwargs)
         return float(initial_timestamp)
 
@@ -473,6 +449,8 @@ class AutoregressiveReplay:
         config: AutoregressiveReplayConfig,
         *,
         session: AutoregressiveReplaySession,
+        sampling_seed: int | None = None,
+        record_decision: Callable[[dict, dict[str, int], list[str], int, torch.Tensor], None] | None = None,
     ):
         if session is None:
             raise ValueError("replay requires a shared session")
@@ -483,10 +461,14 @@ class AutoregressiveReplay:
         self._session = session
         self.backend = self._session.backend
         self.device = self._session.device
+        self._record_decision = record_decision
+        self._sampling_generator = (
+            None if sampling_seed is None else torch.Generator(device=self.device).manual_seed(sampling_seed)
+        )
         self.data_spec = self._session.data_spec
         self.input_contract = self._session.input_contract
         self.vocab = self._session.vocab
-        self._configure_kv_cache(bool(getattr(config, "use_kv_cache", True)))
+        self.backend.configure_cache(config.use_kv_cache)
 
         reader = self._session.load_reader(config)
         if reader.job_tag != self.data_spec.job_tag:
@@ -497,7 +479,6 @@ class AutoregressiveReplay:
         if tuple(reader.skill_feature_names) != tuple(self.data_spec.skill_feature_names):
             raise ValueError("scene compiled cache skill feature layout mismatch")
         self.skill_book = self._session.skill_book
-        self._mp_tick_interval_seconds = self._session.mp_tick_interval_seconds
         self._state_machine = self._session.state_machine
         scene_provider = SceneTemplateProvider(
             reader,
@@ -520,65 +501,11 @@ class AutoregressiveReplay:
             action_is_gcd=self.data_spec.action_is_gcd,
         )
 
-    def _sync_scene_state(self, state) -> object:
-        sync_state = getattr(self.scene_provider, "sync_state", None)
-        if callable(sync_state):
-            return sync_state(state)
-        return state
-
-    def _observe_state(self, timestamp: float):
-        return observe_replay_state(self._state_machine, timestamp)
-
     def _reset_for_trajectory(self, *, initial_timestamp: float = 0.0):
         """恢复独立轨迹的状态机与模型运行时缓存。"""
-        scene_provider = getattr(self, "scene_provider", None)
-        if scene_provider is not None:
-            scene_provider.reset()
+        self.scene_provider.reset()
         self._session.reset(self.config, initial_timestamp=initial_timestamp)
-        return self._observe_state(initial_timestamp)
-
-    def _advance_event_time(
-        self,
-        state,
-        seconds: float,
-        *,
-        interrupt_on_scene_event: bool,
-        end_time: float | None = None,
-    ):
-        """按共用决策调度器推进绝对时间。"""
-        if float(seconds) < -EVENT_TIME_EPSILON:
-            raise ValueError(f"event advance seconds must be >= 0, got {seconds}")
-        return DecisionScheduler(
-            self._state_machine,
-            self._observe_state,
-            self.scene_provider,
-        ).advance_by(
-            state,
-            seconds,
-            interrupt_on_scene_event=interrupt_on_scene_event,
-            end_time=end_time,
-        )
-
-    def _advance_submitted_action(
-        self,
-        state,
-        action_key,
-        submission,
-        *,
-        end_time: float | None = None,
-    ):
-        """按提交结果推进到动作占用结束；实际推进由共用调度器负责。"""
-        skill = self.skill_book.get(action_key)
-        return DecisionScheduler(
-            self._state_machine,
-            self._observe_state,
-            self.scene_provider,
-        ).advance_submitted_action(
-            state,
-            submission,
-            action_kind=skill.kind.value,
-            end_time=end_time,
-        )
+        return self._state_machine.observe_at(initial_timestamp)
 
     def run(self) -> ReplayResult:
         rows, _snapshots, final_state = self._generate_full_trajectory(capture_snapshots=False)
@@ -605,7 +532,7 @@ class AutoregressiveReplay:
                 final_state=final_state,
             )
         ]
-        self._configure_kv_cache(False)
+        self.backend.configure_cache(False)
         try:
             for history_limit in history_limits:
                 rows = [row for row in full_rows if row.forced]
@@ -631,7 +558,7 @@ class AutoregressiveReplay:
                     )
                 )
         finally:
-            self._configure_kv_cache(bool(getattr(self.config, "use_kv_cache", True)))
+            self.backend.configure_cache(self.config.use_kv_cache)
         return tuple(results)
 
     def _generate_full_trajectory(
@@ -649,28 +576,12 @@ class AutoregressiveReplay:
                 else -decision_timing().ogcd_interval_seconds
             )
         state = self._reset_for_trajectory(initial_timestamp=initial_timestamp)
-        action_limit = getattr(self.config, "max_steps", None)
-        max_gcds = getattr(self.config, "max_gcds", None)
-        end_time_candidates: list[float] = []
-        scene_duration_seconds = getattr(self.config, "scene_duration_seconds", None)
-        max_duration_seconds = getattr(self.config, "max_duration_seconds", None)
-        if scene_duration_seconds is not None:
-            end_time_candidates.append(float(scene_duration_seconds))
-        if max_duration_seconds is not None:
-            end_time_candidates.append(
-                float(initial_timestamp) + float(max_duration_seconds)
-            )
-        if end_time_candidates:
-            end_time = min(end_time_candidates)
-        elif action_limit is None and max_gcds is None:
-            # 没有 raw fights 元数据时，仍以状态机提供的战斗剩余时间为边界。
-            end_time = float(state.time) + max(
-                0.0,
-                float(getattr(state, "fight_remaining", 0.0)),
-            )
-        else:
-            # 普通回放仍由动作/GCD 上限控制；GRPO 传入 None 后才使用战斗时间。
-            end_time = None
+        scheduler = DecisionScheduler(self._state_machine, self._state_machine.observe_at, self.scene_provider)
+        action_limit = self.config.max_steps
+        max_gcds = self.config.max_gcds
+        end_time = _trajectory_end_time(self.config, initial_timestamp)
+        if end_time is None and action_limit is None and max_gcds is None:
+            end_time = state.timestamp + max(0.0, state.context["fight_remaining_seconds"])
         gcd_step = 0
         rows = []
 
@@ -678,7 +589,7 @@ class AutoregressiveReplay:
             initial_time = self.config.initial_time_seconds
             if initial_time is None:
                 initial_time = initial_timestamp
-            state = self._sync_scene_state(state)
+            self.scene_provider.sync_state(state)
             forced_result = self._state_machine.submit_action(
                 float(initial_time),
                 self.config.initial_action,
@@ -687,14 +598,13 @@ class AutoregressiveReplay:
                 raise RuntimeError(
                     f"initial action rejected: {self.config.initial_action} ({forced_result.reason})"
                 )
-            state = self._observe_state(float(initial_time))
-            state = self._advance_submitted_action(
-                state,
-                self.config.initial_action,
-                forced_result,
-                end_time=end_time,
+            if initial_time != state.timestamp:
+                state = self._state_machine.observe_at(float(initial_time))
+            initial_kind = self.skill_book.get(self.config.initial_action).kind.value
+            state = scheduler.advance_submitted_action(
+                state, forced_result, action_kind=initial_kind, end_time=end_time,
             )
-            if self.skill_book.get(self.config.initial_action).kind.value == GCD_ACTION_KIND:
+            if initial_kind == GCD_ACTION_KIND:
                 gcd_step += 1
             rows.append(
                 ReplayRow(
@@ -720,7 +630,7 @@ class AutoregressiveReplay:
             else EVENT_SAFETY_LIMIT_WITHOUT_ACTION_CAP
         )
         while True:
-            if end_time is not None and float(state.time) >= end_time - EVENT_TIME_EPSILON:
+            if end_time is not None and state.timestamp >= end_time - EVENT_TIME_EPSILON:
                 break
             if action_limit is not None and len(rows) >= action_limit:
                 break
@@ -732,28 +642,24 @@ class AutoregressiveReplay:
                     "autoregressive replay exceeded its event safety limit "
                     f"({max_event_count}) before reaching the requested target"
                 )
-            state = self._sync_scene_state(state)
-            next_observation = float(state.time) + gcd_request_delay(state)
-            decision_canonical = self._state_machine.observe_at(
-                float(state.time),
-                format="vector",
-                next_observation_timestamp=next_observation,
-            ).context if capture_snapshots else None
-            decision_markers = tuple(
-                dict(marker) for marker in getattr(self._state_machine, "history_markers", ())
-            ) if capture_snapshots else ()
-            gcd_phase = is_gcd_decision(state.gcd_remaining)
+            self.scene_provider.sync_state(state)
+            decision_canonical = observe_live_context(self._state_machine, state)
+            decision_markers = getattr(self._state_machine, "history_markers", ())
+            if capture_snapshots:
+                decision_markers = tuple(dict(marker) for marker in decision_markers)
+            gcd_phase = is_gcd_decision(state.context["gcd_remaining_seconds"])
             try:
-                row = self._predict_row(
-                    state,
+                row = self._predict_from_canonical(
+                    decision_canonical,
+                    gcd_phase=gcd_phase,
                     gcd_step=gcd_step,
+                    max_history=self.config.max_history,
+                    history_markers=decision_markers,
                 )
             except NoLegalActionError:
-                advanced = DecisionScheduler(
-                    self._state_machine, self._observe_state, self.scene_provider,
-                ).advance_to_next_decision(state, end_time=end_time)
+                advanced = scheduler.advance_to_next_decision(state, end_time=end_time)
                 if advanced is None:
-                    if end_time is not None and float(state.time) >= end_time - EVENT_TIME_EPSILON:
+                    if end_time is not None and state.timestamp >= end_time - EVENT_TIME_EPSILON:
                         break
                     raise RuntimeError("live state has no legal action and no future time event") from None
                 state = advanced
@@ -762,18 +668,13 @@ class AutoregressiveReplay:
                 wait_seconds = gcd_request_delay(state)
                 if wait_seconds <= EVENT_TIME_EPSILON:
                     raise RuntimeError("selected ogcd_wait while GCD is already ready")
-                next_observation = float(state.time) + gcd_request_delay(state)
+                next_observation = state.timestamp + wait_seconds
                 self._state_machine.record_policy_action(
-                    float(state.time),
+                    state.timestamp,
                     OGCD_WAIT_ACTION_KEY,
                     next_observation,
                 )
-                state = self._advance_event_time(
-                    state,
-                    wait_seconds,
-                    interrupt_on_scene_event=False,
-                    end_time=end_time,
-                )
+                state = scheduler.advance_by(state, wait_seconds, end_time=end_time)
                 if capture_snapshots:
                     snapshots.append(
                         ReplaySnapshot(decision_canonical, row, gcd_phase, decision_markers)
@@ -781,15 +682,11 @@ class AutoregressiveReplay:
                 rows.append(row)
                 continue
             selected_skill = self.skill_book.get(row.action_key)
-            result = self._state_machine.submit_action(float(state.time), row.action_key)
+            result = self._state_machine.submit_action(state.timestamp, row.action_key)
             if not result.accepted:
                 raise RuntimeError(f"selected action rejected: {row.action_key} ({result.reason})")
-            state = self._observe_state(float(state.time))
-            state = self._advance_submitted_action(
-                state,
-                row.action_key,
-                result,
-                end_time=end_time,
+            state = scheduler.advance_submitted_action(
+                state, result, action_kind=selected_skill.kind.value, end_time=end_time,
             )
 
             if selected_skill.kind.value == GCD_ACTION_KIND:
@@ -809,27 +706,13 @@ class AutoregressiveReplay:
 
         return rows, tuple(snapshots), state
 
-    def _predict_row(
-        self,
-        state,
-        *,
-        gcd_step: int,
-        max_history: int | None = None,
-    ) -> ReplayRow:
-        batch, action_keys = self.batcher.build(state, max_history=max_history)
-        return self._score_row(
-            batch,
-            action_keys,
-            gcd_step=gcd_step,
-        )
-
     def _predict_from_canonical(
         self,
         canonical: dict[str, object],
         *,
         gcd_phase: bool,
         gcd_step: int,
-        max_history: int,
+        max_history: int | None,
         history_markers=(),
     ) -> ReplayRow:
         batch, action_keys = self.batcher.build_from_canonical(
@@ -838,19 +721,6 @@ class AutoregressiveReplay:
             max_history=max_history,
             history_markers=history_markers,
         )
-        return self._score_row(
-            batch,
-            action_keys,
-            gcd_step=gcd_step,
-        )
-
-    def _score_row(
-        self,
-        batch,
-        action_keys: list[str],
-        *,
-        gcd_step: int,
-    ) -> ReplayRow:
         raw_logits = self.backend.raw_logits(batch, action_keys)
         logits = apply_repetition_penalty(
             raw_logits,
@@ -859,8 +729,8 @@ class AutoregressiveReplay:
         )[0].float()
 
         legal_mask = batch["action_legal_mask"][0].bool()
-        legal_indices = legal_mask.nonzero(as_tuple=True)[0]
-        if legal_indices.numel() == 0:
+        legal = legal_mask.tolist()
+        if not any(legal):
             raise NoLegalActionError("live state has no legal action")
         legal_logits = logits.masked_fill(~legal_mask, float("-inf"))
         order = torch.argsort(legal_logits, descending=True)
@@ -871,19 +741,22 @@ class AutoregressiveReplay:
             probabilities = torch.softmax(legal_logits / self.config.temperature, dim=-1)
             probabilities = _apply_top_p(probabilities, order, self.config.top_p)
             selected_index = int(torch.multinomial(
-                probabilities, 1, generator=getattr(self, "_sampling_generator", None),
+                probabilities, 1, generator=self._sampling_generator,
             ).item())
+        if self._record_decision is not None:
+            self._record_decision(
+                batch, self.batcher.context_metadata, action_keys, selected_index, probabilities[selected_index],
+            )
+
+        # 每个向量只搬回主机一次，避免逐候选读取 GPU 标量。
+        scores = logits.tolist()
+        probs = probabilities.tolist()
         return ReplayRow(
             gcd_step=gcd_step,
             action_key=action_keys[selected_index],
-            probability=float(probabilities[selected_index].item()),
+            probability=probs[selected_index],
             top_actions=tuple(
-                (
-                    action_keys[index],
-                    float(logits[index].item()),
-                    float(probabilities[index].item()),
-                    bool(legal_mask[index].item()),
-                )
+                (action_keys[index], scores[index], probs[index], legal[index])
                 for index in order[: self.config.top_k].tolist()
             ),
         )
@@ -899,14 +772,8 @@ class AutoregressiveReplay:
         output_gcds = max((row.gcd_step for row in rows), default=0)
         if final_state is None:
             cumulative_potency = cumulative_dot_potency = None
-        elif hasattr(final_state, "cumulative_potency"):
-            cumulative_potency = float(final_state.cumulative_potency)
-            cumulative_dot_potency = float(final_state.cumulative_dot_potency)
         else:
-            cumulative_potency, cumulative_dot_potency = read_replay_cumulative_potency(
-                self._state_machine,
-                float(final_state.time),
-            )
+            cumulative_potency, cumulative_dot_potency = read_replay_cumulative_potency(final_state)
         ppg = (
             None
             if output_gcds <= 0 or cumulative_potency is None or cumulative_dot_potency is None
@@ -928,13 +795,6 @@ class AutoregressiveReplay:
             cumulative_dot_potency=cumulative_dot_potency,
             ppg=ppg,
         )
-
-    def _configure_kv_cache(self, enabled: bool) -> None:
-        """只负责通知模型开启或清空部署缓存，不持有 K/V 张量。"""
-        backend = getattr(self, "backend", None)
-        if backend is None:
-            return
-        backend.configure_cache(enabled)
 
 
 def _create_backend(config: AutoregressiveReplayConfig) -> PolicyBackend:
@@ -973,11 +833,3 @@ def _apply_top_p(
     filtered_probabilities = torch.zeros_like(probabilities)
     filtered_probabilities[kept_indices] = probabilities[kept_indices]
     return filtered_probabilities / filtered_probabilities.sum()
-
-
-def _resolve_device(name: str) -> torch.device:
-    if name == "cuda":
-        if not torch.cuda.is_available():
-            raise RuntimeError("autoregressive replay requested CUDA, but CUDA is unavailable")
-        return torch.device("cuda")
-    return torch.device("cpu")

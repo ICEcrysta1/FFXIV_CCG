@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from common.data.layout import percentile_bucket as _percentile_bucket
 
-from ..config.validation import _validate_integer, _validate_report_code
+from ..config.validation import _validate_report_code, validate_integer
 
 
 def _is_anonymous_report(code: object) -> bool:
@@ -39,10 +39,9 @@ class HistoricalReport:
     def bucket(self) -> str:
         return _percentile_bucket(self.percentile)
 
-    def ranking_metadata(self, metric: str) -> dict:
+    def ranking_metadata(self) -> dict:
         """记录 FFLogs 历史排名口径；此百分位不代表训练 PPG 分位数。"""
         return {
-            "metric": metric,
             "comparison": "rankings",
             "timeframe": "historical",
             "percentile": self.percentile,
@@ -66,7 +65,7 @@ def _historical_report_from_rank(
     try:
         report = rank["report"]
         code = _validate_report_code(report["code"])
-        fight_id = _validate_integer(report["fightID"], "fight_id", minimum=1)
+        fight_id = validate_integer(report["fightID"], "fight_id", minimum=1)
         percentile = rank["historicalPercent"]
         _percentile_bucket(percentile)
         amount = float(rank["amount"])

@@ -24,7 +24,9 @@ def test_export_config_reads_shared_and_export_env(monkeypatch, tmp_path):
     checkpoint = checkpoint_dir / "best.pt"
     checkpoint.write_bytes(b"checkpoint")
     profile = tmp_path / "profile.json"
-    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_CHECKPOINT", str(checkpoint))
+    monkeypatch.setattr(export_config_module, "resolve_policy_model_config_path", lambda: tmp_path / "model.yaml")
+    monkeypatch.setenv("TRAINING_MODEL_CHECKPOINT", str(checkpoint))
+    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_CHECKPOINT", str(tmp_path / "replay-only.pt"))
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_ORT_PROVIDER", "CPUExecutionProvider")
     monkeypatch.setenv("ONNX_EXPORT_DEPLOYMENT_PROFILE", str(profile))
     monkeypatch.setenv("ONNX_EXPORT_OPSET", "19")
@@ -63,6 +65,8 @@ def test_export_config_ignores_legacy_onnx_package_env(monkeypatch, tmp_path):
         tmp_path / "artifacts" / "exports" / "black_mage" / "artzip_bc"
     ).resolve()
     assert config.output_dir != legacy_package.resolve()
+    with pytest.raises(ValueError, match="deployment directory"):
+        load_export_config(checkpoint=checkpoint, output_dir=legacy_package / "wrong.onnx")
 
 
 def test_parity_config_reads_dedicated_env(monkeypatch, tmp_path):

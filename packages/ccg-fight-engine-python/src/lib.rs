@@ -11,7 +11,6 @@ use fight_engine::engine::EngineRules;
 use fight_engine::engine::sessions::{
     MAX_CAPACITY, SessionOptions, SessionResult, SimulationEngine, SimulationSession,
 };
-use fight_engine::outputs::build_death_token;
 use fight_engine::state::ExternalCombatEvent;
 use fight_engine_black_mage::BlackMage;
 use fight_engine_machinist::Machinist;
@@ -347,18 +346,6 @@ fn encode_observation(result: SessionResult<Value>) -> Result<(f64, Option<f64>,
     ))
 }
 
-#[pyfunction]
-fn death_token_packet(
-    py: Python<'_>,
-    timestamp: f64,
-    history_cursor: u64,
-) -> PyResult<Bound<'_, PyBytes>> {
-    let packet = py
-        .detach(|| packet::encode(&build_death_token(timestamp, history_cursor)))
-        .map_err(PyRuntimeError::new_err)?;
-    Ok(PyBytes::new(py, &packet))
-}
-
 #[pymodule]
 fn fight_engine_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // 内容由编译器嵌入，旧轮子不会读取运行目录的新 schema 冒充新契约。
@@ -377,6 +364,5 @@ fn fight_engine_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_QUEUE_CAPACITY", MAX_CAPACITY)?;
     module.add_class::<PythonEngine>()?;
     module.add_class::<PythonSession>()?;
-    module.add_function(wrap_pyfunction!(death_token_packet, module)?)?;
     Ok(())
 }

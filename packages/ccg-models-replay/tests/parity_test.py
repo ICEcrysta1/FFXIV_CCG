@@ -155,6 +155,18 @@ def test_parity_failure_writes_auditable_partial_report(
     assert report["parity"]["decisions"][0]["max_diff_action"] == "fire_iii"
     assert report["rollout"]["action_sequence_match"] is False
 
+    for options, message in [
+        ({"tolerance": 1.0}, "fixed by manifest precision"),
+        ({"configs": [replace(config, policy_precision="float16" if precision != "float16" else "float32")]},
+         "differs from the existing deployment package"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            parity_module.run_rollout_parities(
+                options.get("configs", [config]), tolerance=options.get("tolerance"),
+                onnx_package_path=tmp_path / "deployment", provider="CPUExecutionProvider",
+                output_paths=[output], release_gate=True,
+            )
+
     recorded = []
     monkeypatch.setattr(
         parity_module,

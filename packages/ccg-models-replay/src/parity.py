@@ -40,7 +40,17 @@ def run_rollout_parities(
     if any(config.checkpoint_path != first.checkpoint_path or config.device != first.device for config in configs):
         raise ValueError("parallel parity requires one checkpoint and device")
     compared = OrtPolicyBackend(onnx_package_path, provider=provider)
-    resolved_tolerance = parity_max_abs_tolerance(compared.contract.precision) if tolerance is None else float(tolerance)
+    precision = compared.contract.precision
+    required_tolerance = parity_max_abs_tolerance(precision)
+    resolved_tolerance = required_tolerance if tolerance is None else float(tolerance)
+    if release_gate:
+        if any(config.policy_precision not in (None, precision) for config in configs):
+            raise ValueError("configured export precision differs from the existing deployment package")
+        if resolved_tolerance != required_tolerance:
+            raise ValueError(
+                f"formal release parity tolerance is fixed by manifest precision: "
+                f"{precision} requires {required_tolerance}, got {resolved_tolerance}"
+            )
     if not math.isfinite(resolved_tolerance) or resolved_tolerance < 0:
         raise ValueError("parity tolerance must be finite and >= 0")
     artifacts = parity_artifact_bindings(

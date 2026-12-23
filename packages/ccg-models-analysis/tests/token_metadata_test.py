@@ -102,15 +102,8 @@ def test_compact_causal_analysis_preserves_gathered_skill_ids_and_absolute_state
         captured.append((kwargs["batch"], kwargs["encoded"], result))
         return result
 
-    monkeypatch.setattr(analysis_common, "_load_model_analysis_context", lambda **_kwargs: runtime)
     monkeypatch.setattr(analysis_common, "build_token_metadata", capture_metadata)
-    context = analysis_common.load_analysis_context(
-        checkpoint_path=runtime.checkpoint_path, source_path=source,
-        raw_root=tmp_path, cache_dir=tmp_path / ".cache", max_history=4,
-        cache_shard_size=1, cache_max_shards=1, output_dir=tmp_path,
-        max_samples=len(dataset), max_tokens=512, batch_size=len(dataset),
-        device_name="cpu", precision="float32",
-    )
+    context = analysis_common.extract_layer_features(runtime, max_samples=len(dataset), max_tokens=512, batch_size=len(dataset))
     assert len(captured) == 1
     metadata_batch, encoded, metadata = captured[0]
     prepared = encoder.encode(raw_batch)

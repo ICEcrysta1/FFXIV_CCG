@@ -7,10 +7,10 @@ from curl_cffi import requests as cf_requests
 from ..config.constants import BROWSER_FINGERPRINT, MAX_EVENTS
 from ..config.validation import (
     _validate_alphanumeric,
-    _validate_integer,
     _validate_integer_list,
     _validate_ranking_metric,
     _validate_report_code,
+    validate_integer,
 )
 from ..contracts.models import FightInfo, ReportMeta
 from ..contracts.report import _adapt_report_metadata
@@ -124,7 +124,7 @@ class FFLogsV2Client:
         """获取报告、战斗及角色元数据，生成离线分析报告上下文。"""
         report_code = _validate_report_code(report_code)
         if player_fight_id is not None:
-            player_fight_id = _validate_integer(player_fight_id, "player_fight_id", minimum=1)
+            player_fight_id = validate_integer(player_fight_id, "player_fight_id", minimum=1)
         player_details_field = (
             f"playerDetails(fightIDs: [{player_fight_id}])"
             if player_fight_id is not None else ""
@@ -173,9 +173,9 @@ class FFLogsV2Client:
     ) -> list[dict]:
         """拉取报告事件（V2 分页）。"""
         report_code = _validate_report_code(report_code)
-        max_pages = _validate_integer(max_pages, "max_pages", minimum=1)
+        max_pages = validate_integer(max_pages, "max_pages", minimum=1)
         if source_id is not None:
-            source_id = _validate_integer(source_id, "source_id", minimum=1)
+            source_id = validate_integer(source_id, "source_id", minimum=1)
         all_events: list[dict] = []
         next_ts: int | None = start_time
 
@@ -314,16 +314,16 @@ class FFLogsV2Client:
         partition: int | None = None,
     ) -> dict:
         """获取 encounter 排行。"""
-        encounter_id = _validate_integer(encounter_id, "encounter_id", minimum=1)
-        bracket = _validate_integer(bracket, "bracket", minimum=0)
-        page = _validate_integer(page, "page", minimum=1)
+        encounter_id = validate_integer(encounter_id, "encounter_id", minimum=1)
+        bracket = validate_integer(bracket, "bracket", minimum=0)
+        page = validate_integer(page, "page", minimum=1)
         metric = _validate_ranking_metric(metric)
         if spec_name is not None:
             spec_name = _validate_alphanumeric(spec_name, "spec_name")
         if class_name is not None:
             class_name = _validate_alphanumeric(class_name, "class_name")
         if partition is not None:
-            partition = _validate_integer(partition, "partition", minimum=1)
+            partition = validate_integer(partition, "partition", minimum=1)
         filters = []
         if spec_name:
             filters.append(f'specName: "{spec_name}"')
@@ -357,7 +357,7 @@ class FFLogsV2Client:
 
     def get_encounter_details(self, encounter_id: int) -> dict:
         """获取副本的基础信息。"""
-        encounter_id = _validate_integer(encounter_id, "encounter_id", minimum=1)
+        encounter_id = validate_integer(encounter_id, "encounter_id", minimum=1)
         data = self.query(f"""query {{ worldData {{ encounter(id: {encounter_id}) {{
             id name
         }} }} }}""")
@@ -369,7 +369,7 @@ class FFLogsV2Client:
     def resolve_ranking_character_id(self, report_code: str, player_name: str, server_id: int) -> int | None:
         """无 Lodestone ID 的公开角色按姓名与服务器定位，避免同名角色混淆。"""
         report_code = _validate_report_code(report_code)
-        server_id = _validate_integer(server_id, "server_id", minimum=1)
+        server_id = validate_integer(server_id, "server_id", minimum=1)
         data = self.query(f"""query {{ reportData {{ report(code: "{report_code}") {{
             rankedCharacters {{ id name hidden server {{ id }} }}
         }} }} }}""")
@@ -387,15 +387,15 @@ class FFLogsV2Client:
     ) -> dict:
         """读取 API 默认或指定分区的角色历史击杀，使用历史排名百分位。"""
         if lodestone_id is not None:
-            lodestone_id = _validate_integer(lodestone_id, "lodestone_id", minimum=1)
+            lodestone_id = validate_integer(lodestone_id, "lodestone_id", minimum=1)
             selector = f"lodestoneID: {lodestone_id}"
         else:
-            character_id = _validate_integer(character_id, "character_id", minimum=1)
+            character_id = validate_integer(character_id, "character_id", minimum=1)
             selector = f"id: {character_id}"
-        encounter_id = _validate_integer(encounter_id, "encounter_id", minimum=1)
+        encounter_id = validate_integer(encounter_id, "encounter_id", minimum=1)
         partition_filter = ""
         if partition is not None:
-            partition = _validate_integer(partition, "partition", minimum=1)
+            partition = validate_integer(partition, "partition", minimum=1)
             partition_filter = f"partition: {partition},"
         spec_name = _validate_alphanumeric(spec_name, "spec_name")
         metric = _validate_ranking_metric(metric)

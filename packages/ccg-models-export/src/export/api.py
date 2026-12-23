@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..config.config import OnnxExportConfig
 from .builder import build_package as _build_package
-from .publish import rename_with_retry
+from .publish import publish_directory
 
 
 def export_from_config(config: OnnxExportConfig) -> Path:
@@ -57,19 +57,8 @@ def export_package(
             ort_provider=ort_provider,
             validation_devices=validation_devices,
         )
-        _publish_directory(temp_dir, output_dir, overwrite=overwrite)
+        publish_directory(temp_dir, output_dir, overwrite=overwrite)
     except BaseException:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
     return output_dir
-
-
-def _publish_directory(temp_dir: Path, output_dir: Path, *, overwrite: bool) -> None:
-    from .publish import publish_directory
-
-    publish_directory(
-        temp_dir,
-        output_dir,
-        overwrite=overwrite,
-        rename_with_retry_fn=rename_with_retry,
-    )

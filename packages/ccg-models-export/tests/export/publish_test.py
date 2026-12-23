@@ -5,7 +5,7 @@ from __future__ import annotations
 from ccg_models_export.export import publish as publish_module
 
 
-def test_publish_directory_retries_transient_windows_access_denied(monkeypatch):
+def test_publish_directory_retries_transient_windows_access_denied(monkeypatch, tmp_path):
     attempts = {"count": 0}
 
     class FlakyPath:
@@ -15,10 +15,6 @@ def test_publish_directory_retries_transient_windows_access_denied(monkeypatch):
                 raise PermissionError(5, "access denied")
 
     monkeypatch.setattr(publish_module.time, "sleep", lambda _seconds: None)
-    publish_module.rename_with_retry(
-        FlakyPath(),
-        object(),
-        operation="test rename",
-    )
+    publish_module.publish_directory(FlakyPath(), tmp_path / "new", overwrite=False)
 
     assert attempts["count"] == 3

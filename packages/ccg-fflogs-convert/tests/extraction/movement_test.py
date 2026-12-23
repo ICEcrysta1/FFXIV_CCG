@@ -6,14 +6,11 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from ccg_fflogs_convert import (
-    build_skill_book,
-    convert_report_payload,
-    detect_forced_movement_windows,
-    load_convert_fflogs_config,
-    load_job_project_config,
-)
+from ccg_fflogs_convert.config import load_convert_fflogs_config
 from ccg_fflogs_convert.extraction import movement as movement_module
+from ccg_fflogs_convert.extraction.movement import detect_forced_movement_windows
+from ccg_fflogs_convert.pipeline import convert_report_payload
+from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 
 from common.context.contracts import SLIDECAST_WINDOW_SECONDS
 

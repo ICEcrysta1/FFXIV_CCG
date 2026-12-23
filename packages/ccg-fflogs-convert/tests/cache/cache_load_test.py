@@ -12,12 +12,12 @@ from pathlib import Path
 def capture_cases():
     """只用两个小型固定轨迹，经过真实桥接、raw bank 和正式 live 编码器。"""
     import torch
-    from ccg_fflogs_convert import build_training_samples
-    from ccg_fflogs_convert.scene.scene_context import (
+    from ccg_fflogs_convert.scene import (
         build_target_count_window_token as target_count_window_token,
     )
     from ccg_fflogs_convert.source.source_reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
+    from ccg_fflogs_convert.training.training import build_training_samples
     from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
     from ccg_models_replay.context import (
         LiveBatchBuilder,

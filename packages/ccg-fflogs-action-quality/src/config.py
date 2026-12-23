@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,13 +14,14 @@ from common.configuration.environment import (
     resolve_project_path,
 )
 from common.configuration.yaml import load_yaml_mapping
+from common.data.layout import find_source_stage
 from common.policy.config import (
     PROJECT_ROOT,
     load_policy_config,
     resolve_policy_model_config_path,
 )
 
-RUNTIME = Path(__file__).parent / "runtime" / "run.cjs"
+RUNTIME = Path(__file__).parent / "runtime" / "pool.cjs"
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,26 @@ class BridgeConfig:
     timeout: float
     max_workers: int
     memory_budget_mb: int = 2048
+    analyzer_commit: str | None = None
+
+
+def _analyzer_commit(root: Path) -> str | None:
+    """预检和写入共用批次启动时确认的干净版本。"""
+    try:
+        status = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain=v2", "--branch", "--untracked-files=normal"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = status.stdout.splitlines()
+    if status.returncode or any(not line.startswith("# ") for line in lines):
+        return None
+    for line in lines:
+        if line.startswith("# branch.oid "):
+            commit = line.removeprefix("# branch.oid ")
+            return None if commit == "(initial)" else commit
+    return None
 
 
 def node_environment() -> dict[str, str]:
@@ -68,14 +90,14 @@ def load_bridge_config() -> BridgeConfig:
     configured_node = os.environ.get("ACTION_QUALITY_NODE")
     local_node = PROJECT_ROOT / ".node" / "runtime" / "bin" / "node"
     node = configured_node if configured_node and configured_node != "node" else str(local_node)
-    return BridgeConfig(analyzer, modules, node, timeout, max_workers, int(memory_value))
+    return BridgeConfig(analyzer, modules, node, timeout, max_workers, int(memory_value), _analyzer_commit(analyzer))
 
 
 def default_raw_root() -> Path:
     """从模型输入阶段定位同级 raw，避免重复评估 annotated 文件。"""
     config = load_policy_config(resolve_policy_model_config_path())
     source = resolve_project_path(config["raw_data_dir"], project_root=PROJECT_ROOT)
-    annotated = next((part for part in (source, *source.parents) if part.name == "annotated"), None)
-    if annotated is None:
+    stage = find_source_stage(source)
+    if stage is None or stage.name == "raw":
         return source
-    return annotated.with_name("raw") / source.relative_to(annotated)
+    return stage.with_name("raw") / source.relative_to(stage)

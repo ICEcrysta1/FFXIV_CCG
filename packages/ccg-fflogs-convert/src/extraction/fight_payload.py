@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..config import MovementDetectionConfig
 from ..config.constants import DOWNTIME_BOUNDARY_MARGIN, _round_time
-from ..scene.scene_context import (
+from ..scene import (
     build_forced_movement_context,
     build_raid_buff_window_context,
     build_scene_context,

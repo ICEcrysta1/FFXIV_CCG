@@ -428,7 +428,7 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
     assert cache_compile.precompile_raw_training_caches(
         [source], job_tag="black_mage", normalizer=normalizer, cache_dir=cache_dir,
         int_dtype=torch.int32, float_dtype=torch.float32, shard_size=768, engine=engine,
-    ) == [source]
+    ) == []
     assert compiled == [source]
 
     # checkpoint caller 提供保存的契约后，不应重新读取当前动作配置或启动转换器。
@@ -693,6 +693,7 @@ def test_conversion_inventory_only_reloads_changed_and_new_caches(scene_cache, m
         return str(task[0]), 1, 1
 
     monkeypatch.setattr(cache_compile, "_compile_raw_source_worker", compile_worker)
-    assert cache_compile.precompile_raw_training_caches([*sources, new], **args) == [*sources, new]
+    # 模拟 worker 只报告成功却未写入有效文件，复核后只能计入未变化的第一份。
+    assert cache_compile.precompile_raw_training_caches([*sources, new], **args) == [sources[0]]
     assert set(compiled) == expected
     assert set(reads) == expected

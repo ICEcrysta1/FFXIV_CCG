@@ -8,7 +8,7 @@ function describeError(error) {
 
 async function start() {
   const {bootstrap} = require('./bootstrap.cjs');
-  bootstrap(workerData.analyzer_root, workerData.node_modules, {skipChdir: true});
+  bootstrap(workerData.analyzer_root, workerData.node_modules);
   const {analyze} = require('./analyze.cjs');
   let busy = false;
 

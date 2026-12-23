@@ -12,7 +12,11 @@ import torch
 
 from common.policy.data import DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel
-from common.pytorch.serialization import safe_torch_load, stringify_paths
+from common.pytorch.serialization import (
+    read_checkpoint_metadata,
+    safe_torch_load,
+    stringify_paths,
+)
 
 from ..config import RunConfig
 
@@ -94,6 +98,7 @@ class CheckpointCandidate:
     epoch: int
     max_files: int | None | UnknownMaxFiles
     validation_files: int | None
+    is_grpo: bool
 
 
 @dataclass(frozen=True)
@@ -102,16 +107,6 @@ class SkippedCheckpoint:
 
     path: Path
     error: str
-
-
-def _read_checkpoint_metadata(path: Path) -> Mapping[str, object]:
-    """只读取 checkpoint 元数据，不加载权重 storage。"""
-    path = Path(path)
-    # meta 设备只避免把 tensor 放到 CPU；mmap 才能避免为列目录读取完整 storage。
-    payload = safe_torch_load(path, mmap=True, map_location="meta")
-    if not isinstance(payload, Mapping):
-        raise TypeError(f"checkpoint must be a mapping: {path}")
-    return payload
 
 
 def _checkpoint_max_files(checkpoint: Mapping[str, object]) -> int | None | UnknownMaxFiles:
@@ -185,7 +180,7 @@ def _validate_resume_optimizer(checkpoint: Mapping[str, object], config: RunConf
 
 def read_checkpoint_epoch(path: Path) -> int:
     """只读取 checkpoint 载荷里的 epoch，不加载权重数据。"""
-    payload = _read_checkpoint_metadata(path)
+    payload = read_checkpoint_metadata(path)
     return _normalized_checkpoint_epoch(payload)
 
 
@@ -206,14 +201,15 @@ def collect_checkpoint_candidates(
     skipped: list[SkippedCheckpoint] = []
     for path in sorted(Path(output_dir).glob("*.pt")):
         try:
-            payload = _read_checkpoint_metadata(path)
+            payload = read_checkpoint_metadata(path)
             candidate = CheckpointCandidate(
                 path=path,
                 epoch=_normalized_checkpoint_epoch(payload),
                 max_files=_checkpoint_max_files(payload),
                 validation_files=_checkpoint_validation_files(payload),
+                is_grpo=bool(payload.get("grpo_checkpoint")),
             )
-        except Exception as exc:  # 单个损坏/非法 `.pt` 不应让整个清单不可用。
+        except Exception as exc:  # noqa: BLE001 -- 单个损坏的文件不应中断扫描
             logger.warning("跳过无法读取的 checkpoint: %s (%s)", path, exc)
             skipped.append(SkippedCheckpoint(path=path, error=str(exc)))
             continue

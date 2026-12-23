@@ -1,6 +1,5 @@
 """验证单场下载、事件完整性和输出路径。"""
 
-from types import SimpleNamespace
 
 import pytest
 from ccg_fflogs_download import FFLogsV2Client
@@ -19,10 +18,11 @@ def test_single_download_resolves_last_fight_and_fetches_full_events(monkeypatch
     monkeypatch.setattr(client, "get_fight_events", get_events)
     monkeypatch.setattr(client, "get_damage_table", lambda *args: {"entries": []})
     output = tmp_path / "single.json.br"
-    args = SimpleNamespace(url="https://www.fflogs.com/reports/ABC123?fight=last&source=1",
-                           report=None, fight=None, source=None, events_only=events_only,
-                           damage_only=False, output=str(output), output_dir=None)
-    single._cmd_single(client, args)
+    single.download_single(
+        client, url="https://www.fflogs.com/reports/ABC123?fight=last&source=1",
+        report=None, fight_id=0, source_id=None, output=str(output), output_dir="data",
+        mode="events-only" if events_only else "default",
+    )
     payload = read_json(output)
     assert payload["fight_id"] == 33
     assert payload["source_id"] == 1
@@ -38,19 +38,19 @@ def test_incomplete_download_does_not_create_output(monkeypatch, tmp_path, analy
         raise RuntimeError("不完整事件")
     monkeypatch.setattr(client, "get_fight_events", fail)
     output = tmp_path / "report.json.br"
-    args = SimpleNamespace(url=None, report="ABC123", fight=33, source=1,
-                           events_only=True, damage_only=False, output=str(output), output_dir=None)
     with pytest.raises(RuntimeError, match="不完整事件"):
-        single._cmd_single(client, args)
+        single.download_single(
+            client, url=None, report="ABC123", fight_id=33, source_id=1,
+            mode="events-only", output=str(output), output_dir="data",
+        )
     assert not output.exists()
 
 
 def test_single_download_rejects_plain_json_before_api_request(monkeypatch, tmp_path):
     client = FFLogsV2Client("id", "secret")
     monkeypatch.setattr(client, "get_report_fights", lambda *_args: pytest.fail("must reject before API request"))
-    args = SimpleNamespace(
-        url=None, report="ABC123", fight=33, source=1,
-        output=str(tmp_path / "report.json"),
-    )
     with pytest.raises(ValueError, match=".json.br"):
-        single._cmd_single(client, args)
+        single.download_single(
+            client, url=None, report="ABC123", fight_id=33, source_id=1,
+            output=str(tmp_path / "report.json"), output_dir="data", mode="default",
+        )

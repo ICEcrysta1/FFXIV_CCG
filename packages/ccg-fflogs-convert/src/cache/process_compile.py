@@ -9,11 +9,9 @@ import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import suppress
-from dataclasses import asdict
 from multiprocessing.connection import Connection
 from multiprocessing.util import Finalize
 from queue import Empty
-from types import SimpleNamespace
 
 _WORKER_ENGINE = None
 
@@ -210,13 +208,11 @@ def _serve_backend_requests(connection: Connection, child_endpoint: Connection, 
                 elif operation == "close":
                     close_backend()
                     value = None
-                elif operation in ("init", "facts", "replay"):
+                elif operation in ("init", "replay"):
                     if backend is None:
                         raise RuntimeError("worker does not own a simulation queue")
                     if operation == "init":
                         value = backend.init(**request["kwargs"])
-                    elif operation == "facts":
-                        value = asdict(backend.apply_external_events(request["events"]))
                     else:
                         packet = backend.replay_policy_sequence_packet(
                             request["requests_json"], request["facts_json"],
@@ -283,9 +279,6 @@ class _ProcessBackendProxy:
 
     def init(self, **kwargs):
         return self._request("init", kwargs=kwargs)["value"]
-
-    def apply_external_events(self, events):
-        return SimpleNamespace(**self._request("facts", events=events)["value"])
 
     def replay_policy_sequence(self, requests, facts, *, fight_duration, policy_action_key):
         response = self._request(

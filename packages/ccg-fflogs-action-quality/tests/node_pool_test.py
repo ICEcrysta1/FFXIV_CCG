@@ -59,6 +59,8 @@ def analyze(message):
             sys.stderr.flush()
         if cancelled.wait(30 if mode == 'hang' else source.get('delay', 0)):
             send({'id': message['id'], 'type': 'error', 'error': {'message': 'cancelled'}})
+        elif mode == 'timeout':
+            send({'id': message['id'], 'type': 'error', 'error': {'name': 'TimeoutError', 'message': 'deadline'}})
         elif mode == 'error':
             send({'id': message['id'], 'type': 'error',
                   'error': {'name': 'Error', 'message': 'task failed', 'stack': 'stub task failed'}})
@@ -102,7 +104,7 @@ def fake_config(tmp_path):
     executable = tmp_path / "fake-node"
     executable.write_text(f"#!{sys.executable}\n" + FAKE_NODE, encoding="utf-8")
     executable.chmod(0o755)
-    runtime = tmp_path / "run.cjs"
+    runtime = tmp_path / "pool.cjs"
     runtime.write_text("", encoding="utf-8")
     return BridgeConfig(tmp_path, tmp_path / "deps", str(executable), 3, 2), runtime
 
@@ -178,7 +180,7 @@ def test_concurrent_ids_reuse_host_and_apply_backpressure(fake_config, monkeypat
         assert max(result["peak"] for result in results) == 2
         assert all(result["credentials"] == [] for result in results)
         assert all(result["workers"] == 2 and result["memory_budget_mb"] == 2048 for result in results)
-        assert results[0]["arguments"] == ["--expose-gc", str(runtime.resolve()), "--pool"]
+        assert results[0]["arguments"] == ["--expose-gc", str(runtime.resolve())]
     assert_reaped(pool)
 
 
@@ -192,11 +194,12 @@ def test_task_error_does_not_poison_host(fake_config):
     assert_reaped(pool)
 
 
-def test_timeout_releases_slot_and_ignores_late_cancel_result(fake_config):
+@pytest.mark.parametrize("mode", ["hang", "timeout"])
+def test_timeout_releases_slot_and_ignores_late_cancel_result(fake_config, mode):
     config, runtime = fake_config
     with node_pool.NodePool(replace(config, timeout=0.25), workers=1, runtime=runtime) as pool:
         with pytest.raises(subprocess.TimeoutExpired):
-            pool.annotate(request(mode="hang"))
+            pool.annotate(request(mode=mode))
         pid = pool._process.pid
         result = pool.annotate(request("after-timeout"))
         assert result["source_id"] == "after-timeout"
@@ -347,7 +350,10 @@ let count = 0;
 exports.analyze = async request => {
   const source = JSON.parse(request.source);
   count += 1;
-  if (source.mode === 'hang') while (true) {}
+  if (source.mode === 'hang') {
+    if (source.marker) fs.writeFileSync(source.marker, 'ready');
+    while (true) {}
+  }
   if (source.mode === 'error') throw new Error('stub analysis failed');
   if (source.marker) {
     fs.writeFileSync(source.marker, 'ready');
@@ -360,7 +366,7 @@ exports.analyze = async request => {
     has_gc: typeof global.gc === 'function'};
 };
 """, encoding="utf-8")
-    return BridgeConfig(tmp_path, tmp_path / "deps", node_executable, 3, 2), runtime_dir / "run.cjs"
+    return BridgeConfig(tmp_path, tmp_path / "deps", node_executable, 3, 2), runtime_dir / "pool.cjs"
 
 
 def test_real_runtime_parallel_ids_and_worker_module_reuse(real_runtime):
@@ -420,11 +426,12 @@ def test_real_runtime_soft_budget_retires_idle_workers_and_preserves_active_task
     assert_reaped(pool)
 
 
-def test_real_runtime_stdin_eof_reaps_host_and_threads(real_runtime):
+@pytest.mark.parametrize("busy", [False, True])
+def test_real_runtime_stdin_eof_reaps_host_and_threads(real_runtime, busy):
     config, runtime = real_runtime
     environment = {key: value for key, value in os.environ.items()
                    if key not in {"FFLOGS_V2_CLIENT_ID", "FFLOGS_V2_CLIENT_SECRET"}}
-    process = subprocess.Popen([config.node, "--expose-gc", str(runtime), "--pool"],
+    process = subprocess.Popen([config.node, "--expose-gc", str(runtime)],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                cwd=config.analyzer_root, env=environment, text=True)
     try:
@@ -434,6 +441,12 @@ def test_real_runtime_stdin_eof_reaps_host_and_threads(real_runtime):
         process.stdin.write(json.dumps(init) + "\n")
         process.stdin.flush()
         assert json.loads(process.stdout.readline()) == {"id": 0, "type": "ready"}
+        if busy:
+            marker = config.analyzer_root / "busy"
+            request = real_request(mode="hang", marker=str(marker))
+            process.stdin.write(json.dumps({"id": 1, "type": "analyze", **request}) + "\n")
+            process.stdin.flush()
+            wait_until(marker.exists)
         process.stdin.close()
         assert process.wait(timeout=5) == 0
     finally:

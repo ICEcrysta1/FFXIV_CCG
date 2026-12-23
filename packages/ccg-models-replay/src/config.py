@@ -7,9 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from ccg_models_export.config.config import (
-    AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV,
     AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV,
-    AUTOREGRESSIVE_REPLAY_SCENE_JSON_ENV,
     resolve_onnx_package_path,
 )
 from ccg_models_export.runtime.ort_runtime import ORT_PROVIDER_CUDA
@@ -18,7 +16,6 @@ from ccg_runtime.json_io import is_json_file
 from ccg_runtime.scene_source import find_prepared_scene_source
 
 from common.configuration.environment import (
-    PROJECT_JOB_TAG_ENV,
     load_root_dotenv,
     resolve_project_path,
 )
@@ -36,10 +33,12 @@ from common.policy.config import (
 from common.policy.data import ActionSpace, DataSpec, ModelInputContract
 from common.policy.model import CausalPolicyModel
 from common.policy.replay import AutoregressiveReplayConfig
-from common.pytorch.serialization import safe_torch_load
+from common.pytorch.serialization import read_checkpoint_metadata
 
 AUTOREGRESSIVE_REPLAY_BACKEND_ENV = "AUTOREGRESSIVE_REPLAY_BACKEND"
+AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV = "AUTOREGRESSIVE_REPLAY_CHECKPOINT"
 AUTOREGRESSIVE_REPLAY_OUTPUT_ENV = "AUTOREGRESSIVE_REPLAY_OUTPUT"
+AUTOREGRESSIVE_REPLAY_SCENE_JSON_ENV = "AUTOREGRESSIVE_REPLAY_SCENE_JSON"
 AUTOREGRESSIVE_REPLAY_SCENE_MODE_ENV = "AUTOREGRESSIVE_REPLAY_SCENE_MODE"
 AUTOREGRESSIVE_REPLAY_SCENE_SAMPLE_ENV = "AUTOREGRESSIVE_REPLAY_SCENE_SAMPLE"
 AUTOREGRESSIVE_REPLAY_MAX_STEPS_ENV = "AUTOREGRESSIVE_REPLAY_MAX_STEPS"
@@ -81,9 +80,8 @@ def load_replay_config(
     backend_name = _backend_name(
         backend or os.environ.get(AUTOREGRESSIVE_REPLAY_BACKEND_ENV, "pytorch")
     )
-    configured_job_tag = _optional_text(os.environ.get(PROJECT_JOB_TAG_ENV))
     model_config_path = resolve_policy_model_config_path()
-    model_job_tag = resolve_policy_model_job_tag(model_config_path)
+    job_tag = resolve_policy_model_job_tag(model_config_path)
     model_variant = resolve_policy_model_variant(model_config_path)
     source_config = load_policy_config(model_config_path)
     training_raw = source_config.get("training", {}) or {}
@@ -95,38 +93,25 @@ def load_replay_config(
     )
     cache_shard_size = int(training_raw.get("compiled_cache_shard_size", 512))
     cache_max_shards = int(training_raw.get("compiled_cache_max_shards", 8))
-    if configured_job_tag and configured_job_tag != model_job_tag:
-        raise ValueError(
-            f"{PROJECT_JOB_TAG_ENV}={configured_job_tag!r} does not match policy model "
-            f"job {model_job_tag!r}"
-        )
     if backend_name == "onnxruntime":
-        onnx_package_path = _resolve_onnx_package(onnx_package, checkpoint=checkpoint)
-        onnx_metadata = _load_onnx_metadata(onnx_package_path)
-        input_contract_payload = onnx_metadata["input_contract"]
-        job_tag = str(onnx_metadata["job_tag"])
-        onnx_model_variant = str(onnx_metadata["model_variant"])
-        if configured_job_tag and configured_job_tag != job_tag:
+        onnx_package_path = resolve_onnx_package_path(
+            explicit=onnx_package,
+            checkpoint_path=None if onnx_package is not None else _resolve_checkpoint(model_config_path, checkpoint),
+        )
+        onnx_job, onnx_variant, model_context_capacity, input_contract_payload = _load_onnx_metadata(onnx_package_path)
+        if onnx_job != job_tag:
+            raise ValueError(f"ONNX job_tag {onnx_job!r} does not match training model config job {job_tag!r}")
+        if onnx_variant != model_variant:
             raise ValueError(
-                f"ONNX job_tag {job_tag!r} does not match configured job_tag "
-                f"{configured_job_tag!r}"
-            )
-        if model_job_tag != job_tag:
-            raise ValueError(
-                f"ONNX job_tag {job_tag!r} does not match training model config job "
-                f"{model_job_tag!r}"
-            )
-        if onnx_model_variant != model_variant:
-            raise ValueError(
-                f"ONNX model_variant {onnx_model_variant!r} does not match training "
-                f"model variant {model_variant!r}"
+                f"ONNX model_variant {onnx_variant!r} does not match training model variant {model_variant!r}"
             )
         checkpoint_path = None
-        model_context_capacity = int(onnx_metadata["context_capacity"])
     else:
         onnx_package_path = None
         checkpoint_path = _resolve_checkpoint(model_config_path, checkpoint)
-        checkpoint_payload = _load_checkpoint_metadata(checkpoint_path)
+        checkpoint_payload = read_checkpoint_metadata(checkpoint_path)
+        if not isinstance(checkpoint_payload.get("data_spec"), dict):
+            raise TypeError(f"checkpoint missing data_spec: {checkpoint_path}")
         input_contract_payload = checkpoint_payload.get("input_contract")
         checkpoint_job_tag = checkpoint_payload.get("job_tag") or checkpoint_payload[
             "data_spec"
@@ -139,15 +124,15 @@ def load_replay_config(
         )
         # PT 与实际 backend 共用 checkpoint 的严格模型配置，不能借本机 YAML 补容量。
         model_context_capacity = CausalPolicyModel.checkpoint_model_config(checkpoint_payload).context_capacity
-        job_tag = model_job_tag
-        if checkpoint_job_tag and job_tag and checkpoint_job_tag != job_tag:
+        if checkpoint_job_tag and checkpoint_job_tag != job_tag:
             raise ValueError(
                 f"checkpoint job_tag {checkpoint_job_tag!r} does not match configured "
                 f"job_tag {job_tag!r}"
             )
 
+    cache_dir = resolve_policy_cache_dir(job_tag)
     resolved_scene_json = _resolve_scene_json(
-        scene_json, raw_root=raw_root, cache_dir=resolve_policy_cache_dir(job_tag),
+        scene_json, raw_root=raw_root, cache_dir=cache_dir,
         job_tag=job_tag, cache_shard_size=cache_shard_size,
         input_contract_payload=input_contract_payload,
     )
@@ -168,7 +153,7 @@ def load_replay_config(
             "artifacts/autoregressive_rollout.md",
         ),
         scene_json_path=resolved_scene_json,
-        cache_dir=resolve_policy_cache_dir(job_tag),
+        cache_dir=cache_dir,
         model_context_capacity=model_context_capacity,
         cache_shard_size=cache_shard_size,
         cache_max_shards=cache_max_shards,
@@ -270,45 +255,25 @@ def _backend_name(value: object) -> str:
     return result
 
 
-def _resolve_onnx_package(explicit: Path | None, *, checkpoint: Path | None = None) -> Path:
-    """解析 ORT 部署包：显式 `--onnx-package` 优先，否则按本次选择的 checkpoint 推导。
-
-    旧 .env 的 `AUTOREGRESSIVE_REPLAY_ONNX_PACKAGE` 已不再读取。推导时必须使用
-    本次选择的 checkpoint（菜单/`--checkpoint`），否则会退回配置默认 checkpoint，
-    出现"菜单选中模型 A、实际回放默认模型 B 的部署包"。
-    """
-    if explicit is not None:
-        path = resolve_onnx_package_path(explicit=explicit)
-    else:
-        checkpoint_path = _resolve_checkpoint(
-            resolve_policy_model_config_path(),
-            checkpoint,
-        )
-        path = resolve_onnx_package_path(
-            explicit=None,
-            checkpoint_path=checkpoint_path,
-        )
-    package_dir = path if path.is_dir() else path.parent
-    if not (package_dir / "manifest.json").is_file():
-        raise FileNotFoundError(f"ONNX deployment manifest not found: {package_dir}")
-    return path
-
-
-def _load_onnx_metadata(package_path: Path) -> dict[str, object]:
+def _load_onnx_metadata(package_path: Path) -> tuple[str, str, int, Mapping[str, object] | None]:
     """读取路由字段和场景筛选契约；backend 建 session 前执行完整 manifest 验证。"""
     import json
 
-    package_dir = package_path if package_path.is_dir() else package_path.parent
-    payload = json.loads((package_dir / "manifest.json").read_text(encoding="utf-8"))
+    model_file = package_path.is_file()
+    manifest_path = (package_path.parent if model_file else package_path) / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"ONNX deployment manifest not found: {package_path}")
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     try:
         contract = payload["contract"]
         model = payload["model"]
-        return {
-            "job_tag": str(contract["job_tag"]),
-            "model_variant": str(model["model_variant"]),
-            "context_capacity": int(contract["capacity"]["context_capacity"]),
-            "input_contract": contract.get("model_input_contract"),
-        }
+        filename = model["filename"] if model_file else None
+        metadata = (
+            str(contract["job_tag"]),
+            str(model["model_variant"]),
+            int(contract["capacity"]["context_capacity"]),
+            contract.get("model_input_contract"),
+        )
     except KeyError as exc:
         missing = str(exc.args[0]) if exc.args else "?"
         if missing != "model_variant":
@@ -320,18 +285,14 @@ def _load_onnx_metadata(package_path: Path) -> dict[str, object]:
         ) from exc
     except (TypeError, ValueError) as exc:
         raise ValueError("ONNX manifest is missing replay routing fields") from exc
+    if model_file and package_path.name != filename:
+        raise ValueError(f"configured ONNX model differs from manifest: {package_path}")
+    return metadata
 
 
 def _resolve_checkpoint(model_config_path: Path, explicit: Path | None) -> Path:
-    if explicit is not None:
-        path = resolve_project_path(explicit, project_root=PROJECT_ROOT)
-    else:
-        raw = os.environ.get(AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV)
-        path = (
-            resolve_project_path(raw, project_root=PROJECT_ROOT)
-            if raw
-            else resolve_policy_checkpoint_path(model_config_path)
-        )
+    raw = explicit or _optional_text(os.environ.get(AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV))
+    path = resolve_project_path(raw, project_root=PROJECT_ROOT) if raw else resolve_policy_checkpoint_path(model_config_path)
     if not path.is_file():
         raise FileNotFoundError(f"autoregressive checkpoint not found: {path}")
     return path
@@ -464,12 +425,3 @@ def _boolean(explicit: bool | None, env_name: str, default: bool) -> bool:
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise ValueError(f"{env_name} must be a boolean, got {raw!r}")
-
-
-def _load_checkpoint_metadata(path: Path) -> dict[str, object]:
-    payload = safe_torch_load(path)
-    if not isinstance(payload, dict):
-        raise TypeError(f"checkpoint must be a mapping: {path}")
-    if not isinstance(payload.get("data_spec"), dict):
-        raise TypeError(f"checkpoint missing data_spec: {path}")
-    return payload

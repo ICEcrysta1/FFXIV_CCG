@@ -11,6 +11,7 @@ from common.data.layout import (
     DATASET_STAGES,
     PERCENTILE_BUCKETS,
     find_dataset_json_files,
+    find_source_stage,
 )
 
 logger = logging.getLogger(__name__)
@@ -189,11 +190,7 @@ def select_validation_raw_path_groups(
 def validation_stage_root(data_dir: Path) -> Path:
     """从阶段根或其副本/区间子目录定位独立 VAL 的同级阶段根。"""
     source = Path(data_dir).resolve()
-    stage = next(
-        (parent for parent in (source, *source.parents)
-         if parent.name in {"raw", "annotated"}),
-        None,
-    )
+    stage = find_source_stage(source)
     if stage is None:
         raise ValueError(f"validation source must be under raw or annotated: {source}")
     return stage

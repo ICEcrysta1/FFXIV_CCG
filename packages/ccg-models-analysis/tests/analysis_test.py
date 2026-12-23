@@ -85,7 +85,6 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
     )
     output_dir = tmp_path / "main-output"
     output_dir.mkdir(parents=True)
-    torch.save({"model_variant": "artzip"}, tmp_path / "best.pt")
     monkeypatch.setattr(analysis_main, "resolve_policy_model_config_path", lambda _path: tmp_path / "config.yaml")
     monkeypatch.setattr(analysis_main, "resolve_policy_checkpoint_path", lambda _path: tmp_path / "best.pt")
     monkeypatch.setattr(analysis_main, "load_run_config", lambda _path: SimpleNamespace(
@@ -98,17 +97,17 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
     monkeypatch.setattr(analysis_main, "resolve_policy_model_job_tag", lambda _path: "black_mage")
     monkeypatch.setattr(analysis_main, "resolve_policy_model_variant", lambda _path: "artzip")
     monkeypatch.setattr(analysis_main, "resolve_policy_cache_dir", lambda _job: tmp_path / ".cache")
-    analysis_context_calls = []
+    runtime_calls = []
     monkeypatch.setattr(
         analysis_main,
-        "load_analysis_context",
-        lambda **kwargs: analysis_context_calls.append(kwargs) or fake_context,
+        "load_model_analysis_context",
+        lambda **kwargs: runtime_calls.append(kwargs) or fake_context,
     )
-    loss_context_calls = []
+    feature_calls = []
     monkeypatch.setattr(
         analysis_main,
-        "load_loss_landscape_context",
-        lambda **kwargs: loss_context_calls.append(kwargs) or fake_context,
+        "extract_layer_features",
+        lambda runtime, **kwargs: feature_calls.append(runtime) or fake_context,
     )
     monkeypatch.setattr(analysis_main, "configure_matplotlib", lambda: None)
     monkeypatch.setattr(analysis_main, "plot_hidden_statistics", lambda _context: [tmp_path / "hidden.png"] * 2)
@@ -137,13 +136,13 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
     assert '"resolution": 31' in metadata
     assert '"precision": "float32"' in metadata
     assert '"layer_current_state_counts": [\n    1\n  ]' in metadata
-    assert len(analysis_context_calls) == 1
-    assert analysis_context_calls[0]["precision"] == "float32"
-    assert len(loss_context_calls) == 1
-    assert loss_context_calls[0]["precision"] == "float32"
+    assert feature_calls == [fake_context]
+    assert len(runtime_calls) == 1
+    assert runtime_calls[0]["precision"] == "float32"
+    assert runtime_calls[0]["model_variant"] == "artzip"
 
     assert menu.main([
         "--action", "analysis", "--loss-landscape-only", "--output", str(output_dir), "--device", "cpu",
     ]) == 0
-    assert len(analysis_context_calls) == 1
-    assert len(loss_context_calls) == 2
+    assert feature_calls == [fake_context]
+    assert len(runtime_calls) == 2

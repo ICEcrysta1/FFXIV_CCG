@@ -116,28 +116,16 @@ class _FakeBatcher:
 
 def test_cumulative_ppg_reads_independent_execution_metadata_without_model_state():
     """PPG 不依赖模型特征或历史保留长度，读取最终真实统计。"""
-    calls = []
-
-    class Backend:
-        def observe_at(self, timestamp, *, format):
-            calls.append((timestamp, format))
-            return SimpleNamespace(context={
-                "execution_metrics": {"cumulative_potency": 300.0, "cumulative_dot_potency": 60.0},
-            })
-
-    assert read_replay_cumulative_potency(Backend(), 8.0) == (300.0, 60.0)
-    assert calls == [(8.0, "seconds")]
+    state = SimpleNamespace(context={
+        "execution_metrics": {"cumulative_potency": 300.0, "cumulative_dot_potency": 60.0},
+    })
+    assert read_replay_cumulative_potency(state) == (300.0, 60.0)
 
 
 @pytest.mark.parametrize("metrics", [None, {}, {"cumulative_potency": 1.0}])
 def test_cumulative_ppg_requires_independent_execution_metadata(metrics):
-    class Backend:
-        def observe_at(self, _timestamp, *, format):
-            assert format == "seconds"
-            return SimpleNamespace(context={"execution_metrics": metrics})
-
     with pytest.raises(RuntimeError, match="cumulative potency execution metrics"):
-        read_replay_cumulative_potency(Backend(), 0.0)
+        read_replay_cumulative_potency(SimpleNamespace(context={"execution_metrics": metrics}))
 
 
 def test_real_cumulative_ppg_tracks_dot_ticks_without_cumulative_model_fields(cs_backend):
@@ -145,8 +133,8 @@ def test_real_cumulative_ppg_tracks_dot_ticks_without_cumulative_model_fields(cs
     assert cs_backend.submit_action(0.0, "fire_iii").accepted
     cs_backend.advance_to(4.0)
     assert cs_backend.submit_action(4.0, "high_thunder").accepted
-    before = read_replay_cumulative_potency(cs_backend, 4.25)
-    after = read_replay_cumulative_potency(cs_backend, 8.0)
+    before = read_replay_cumulative_potency(cs_backend.observe_at(4.25))
+    after = read_replay_cumulative_potency(cs_backend.observe_at(8.0))
     assert after[0] > 0.0
     assert after[1] > before[1]
     canonical = cs_backend.observe_at(8.0, format="vector", next_observation_timestamp=8.0).context
@@ -457,7 +445,7 @@ def test_real_validation_runs_to_end_with_a_small_history_window():
             with engine.create_backend(max_history=history_limit, fight_remaining=180) as backend:
                 class Batcher:
                     def build(self, state):
-                        legal = backend.validate_at(state.time, "heated_split_shot").legal
+                        legal = backend.validate_at(state.timestamp, "heated_split_shot").legal
                         wait = gcd_request_delay(state) > 1e-6
                         return ({"action_legal_mask": torch.tensor([[legal, wait]])},
                                 ("heated_split_shot", "ogcd_wait"))
@@ -688,7 +676,7 @@ def test_sixteen_real_queues_keep_bounded_history_for_180_seconds():
         with engine.create_backend(max_history=4, fight_remaining=180) as backend:
             class Batcher:
                 def build(self, state):
-                    legal = backend.validate_at(state.time, keys[0]).legal
+                    legal = backend.validate_at(state.timestamp, keys[0]).legal
                     wait = gcd_request_delay(state) > 1e-6
                     return {"action_legal_mask": torch.tensor([[legal, wait]])}, keys
             result = _run_rollout_until_time(

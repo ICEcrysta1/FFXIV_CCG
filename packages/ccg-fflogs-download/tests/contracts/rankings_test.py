@@ -29,7 +29,7 @@ def test_parse_requires_historical_percentile_and_preserves_zero():
     record = _historical_report_from_rank(rank, player_name="Player", lodestone_id=1, spec_name="BlackMage")
     assert record.percentile == 0
     assert record.bucket == "00-10"
-    assert record.ranking_metadata("rdps")["timeframe"] == "historical"
+    assert record.ranking_metadata()["timeframe"] == "historical"
     del rank["historicalPercent"]
     rank["rankPercent"] = 90
     assert _historical_report_from_rank(rank, player_name="Player", lodestone_id=1, spec_name="BlackMage") is None

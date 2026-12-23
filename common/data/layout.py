@@ -24,6 +24,14 @@ def percentile_directory(encounter_dir: str | Path, bucket: str) -> Path:
     return Path(encounter_dir) / bucket
 
 
+def find_source_stage(directory: Path) -> Path | None:
+    """从源目录或下级副本、区间目录定位最近的 raw 或 annotated 根目录。"""
+    return next(
+        (path for path in (directory, *directory.parents) if path.name in {"raw", "annotated"}),
+        None,
+    )
+
+
 def map_dataset_output_path(
     source_path: str | Path, *, output_root: str | Path, source_root: str | Path | None = None,
 ) -> Path:

@@ -15,6 +15,8 @@ from ccg_fflogs_download.download.sampling import (
 )
 from ccg_runtime.json_io import atomic_write_json, read_json
 
+SELECTION = {"encounter_id": 1079, "spec_name": "BlackMage", "partition": None, "bracket": 0, "metric": "rdps"}
+
 
 def _stub_report_download(monkeypatch, client, meta):
     monkeypatch.setattr(
@@ -48,6 +50,7 @@ def test_stratified_download_saves_full_analysis_context(monkeypatch, tmp_path, 
     monkeypatch.setattr(client, "get_fight_events", get_events)
     result = batch._stratified_batch_download(
         client, [_record("ABC123", 95)], {"90-100": 1}, str(tmp_path), mode,
+        selection=SELECTION,
     )
     assert result["success"] == 1
     assert result["counts"] == {"90-100": 1}
@@ -72,10 +75,12 @@ def test_batch_download_uses_combined_metadata_and_player_query(monkeypatch, tmp
         lambda *args: pytest.fail("不应再次单独查询玩家"),
     )
     monkeypatch.setattr(client, "get_fight_events", lambda *args, **kwargs: [])
-    batch._download_report(client, "ABC123", 33, "Player", 123, str(tmp_path), "events-only")
+    batch._stratified_batch_download(
+        client, [_record("ABC123", 95)], {"90-100": 1}, tmp_path, "events-only", selection=SELECTION,
+    )
 
     assert calls == [("ABC123", 33)]
-    payload = read_json(next(tmp_path.glob("*.json.br")))
+    payload = read_json(next(tmp_path.rglob("*.json.br")))
     assert payload["source_id"] == 1
     assert "playerDetails" not in payload
 
@@ -92,7 +97,7 @@ def test_stratified_download_saves_bucket_metadata_and_replaces_failed_candidate
     )
     records = [_record("FAIL", 95), _record("TOP", 100), _record("TOP", 100)]
     records += [_record(f"R{lower}", lower) for lower in range(80, -1, -10)]
-    result = batch._stratified_batch_download(client, records, _allocate_percentile_quotas(10), str(tmp_path), "events-only")
+    result = batch._stratified_batch_download(client, records, _allocate_percentile_quotas(10), str(tmp_path), "events-only", selection=SELECTION)
     assert result["success"] == 10
     assert result["failed"] == 1
     assert set(result["counts"].values()) == {1}
@@ -106,29 +111,34 @@ def test_stratified_download_saves_bucket_metadata_and_replaces_failed_candidate
     assert not list(tmp_path.rglob("*FAIL*"))
 
 
-def test_complete_quotas_stop_before_requesting_another_candidate(monkeypatch, tmp_path):
+def test_complete_quotas_stop_before_requesting_another_candidate(monkeypatch, tmp_path, analysis_meta):
     client = FFLogsV2Client("id", "secret")
-    requested = []
+    _stub_report_download(monkeypatch, client, analysis_meta)
+
     def candidates():
         yield _record("FIRST", 95)
         pytest.fail("配额完成后不应继续请求历史候选")
-    def download(*args, **kwargs):
-        requested.append(args[1])
-        return "success"
-    monkeypatch.setattr(batch, "_download_report", download)
-    result = batch._stratified_batch_download(client, candidates(), {"90-100": 1}, str(tmp_path))
+
+    result = batch._stratified_batch_download(client, candidates(), {"90-100": 1}, str(tmp_path), selection=SELECTION)
     assert result["counts"] == {"90-100": 1}
-    assert requested == ["FIRST"]
+    assert read_json(next(tmp_path.rglob("*.json.br")))["report_code"] == "FIRST"
 
 
-def test_batch_uses_distinct_characters_before_repeating_one_bucket(monkeypatch, tmp_path):
+def test_batch_uses_distinct_characters_before_repeating_one_bucket(tmp_path, analysis_meta):
     def rank(code):
-        return {"report": {"code": code, "fightID": 1}, "spec": "BlackMage",
+        return {"report": {"code": code, "fightID": 33}, "spec": "BlackMage",
                 "historicalPercent": 95, "amount": 100}
 
+    selected = []
+
+    def metadata(code, **kwargs):
+        name = "First" if code.startswith("FIRST") else "Second"
+        selected.append((code, name))
+        return replace(analysis_meta, code=code, players=[{"id": 1, "name": name}])
+
     client = SimpleNamespace(
-        _cancelled=False,
-        server_region=None,
+        _cancelled=False, server_region=None, get_report_fights=metadata,
+        get_fight_events=lambda *args, **kwargs: [],
         get_encounter_rankings=lambda *args, **kwargs: {
             "rankings": [
                 {"name": "First", "lodestoneID": 1},
@@ -145,18 +155,11 @@ def test_batch_uses_distinct_characters_before_repeating_one_bucket(monkeypatch,
             )},
         },
     )
-    selected = []
-
-    def download(_client, code, _fight_id, name, *args, **kwargs):
-        selected.append((code, name))
-        return "success"
-
-    monkeypatch.setattr(batch, "_download_report", download)
     reports = _iter_historical_reports(
         client, 1079, spec_name="BlackMage", metric="rdps",
     )
     result = batch._stratified_batch_download(
-        client, reports, {"90-100": 2}, tmp_path,
+        client, reports, {"90-100": 2}, tmp_path, "events-only", selection=SELECTION,
     )
     assert result["counts"] == {"90-100": 2}
     assert selected == [("FIRST1", "First"), ("SECOND1", "Second")]
@@ -167,7 +170,7 @@ def test_anonymous_and_duplicate_records_do_not_fill_quota(monkeypatch, tmp_path
     _stub_report_download(monkeypatch, client, analysis_meta)
     records = [_record("PRIVATE", 95, "Anonymous"), _record("a:DfrP27RKwgqBkQGA", 95, "Masked"),
                _record("PUBLIC", 95), _record("PUBLIC", 95)]
-    result = batch._stratified_batch_download(client, records, {"90-100": 2}, str(tmp_path))
+    result = batch._stratified_batch_download(client, records, {"90-100": 2}, str(tmp_path), selection=SELECTION)
     assert result["counts"] == {"90-100": 1}
     assert result["anonymous"] == 2
     assert len(list(tmp_path.rglob("*.json.br"))) == 1
@@ -184,30 +187,27 @@ def test_incomplete_existing_file_does_not_count_and_survives_failed_replacement
     def fail(*args, **kwargs):
         raise RuntimeError("不完整事件")
     monkeypatch.setattr(client, "get_fight_events", fail)
-    result = batch._stratified_batch_download(client, [_record("ABC123", 95)], {"90-100": 1}, str(tmp_path))
+    result = batch._stratified_batch_download(client, [_record("ABC123", 95)], {"90-100": 1}, str(tmp_path), selection=SELECTION)
     assert result["counts"] == {"90-100": 0}
     assert result["failed"] == 1
     assert output.read_text(encoding="utf-8") == original
 
 
-def test_missing_bucket_does_not_borrow_surplus_from_another(monkeypatch, tmp_path, capsys):
+def test_missing_bucket_does_not_borrow_surplus_from_another(monkeypatch, tmp_path, capsys, analysis_meta):
     client = FFLogsV2Client("id", "secret")
-    calls = []
-    def download(*args, **kwargs):
-        calls.append(args[1])
-        return "success"
-    monkeypatch.setattr(batch, "_download_report", download)
+    _stub_report_download(monkeypatch, client, analysis_meta)
     result = batch._stratified_batch_download(
         client, [_record("TOP1", 95), _record("TOP2", 95)],
         {"90-100": 1, "00-10": 1}, str(tmp_path),
+        selection=SELECTION,
     )
     assert result["counts"] == {"90-100": 1, "00-10": 0}
-    assert calls == ["TOP1"]
+    assert [read_json(path)["report_code"] for path in tmp_path.rglob("*.json.br")] == ["TOP1"]
     assert "00-10: 0/1" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("partition", [None, 25])
-def test_cmd_batch_uses_api_default_or_explicit_partition(monkeypatch, tmp_path, partition):
+def test_download_batch_uses_api_default_or_explicit_partition(monkeypatch, tmp_path, partition):
     client = FFLogsV2Client("id", "secret", server_region="CN")
     validation_client = FFLogsV2Client("id", "secret", server_region="NA")
     monkeypatch.setattr(client, "get_encounter_details", lambda encounter: {
@@ -218,10 +218,11 @@ def test_cmd_batch_uses_api_default_or_explicit_partition(monkeypatch, tmp_path,
         calls.append(kwargs)
         return []
     monkeypatch.setattr(batch, "_iter_historical_reports", discover)
-    args = SimpleNamespace(zone=None, encounter=1079, count=200, partition=partition,
-                           spec_name="BlackMage", metric="rdps", bracket=0, max_pages=10,
-                            output=str(tmp_path / "raw/FRU"), mode="events-only")
-    batch._cmd_batch(client, validation_client, args)
+    batch.download_batch(
+        client, validation_client, encounter=1079, count=200, partition=partition,
+        spec_name="BlackMage", metric="rdps", bracket=0, max_pages=10,
+        output=tmp_path / "raw/FRU", mode="events-only",
+    )
     assert calls[0]["partition"] == partition
     assert all("server_region" not in call for call in calls)
     assert "partitions" not in calls[0]
@@ -232,32 +233,35 @@ def test_cmd_batch_uses_api_default_or_explicit_partition(monkeypatch, tmp_path,
     assert not (tmp_path / "raw/VAL/FRU/90-100").exists()
 
 
-def test_cmd_batch_rejects_output_outside_raw_before_api_call(monkeypatch, tmp_path):
+def test_download_batch_rejects_output_outside_raw_before_api_call(monkeypatch, tmp_path):
     client = FFLogsV2Client("id", "secret", server_region="CN")
     monkeypatch.setattr(client, "get_encounter_details", lambda *args: pytest.fail("无效路径不应请求 API"))
     with pytest.raises(ValueError, match="raw/<副本>"):
-        batch._cmd_batch(client, FFLogsV2Client("id", "secret", server_region="NA"), SimpleNamespace(
-            zone=None, encounter=1079, count=200, output=str(tmp_path / "FRU"),
-        ))
-
-
-def test_cmd_batch_rejects_mismatched_data_sources():
-    with pytest.raises(ValueError, match="CN 训练与 NA 验证"):
-        batch._cmd_batch(
-            FFLogsV2Client("id", "secret", server_region="NA"),
-            FFLogsV2Client("id", "secret", server_region="CN"),
-            SimpleNamespace(),
+        batch.download_batch(
+            client, FFLogsV2Client("id", "secret", server_region="NA"),
+            encounter=1079, count=200, output=tmp_path / "FRU", spec_name="BlackMage",
+            metric="rdps", partition=None, bracket=0, max_pages=10, mode="events-only",
         )
 
 
-def test_cmd_batch_uses_configured_validation_ratio(monkeypatch, tmp_path):
+def test_download_batch_rejects_mismatched_data_sources():
+    with pytest.raises(ValueError, match="CN 训练与 NA 验证"):
+        batch.download_batch(
+            FFLogsV2Client("id", "secret", server_region="NA"),
+            FFLogsV2Client("id", "secret", server_region="CN"),
+            encounter=1079, count=200, output=Path("raw/FRU"), spec_name="BlackMage",
+            metric="rdps", partition=None, bracket=0, max_pages=10, mode="events-only",
+        )
+
+
+def test_download_batch_uses_configured_validation_ratio(monkeypatch, tmp_path):
     client = FFLogsV2Client("id", "secret", server_region="CN")
     validation_client = FFLogsV2Client("id", "secret", server_region="NA")
     monkeypatch.setattr(client, "get_encounter_details", lambda encounter: {"name": "FRU"})
     calls = []
     monkeypatch.setattr(batch, "_iter_historical_reports", lambda *args, **kwargs: [])
 
-    def download(_client, _reports, quotas, output, _mode, _metric, **kwargs):
+    def download(_client, _reports, quotas, output, _mode, **kwargs):
         calls.append((_client.server_region, quotas, Path(output), kwargs))
 
     monkeypatch.setattr(batch, "_stratified_batch_download", download)
@@ -265,17 +269,17 @@ def test_cmd_batch_uses_configured_validation_ratio(monkeypatch, tmp_path):
                                    ("0.07", 100, 7), ("0.20", 203, 41)):
         monkeypatch.setattr(batch, "load_validation_ratio", lambda ratio=ratio: Decimal(ratio))
         calls.clear()
-        batch._cmd_batch(client, validation_client, SimpleNamespace(
-            zone=None, encounter=1079, count=count, partition=None,
+        batch.download_batch(
+            client, validation_client, encounter=1079, count=count, partition=None,
             spec_name="BlackMage", metric="rdps", bracket=0, max_pages=10,
-            output=str(tmp_path / "raw/FRU"), mode="events-only",
-        ))
+            output=tmp_path / "raw/FRU", mode="events-only",
+        )
         assert calls[0][0] == "CN"
         assert sum(calls[0][1].values()) == count
         assert calls[0][2] == tmp_path / "raw/FRU"
         assert calls[1] == (
             "NA", {"90-100": expected}, tmp_path / "raw/VAL/FRU",
-            {"bucket_directories": False},
+            {"bucket_directories": False, "selection": SELECTION},
         )
 
 
@@ -283,27 +287,23 @@ def test_cmd_batch_uses_configured_validation_ratio(monkeypatch, tmp_path):
     ("FRU", 1079), ("65", 1079),
 ])
 def test_named_batch_resolves_model_job_and_output_directory(monkeypatch, tmp_path, alias, encounter_id):
-    client = FFLogsV2Client("id", "secret", server_region="CN")
-    validation_client = FFLogsV2Client("id", "secret", server_region="NA")
     monkeypatch.setattr(batch, "resolve_policy_model_config_path", lambda: tmp_path / "config.yaml")
     monkeypatch.setattr(batch, "resolve_policy_model_job_tag", lambda _path: "black_mage")
     monkeypatch.setattr(batch, "load_policy_config", lambda _path: {
         "raw_data_dir": str(tmp_path / "annotated"),
     })
-    monkeypatch.setattr(client, "get_encounter_details", lambda _id: {"name": alias})
-    monkeypatch.setattr(batch, "_iter_historical_reports", lambda *args, **kwargs: [])
-    calls = []
-    monkeypatch.setattr(batch, "_stratified_batch_download", lambda *args, **kwargs: calls.append(args))
-    args = SimpleNamespace(
-        target=alias, zone=None, encounter=None, output=None, spec_name=None,
-        count=200, partition=None, metric="rdps", bracket=0, max_pages=10, mode="default",
-    )
-    batch._cmd_batch(client, validation_client, args)
-    assert args.encounter == encounter_id
-    assert args.spec_name == "BlackMage"
-    assert Path(args.output) == tmp_path / "raw" / ("FRU" if alias == "65" else alias)
-    assert Path(calls[0][3]) == Path(args.output)
-    assert Path(calls[1][3]) == Path(args.output).parent / "VAL" / Path(args.output).name
+    assert batch.resolve_batch_target(alias, None) == (encounter_id, tmp_path / "raw/FRU", "BlackMage")
+
+
+@pytest.mark.parametrize("change", [{"spec_name": "Machinist"}, {"encounter_id": 98}, {"partition": 25}, {"bracket": 1}])
+def test_download_quota_rejects_reports_from_other_queries(monkeypatch, tmp_path, analysis_meta, change):
+    client = FFLogsV2Client("id", "secret", server_region="CN")
+    _stub_report_download(monkeypatch, client, analysis_meta)
+    for code, selection in (("OLD", SELECTION), ("NEW", {**SELECTION, **change})):
+        result = batch._stratified_batch_download(
+            client, [_record(code, 95)], {"90-100": 1}, tmp_path, selection=selection,
+        )
+        assert result["existing"] == 0 and result["success"] == 1
 
 
 def test_existing_valid_inventory_fills_quota_without_querying_reports(monkeypatch, tmp_path, analysis_meta):
@@ -312,6 +312,7 @@ def test_existing_valid_inventory_fills_quota_without_querying_reports(monkeypat
     record = _record("EXISTING", 95)
     first = batch._stratified_batch_download(
         client, [record], {"90-100": 1}, tmp_path, "events-only",
+        selection=SELECTION,
     )
     assert first["success"] == 1
 
@@ -323,6 +324,7 @@ def test_existing_valid_inventory_fills_quota_without_querying_reports(monkeypat
     monkeypatch.setattr(batch, "read_json", lambda *_args: pytest.fail("索引命中不应解压旧报告"))
     second = batch._stratified_batch_download(
         client, UnexpectedReports(), {"90-100": 1}, tmp_path, "events-only",
+        selection=SELECTION,
     )
     assert second["counts"] == {"90-100": 1}
     assert second["existing"] == 1 and second["success"] == 0
@@ -336,12 +338,14 @@ def test_percentile_drift_does_not_download_same_report_into_another_bucket(
     first = batch._stratified_batch_download(
         client, [_record("SAME", 35)], {"30-40": 1}, tmp_path,
         "events-only",
+        selection=SELECTION,
     )
     assert first["success"] == 1
     second = batch._stratified_batch_download(
         client, [_record("SAME", 45), _record("OTHER", 45)],
         {"30-40": 1, "40-50": 1}, tmp_path,
         "events-only",
+        selection=SELECTION,
     )
     assert second["counts"] == {"30-40": 1, "40-50": 1}
     assert second["existing"] == 1 and second["success"] == 1
@@ -352,7 +356,7 @@ def test_inventory_revalidates_changed_reports_and_only_fills_missing(monkeypatc
     client = FFLogsV2Client("id", "secret", server_region="CN")
     _stub_report_download(monkeypatch, client, analysis_meta)
     records = [_record(code, 95) for code in ("FIRST", "STALE", "LAST")]
-    batch._stratified_batch_download(client, records, {"90-100": 3}, tmp_path, "events-only")
+    batch._stratified_batch_download(client, records, {"90-100": 3}, tmp_path, "events-only", selection=SELECTION)
     stale = tmp_path / "90-100" / batch._build_batch_output_filename("STALE", 33, "Player")
     payload = read_json(stale)
     payload["events_complete"] = False
@@ -372,6 +376,7 @@ def test_inventory_revalidates_changed_reports_and_only_fills_missing(monkeypatc
     monkeypatch.setattr(client, "get_report_fights", metadata)
     result = batch._stratified_batch_download(
         client, [*records, _record("NEW", 95)], {"90-100": 4}, tmp_path, "events-only",
+        selection=SELECTION,
     )
     assert result["existing"] == 2 and result["success"] == 2
     assert result["counts"] == {"90-100": 4}
@@ -399,6 +404,7 @@ def test_validation_download_is_flat_and_rejects_wrong_report_region(monkeypatch
     result = batch._stratified_batch_download(
         client, reports, {"90-100": 1}, output, "events-only",
         bucket_directories=False,
+        selection=SELECTION,
     )
 
     assert result["counts"] == {"90-100": 1}
@@ -416,5 +422,6 @@ def test_validation_download_is_flat_and_rejects_wrong_report_region(monkeypatch
     repeated = batch._stratified_batch_download(
         client, [_record("VALID", 97)], {"90-100": 1}, output, "events-only",
         bucket_directories=False,
+        selection=SELECTION,
     )
     assert repeated["existing"] == 1 and repeated["success"] == 0

@@ -28,12 +28,8 @@ def run_replays(configs, *, backend=None, workers=None, history_limits=None):
 
     def run(item, client, engine):
         index, config = item
-        if tuple(getattr(config, field, None) for field in signature_fields) != signature:
-            raise ValueError("parallel replays must use the same policy backend and checkpoint")
         with AutoregressiveReplaySession(config, backend=client, cache_store=cache, engine=engine) as session:
-            replay = AutoregressiveReplay(config, session=session)
-            replay._sampling_generator = torch.Generator(device=client.input_device)
-            replay._sampling_generator.manual_seed((seed + index) % (2**64))
+            replay = AutoregressiveReplay(config, session=session, sampling_seed=(seed + index) % (2**64))
             return replay.run() if history_limits is None else replay.run_history_ablation(history_limits)
 
     with ParallelRollouts(policy, job_tag=policy.data_spec.job_tag, workers=workers) as pool:

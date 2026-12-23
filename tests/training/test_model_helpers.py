@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 import torch
 import yaml
-from ccg_fflogs_convert import cache as cache_module
 from ccg_fflogs_convert.cache import cache_compile as cache_compile_module
 from torch import nn
 
@@ -1078,9 +1077,9 @@ class _TinyModel(nn.Module):
 def test_training_helpers_and_epoch_metrics(tmp_path, monkeypatch):
     direct_raw = tmp_path / "direct.json.br"
     direct_raw.touch()
-    assert cache_module.select_training_raw_paths(tmp_path, max_files=1) == [direct_raw]
-    assert cache_module.select_training_raw_paths(tmp_path) == [direct_raw]
-    assert cache_module.select_training_raw_paths(tmp_path, max_files=0) == [direct_raw]
+    assert cache_paths_module.select_training_raw_paths(tmp_path, max_files=1) == [direct_raw]
+    assert cache_paths_module.select_training_raw_paths(tmp_path) == [direct_raw]
+    assert cache_paths_module.select_training_raw_paths(tmp_path, max_files=0) == [direct_raw]
 
     config = RunConfig(raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage")
     assert dataloaders_module._dataloader_options(config) == {"num_workers": 0, "pin_memory": True}
@@ -1274,8 +1273,8 @@ def test_select_training_raw_paths_covers_grouped_selection_branches(tmp_path):
         (first / f"fight-{index}.json.br").touch()
     (second / "fight-0.json.br").touch()
 
-    assert len(cache_module.select_training_raw_paths(tmp_path, max_files=None)) == 4
-    selected = cache_module.select_training_raw_paths(tmp_path, max_files=3)
+    assert len(cache_paths_module.select_training_raw_paths(tmp_path, max_files=None)) == 4
+    selected = cache_paths_module.select_training_raw_paths(tmp_path, max_files=3)
     assert len(selected) == 3
     assert sum(path.parent.name == "FRU" for path in selected) == 2
     assert sum(path.parent.name == "M12s" for path in selected) == 1
@@ -1291,7 +1290,7 @@ def test_select_training_raw_paths_reports_internal_allocation_mismatch(tmp_path
     monkeypatch.setattr(cache_paths_module, "zip", lambda *_args: iter(()), raising=False)
 
     with pytest.raises(RuntimeError, match="proportional raw selection mismatch"):
-        cache_module.select_training_raw_paths(tmp_path, max_files=1)
+        cache_paths_module.select_training_raw_paths(tmp_path, max_files=1)
 
 
 def _fake_training_dataset(job_tag: str = "black_mage", *, actions=("a", "b")):
@@ -1362,8 +1361,8 @@ def test_training_raw_quota_fills_failed_paths_with_same_directory_candidates(
     fru_paths = tuple(tmp_path / "FRU" / f"fight-{index}.json" for index in range(3))
     m12s_paths = tuple(tmp_path / "M12s" / f"fight-{index}.json" for index in range(3))
     groups = (
-        cache_module.RawTrainingPathGroup("FRU", 2, fru_paths),
-        cache_module.RawTrainingPathGroup("M12s", 2, m12s_paths),
+        cache_paths_module.RawTrainingPathGroup("FRU", 2, fru_paths),
+        cache_paths_module.RawTrainingPathGroup("M12s", 2, m12s_paths),
     )
     failed_paths = {fru_paths[0], m12s_paths[0]}
     calls = []
@@ -1377,7 +1376,7 @@ def test_training_raw_quota_fills_failed_paths_with_same_directory_candidates(
     monkeypatch.setattr(cache_compile_module, "cached_candidates_for_group", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(cache_compile_module, "precompile_raw_training_caches", fake_precompile)
 
-    valid_paths = cache_module.prepare_training_caches(
+    valid_paths = cache_compile_module.prepare_training_caches(
         tmp_path,
         max_files=4,
         job_tag="black_mage",
@@ -1396,7 +1395,7 @@ def test_training_raw_quota_fills_failed_paths_with_same_directory_candidates(
 def test_training_quota_counts_existing_cache_before_compiling(tmp_path, monkeypatch):
     """首选 JSON 没有缓存时，先用同组已编译 PT 抵扣配额。"""
     paths = tuple(tmp_path / "FRU" / f"fight-{index}.json" for index in range(4))
-    groups = (cache_module.RawTrainingPathGroup("FRU", 2, paths),)
+    groups = (cache_paths_module.RawTrainingPathGroup("FRU", 2, paths),)
     calls = []
     monkeypatch.setattr(cache_compile_module, "select_training_raw_path_groups", lambda *_args: groups)
     monkeypatch.setattr(
@@ -1409,7 +1408,7 @@ def test_training_quota_counts_existing_cache_before_compiling(tmp_path, monkeyp
         return [path for path in candidates if path == paths[1]]
 
     monkeypatch.setattr(cache_compile_module, "precompile_raw_training_caches", fake_precompile)
-    selected = cache_module.prepare_training_caches(
+    selected = cache_compile_module.prepare_training_caches(
         tmp_path, max_files=2, job_tag="black_mage",
         int_dtype=torch.int32, float_dtype=torch.float32,
         cache_dir=tmp_path / ".cache",
@@ -1422,7 +1421,7 @@ def test_training_quota_counts_existing_cache_before_compiling(tmp_path, monkeyp
         lambda *_args, **_kwargs: [paths[2], paths[3]],
     )
     calls.clear()
-    assert cache_module.prepare_training_caches(
+    assert cache_compile_module.prepare_training_caches(
         tmp_path, max_files=2, job_tag="black_mage",
         int_dtype=torch.int32, float_dtype=torch.float32,
         cache_dir=tmp_path / ".cache",
@@ -1446,7 +1445,7 @@ def test_training_quota_does_not_fill_failed_bucket_from_another_bucket(tmp_path
 
     monkeypatch.setattr(cache_compile_module, "precompile_raw_training_caches", fake_precompile)
     with pytest.raises(ValueError, match="FRU/00-10: required=2 valid=0 missing=2"):
-        cache_module.prepare_training_caches(
+        cache_compile_module.prepare_training_caches(
             tmp_path, max_files=4, job_tag="black_mage",
             int_dtype=torch.int32, float_dtype=torch.float32,
             cache_dir=tmp_path / ".cache",
@@ -1457,7 +1456,7 @@ def test_training_quota_does_not_fill_failed_bucket_from_another_bucket(tmp_path
 
 def test_training_raw_quota_reports_unfillable_directory_shortage(tmp_path, monkeypatch):
     paths = tuple(tmp_path / "M11s" / f"fight-{index}.json" for index in range(2))
-    groups = (cache_module.RawTrainingPathGroup("M11s", 3, paths),)
+    groups = (cache_paths_module.RawTrainingPathGroup("M11s", 3, paths),)
     monkeypatch.setattr(cache_compile_module, "select_training_raw_path_groups", lambda *_args: groups)
     monkeypatch.setattr(cache_compile_module, "cached_candidates_for_group", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(
@@ -1467,7 +1466,7 @@ def test_training_raw_quota_reports_unfillable_directory_shortage(tmp_path, monk
     )
 
     with pytest.raises(ValueError, match="M11s: required=3 valid=0 missing=3"):
-        cache_module.prepare_training_caches(
+        cache_compile_module.prepare_training_caches(
             tmp_path,
             max_files=3,
             job_tag="black_mage",
@@ -2395,7 +2394,7 @@ def test_read_checkpoint_epoch_uses_mmap_without_loading_storages(tmp_path, monk
         calls.update(kwargs)
         return {"epoch": 4}
 
-    monkeypatch.setattr(checkpoint_module, "safe_torch_load", fake_safe_torch_load)
+    monkeypatch.setattr("common.pytorch.serialization.safe_torch_load", fake_safe_torch_load)
 
     checkpoint_path = tmp_path / "epoch_004.pt"
     assert training_module.read_checkpoint_epoch(checkpoint_path) == 4

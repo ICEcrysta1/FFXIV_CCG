@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import pytest
-from ccg_fflogs_convert import (
-    GcdDetectionConfig,
+from ccg_fflogs_convert.config import GcdDetectionConfig
+from ccg_fflogs_convert.extraction.extraction import (
     annotate_action_movement,
-    build_skill_book,
     detect_gcd_from_logs,
+    extract_gcd_cast_windows,
     extract_supported_actions,
-    load_job_project_config,
 )
-from ccg_fflogs_convert.extraction.extraction import extract_gcd_cast_windows
+from ccg_fflogs_convert.utils import build_skill_book, load_job_project_config
 
 from common.context.contracts import SLIDECAST_WINDOW_SECONDS
 from tests.helpers import DEFAULT_BASE_GCD

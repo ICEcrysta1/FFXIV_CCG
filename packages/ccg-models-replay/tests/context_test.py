@@ -218,19 +218,19 @@ def test_scene_template_provider_syncs_targetable_timeline_into_live_state():
         _TargetableSceneReader(),
         backend=FakeBackend(),
     )
-    state = SimpleNamespace(time=10.0, fight_remaining=100.0)
+    state = SimpleNamespace(timestamp=10.0)
     backend = provider._backend
     provider.sync_state(state)
     assert provider.last_targetable_end() == pytest.approx(600.0)
     assert provider.next_state_event_after(10.0) == pytest.approx(22.0)
 
-    state.time = 30.0
+    state.timestamp = 30.0
     provider.sync_state(state)
     assert backend.events[-1] == (22.0, "boss_targetable_changed", {"value": False})
     assert provider.state_at(81.9).boss_targetable is False
     assert provider.next_state_event_after(30.0) == pytest.approx(82.0)
 
-    state.time = 82.0
+    state.timestamp = 82.0
     provider.sync_state(state)
     assert backend.events[-1] == (82.0, "boss_targetable_changed", {"value": True})
 
@@ -254,7 +254,7 @@ def test_scene_template_provider_reset_resyncs_same_signature():
         _TargetableSceneReader(),
         backend=backend,
     )
-    state = SimpleNamespace(time=10.0, fight_remaining=100.0)
+    state = SimpleNamespace(timestamp=10.0)
 
     provider.sync_state(state)
     assert len(backend.events) == 4
@@ -373,7 +373,7 @@ def test_scene_template_provider_syncs_movement_with_slidecast_boundary():
         backend=backend,
     )
 
-    state = SimpleNamespace(time=12.0, fight_remaining=100.0)
+    state = SimpleNamespace(timestamp=12.0)
     provider.sync_state(state)
     assert backend.events == [
         (12.0, "boss_targetable_changed", {"value": True}),
@@ -387,18 +387,18 @@ def test_scene_template_provider_syncs_movement_with_slidecast_boundary():
         20.0 - SLIDECAST_WINDOW_SECONDS
     )
 
-    state.time = 19.6
+    state.timestamp = 19.6
     provider.sync_state(state)
     assert backend.events[-1] == (19.5, "movement_changed", {"value": False})
 
-    state.time = 45.0
+    state.timestamp = 45.0
     provider.sync_state(state)
     assert (40.0, "target_count_changed", {"target_count": 2}) in backend.events
     assert (30.0, "raid_buff_window_changed", {"value": True, "remaining_seconds": 20.0}) in backend.events
-    state.time = 55.0
+    state.timestamp = 55.0
     provider.sync_state(state)
     assert backend.events[-1] == (50.0, "raid_buff_window_changed", {"value": False})
-    state.time = 61.0
+    state.timestamp = 61.0
     provider.sync_state(state)
     assert backend.events[-1] == (60.0, "target_count_changed", {"target_count": 1})
 
@@ -486,7 +486,7 @@ def _append_live_history(canonical, index, *, after=100.0, request_time=None, sk
 @pytest.mark.parametrize("remaining,expected", ((0.0, [True, False]), (1.0, [False, True])))
 def test_live_current_state_is_independent_of_action_legality_and_preserves_phase(remaining, expected):
     builder, canonical = _live_builder_fixture()
-    batch, keys = builder.build(SimpleNamespace(time=1.0, gcd_remaining=remaining))
+    batch, keys = builder.build(SimpleNamespace(timestamp=1.0, context={"gcd_remaining_seconds": remaining}))
     assert keys == ["fire", "ogcd_wait"]
     assert batch["current_state_vectors"].shape == (1, 20)
     torch.testing.assert_close(batch["current_state_vectors"][..., :4], torch.tensor([[0.0, 0.02, 0.0, 0.02]]))
@@ -496,7 +496,7 @@ def test_live_current_state_is_independent_of_action_legality_and_preserves_phas
     assert batch["history_skill_ids"].shape == (1, 0)
     assert batch["action_legal_mask"].tolist() == [expected]
     canonical["action_legal_mask"] = [False, False]
-    new_batch, _ = builder.build(SimpleNamespace(time=2.0, gcd_remaining=remaining))
+    new_batch, _ = builder.build(SimpleNamespace(timestamp=2.0, context={"gcd_remaining_seconds": remaining}))
     torch.testing.assert_close(new_batch["current_state_vectors"], batch["current_state_vectors"])
     assert not new_batch["action_legal_mask"].any()
 
@@ -508,7 +508,7 @@ def test_live_dead_events_preserve_action_boundaries_and_frozen_visibility():
     markers = tuple({"token": "<dead/>", "timestamp": float(index), "after_history_length": position}
                     for index, position in enumerate((0, 2, 2, 4)))
     builder._backend.history_markers = markers
-    state = SimpleNamespace(time=4.0, gcd_remaining=0.0)
+    state = SimpleNamespace(timestamp=4.0, context={"gcd_remaining_seconds": 0.0})
     live, _ = builder.build(state, max_history=2)
     assert live["history_skill_ids"].tolist() == [[3, 4]]
     assert live["history_dead_positions"].tolist() == [[0, 0, 2]]
@@ -524,13 +524,13 @@ def test_live_dead_events_support_zero_actions_and_share_context_budget():
     builder, canonical = _live_builder_fixture()
     marker = {"token": "<dead/>", "timestamp": 0.0, "after_history_length": 0}
     builder._backend.history_markers = (marker, marker)
-    empty, _ = builder.build(SimpleNamespace(time=0.0, gcd_remaining=0.0))
+    empty, _ = builder.build(SimpleNamespace(timestamp=0.0, context={"gcd_remaining_seconds": 0.0}))
     assert empty["history_skill_ids"].shape == (1, 0)
     assert empty["history_dead_positions"].tolist() == [[0, 0]]
     builder._model_config = ModelConfig(context_capacity=7, history_reset_keep=1)
     for index in range(1, 4):
         _append_live_history(canonical, index)
-    batch, _ = builder.build(SimpleNamespace(time=3.0, gcd_remaining=0.0))
+    batch, _ = builder.build(SimpleNamespace(timestamp=3.0, context={"gcd_remaining_seconds": 0.0}))
     assert int(batch["scene_mask"].sum() + 2 * batch["history_mask"].sum()
                + batch["history_dead_mask"].sum() + 1) <= 7
     assert builder.context_metadata == {"history_cursor": 3}
@@ -540,7 +540,7 @@ def test_live_history_window_keeps_matching_skill_and_state_rows():
     builder, canonical = _live_builder_fixture(max_history=2)
     for index in (1, 2, 3):
         _append_live_history(canonical, index, after=float(index))
-    batch, _ = builder.build(SimpleNamespace(time=4.0, gcd_remaining=0.0))
+    batch, _ = builder.build(SimpleNamespace(timestamp=4.0, context={"gcd_remaining_seconds": 0.0}))
     assert batch["history_skill_ids"].tolist() == [[2, 3]]
     torch.testing.assert_close(batch["history_state_vectors"][..., :4], torch.tensor([[[-1/270, .02, 0, .0002], [1/270, .02, 1/270, .0003]]]))
     assert batch["history_state_reset_mask"][0, 0].tolist() == [True, False, True, False, False, False, False, False]
@@ -548,7 +548,7 @@ def test_live_history_window_keeps_matching_skill_and_state_rows():
     assert batch["history_skill_features"][0, :, 0].tolist() == [1.0, 1.0]
     torch.testing.assert_close(batch["history_skill_features"][0, :, 1], torch.full((2,), 50 / 2000))
     assert batch["history_action_keys"] == [["fire", "fire"]]
-    empty, _ = builder.build(SimpleNamespace(time=4.0, gcd_remaining=0.0), max_history=0)
+    empty, _ = builder.build(SimpleNamespace(timestamp=4.0, context={"gcd_remaining_seconds": 0.0}), max_history=0)
     assert empty["history_skill_ids"].shape == (1, 0)
     assert empty["current_state_vectors"].shape == (1, 20)
 
@@ -633,7 +633,7 @@ def test_live_history_cache_reuses_unchanged_rows_and_refreshes_mutated_rows(mon
     monkeypatch.setattr(builder, "_build_cached_history_row", track)
     _append_live_history(canonical, 1)
     _append_live_history(canonical, 2)
-    state = SimpleNamespace(time=3.0, gcd_remaining=0.0)
+    state = SimpleNamespace(timestamp=3.0, context={"gcd_remaining_seconds": 0.0})
     first, _ = builder.build(state)
     repeated, _ = builder.build(state)
     assert calls == [1, 2]
@@ -673,7 +673,7 @@ def test_live_default_uses_shared_budget_and_keeps_cache_when_explicit_limit_cha
     rows = tuple(builder._cached_history_rows)
     tensors = builder._cached_history_device_tensors
 
-    live, _ = builder.build(SimpleNamespace(time=5.0, gcd_remaining=0.0))
+    live, _ = builder.build(SimpleNamespace(timestamp=5.0, context={"gcd_remaining_seconds": 0.0}))
     generous, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=10_000)
     assert calls == [3, 4]
     assert all(current is previous for current, previous in zip(builder._cached_history_rows, rows, strict=True))
@@ -707,12 +707,12 @@ def test_live_builder_rejects_incomplete_or_reordered_action_contract(mutation, 
     builder, canonical = _live_builder_fixture()
     mutation(canonical)
     with pytest.raises(ValueError, match=error):
-        builder.build(SimpleNamespace(time=0.0, gcd_remaining=0.0))
+        builder.build(SimpleNamespace(timestamp=0.0, context={"gcd_remaining_seconds": 0.0}))
 
 
 def test_live_and_cached_decisions_use_identical_caller_phase():
     builder, canonical = _live_builder_fixture()
-    state = SimpleNamespace(time=1.0, gcd_remaining=0.03)
+    state = SimpleNamespace(timestamp=1.0, context={"gcd_remaining_seconds": 0.03})
     batch, _ = builder.build(state)
     cached, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
     torch.testing.assert_close(batch["action_legal_mask"], cached["action_legal_mask"])
@@ -741,7 +741,7 @@ def test_live_history_cache_preserves_same_skill_same_time_rows_and_sliding_wind
         canonical["state_history_context"]["tokens"][1] = deepcopy(
             canonical["state_history_context"]["tokens"][0]
         )
-    state = SimpleNamespace(time=12.0, gcd_remaining=0.0)
+    state = SimpleNamespace(timestamp=12.0, context={"gcd_remaining_seconds": 0.0})
     first, _ = builder.build(state)
     assert first["history_skill_ids"].tolist() == [[7, 7]]
     assert len(builder._cached_history_rows) == 2
@@ -927,7 +927,7 @@ def test_live_scene_eta_is_shared_by_both_build_entries_and_preserves_other_toke
     vector[keys.index("previous_action_after.time_seconds")] = 5.0
     vector[keys.index("request_state.time_seconds")] = 15.0
     baseline = deepcopy(canonical)
-    live, _ = builder.build(SimpleNamespace(time=15.0, gcd_remaining=0.0))
+    live, _ = builder.build(SimpleNamespace(timestamp=15.0, context={"gcd_remaining_seconds": 0.0}))
     cached, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
     assert canonical == baseline
     for key in live:
@@ -967,4 +967,4 @@ def test_live_rejects_missing_old_or_future_canonical_version(version):
     with pytest.raises(ValueError, match="canonical context schema version"):
         builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
     with pytest.raises(ValueError, match="canonical context schema version"):
-        builder.build(SimpleNamespace(time=0.0, gcd_remaining=0.0))
+        builder.build(SimpleNamespace(timestamp=0.0, context={"gcd_remaining_seconds": 0.0}))

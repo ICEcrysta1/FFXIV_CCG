@@ -21,10 +21,7 @@ from ..release.policy import (
 from ..runtime.ort_runtime import ORT_PROVIDER_CUDA
 from ..runtime.precision import PRECISION_BF16, SUPPORTED_PRECISIONS
 
-# 导出与回放共用同一模型来源、部署包、ORT Provider 和实战 scene。
-AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV = "AUTOREGRESSIVE_REPLAY_CHECKPOINT"
 AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV = "AUTOREGRESSIVE_REPLAY_ORT_PROVIDER"
-AUTOREGRESSIVE_REPLAY_SCENE_JSON_ENV = "AUTOREGRESSIVE_REPLAY_SCENE_JSON"
 
 ONNX_EXPORT_DEPLOYMENT_PROFILE_ENV = "ONNX_EXPORT_DEPLOYMENT_PROFILE"
 ONNX_EXPORT_OPSET_ENV = "ONNX_EXPORT_OPSET"
@@ -79,7 +76,11 @@ def load_export_config(
 ) -> OnnxExportConfig:
     """合并 CLI 临时覆盖和根目录 `.env`；CLI 始终优先。"""
     load_root_dotenv(PROJECT_ROOT)
-    checkpoint_path = _resolve_checkpoint(checkpoint)
+    checkpoint_path = (
+        resolve_project_path(checkpoint, project_root=PROJECT_ROOT)
+        if checkpoint is not None
+        else resolve_policy_checkpoint_path(resolve_policy_model_config_path()).resolve()
+    )
     resolved_precision = (
         precision or os.environ.get(ONNX_EXPORT_PRECISION_ENV, PRECISION_BF16)
     ).strip().lower()
@@ -100,12 +101,12 @@ def load_export_config(
     if not resolved_provider:
         raise ValueError(f"{AUTOREGRESSIVE_REPLAY_ORT_PROVIDER_ENV} must not be empty")
 
+    package_dir = resolve_onnx_package_path(explicit=output_dir, checkpoint_path=checkpoint_path)
+    if package_dir.is_file() or package_dir.suffix.lower() == ".onnx":
+        raise ValueError(f"--output-dir requires a deployment directory: {package_dir}")
     return OnnxExportConfig(
         checkpoint_path=checkpoint_path,
-        output_dir=resolve_onnx_package_path(
-            explicit=output_dir,
-            checkpoint_path=checkpoint_path,
-        ),
+        output_dir=package_dir,
         deployment_profile_path=_optional_project_path(
             deployment_profile,
             ONNX_EXPORT_DEPLOYMENT_PROFILE_ENV,
@@ -164,8 +165,7 @@ def resolve_onnx_package_path(
         raw = _optional_text(explicit)
         if not raw:
             raise ValueError("ONNX deployment package path must not be blank")
-        path = resolve_project_path(raw, project_root=PROJECT_ROOT)
-        return path.parent if path.suffix.lower() == ".onnx" else path
+        return resolve_project_path(raw, project_root=PROJECT_ROOT)
     if checkpoint_path is None:
         raise ValueError(
             "ONNX deployment package path requires an explicit path or a checkpoint"
@@ -191,16 +191,6 @@ def derive_onnx_output_dir(checkpoint_path: Path, *, project_root: Path) -> Path
             "or pass an explicit output directory"
         )
     return (Path(project_root) / "artifacts" / "exports" / relative_parent).resolve()
-
-
-def _resolve_checkpoint(explicit: Path | None) -> Path:
-    if explicit is not None:
-        return resolve_project_path(explicit, project_root=PROJECT_ROOT)
-    raw = _optional_text(os.environ.get(AUTOREGRESSIVE_REPLAY_CHECKPOINT_ENV))
-    if raw:
-        return resolve_project_path(raw, project_root=PROJECT_ROOT)
-    model_config_path = resolve_policy_model_config_path()
-    return resolve_policy_checkpoint_path(model_config_path).resolve()
 
 
 def _optional_project_path(explicit: Path | None, env_name: str) -> Path | None:

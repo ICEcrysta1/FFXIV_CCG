@@ -65,7 +65,7 @@ class SceneTemplateProvider:
 
     def sync_state(self, state):
         if self._backend is not None:
-            self._facts.sync_through(self._backend, float(state.time))
+            self._facts.sync_through(self._backend, state.timestamp)
         return state
 
     def last_targetable_end(self) -> float:
@@ -106,6 +106,19 @@ class _CachedHistoryFeatureRow:
     state_null_mask: torch.Tensor
     state_skill_state: torch.Tensor
     action_key: str
+
+
+def observe_live_context(backend, state, next_observation_timestamp: float | None = None):
+    """按当前决策和下次 GCD 请求时刻读取一次完整上下文。"""
+    timestamp = state.timestamp
+    next_timestamp = (
+        timestamp + gcd_request_delay(state)
+        if next_observation_timestamp is None
+        else max(timestamp, float(next_observation_timestamp))
+    )
+    return backend.observe_at(
+        timestamp, format="vector", next_observation_timestamp=next_timestamp,
+    ).context
 
 
 class LiveBatchBuilder:
@@ -185,20 +198,10 @@ class LiveBatchBuilder:
         sync_state = getattr(self._scene_provider, "sync_state", None)
         if callable(sync_state):
             state = sync_state(state)
-        observation_timestamp = float(state.time)
-        next_timestamp = (
-            observation_timestamp + gcd_request_delay(state)
-            if next_observation_timestamp is None
-            else max(observation_timestamp, float(next_observation_timestamp))
-        )
-        canonical = self._backend.observe_at(
-            observation_timestamp,
-            format="vector",
-            next_observation_timestamp=next_timestamp,
-        ).context
-        return self._build_batch_from_canonical(
+        canonical = observe_live_context(self._backend, state, next_observation_timestamp)
+        return self.build_from_canonical(
             canonical,
-            gcd_phase=is_gcd_decision(state.gcd_remaining),
+            gcd_phase=is_gcd_decision(state.context["gcd_remaining_seconds"]),
             max_history=self._max_history if max_history is None else max_history,
             history_markers=getattr(self._backend, "history_markers", ()),
         )
@@ -212,21 +215,6 @@ class LiveBatchBuilder:
         history_markers=(),
     ):
         """复用决策上下文和调用方阶段；调度计时不从模型特征反推。"""
-        return self._build_batch_from_canonical(
-            canonical,
-            gcd_phase=gcd_phase,
-            max_history=max_history,
-            history_markers=history_markers,
-        )
-
-    def _build_batch_from_canonical(
-        self,
-        canonical,
-        *,
-        gcd_phase: bool,
-        max_history: int | None,
-        history_markers,
-    ):
         if canonical.get("schema_version") != self._schema.context_schema_version:
             raise ValueError("live canonical context schema version differs from saved input contract")
         canonical = rewrite_scene_player_state(canonical, scene_state_at=self._scene_provider.state_at)

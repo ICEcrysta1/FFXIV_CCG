@@ -15,7 +15,7 @@ FFXIV_CCG/
     ├── config.py                                     GRPO 参数定义、校验与 YAML 配置读取
     ├── constants.py                                  GRPO 优势归一化与对数概率计算使用的固定数值容差
     ├── grpo.py                                       GRPO 后训练命令行编排，只读选择已编译场景，读取 checkpoint 与 GRPO 专属配置
-    ├── rollout.py                                    使用 ccg_models_replay.replay 进行单场景采样，收集脱离推理模式的决策 tensor 并统计 PPG，采样阶段不构建梯度图
+    ├── rollout.py                                    复用 ccg_models_replay 的轨迹采样和随机种子，记录选中动作、旧策略对数概率、CPU 决策张量与 PPG
     ├── storage.py                                    GRPO rollout 的原子磁盘写入、manifest 与按 minibatch 流式读取；保存死亡输入并校验可见动作边界及顺序
     ├── trainer.py                                    初始化模型与资源，调用 ccg_models_replay 并行采样，编排组内奖励标注、贪心保护、迭代指标及 checkpoint 调度。轨迹 tensor 由 `storage.py` 持久化
     └── update.py                                     组内相对优势、决策 batch 装配、裁剪策略损失/KL 与参数更新；统一从磁盘 Store 流式读取并保留采样顺序
