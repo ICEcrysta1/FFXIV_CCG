@@ -140,6 +140,10 @@ class HyperConnections(nn.Module):
             post = 2 * torch.sigmoid(mixes[..., mult:2 * mult] * self.scale[1] + self.base[mult:2 * mult])
             logits = (mixes[..., 2 * mult:] * self.scale[2] + self.base[2 * mult:]).unflatten(-1, (mult, mult))
             comb = logits.softmax(dim=-1) + self.hc_eps
+            if mult == 4 and comb.is_cuda and torch.is_inference_mode_enabled() and not torch.onnx.is_in_onnx_export():
+                from .hyper_connections_cuda import sinkhorn4
+
+                return pre, post, sinkhorn4(comb, self.hc_sinkhorn_iters, self.hc_eps)
             comb = comb / (comb.sum(dim=-2, keepdim=True) + self.hc_eps)
             for _ in range(self.hc_sinkhorn_iters - 1):
                 comb = comb / (comb.sum(dim=-1, keepdim=True) + self.hc_eps)

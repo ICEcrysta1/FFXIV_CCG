@@ -8,8 +8,10 @@ from threading import Condition
 
 from ccg_config.project import load_root_dotenv, resolve_env_int
 from ccg_contracts.context_fields import CONTEXT_FIELDS_BY_NAME
+from ccg_kernels.kv_cache.prefix import KVCacheSlot
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
+from ccg_models.repetition import prepare_repetition_penalty
 from ccg_runtime.engine.backend import InProcessEngine
 
 
@@ -62,6 +64,9 @@ class TrainingPolicyBackend:
 
     def raw_logits(self, batch, action_keys):
         if self.context_encoder is not None:
+            repetition = getattr(self.model, "repetition", None)
+            if repetition is not None:
+                batch = prepare_repetition_penalty(batch, repetition)
             batch = self.context_encoder.encode(move_batch(batch, self.input_device, non_blocking=True))
         with autocast_context(self.input_device, self.precision):
             return self.model(batch)["logits"].float().cpu()
@@ -74,15 +79,13 @@ class _PolicyClient:
         self._coordinator = coordinator
         self._slot = slot
         self._backend = backend
-        self._cache_enabled = False
-        self._cache_generation = 0
+        self._cache = None
 
     def __getattr__(self, name):
         return getattr(self._backend, name)
 
     def configure_cache(self, enabled):
-        self._cache_enabled = bool(enabled)
-        self._cache_generation += 1
+        self._cache = KVCacheSlot() if enabled else None
 
     def raw_logits(self, batch, action_keys):
         return self._coordinator.request(self, batch, tuple(action_keys))
@@ -94,7 +97,8 @@ class _InferenceCoordinator:
         self.active = set(range(count))
         self.pending = {}
         self.failure = None
-        self.cache_layout = None
+        self.cache_backend = None
+        self.cache_enabled = False
         self.isolate_errors = isolate_errors
 
     def request(self, client, batch, keys):
@@ -147,18 +151,19 @@ class _InferenceCoordinator:
 
     def _infer(self, requests):
         # 固定 batch=1 的部署包保留契约，状态机仍可跨队列并行。
-        first = requests[0][0]
-        shared = first._backend.supports_batch_inference and all(
-            client._backend is first._backend and client._cache_enabled == first._cache_enabled
-            for client, *_ in requests
-        )
-        groups = [requests] if shared else [[request] for request in requests]
-        for group in groups:
+        groups = {}
+        for request in requests:
+            client = request[0]
+            backend = client._backend
+            key = (id(backend), client._cache is not None) if backend.supports_batch_inference else client._slot
+            groups.setdefault(key, []).append(request)
+        for group in groups.values():
             try:
                 self._infer_group(group)
             except Exception as exc:
                 if not self.isolate_errors:
                     raise
+                self.cache_backend = None
                 # 验收任务各自写失败报告，不因一条轨迹失败跳过其他验收。
                 for _, _, _, future in group:
                     if future.done():
@@ -169,21 +174,23 @@ class _InferenceCoordinator:
 
     def _infer_group(self, group):
         backend = group[0][0]._backend
-        layout = (id(backend), tuple((c._slot, c._cache_generation, c._cache_enabled) for c, *_ in group))
-        if layout != self.cache_layout:
-            backend.configure_cache(group[0][0]._cache_enabled)
-            self.cache_layout = layout
+        enabled = group[0][0]._cache is not None
         keys = group[0][2]
         if any(request[2] != keys for request in group):
             raise ValueError("parallel replay action order mismatch")
         batch = collate_live_batches([request[1] for request in group])
         with torch.inference_mode():
+            if backend is not self.cache_backend or enabled != self.cache_enabled:
+                backend.configure_cache(enabled)
+                self.cache_backend, self.cache_enabled = backend, enabled
+            if enabled:
+                batch = {**batch, "_kv_cache_slots": [client._cache for client, *_ in group]}
             logits = backend.raw_logits(batch, keys)
         if logits.ndim != 2 or logits.shape[0] != len(group):
             raise ValueError("parallel backend returned an invalid logits batch")
-        for index, (_, _, _, future) in enumerate(group):
-            # 克隆单行，避免慢轨迹持有整个 batch 的输出 storage。
-            future.set_result(logits[index:index + 1].clone())
+        # 先切好所有行再唤醒工作线程，避免切片与下一轮 CPU 原料构建交错。
+        for (_, _, _, future), row in zip(group, logits.split(1), strict=True):
+            future.set_result(row)
 
 
 class ParallelRollouts:

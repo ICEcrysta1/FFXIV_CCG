@@ -172,10 +172,11 @@ FFXIV_CCG/
 │   │   ├── causal/
 │   │   │   └── encoder_test.py                       因果层、紧凑输入、变长注意力与等价梯度
 │   │   ├── cuda_graph/
+│   │   │   ├── kv_cache_test.py                      CUDA 增量推理在轨迹退出、重锚及继续追加时的整图复用与完整前向对照
 │   │   │   ├── training_test.py                      单点与密集读出、变长、尾批和权重更新后的 CUDA 图重放及回退
 │   │   │   └── warmup_test.py                        预热成功或失败均保持随机状态、权重及梯度
 │   │   ├── kv_cache/
-│   │   │   └── prefix_test.py                        缓存追加、当前状态变化、上下文重建、残差与分组注意力、训练模式和参数稳定性
+│   │   │   └── prefix_test.py                        按轨迹增量追加、合批重排、独立重置、当前状态变化、上下文重建、残差与分组注意力、训练模式和参数稳定性
 │   │   ├── losses/
 │   │   │   ├── action_quality_test.py                多标签降权、缺失排名与设备端计算
 │   │   │   ├── grpo_test.py                          贪心基线与低方差组的优势缩放
@@ -260,7 +261,7 @@ FFXIV_CCG/
 │   │   ├── config_test.py                            .env 加载与覆盖、checkpoint 和 ONNX manifest 路由、模式及上限校验
 │   │   ├── conftest.py                               环境隔离、最小 checkpoint 与场景、数据集、策略及共享引擎跟踪夹具
 │   │   ├── context_test.py                           场景模板、窗口同步、增量与完整观测跨历史重置的输入一致性及非状态字段的冻结基线比对
-│   │   ├── parallel_test.py                          多队列顺序和容量、变长 mask、故障唤醒、共享引擎与真实模型串并行合批等价性
+│   │   ├── parallel_test.py                          多队列顺序和容量、变长 mask、轨迹独立的 KV 缓存、分组与重置、故障唤醒、共享引擎与真实模型串并行合批等价性
 │   │   ├── parity_test.py                            PT/ORT 逐决策验收、失败轨迹审计、容差校验和多场景报告登记
 │   │   ├── pps_test.py                               模拟时长、逐场 PPS、直接与 DoT 威力累计、当前状态 GCD 恢复和固定动作顺序校验
 │   │   ├── replay_test.py                            解码、KV cache、历史消融、事件推进和共享会话生命周期

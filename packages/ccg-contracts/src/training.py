@@ -57,7 +57,7 @@ class PpsConfig:
     enabled: bool = True
     duration_seconds: float = 300.0
     normalization: float = 400.0
-    use_kv_cache: bool = False
+    use_kv_cache: bool = True
 
 
 @dataclass(frozen=True)

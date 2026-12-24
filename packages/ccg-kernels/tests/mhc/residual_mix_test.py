@@ -41,6 +41,19 @@ def _reference_mixes(module, streams):
     return pre, post, comb
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 推理")
+def test_inference_sinkhorn_matches_eager_coefficients():
+    torch.manual_seed(928)
+    layer = HyperConnections(64).cuda().eval()
+    with torch.no_grad():
+        layer.fn.normal_()
+        layer.scale.fill_(0.5)
+        streams = torch.randn(3, 13, 4, 64, device="cuda")
+        expected = layer.mixes(streams)
+    with torch.inference_mode():
+        torch.testing.assert_close(layer.mixes(streams), expected, rtol=0, atol=0)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 残差投影")
 @pytest.mark.parametrize("width", (216, 384, 512, 768))
 def test_initial_stream_gradients_match_explicit_broadcast(width):

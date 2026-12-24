@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from copy import deepcopy
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
 from threading import Lock
 
 from ccg_config.versions import CANONICAL_CONTEXT_SCHEMA_VERSION, require_version
@@ -87,8 +87,8 @@ class _CachedHistoryFeatureRow:
     """单条不可变历史事件对应的模型特征。"""
 
     identity: tuple[object, ...]
-    skill_token: dict[str, object]
-    state_token: dict[str, object]
+    skill_token: dict[str, object] | None
+    state_token: dict[str, object] | None
     skill_id: int
     skill_features: torch.Tensor
     state_vector: torch.Tensor
@@ -133,6 +133,15 @@ class LiveBatchBuilder:
         self._schema = schema
         require_version(schema.context_schema_version, CANONICAL_CONTEXT_SCHEMA_VERSION, "saved canonical context schema")
         self._skill_feature_names = tuple(skill_feature_names)
+        names = self._skill_feature_names
+
+        # 同一技能的威力等属性会变化，按完整数值行缓存，避免跨轨迹持有构建器。
+        @lru_cache(maxsize=128)
+        def normalized_skill_features(row: tuple[float, ...]) -> torch.Tensor:
+            values = torch.tensor([row], dtype=torch.float32)
+            return normalizer.normalize_skill_features(values, names)[0].detach().cpu()
+
+        self._normalized_skill_features = normalized_skill_features
         self._scene_provider = scene_provider
         self._device = device
         self._max_history = max_history
@@ -260,6 +269,7 @@ class LiveBatchBuilder:
         for index in range(overlap, len(skills)):
             rows.append(self._build_cached_history_row(
                 skills[index], states[index], identities[index], state_context=history_context,
+                keep_snapshot=history_start is None,
             ))
         # 保留可能重新进入窗口的行；完整的 FP32 请求时间负责重建所有分块边界。
         self._cached_history_rows = rows[-(self._model_config.context_capacity // 2):]
@@ -486,16 +496,22 @@ class LiveBatchBuilder:
         identity: tuple[object, ...],
         *,
         state_context,
+        keep_snapshot: bool,
     ) -> _CachedHistoryFeatureRow:
         """把一条历史 token 转成可跨决策复用的 CPU 特征行。"""
-        skill_features = self._build_skill_features([skill_token])[0]
+        if "time_seconds" in skill_token:
+            raise ValueError("live skill token must not include time_seconds; rebuild old input artifacts")
+        flattened = flatten_numeric_mapping(skill_token, ignored_keys=REPLAY_SKILL_IGNORED_FIELDS)
+        row = tuple(float(flattened.get(name, 0.0)) for name in self._skill_feature_names)
+        skill_features = self._normalized_skill_features(row)
         parsed = read_state_tokens({**state_context, "tokens": [state_token]}, self._layout)
         return _CachedHistoryFeatureRow(
             identity=identity,
-            skill_token=deepcopy(skill_token),
-            state_token=deepcopy(state_token),
+            # 只有完整观测会比对重叠行，增量游标已保证历史只追加。
+            skill_token=deepcopy(skill_token) if keep_snapshot else None,
+            state_token=deepcopy(state_token) if keep_snapshot else None,
             skill_id=self._map_skill_id(skill_token.get("skill_id")),
-            skill_features=skill_features.detach().cpu(),
+            skill_features=skill_features,
             state_vector=parsed.base_values[0],
             state_null_mask=parsed.base_null_mask[0],
             state_skill_state=parsed.skill_state[0],
@@ -504,30 +520,6 @@ class LiveBatchBuilder:
 
     def _map_skill_id(self, raw_skill_id) -> int:
         return self._vocab.require_lookup(raw_skill_id, context="live replay")
-
-    def _build_skill_features(self, tokens) -> torch.Tensor:
-        feature_rows = []
-        for token in tokens:
-            if "time_seconds" in token:
-                raise ValueError("live skill token must not include time_seconds; rebuild old input artifacts")
-            flattened = flatten_numeric_mapping(
-                token,
-                ignored_keys=REPLAY_SKILL_IGNORED_FIELDS,
-            )
-            feature_rows.append(
-                [
-                    float(flattened.get(feature_name, 0.0))
-                    for feature_name in self._skill_feature_names
-                ]
-            )
-        if feature_rows:
-            values = torch.tensor(feature_rows, dtype=torch.float32)
-        else:
-            values = torch.zeros(
-                (0, len(self._skill_feature_names)),
-                dtype=torch.float32,
-            )
-        return self._normalizer.normalize_skill_features(values, self._skill_feature_names)
 
 
 def _tail_history(values, length: int):

@@ -155,11 +155,12 @@ FFXIV_CCG/
 │   │   │   │   └── trace.py                          逐层隐藏状态和可选的逐头注意力矩阵
 │   │   │   ├── cuda_graph/
 │   │   │   │   ├── __init__.py                       子包入口
+│   │   │   │   ├── kv_cache.py                       捕获和重放连续决策的增量前向，各轨迹共用固定形状的 CUDA 图
 │   │   │   │   ├── training.py                       按有效 token 数分档捕获与重放 CUDA 前反向图，分别处理窗口边界与监督位置，支持 MTP 共享末层 K/V
 │   │   │   │   └── warmup.py                         串行预热当前编码器的前后向并捕获 CUDA 图，保持随机状态和原有参数梯度
 │   │   │   ├── kv_cache/
 │   │   │   │   ├── __init__.py                       子包入口
-│   │   │   │   └── prefix.py                         前缀匹配、逐层 K/V 创建与追加、当前状态单独读出
+│   │   │   │   └── prefix.py                         按轨迹保存 K/V，重组批次时逐行匹配有效前缀，合并计算新增历史与当前状态
 │   │   │   ├── losses/
 │   │   │   │   ├── __init__.py                       子包入口
 │   │   │   │   ├── action_quality.py                 按质量标注和排名计算交叉熵及辅助损失的逐样本权重
@@ -171,7 +172,7 @@ FFXIV_CCG/
 │   │   │   │   └── optimizer.py                      低精度模型的 FP32 主权重、梯度传递和优化器状态恢复
 │   │   │   ├── mhc/
 │   │   │   │   ├── __init__.py                       子包入口
-│   │   │   │   ├── hyper_connections_cuda.py         Triton 系数与 Sinkhorn 前反向、首层广播、投影、读流与混合梯度归约
+│   │   │   │   ├── hyper_connections_cuda.py         Triton 系数、Sinkhorn 前反向与四路推理归一化、首层广播、投影、读流与混合梯度归约
 │   │   │   │   └── residual_mix.py                   多路残差的动态混合、训练融合路径选择与局部重算
 │   │   │   ├── mtp/                                  BC 串行多步动作预测
 │   │   │   │   ├── __init__.py                       子包入口
@@ -225,7 +226,7 @@ FFXIV_CCG/
 │   │   │   ├── checkpoint.py                         解析轮次和数据份数，核对输入契约、模型配置、数据规格和词表行数，严格加载推理权重
 │   │   │   ├── input_contract.py                     输入契约、残差结构、schema 与归一化规则的序列化和恢复
 │   │   │   ├── input_encoder.py                      场景、状态、技能和死亡标记的 FP32 投影与交错布局，支持投影前压紧有效行
-│   │   │   ├── model.py                              组装因果策略模型与独立动作头，调度训练、KV 缓存推理和逐层分析，按真实动作统计 GCD 和 oGCD 命中，训练与验证时为 MTP 右移标签并共享技能嵌入和动作头
+│   │   │   ├── model.py                              组装因果策略模型与独立动作头，调度训练、逐轨迹 KV 缓存推理和逐层分析，按真实动作统计 GCD 和 oGCD 命中，训练与验证时为 MTP 右移标签并共享技能嵌入和动作头
 │   │   │   ├── precision.py                          选择 checkpoint 参数精度，转换主干和输出头，保留输入投影与 mHC 系数的 FP32 精度
 │   │   │   └── repetition.py                         根据各决策之前最近的非等待动作生成重复惩罚掩码，缓存并调整分数
 │   │   └── tests/                                    模型输入、权重、推理与动作输出测试
