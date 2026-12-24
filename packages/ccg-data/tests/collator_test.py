@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pickle
 import random
 from copy import deepcopy
 
@@ -351,20 +352,14 @@ def test_native_padding_preserves_values_dtypes_empty_shapes_and_null_mask(lengt
                 assert torch.equal(value, originals[index][key])
 
 
-def test_compact_padding_mask_and_history_truncation_stay_aligned():
+def test_compact_padding_mask_and_history_truncation_stay_aligned_after_pickle():
     sample = _sample(3, 0)
     compact = dict(sample, history_bank_action_keys=("", "a", "b", "ogcd_wait"))
 
-    class KeepTwo:
-        def random(self):
-            return 0.0
-
-        def randint(self, _start, _end):
-            return 2
-
     collator = TrainingCollator(
-        history_truncation_enabled=True, history_truncation_probability=1.0, rng=KeepTwo(), plan_packing=True,
+        history_truncation_enabled=True, history_truncation_probability=1.0, history_min_recent=2, plan_packing=True,
     )
+    collator = pickle.loads(pickle.dumps(collator))
     batch = collator([compact, dict(compact, history_end=0, history_length=0)])
     assert batch["_packed_count"] == 6
     assert batch["history_lengths"].tolist() == [2, 0]

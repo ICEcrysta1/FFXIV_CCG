@@ -83,39 +83,32 @@ def build_dataloaders(
                 + ", ".join(missing_values)
             )
 
+    collator_options = {
+        "plan_packing": config.precision != "float32",
+        "int_dtype": int_dtype,
+        "float_dtype": float_dtype,
+    }
     train_collator = TrainingCollator(
-        plan_packing=config.precision != "float32",
+        **collator_options,
         history_truncation_enabled=config.history_truncation_enabled,
         history_truncation_probability=config.history_truncation_probability,
         history_min_recent=config.history_min_recent,
         require_quality_percentile=config.action_quality_loss.enabled,
-        int_dtype=int_dtype,
-        float_dtype=float_dtype,
     )
-    val_collator = TrainingCollator(
-        require_quality_percentile=False,
-        int_dtype=int_dtype,
-        float_dtype=float_dtype,
-    )
+    val_collator = TrainingCollator(**collator_options, require_quality_percentile=False)
     loader_options = _dataloader_options(config)
-    train_batch_sampler = build_batch_sampler(
-        train_dataset,
-        batch_size=config.batch_size,
-        seed=config.seed,
-        shuffle=True,
-        dense_supervision=True,
-    )
-    val_batch_sampler = build_batch_sampler(
-        val_dataset,
-        batch_size=config.batch_size,
-        seed=config.seed,
-        shuffle=False,
-    )
     loaders = []
-    for dataset, collator, batch_sampler, shuffle in (
-        (train_dataset, train_collator, train_batch_sampler, True),
-        (val_dataset, val_collator, val_batch_sampler, False),
+    for dataset, collator, shuffle in (
+        (train_dataset, train_collator, True),
+        (val_dataset, val_collator, False),
     ):
+        batch_sampler = build_batch_sampler(
+            dataset,
+            batch_size=config.batch_size,
+            seed=config.seed,
+            shuffle=shuffle,
+            dense_supervision=True,
+        )
         batch_options = (
             {"batch_size": config.batch_size, "shuffle": shuffle}
             if batch_sampler is None

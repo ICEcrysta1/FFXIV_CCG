@@ -54,8 +54,9 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path)
     training, validation = next(iter(train_loader)), next(iter(val_loader))
     assert training["decision_counts"] == [2]
     assert training["label_index"].shape == (2,)
-    assert validation["label_index"].shape == (1,)
-    assert "decision_rows" not in validation
+    assert validation["decision_counts"] == [2]
+    assert validation["label_index"].shape == (2,)
+    assert validation["decision_rows"].tolist() == [0, 0]
 
 
 def test_shard_batch_sampler_keeps_batches_local_and_shuffles_each_epoch():

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.repetition import RepetitionConfig
+from ccg_contracts.training import ValuePreferenceConfig
 from ccg_fixtures.model import TinyModel, make_batch, make_data_spec
 from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.pytorch.backend import torch
@@ -70,6 +71,27 @@ def test_train_and_validation_epoch_metrics():
         tag == "训练/记录区间/总损失" and step == 7
         for tag, _value, step in tensorboard_writer.values
     )
+
+
+def test_validation_value_loss_counts_legal_pairs_across_batches(capsys):
+    config = ValuePreferenceConfig(enabled=True, loss_weight=0.5, margin_scale=1.0)
+    model, device = TinyModel(), torch.device("cpu")
+    batch = {
+        "label_index": torch.tensor([0, 1, 0]),
+        "action_values": torch.tensor([[2.0, 1.0]] * 3),
+        "action_legal_mask": torch.tensor([[True, True], [True, True], [True, False]]),
+    }
+    split = [{key: value[part] for key, value in batch.items()} for part in (slice(1), slice(1, None))]
+    empty = validate(model, split[1:], device, value_preference=config)
+    assert empty["value_preference_loss"] == 0
+    assert empty["loss"] == empty["cross_entropy_loss"]
+    whole = validate(model, [batch], device, value_preference=config)
+    capsys.readouterr()
+    metrics = validate(model, split, device, value_preference=config)
+    assert metrics == pytest.approx(whole)
+    assert metrics["value_preference_loss"] == pytest.approx(torch.log(torch.tensor(2.0)).item())
+    assert metrics["loss"] == pytest.approx(metrics["cross_entropy_loss"] + 0.5 * metrics["value_preference_loss"])
+    assert f'{metrics["loss"]:.4g}' in capsys.readouterr().err
 
 
 def test_step_scalars_average_all_samples_in_interval_and_flush_partial_interval():

@@ -47,9 +47,9 @@ FFXIV_CCG/
 │   │   │   ├── normalization_test.py                 归一化共享尺度的 YAML 默认值与 FP32 正规数范围
 │   │   │   ├── normalizer_test.py                    时间、威力、资源、技能与状态的归一化上限
 │   │   │   └── state_features_test.py                状态特征读取、顺序校验与冻结技能表组装
-│   │   ├── collator_test.py                          密集窗口与单决策输入对齐、裁剪保护、填充和跨片 MTP 标签
+│   │   ├── collator_test.py                          密集窗口与单决策输入对齐、合批器序列化后的随机裁剪、裁剪保护、填充和跨片 MTP 标签
 │   │   ├── dataset_test.py                           分片读取、缓存复用、密集窗口切分边界，验证 MTP 标签跨片保留等待动作并在死亡或战斗结束时截断
-│   │   └── sampler_test.py                           分片采样、窗口合批、续训洗牌顺序和加载器集成
+│   │   └── sampler_test.py                           训练与验证的密集窗口合批、决策覆盖、续训洗牌顺序和加载器集成
 │   ├── ccg-fflogs-action-quality/tests/              离线标注的 Python 和 Node 测试，与包内 src/ 的目录和模块对应
 │   │   ├── runtime/
 │   │   │   ├── extract/
@@ -285,8 +285,8 @@ FFXIV_CCG/
 │       ├── bc/
 │       │   ├── checkpoint_test.py                    续训监督方式校验、策略与 MTP 权重分离、优化器、数据配额、指标和随机状态恢复
 │       │   ├── config_test.py                        BC 参数、MTP 默认值和校验、动作质量权重、优化器与 GRPO 隔离、训练精度、验证配额和 PPS 配置
-│       │   ├── dataloaders_test.py                   缓存装配、训练和验证 MTP 标签、采样和职业动作价值校验
-│       │   ├── epochs_test.py                        样本加权、梯度监控、训练与验证的 GCD、oGCD、MTP 各级准确率及续训时的 MTP 权重和原始损失
+│       │   ├── dataloaders_test.py                   缓存装配、职业动作价值校验、MTP 标签及跨战斗和历史重置的密集与逐决策验证对照
+│       │   ├── epochs_test.py                        样本加权、验证价值偏好损失跨批汇总、梯度监控、GCD、oGCD 和 MTP 各级准确率及续训时的 MTP 权重和原始损失
 │       │   ├── loss_test.py                          动作质量和价值偏好损失组合
 │       │   └── trainer_test.py                       训练与续训编排、MTP 权重调度端点、监控清理和 PPS 评估
 │       ├── grpo/

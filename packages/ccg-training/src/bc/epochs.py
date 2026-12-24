@@ -8,6 +8,8 @@ from contextlib import nullcontext
 from ccg_contracts.repetition import RepetitionConfig
 from ccg_contracts.training import ActionQualityLossConfig, ValuePreferenceConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_kernels.losses.primary import primary_loss
+from ccg_kernels.losses.value_preference import value_preference_totals
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
 from ccg_kernels.sampling.logits import topk_hits
@@ -17,10 +19,10 @@ from ccg_tensorboard.writer import write_scalar_metrics
 
 from ..diagnostics import RuntimeDebugRecorder
 from ..metrics import MetricAccumulator
-from .loss import LossBreakdown, compose_training_loss, configured_auxiliary_losses
+from .loss import compose_training_loss, configured_auxiliary_losses
 from .progress import EpochProgress
 
-_EPOCH_METRICS = ("loss", "cross_entropy_loss", "top1_accuracy", "top3_accuracy")
+_DECISION_METRICS = ("cross_entropy_loss", "top1_accuracy", "top3_accuracy")
 
 
 def _accuracy_counts(output, batch) -> dict[str, torch.Tensor]:
@@ -39,12 +41,9 @@ def _accuracy_counts(output, batch) -> dict[str, torch.Tensor]:
     return counts
 
 
-def _batch_metrics(output, losses: LossBreakdown) -> dict[str, torch.Tensor]:
-    """训练和验证共用分项指标，汇总时仍按各批样本数加权。"""
+def _decision_metrics(output, primary: torch.Tensor) -> dict[str, torch.Tensor]:
     return {
-        "loss": losses.total,
-        "cross_entropy_loss": losses.primary,
-        **losses.auxiliary,
+        "cross_entropy_loss": primary,
         "top1_accuracy": output["top1_accuracy"],
         "top3_accuracy": output["top3_accuracy"],
     }
@@ -81,7 +80,7 @@ def train_epoch(
     auxiliary_losses = configured_auxiliary_losses(value_preference=value_preference)
     mtp_metrics = ("mtp_loss", "mtp_weight") if mtp_schedule is not None else ()
     totals = MetricAccumulator(
-        (*_EPOCH_METRICS, *(term.metric_name for term in auxiliary_losses), *mtp_metrics),
+        ("loss", *_DECISION_METRICS, *(term.metric_name for term in auxiliary_losses), *mtp_metrics),
         device=device,
     )
     if tensorboard_writer is not None and tensorboard_log_every_steps < 1:
@@ -137,7 +136,7 @@ def train_epoch(
                 if runtime_debug is not None:
                     runtime_debug.end_step()
             count = batch["label_index"].shape[0]
-            step_metrics = _batch_metrics(output, losses)
+            step_metrics = {"loss": losses.total, **_decision_metrics(output, losses.primary), **losses.auxiliary}
             counts = _accuracy_counts(output, batch)
             if mtp_weight is not None:
                 step_metrics["mtp_weight"] = torch.full((), mtp_weight, dtype=torch.float64, device=device)
@@ -171,6 +170,21 @@ def train_epoch(
     return totals.mean()
 
 
+class _ValidationMetrics(MetricAccumulator):
+    """主策略按决策、价值偏好按有效动作对归一化，汇报时再组合损失。"""
+
+    def __init__(self, device, value_weight: float):
+        super().__init__(_DECISION_METRICS, device=device)
+        self.display_names = ("loss", *self.names, "value_preference_loss")
+        self.value_weight = value_weight
+
+    def mean(self) -> dict[str, float]:
+        metrics = super().mean()
+        value = metrics.setdefault("value_preference_loss", 0.0)
+        metrics["loss"] = metrics["cross_entropy_loss"] + self.value_weight * value
+        return metrics
+
+
 @torch.no_grad()
 def validate(
     model,
@@ -186,11 +200,8 @@ def validate(
     global_step: int = 0,
 ) -> dict[str, float]:
     model.eval()
-    auxiliary_losses = configured_auxiliary_losses(value_preference=value_preference)
-    totals = MetricAccumulator(
-        (*_EPOCH_METRICS, *(term.metric_name for term in auxiliary_losses)),
-        device=device,
-    )
+    value_preference = value_preference or ValuePreferenceConfig()
+    totals = _ValidationMetrics(device, value_preference.loss_weight if value_preference.enabled else 0.0)
     repetition = getattr(model, "repetition", RepetitionConfig())
     if tensorboard_monitor is not None:
         tensorboard_monitor.begin_validation()
@@ -206,16 +217,15 @@ def validate(
                 output = model(batch)
             if tensorboard_monitor is not None:
                 tensorboard_monitor.update_validation(output["logits"], batch["label_index"])
-            losses = compose_training_loss(
-                output,
-                batch,
-                auxiliary_losses,
-            )
-            count = batch["label_index"].shape[0]
+            counts = _accuracy_counts(output, batch)
+            if totals.value_weight > 0:
+                counts["value_preference_loss"] = torch.stack(
+                    value_preference_totals(output["logits"], batch, value_preference)
+                )
             totals.update(
-                _batch_metrics(output, losses),
-                weight=count,
-                counts=_accuracy_counts(output, batch),
+                _decision_metrics(output, primary_loss(output, batch)),
+                weight=batch["label_index"].shape[0],
+                counts=counts,
             )
             progress.update()
     if tensorboard_monitor is not None:

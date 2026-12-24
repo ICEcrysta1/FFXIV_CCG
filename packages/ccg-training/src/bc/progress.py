@@ -8,6 +8,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Mapping
+from copy import copy
 
 from ccg_kernels.pytorch.backend import torch
 
@@ -70,7 +71,7 @@ class EpochProgress:
     ):
         self.totals, self.device, self.total = totals, device, total
         self.epoch = f"{epoch}/{max_epochs}" if max_epochs is not None else str(epoch)
-        self.labels = (phase, "GPU_mem", *(_label(name) for name in totals.names))
+        self.labels = (phase, "GPU_mem", *(_label(name) for name in totals.display_names))
         self.widths = tuple(max(8, len(label)) for label in self.labels)
         self.widths = (max(self.widths[0], len(self.epoch)), *self.widths[1:])
         self.stream = sys.stderr
@@ -87,8 +88,9 @@ class EpochProgress:
     def __enter__(self):
         self.snapshot = self.pending = None
         if self.interactive and self.device.type == "cuda":
-            self.snapshot = MetricAccumulator(self.totals.names, device="cpu")
-            self.snapshot.totals = self.snapshot.totals.pin_memory()
+            self.snapshot = copy(self.totals)
+            self.snapshot.totals = torch.empty_like(self.totals.totals, device="cpu", pin_memory=True)
+            self.snapshot.counts = None
             self.ready = torch.cuda.Event()
         self.started = self.last_display = time.monotonic()
         self.rate_samples = deque([(self.started, 0)])
@@ -120,6 +122,13 @@ class EpochProgress:
         # 同一流上先拷贝累计值再记录事件；直到拷贝完成才读或复用锁页内存。
         self.snapshot.totals.copy_(self.totals.totals, non_blocking=True)
         self.snapshot.weight = self.totals.weight
+        if self.totals.counts is not None and any(
+            name in self.totals.display_names for name in self.totals.count_names
+        ):
+            if self.snapshot.counts is None:
+                self.snapshot.count_names = self.totals.count_names
+                self.snapshot.counts = torch.empty_like(self.totals.counts, device="cpu", pin_memory=True)
+            self.snapshot.counts.copy_(self.totals.counts, non_blocking=True)
         self.ready.record(torch.cuda.current_stream(self.device))
         self.pending = self.n, now, rate
 
@@ -167,7 +176,7 @@ class EpochProgress:
         )
         columns = _columns((
             self.epoch, memory,
-            *(f"{metrics[name]:.4g}" if name in metrics else "-" for name in self.totals.names),
+            *(f"{metrics[name]:.4g}" if name in metrics else "-" for name in self.totals.display_names),
         ), self.widths)
         if snapshot is None:
             now = time.monotonic()
@@ -183,13 +192,14 @@ class EpochProgress:
         else:
             line = columns + suffix
         self.stream.write(line + ("\n" if final else ""))
-        if final and not interrupted and totals.count_names:
+        if final and not interrupted:
             # 分组结果只在轮末另起一行，窄终端仍能看到实时训练速度。
             details = "  ".join(
                 f"{_label(name)} {metrics[name]:.2%}" if name in metrics else f"{_label(name)} -"
-                for name in totals.count_names
+                for name in totals.count_names if name not in totals.display_names
             )
-            self.stream.write(f"{self.labels[0]:>8} {self.epoch:>8}  {details}\n")
+            if details:
+                self.stream.write(f"{self.labels[0]:>8} {self.epoch:>8}  {details}\n")
         self.stream.flush()
         self.last_display = now
 
