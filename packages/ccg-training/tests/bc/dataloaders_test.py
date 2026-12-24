@@ -23,7 +23,6 @@ def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
     collators = []
 
     monkeypatch.setattr(dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: dataset)
-    monkeypatch.setattr(dataloaders_module, "build_sample_weights", lambda *_args: None)
     monkeypatch.setattr(dataloaders_module, "load_skill_values", lambda _job: {"a": 1.0, "b": 2.0})
 
     class FakeCollator:
@@ -97,7 +96,6 @@ def test_build_dataloaders_rejects_empty_inputs_and_missing_skill_values(tmp_pat
 
     dataset = make_training_dataset(actions=("a", "missing"))
     monkeypatch.setattr(dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: dataset)
-    monkeypatch.setattr(dataloaders_module, "build_sample_weights", lambda *_args: None)
     monkeypatch.setattr(dataloaders_module, "load_skill_values", lambda _job: {"a": 1.0})
 
     config = RunConfig(

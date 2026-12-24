@@ -13,12 +13,13 @@ from ccg_models.model import CausalPolicyModel
 from torch.nn import functional as F
 
 
-def _model(**overrides):
-    values = {"d_model": 16, "n_layers": 3, "n_heads": 4, "num_kv_heads": 1,
-              "ff_dim": 32, "dropout": 0.0, "transformer_activation": "swiglu"}
-    values.update(overrides)
+def _model():
+    config = ModelConfig(
+        d_model=16, n_layers=3, n_heads=4, num_kv_heads=1,
+        ff_dim=32, dropout=0.0, transformer_activation="swiglu",
+    )
     torch.manual_seed(47)
-    return CausalPolicyModel(make_data_spec(), ModelConfig(**values), 3)
+    return CausalPolicyModel(make_data_spec(), config, 3)
 
 
 def _reference_mixes(module, streams):
@@ -383,11 +384,6 @@ def test_model_initialization_breaks_hyper_connection_symmetry_and_keeps_trace_3
         assert module.fn.grad is not None and torch.count_nonzero(module.fn.grad) > 0
 
 
-def test_full_attention_residual_has_no_unused_hyper_connection_parameters():
-    model = _model(full_attention_residuals=True)
-    assert not hasattr(model.encoder, "residual_mix")
-    assert not any("residual_mix" in name for name, _ in model.named_parameters())
-    assert hasattr(model.encoder, "attention_residual")
 
 
 @pytest.mark.parametrize("attention_block", (False, True))

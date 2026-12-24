@@ -14,10 +14,11 @@
 
 ### Breaking Changes
 
+- 主干固定使用 mHC，BC 每轮只采样每个决策一次。checkpoint 输入契约升至 `27`，ONNX 部署契约升至 `30`，manifest 升至 `18`。旧 mHC 检查点需更新契约后加载，部署包与 GRPO 轨迹需重新生成。现有训练缓存可复用。
 - BC 验证、回放报告、GRPO 奖励与贪心保护统一采用每秒威力 PPS。训练配置改为 `training.pps`，木桩按 `duration_seconds` 运行。验证回放的 KV 开关改为 `TRAINING_VAL_PPS_USE_KV_CACHE`。GRPO 轨迹格式升级为 8，旧轨迹需要重新采样。BC 缓存可复用，旧评分不参与 PPS 最佳模型比较。
 - 删除 `scripts/` 目录，所有 `python3 -m scripts.*` 命令停止支持。请改用 `./ffxiv_ccg.sh --action <操作名>`。旧数据的一次性压缩迁移工具一并移除，现有 `.json.br` 文件仍可正常读写。
 - TensorBoard 服务迁到 `packages/ccg-tensorboard`。手动启动请使用 `./ffxiv_ccg.sh --action tensorboard`。BC 训练、续训与 GRPO 仍按各自配置自动启停监控。
-- 主干普通残差由逐层 `r*x+a*x0` 替换为四路 Hyper-Connections：attention／FFN 各自学习动态 pre、post 与 Sinkhorn 残差混合，pre 交给下一子层，末端按最后 pre 加权读出；移除四个 `residual_mix_*` 配置，保留与 Full AttnRes 的互斥选择，主干统一要求 PreNorm。SwiGLU 在 FP32 中将 up 裁剪至 `[-10, 10]`，gate 在 SiLU 前仅裁剪上界 `10`。checkpoint 输入契约一次由 `25` 升至 `26`，旧 checkpoint 需重新训练，部署包和 GRPO 轨迹需重新生成；本次不改变 raw bank、归一化或 compiled cache，可复用既有数据缓存。
+- 主干普通残差由逐层 `r*x+a*x0` 替换为四路 Hyper-Connections：attention／FFN 各自学习动态 pre、post 与 Sinkhorn 残差混合，pre 交给下一子层，末端按最后 pre 加权读出；移除四个 `residual_mix_*` 配置，主干统一要求 PreNorm。SwiGLU 在 FP32 中将 up 裁剪至 `[-10, 10]`，gate 在 SiLU 前仅裁剪上界 `10`。checkpoint 输入契约一次由 `25` 升至 `26`，旧 checkpoint 需重新训练，部署包和 GRPO 轨迹需重新生成；本次不改变 raw bank、归一化或 compiled cache，可复用既有数据缓存。
 - 模型基础状态仅战斗时间保留重锚与 DELTA 编码，MP、布尔、层数、量谱及有上限的剩余时长均逐步使用归一化绝对值；场景起止时间继续相对编码，持续时长使用绝对值。相对时间与绝对时长分别保存 `time_scale`、`duration_scale`，默认均为 `270` 秒；旧归一化和输入描述不再兼容，缓存、checkpoint、GRPO 轨迹及部署包需重新生成，本分支契约版本不重复递增。
 - 模型状态移除可由 MP 与上限推导的 `mp_ratio`，黑魔基础状态及 null/reset mask 由 `82` 维缩减为 `80` 维，总状态由 `232` 维缩减为 `230` 维；旧缓存需从 raw 重建，checkpoint 需重新训练，部署包与 GRPO 轨迹需重新生成。通用 seconds/GCD 展示输出保留该比例；本分支已升级的契约版本不重复递增，需重装修改后的原生扩展。
 - 死亡历史新增 `history_dead_positions`／`history_dead_mask` 两项模型输入，checkpoint 输入契约由 `23` 升至 `24`，ONNX 部署契约由 `27` 升至 `28`，图输入由 `12` 项增至 `14` 项；旧 checkpoint 需重新训练，部署包需重新导出，旧 GRPO 轨迹需重新生成。本次独立技能状态表改造要求旧 compiled PT 从 raw 重新转换。
@@ -48,7 +49,7 @@
 - GRPO 配置、回滚 checkpoint 和轨迹载荷的 9 处独立类型校验改为抛出 `TypeError`，原错误消息、值范围和格式校验保持不变；CLI 运行日志改用模块 logger。直接构造 `GrpoRunConfig` 时分别创建默认模型实例；正式配置加载仍显式传入模型配置，归一化尺度由独立 normalizer 契约管理。
 - 下载、转换、回放和 ONNX 脚本的 42 处独立类型校验改为抛出 `TypeError`，保留原错误消息；下载 CLI 继续将类型错误转换为参数提示，历史排名采样继续跳过无效角色记录。FFLogs 服务端返回不完整事件数据时仍使用 `RuntimeError`，取消清理和批量任务的错误隔离保持不变。
 - 公共配置、模型输入、compiled cache 和优化器配置的 48 处独立类型校验改为抛出 `TypeError`，原错误消息、值范围和契约兼容性检查保持不变；缓存读取失败与 TensorBoard 图诊断失败仍保留原有容错行为。
-- BC 配置、过采样规则和 checkpoint 的 20 处显式类型校验改为抛出 `TypeError`，原错误消息保持不变；值范围与契约不匹配仍使用 `ValueError`。训练 CLI 的两条运行日志改用模块 logger，便于按模块设置日志级别和过滤器。
+- BC 配置和 checkpoint 的显式类型校验改为抛出 `TypeError`，原错误消息保持不变；值范围与契约不匹配仍使用 `ValueError`。训练 CLI 的两条运行日志改用模块 logger，便于按模块设置日志级别和过滤器。
 - 直接构造 `RunConfig` 时，运行时调试、重复惩罚和模型配置分别创建默认实例；模型配置不再加载归一化 YAML，公共尺度由 normalizer 管理。正式 `load_run_config` 仍显式传入解析后的配置，checkpoint 格式及模型输入契约保持不变。
 - 黑魔 Artzip BC 的权重衰减由 `0.01` 调整为 `0.125`；Muon 与 AdamW 参数组共用该配置，后续训练权重会发生变化。
 - 黑魔 Artzip BC 的训练历史随机截断触发概率由 `0.33` 降至 `0.1`，最少保留的最近历史由 `4` 条增至 `16` 条（包含等待动作）；场景和当前状态保持完整，验证与回放不启用随机截断。

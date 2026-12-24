@@ -88,7 +88,6 @@ class ModelConfig:
     transformer_norm_first: bool = True
     transformer_activation: str = "gelu"
     swiglu_limit: float = 10.0
-    full_attention_residuals: bool = False
     hc_mult: int = 4
     hc_sinkhorn_iters: int = 20
     hc_eps: float = 1e-6
@@ -145,8 +144,6 @@ class ModelConfig:
         for key in ("context_capacity", "history_reset_keep", "qk_norm_scale", "logit_softcap", "swiglu_limit"):
             if key not in raw:
                 raise ValueError(f"missing model.{key} in saved model_config")
-        if not isinstance(raw.get("full_attention_residuals"), bool):
-            raise ValueError("model_config.full_attention_residuals must be a saved boolean")  # noqa: TRY004
         if isinstance(raw["hc_eps"], bool) or not isinstance(raw["hc_eps"], (int, float)):
             raise ValueError("model_config.hc_eps must be a finite positive number")  # noqa: TRY004
         return cls.from_mapping(raw)
@@ -198,9 +195,10 @@ class ModelConfig:
         for key in ("dropout", "rope_theta"):
             if key in options:
                 options[key] = float(options[key])
-        for key in ("transformer_norm_first", "full_attention_residuals"):
-            if key in options:
-                options[key] = parse_strict_bool(options[key], field_name=f"model.{key}")
+        if "transformer_norm_first" in options:
+            options["transformer_norm_first"] = parse_strict_bool(
+                options["transformer_norm_first"], field_name="model.transformer_norm_first",
+            )
         if "transformer_activation" in options:
             options["transformer_activation"] = str(options["transformer_activation"]).strip().lower()
         return cls(**options)

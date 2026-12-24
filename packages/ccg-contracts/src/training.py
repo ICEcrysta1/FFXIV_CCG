@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .optimizer import OptimizerConfig
-from .oversampling import OversamplingConfig
 from .policy import PolicyRunConfig
 from .precision import PRECISION_FLOAT32
 from .repetition import RepetitionConfig
@@ -85,7 +84,6 @@ class RunConfig(PolicyRunConfig):
     prefetch_factor: int = 2
     persistent_workers: bool = True
     pin_memory: bool = True
-    oversampling: OversamplingConfig | None = None
     repetition: RepetitionConfig = field(default_factory=RepetitionConfig)
     action_quality_loss: ActionQualityLossConfig = field(default_factory=ActionQualityLossConfig)
     value_preference: ValuePreferenceConfig = ValuePreferenceConfig()

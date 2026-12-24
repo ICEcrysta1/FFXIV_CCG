@@ -52,11 +52,9 @@ def run_causal_layer(
     existing_key: torch.Tensor | None = None,
     existing_value: torch.Tensor | None = None,
     existing_length: int = 0,
-    attention_residual=None,
     residual_mix=None,
     pre_mix: torch.Tensor | None = None,
     layer_index: int = 0,
-    sources: list[torch.Tensor] | None = None,
     collect_attention: bool = False,
     force_explicit_mask: bool = False,
     segment_mask=None,
@@ -64,14 +62,9 @@ def run_causal_layer(
     initial_tokens: torch.Tensor | None = None,
     recompute_gate: bool = False,
 ):
-    """编码完整序列或新增因果后缀，返回残差流、包含前缀的 K/V、注意力和下个 pre。
-
-    Full AttnRes 的 hidden 已由调用方或上一层聚合，本层追加两个子层源。
-    """
+    """编码完整序列或新增因果后缀，返回残差流、包含前缀的 K/V、注意力和下个 pre。"""
     packed = segment_mask is not None and segment_mask.cu_seqlens is not None
     if residual_mix is not None:
-        if attention_residual is not None:
-            raise ValueError("Hyper-Connections and Full AttnRes are mutually exclusive")
         if not layer.norm_first or hidden.ndim != 4 or pre_mix is None:
             raise ValueError("Hyper-Connections requires Pre-Norm residual streams and pre_mix")
         attn_mix, ffn_mix = residual_mix[2 * layer_index:2 * layer_index + 2]
@@ -90,8 +83,6 @@ def run_causal_layer(
             attn_pre, attn_post, attn_comb, hidden = attn_mix.mixes_with_residual(hidden)
     else:
         attention_hidden = hidden
-    if attention_residual is not None and (not layer.norm_first or sources is None):
-        raise ValueError("Full AttnRes requires Pre-LN layers and a source list")
 
     def attend(attention_hidden):
         attention_input = layer.norm1(attention_hidden) if layer.norm_first and residual_mix is None else attention_hidden
@@ -155,33 +146,9 @@ def run_causal_layer(
         ffn_input, hidden = ffn_mix.collapse_with_residual(hidden, attn_pre, layer.norm2, packed=packed)
         output = layer._ff_block(ffn_input, recompute_gate=recompute_gate)
         hidden = ffn_mix.combine(output, hidden, ffn_post, ffn_comb)
-    elif attention_residual is not None:
-        sources.append(layer.dropout1(attended))
-        sources.append(layer._ff_block(layer.norm2(attention_residual(sources, 2 * layer_index + 1))))
-        # 此聚合同时是下一层 attention 的输入，层边界不再重复计算同一个 query。
-        hidden = attention_residual(sources, 2 * layer_index + 2)
     else:
         hidden = finish_layer(layer, hidden, attended)
     return hidden, key, value, weights, pre_mix
-
-
-def initialize_encoder_state(encoder, tokens: torch.Tensor):
-    """训练、增量缓存与分析共用初始残差布局。"""
-    residual_mix = getattr(encoder, "residual_mix", None)
-    if residual_mix is not None:
-        hidden, pre_mix = residual_mix[0].expand(tokens)
-        return hidden, pre_mix, None
-    residual = getattr(encoder, "attention_residual", None)
-    sources = [tokens] if residual is not None else None
-    return (residual(sources, 0) if residual is not None else tokens), None, sources
-
-
-def collapse_encoder_state(encoder, hidden: torch.Tensor, pre_mix: torch.Tensor | None, norm=None):
-    """按最后一个子层的 pre 读取流，保持分析和最终读出为三维 token。"""
-    residual_mix = getattr(encoder, "residual_mix", None)
-    if residual_mix is not None:
-        return residual_mix[0].collapse(hidden, pre_mix, norm)
-    return norm(hidden) if norm is not None else hidden
 
 
 def run_causal_encoder(
@@ -277,13 +244,12 @@ def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=N
                         collect_layer_hidden=False, collect_attention=False, force_explicit_mask=False,
                         recompute_gate=False, return_prefix=False):
     rotary = encoder.rotary_position_encoding
-    residual = getattr(encoder, "attention_residual", None)
     residual_mix = getattr(encoder, "residual_mix", None)
     rotary_cosine_sine = rotary._cos_sin(position_ids)
     if readout is not None:
         rotary_cosine_sine = tuple(t.to(torch.get_autocast_dtype("cuda")) for t in rotary_cosine_sine)
 
-    hidden, pre_mix, sources = initialize_encoder_state(encoder, tokens)
+    hidden, pre_mix = residual_mix[0].expand(tokens) if residual_mix is not None else (tokens, None)
     layer_hidden, attentions = [], []
     for index, layer in enumerate(encoder.layers):
         hidden, key, value, attention, pre_mix = run_causal_layer(
@@ -293,11 +259,9 @@ def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=N
             position_ids=position_ids,
             rotary_position_encoding=rotary,
             rotary_cosine_sine=rotary_cosine_sine,
-            attention_residual=residual,
             residual_mix=residual_mix,
             pre_mix=pre_mix,
             layer_index=index,
-            sources=sources,
             collect_attention=collect_attention,
             force_explicit_mask=force_explicit_mask,
             segment_mask=mask,
@@ -306,10 +270,13 @@ def _run_encoder_layers(encoder, tokens, position_ids, mask, readout, *, valid=N
             recompute_gate=recompute_gate and index < len(encoder.layers) - 1,
         )
         if collect_layer_hidden:
-            layer_hidden.append(collapse_encoder_state(encoder, hidden, pre_mix))
+            layer_hidden.append(residual_mix[0].collapse(hidden, pre_mix) if residual_mix is not None else hidden)
             if collect_attention:
                 attentions.append(attention)
-    hidden = collapse_encoder_state(encoder, hidden, pre_mix, encoder.norm)
+    if residual_mix is not None:
+        hidden = residual_mix[0].collapse(hidden, pre_mix, encoder.norm)
+    elif encoder.norm is not None:
+        hidden = encoder.norm(hidden)
     if readout is not None:
         hidden = hidden[0] if residual_mix is not None else hidden[0].index_select(0, readout)
     elif current_only:

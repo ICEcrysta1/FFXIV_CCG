@@ -127,9 +127,6 @@ _PARAMETER_LABELS = {
     "residual_mix": "残差混合",
     "r": "残差尺度r",
     "a": "初始Token注入系数a",
-    "attention_residual": "注意力残差",
-    "pseudo_queries": "深度查询参数",
-    "key_norms": "键归一化",
     "weight": "权重",
     "bias": "偏置",
 }

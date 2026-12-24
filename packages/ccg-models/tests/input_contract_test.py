@@ -354,23 +354,19 @@ def test_input_contract_requires_shared_context_token_budget():
         ModelInputContract.from_dict(payload)
 
 
-def test_model_input_contract_describes_both_residual_paths():
-    """HC 在两个子层间交接 pre；Full AttnRes 独立保留深度聚合。"""
+def test_model_input_contract_describes_hyper_connections():
     residual = _build_contract().to_dict()["token_encoding"]["backbone_residual"]
-    assert residual["selection"] == "model_config.full_attention_residuals"
-    assert residual["ordinary"]["type"] == "hyper_connections"
-    assert residual["ordinary"]["position"] == "around_each_attention_and_ffn_sublayer"
-    assert residual["ordinary"]["pre_handoff"] == "next_sublayer"
-    assert residual["ordinary"]["initial_pre_mix"] == "first_stream"
-    assert residual["ordinary"]["final_collapse"] == "weighted_sum_last_ffn_pre_mix"
-    assert residual["ordinary"]["compute_dtype"] == "float32"
-    assert residual["full_attention"]["hyper_connections"] is False
+    assert residual["type"] == "hyper_connections"
+    assert residual["position"] == "around_each_attention_and_ffn_sublayer"
+    assert residual["pre_handoff"] == "next_sublayer"
+    assert residual["initial_pre_mix"] == "first_stream"
+    assert residual["final_collapse"] == "weighted_sum_last_ffn_pre_mix"
+    assert residual["compute_dtype"] == "float32"
 
 
-def test_model_input_contract_rejects_previous_ordinary_residual_version():
+def test_model_input_contract_rejects_previous_residual_version():
     payload = _build_contract().to_dict()
-    payload["version"] = 17
-    payload["token_encoding"].pop("backbone_residual")
+    payload["version"] = INPUT_CONTRACT_VERSION - 1
     with pytest.raises(ValueError, match="unsupported input contract version"):
         ModelInputContract.from_dict(payload)
 
@@ -378,19 +374,17 @@ def test_model_input_contract_rejects_previous_ordinary_residual_version():
 @pytest.mark.parametrize("field", ["pre_handoff", "initial_pre_mix", "residual_mix", "compute_dtype"])
 def test_model_input_contract_rejects_forged_hyper_connections(field):
     payload = _build_contract().to_dict()
-    payload["token_encoding"]["backbone_residual"]["ordinary"][field] = "legacy"
+    payload["token_encoding"]["backbone_residual"][field] = "legacy"
     with pytest.raises(ValueError, match="token_encoding"):
         ModelInputContract.from_dict(payload)
 
 
-def test_residual_composition_selects_full_attention_without_hyper_connections():
+def test_residual_composition_uses_configured_hyper_connections():
     config = ModelConfig()
     descriptor = residual_composition_contract(config)
     assert {key: descriptor[key] for key in HYPER_CONNECTION_CONFIG_FIELDS} == {
         "hc_mult": 4, "hc_sinkhorn_iters": 20, "hc_eps": 1e-6,
     }
-    config = ModelConfig(full_attention_residuals=True)
-    assert residual_composition_contract(config) == TOKEN_ENCODING_CONTRACT["backbone_residual"]["full_attention"]
 
 
 @pytest.mark.parametrize("location", ["features", "fields"])

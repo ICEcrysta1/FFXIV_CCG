@@ -10,7 +10,6 @@ from ccg_config.versions import (
     CANONICAL_CONTEXT_SCHEMA_VERSION,
     TRAINING_SAMPLE_SCHEMA_VERSION,
 )
-from ccg_config.yaml import write_yaml
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.game import ActionKind, SkillBook, load_project_config
 from ccg_contracts.output import SKILL_STATE_FIELDS
@@ -66,19 +65,6 @@ def make_dataset(source_paths: list[Path], **kwargs) -> TrainingDataset:
         if payload is not None:
             write_test_compiled_cache(source_path, payload, kwargs["cache_dir"], kwargs)
     return TrainingDataset(source_paths, **kwargs)
-
-
-def enabled_black_mage_config(tmp_path: Path) -> Path:
-    """为过采样行为测试复制一份显式开启过采样的职业配置。"""
-
-    source = Path("config/models/black_mage/artzip/config.yaml")
-    from ccg_contracts.policy import load_policy_config
-
-    payload = load_policy_config(source)
-    payload["oversampling"]["enabled"] = True
-    target = tmp_path / "black_mage_oversampling.yaml"
-    write_yaml(target, payload)
-    return target
 
 
 def make_demo_pt(
@@ -325,7 +311,7 @@ def make_causal_source(*, history_length=0):
                 "action_keys": list(space.action_keys), "action_legal_mask": [True] * len(space.action_keys),
                 "action_values": [1.0] * len(space.action_keys),
             },
-            "label": {"action_key": "ogcd_wait", "action_index": space.action_keys.index("ogcd_wait"), "cast_time_seconds": 0.0},
+            "label": {"action_key": "ogcd_wait", "action_index": space.action_keys.index("ogcd_wait")},
         })
     return {"sample_schema_version": TRAINING_SAMPLE_SCHEMA_VERSION, "job_tag": "black_mage", "fight_id": "synthetic", "fight_scene_context": build_test_scene_context(), "samples": samples}
 

@@ -7,7 +7,6 @@ from contextlib import nullcontext
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.repetition import RepetitionConfig
-from ccg_kernels.attnres.attention_residual import FullAttentionResidual
 from ccg_kernels.causal.encoder import run_causal_encoder
 from ccg_kernels.causal.trace import ModelTrace, trace_encoder
 from ccg_kernels.kv_cache.prefix import TransformerKVCache, encode_with_kv_cache
@@ -60,21 +59,13 @@ class CausalPolicyModel(nn.Module):
             config.d_model // config.n_heads,
             theta=config.rope_theta,
         )
-        if config.full_attention_residuals:
-            # attention 与 FFN 各占一个深度步，最后再用一个 query 聚合输出。
-            self.encoder.attention_residual = FullAttentionResidual(
-                d_model=config.d_model,
-                num_queries=2 * config.n_layers + 1,
+        self.encoder.residual_mix = nn.ModuleList(
+            HyperConnections(
+                config.d_model, hc_mult=config.hc_mult,
+                hc_sinkhorn_iters=config.hc_sinkhorn_iters, hc_eps=config.hc_eps,
             )
-        else:
-            # 每个 attention/FFN 子层独立生成四路残差系数，不与 Full AttnRes 叠加。
-            self.encoder.residual_mix = nn.ModuleList(
-                HyperConnections(
-                    config.d_model, hc_mult=config.hc_mult,
-                    hc_sinkhorn_iters=config.hc_sinkhorn_iters, hc_eps=config.hc_eps,
-                )
-                for _ in range(2 * config.n_layers)
-            )
+            for _ in range(2 * config.n_layers)
+        )
         self._init_weights()
         initial_weight = self.input_encoder.skill_embed.weight[self.action_to_vocab_id]
         # 复制输入动作行作为独立权重；跳过随后会被覆盖的默认随机初始化。
@@ -94,10 +85,7 @@ class CausalPolicyModel(nn.Module):
         for name, parameter in self.named_parameters():
             if parameter.dim() > 1 and name != "input_encoder.state_reset_proj.weight":
                 nn.init.xavier_uniform_(parameter)
-        attention_residual = getattr(self.encoder, "attention_residual", None)
-        if attention_residual is not None:
-            attention_residual.reset_parameters()
-        for residual_mix in getattr(self.encoder, "residual_mix", ()):
+        for residual_mix in self.encoder.residual_mix:
             residual_mix.reset_parameters()
 
     def train(self, mode: bool = True):

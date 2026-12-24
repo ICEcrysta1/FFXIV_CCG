@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Iterator, Sequence
-from itertools import batched, groupby
+from itertools import batched
 
 from ccg_kernels.pytorch.backend import Sampler
 
@@ -66,53 +66,12 @@ class ShardBatchSampler(Sampler[list[int | range]]):
         )
 
 
-class WeightedShardBatchSampler(ShardBatchSampler):
-    """保留完整的基础窗口，只为需要过采样的区间增加副本。"""
-
-    def __init__(
-        self,
-        shard_indices: Sequence[Sequence[int | range]],
-        sample_weights: Sequence[int],
-        *,
-        batch_size: int,
-        seed: int = 0,
-        shuffle: bool = False,
-    ):
-        if any(weight < 1 for weight in sample_weights):
-            raise ValueError("sample_weights must be >= 1")
-        max_index = max(index[-1] if isinstance(index, range) else index for shard in shard_indices for index in shard)
-        if len(sample_weights) <= max_index:
-            raise ValueError("sample_weights must cover every shard sample index")
-
-        def expanded(shard):
-            for index in shard:
-                if isinstance(index, range):
-                    yield index
-                    for weight, group in groupby(index, key=sample_weights.__getitem__):
-                        if weight > 1:
-                            values = list(group)
-                            yield from [range(values[0], values[-1] + 1)] * (weight - 1)
-                else:
-                    yield from [index] * sample_weights[index]
-
-        weighted_shard_indices = tuple(tuple(expanded(shard)) for shard in shard_indices)
-        if any(not indices for indices in weighted_shard_indices):
-            raise ValueError("weighted shard indices must not contain empty shards")
-        super().__init__(
-            weighted_shard_indices,
-            batch_size=batch_size,
-            seed=seed,
-            shuffle=shuffle,
-        )
-
-
 def build_batch_sampler(
     dataset,
     *,
     batch_size: int,
     seed: int,
     shuffle: bool,
-    sample_weights: tuple[int, ...] | None = None,
     dense_supervision: bool = False,
 ):
     shard_indices = dataset.compiled_shard_indices()
@@ -120,14 +79,6 @@ def build_batch_sampler(
         return None
     if dense_supervision:
         shard_indices = tuple(dataset.supervision_windows(shard) for shard in shard_indices)
-    if sample_weights is not None:
-        return WeightedShardBatchSampler(
-            shard_indices,
-            sample_weights,
-            batch_size=batch_size,
-            seed=seed,
-            shuffle=shuffle,
-        )
     return ShardBatchSampler(
         shard_indices,
         batch_size=batch_size,

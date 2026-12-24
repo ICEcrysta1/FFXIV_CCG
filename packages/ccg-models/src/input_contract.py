@@ -14,38 +14,28 @@ from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.encoding.normalizer import Normalizer
 
 BACKBONE_RESIDUAL_CONTRACT = {
-    "selection": "model_config.full_attention_residuals",
-    "ordinary": {
-        "type": "hyper_connections",
-        "position": "around_each_attention_and_ffn_sublayer",
-        "hc_mult": "model_config.hc_mult",
-        "hc_sinkhorn_iters": "model_config.hc_sinkhorn_iters",
-        "hc_eps": "model_config.hc_eps",
-        "mixing_rms_eps": 1e-20,
-        "compute_dtype": "float32",
-        "stream_initialization": "repeat_input_tokens",
-        "initial_pre_mix": "first_stream",
-        "pre_mix": "sigmoid + eps",
-        "post_mix": "2 * sigmoid",
-        "residual_mix": "row_softmax_then_column_then_alternating_row_column_sinkhorn",
-        "pre_handoff": "next_sublayer",
-        "final_collapse": "weighted_sum_last_ffn_pre_mix",
-    },
-    "full_attention": {
-        "type": "full_attention_residual",
-        "depth_sources": "initial_tokens_and_previous_sublayer_outputs",
-        "hyper_connections": False,
-    },
+    "type": "hyper_connections",
+    "position": "around_each_attention_and_ffn_sublayer",
+    "hc_mult": "model_config.hc_mult",
+    "hc_sinkhorn_iters": "model_config.hc_sinkhorn_iters",
+    "hc_eps": "model_config.hc_eps",
+    "mixing_rms_eps": 1e-20,
+    "compute_dtype": "float32",
+    "stream_initialization": "repeat_input_tokens",
+    "initial_pre_mix": "first_stream",
+    "pre_mix": "sigmoid + eps",
+    "post_mix": "2 * sigmoid",
+    "residual_mix": "row_softmax_then_column_then_alternating_row_column_sinkhorn",
+    "pre_handoff": "next_sublayer",
+    "final_collapse": "weighted_sum_last_ffn_pre_mix",
 }
 
 
 def residual_composition_contract(config: ModelConfig) -> dict[str, object]:
     """用已校验的模型配置描述部署时的残差结构。"""
-    if config.full_attention_residuals:
-        return deepcopy(BACKBONE_RESIDUAL_CONTRACT["full_attention"])
-    descriptor = deepcopy(BACKBONE_RESIDUAL_CONTRACT["ordinary"])
-    descriptor.update({key: getattr(config, key) for key in HYPER_CONNECTION_CONFIG_FIELDS})
-    return descriptor
+    return BACKBONE_RESIDUAL_CONTRACT | {
+        key: getattr(config, key) for key in HYPER_CONNECTION_CONFIG_FIELDS
+    }
 
 # 描述固定的输入结构，不作为可调运行参数；d_model 仍由保存的 model_config 提供。
 # 数据 bank 的字段与时间语义由 schema 与转换版本负责，不把读取窗口加入 cache 身份。

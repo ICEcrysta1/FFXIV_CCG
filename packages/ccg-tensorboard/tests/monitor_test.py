@@ -308,7 +308,7 @@ def test_real_graph_preserves_repetition_rng_and_runtime_state(
         spec,
         ModelConfig(
             d_model=16, n_layers=2, n_heads=4, num_kv_heads=2, ff_dim=24,
-            dropout=0.2, transformer_activation="swiglu", full_attention_residuals=True,
+            dropout=0.2, transformer_activation="swiglu",
         ),
         vocab_size=3,
         repetition=repetition,

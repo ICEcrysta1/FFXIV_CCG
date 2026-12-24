@@ -27,7 +27,7 @@ def _build_optimizer(model, config=None, *, weight_decay=0.03):
     )
 
 
-def _model(*, num_kv_heads=1, dtype=torch.float32, full_attention_residuals=True, n_layers=1) -> CausalPolicyModel:
+def _model(*, num_kv_heads=1, dtype=torch.float32, n_layers=1) -> CausalPolicyModel:
     spec = DataSpec(
         job_tag="black_mage", num_actions=2, base_state_dim=3, state_dim=(3) + 2 * (2), scene_dim=2,
         skill_feature_dim=2, num_scene_types=1,
@@ -39,7 +39,7 @@ def _model(*, num_kv_heads=1, dtype=torch.float32, full_attention_residuals=True
     config = ModelConfig(
         d_model=8, n_layers=n_layers, n_heads=2,
         num_kv_heads=num_kv_heads, ff_dim=12, transformer_activation="swiglu",
-        dropout=0.0, full_attention_residuals=full_attention_residuals,
+        dropout=0.0,
     )
     return CausalPolicyModel(spec, config, vocab_size=3).to(dtype=dtype)
 
@@ -99,9 +99,6 @@ def test_muon_groups_only_transformer_projection_matrices(num_kv_heads):
     adamw_names = set(groups["adamw"]["param_names"])
     assert "output_head.weight" in adamw_names
     assert "output_head.weight" not in muon_names
-    assert "encoder.attention_residual.pseudo_queries" in adamw_names
-    assert "encoder.attention_residual.key_norms.0.weight" in adamw_names
-    # 主干 RMSNorm 无参数；Full AttnRes 路由自身的尺度仍归 AdamW 管理。
     assert all(not name.startswith((
         "encoder.layers.0.norm1.", "encoder.layers.0.norm2.", "encoder.norm.",
     )) for name in muon_names | adamw_names)
@@ -302,10 +299,7 @@ def test_muon_fails_clearly_without_native_support(monkeypatch):
 @pytest.mark.parametrize(("precision", "fp32_gradients"), [
     ("float32", False), ("bf16", False), ("bf16", True),
 ])
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_train_epoch_updates_both_parameter_groups_with_real_gradients(
-    name, precision, fp32_gradients, full_attention_residuals,
-):
+def test_train_epoch_updates_both_parameter_groups_with_real_gradients(name, precision, fp32_gradients):
     from ccg_training.bc.epochs import train_epoch
 
     if precision == "bf16" and not torch.cuda.is_available():
@@ -313,7 +307,7 @@ def test_train_epoch_updates_both_parameter_groups_with_real_gradients(
     device = torch.device("cuda" if precision == "bf16" else "cpu")
     dtype = torch.bfloat16 if precision == "bf16" and not fp32_gradients else torch.float32
     torch.manual_seed(73)
-    model = _model(full_attention_residuals=full_attention_residuals).to(device)
+    model = _model().to(device)
     set_parameter_dtype(model, dtype)
     # 关闭衰减，确保检查到的权重变化确实来自前后向梯度。
     optimizer = _build_optimizer(model, _config(name), weight_decay=0.0)
@@ -341,8 +335,7 @@ def test_train_epoch_updates_both_parameter_groups_with_real_gradients(
         model.input_encoder.skill_embed.weight,
         model.output_head.weight,
     )
-    if not full_attention_residuals:
-        matrices += tuple(parameter for module in model.encoder.residual_mix for parameter in (module.base, module.scale))
+    matrices += tuple(parameter for module in model.encoder.residual_mix for parameter in (module.base, module.scale))
     before = [parameter.detach().clone() for parameter in matrices]
     forward_dtypes = []
     hook = model.encoder.layers[0].linear1.register_forward_hook(
@@ -393,7 +386,7 @@ def test_train_epoch_updates_both_parameter_groups_with_real_gradients(
 
 @pytest.mark.parametrize("name", ["adamw", "muon"])
 def test_hyper_connection_coefficients_keep_fp32_updates_across_bf16_resume(name):
-    model = _model(full_attention_residuals=False)
+    model = _model()
     set_parameter_dtype(model, torch.bfloat16)
     mix = model.encoder.residual_mix
     optimizer = build_optimizer(
@@ -424,7 +417,7 @@ def test_hyper_connection_coefficients_keep_fp32_updates_across_bf16_resume(name
     assert all(id(parameter) not in hc_parameters for parameter, _ in optimizer._master_pairs)
     saved_model = deepcopy(model.state_dict())
     saved_optimizer = deepcopy(optimizer.state_dict())
-    restored = _model(full_attention_residuals=False)
+    restored = _model()
     set_parameter_dtype(restored, torch.bfloat16)
     restored.load_state_dict(saved_model)
     restored_optimizer = build_optimizer(

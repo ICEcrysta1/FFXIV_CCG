@@ -109,7 +109,6 @@ def _batch_source():
             "context": context,
             "label": {
                 "action_key": "ogcd_wait", "action_index": space.action_keys.index("ogcd_wait"),
-                "cast_time_seconds": None if index % 2 == 0 else index / 10,
                 "raw_event_index": None if index in (0, 5) else 100 + index,
                 "quality_labels": [{"reason_id": f"quality_{level}", "severity": level} for level in severities[index]],
             },
@@ -269,6 +268,12 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
     assert packed["shard_layout"] == COLUMN_SHARD_LAYOUT
     legacy = {"cache_format": CACHE_FORMAT, "shard_index": 0, "samples": rows}
     _assert_compiled_equal(reader.decode_shard(legacy, 0), reader.samples(range(len(rows))))
+
+    fields = {**packed["fields"], "unused": [None] * len(rows)}
+    _assert_compiled_equal(reader.decode_shard({**packed, "fields": fields}, 0), rows)
+    fields.pop("label_index")
+    with pytest.raises(ValueError, match="sample fields"):
+        reader.decode_shard({**packed, "fields": fields}, 0)
 
     for key in ("quality_offsets", "scene_offsets"):
         with pytest.raises(ValueError):

@@ -137,26 +137,3 @@ training:
     max_steps: 1
     synchronize: true
     output_filename: runtime_memory.jsonl
-
-# ------------------------------
-# 序列过采样
-# ------------------------------
-
-oversampling:
-  # 是否启用职业专用的完整动作序列过采样。
-  enabled: false
-
-  # 这些动作从序列匹配比较中忽略；命中区间内仍跟随整段样本加权。
-  ignored_actions: [high_thunder, high_thunder_ii, xenoglossy, foul, ley_lines]
-
-  # 每条规则按单个 raw JSON 的完整 label 时间线匹配；命中后整段样本加权。
-  # weight=4 表示按基础样本的 4 倍频率出现，重叠规则取最高权重。
-  rules:
-    - sequence: [paradox, transpose, paradox, fire_iii(0)]
-      weight: 4
-    - sequence: [transpose, swiftcast, blizzard_iii(0), blizzard_iv, paradox, transpose]
-      weight: 4
-    - sequence: [transpose, blizzard_iii(0), blizzard_iv, paradox, transpose]
-      weight: 4
-    - sequence: [transpose, triplecast, blizzard_iii(0), blizzard_iv, paradox, transpose]
-      weight: 3

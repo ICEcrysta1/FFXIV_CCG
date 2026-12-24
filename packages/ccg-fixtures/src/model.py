@@ -130,8 +130,6 @@ def make_state_layout(actions=("ice", "fire", "wait")):
 
 def make_kv_model(
     *,
-    norm_first: bool = True,
-    full_attention_residuals: bool = False,
     activation: str = "gelu",
     n_heads: int = 2,
     num_kv_heads: int = 1,
@@ -159,9 +157,7 @@ def make_kv_model(
             qk_norm_scale=qk_norm_scale,
             ff_dim=32,
             dropout=0.0,
-            transformer_norm_first=norm_first,
             transformer_activation=activation,
-            full_attention_residuals=full_attention_residuals,
         ),
         vocab_size=8,
     )

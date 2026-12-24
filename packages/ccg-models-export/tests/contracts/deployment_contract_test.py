@@ -87,19 +87,14 @@ def test_manifest_schema_uses_authoritative_model_input_descriptor(manifest_sche
         validator.validate(legacy)
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_deployment_contract_preserves_actual_residual_path(tmp_path, manifest_schema, full_attention_residuals):
+def test_deployment_contract_preserves_hyper_connections(tmp_path, manifest_schema):
     jsonschema = pytest.importorskip("jsonschema")
     checkpoint, profile = tmp_path / "checkpoint.pt", tmp_path / "profile.json"
-    _write_small_checkpoint(
-        checkpoint, full_attention_residuals=full_attention_residuals,
-        qk_norm_scale=1.7, logit_softcap=7.5,
-    )
+    _write_small_checkpoint(checkpoint, qk_norm_scale=1.7, logit_softcap=7.5)
     _write_small_profile(profile)
     contracts = load_policy_contracts(checkpoint_path=checkpoint, deployment_profile_path=profile, precision="float32")
     payload = contracts.deployment_contract.to_dict()
-    expected = "full_attention_residual" if full_attention_residuals else "hyper_connections"
-    assert payload["residual_composition"]["type"] == expected
+    assert payload["residual_composition"]["type"] == "hyper_connections"
     assert payload["model_config"]["qk_norm_scale"] == 1.7
     assert payload["model_config"]["logit_softcap"] == 7.5
     assert payload["model_input_contract"]["token_encoding"]["attention_qk_normalization"] == (
@@ -116,7 +111,7 @@ def test_deployment_contract_preserves_actual_residual_path(tmp_path, manifest_s
     validator = jsonschema.Draft202012Validator({"$ref": "#/$defs/contract", "$defs": manifest_schema["$defs"]})
     validator.validate(payload)
     wrong = deepcopy(payload)
-    wrong["model_config"]["full_attention_residuals"] = not full_attention_residuals
+    wrong["residual_composition"]["type"] = "unknown"
     with pytest.raises(jsonschema.ValidationError):
         validator.validate(wrong)
     with pytest.raises(ValueError, match="authoritative layouts"):

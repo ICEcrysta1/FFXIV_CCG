@@ -64,15 +64,11 @@ def test_export_accepts_exact_scene_and_saved_history_reset_budget(tmp_path, con
     ) == history_reset_keep
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_load_policy_preserves_saved_readout_and_qk_scale_without_project_yaml(tmp_path, monkeypatch, full_attention_residuals):
+def test_load_policy_preserves_saved_readout_and_qk_scale_without_project_yaml(tmp_path, monkeypatch):
     import ccg_contracts.game as config_module
 
     checkpoint = tmp_path / "checkpoint.pt"
-    _write_small_checkpoint(
-        checkpoint, full_attention_residuals=full_attention_residuals,
-        qk_norm_scale=1.7, logit_softcap=7.5,
-    )
+    _write_small_checkpoint(checkpoint, qk_norm_scale=1.7, logit_softcap=7.5)
     monkeypatch.setattr(
         config_module, "load_project_config",
         lambda **_kwargs: pytest.fail("checkpoint readout and QK scales must not load project YAML"),
@@ -86,7 +82,7 @@ def test_load_policy_preserves_saved_readout_and_qk_scale_without_project_yaml(t
     saved_head = payload["model_state_dict"]["output_head.weight"]
     saved_embedding = payload["model_state_dict"]["input_encoder.skill_embed.weight"]
     assert not torch.equal(saved_head, saved_embedding[list(policy.model.data_spec.action_to_vocab_id)])
-    assert hasattr(policy.model.encoder, "residual_mix") is (not full_attention_residuals)
+    assert len(policy.model.encoder.residual_mix) == 2 * policy.model.config.n_layers
     for name, tensor in policy.model.state_dict().items():
         torch.testing.assert_close(tensor, payload["model_state_dict"][name], atol=0, rtol=0)
 

@@ -14,7 +14,6 @@ from ccg_data.cache.prepared_sources import select_prepared_validation_sources
 from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_data.oversampling import SequenceOversampler, build_sample_weights
 from ccg_data.sampler import build_batch_sampler
 from ccg_kernels.pytorch.backend import DataLoader
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
@@ -99,21 +98,11 @@ def build_dataloaders(
         float_dtype=float_dtype,
     )
     loader_options = _dataloader_options(config)
-    sequence_oversampler = SequenceOversampler(config.oversampling) if config.oversampling else None
-    sample_weights = build_sample_weights(train_dataset, sequence_oversampler)
-    if sample_weights is not None:
-        logger.info(
-            "职业过采样: weighted_samples=%d expanded_samples=%d original_samples=%d",
-            sum(weight > 1 for weight in sample_weights),
-            sum(sample_weights),
-            len(sample_weights),
-        )
     train_batch_sampler = build_batch_sampler(
         train_dataset,
         batch_size=config.batch_size,
         seed=config.seed,
         shuffle=True,
-        sample_weights=sample_weights,
         dense_supervision=True,
     )
     val_batch_sampler = build_batch_sampler(

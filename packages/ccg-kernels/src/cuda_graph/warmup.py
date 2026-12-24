@@ -16,8 +16,6 @@ logger = logging.getLogger(__name__)
 
 def warmup_compiled_training(encoder: nn.Module, config: RunConfig):
     """正式计时前预热真实 encoder 的前后向，不读取数据或改写参数梯度。"""
-    if config.model.full_attention_residuals and config.model.transformer_activation != "swiglu":
-        return
     device = next(encoder.parameters()).device
     started = time.perf_counter()
     batch_sizes = (config.batch_size, 1) if config.batch_size > 1 else (1,)
@@ -51,7 +49,6 @@ def warmup_compiled_training(encoder: nn.Module, config: RunConfig):
         if (
             device.type == "cuda" and config.precision != "float32" and not config.runtime_debug.enabled
             and not config.activation_checkpoint_attention and not config.activation_checkpoint_ffn
-            and not config.model.full_attention_residuals
         ):
             logger.info("CUDA 预热：捕获变长训练主干前向和反向图")
             graph = capture_training_graph(

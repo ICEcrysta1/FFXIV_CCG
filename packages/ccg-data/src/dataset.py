@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from functools import cached_property
+from itertools import pairwise
 from pathlib import Path
 
 from ccg_contracts.action_space import ActionSpace
@@ -176,16 +177,10 @@ class TrainingDataset(Dataset):
     def compiled_shard_indices(self) -> tuple[range, ...]:
         """返回按源缓存 shard 分组的全局样本索引。"""
         return tuple(
-            range(start, min(start + reader.shard_size, indices.stop))
-            for reader, indices in zip(self._readers, self.iter_source_index_ranges(), strict=True)
-            for start in range(indices.start, indices.stop, reader.shard_size)
+            range(start, min(start + reader.shard_size, stop))
+            for reader, (first, stop) in zip(self._readers, pairwise(self._sample_offsets), strict=True)
+            for start in range(first, stop, reader.shard_size)
         )
-
-    def iter_source_index_ranges(self):
-        """按 raw source 依次返回连续全局样本索引，供序列级采样规则使用。"""
-        for reader_index, reader in enumerate(self._readers):
-            start = self._sample_offsets[reader_index]
-            yield range(start, start + reader.num_samples)
 
     def iter_source_readers(self):
         """按 source 返回只读 compiled cache reader，供整场验证回放使用。"""

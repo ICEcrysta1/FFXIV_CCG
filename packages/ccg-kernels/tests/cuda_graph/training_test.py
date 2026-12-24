@@ -18,7 +18,7 @@ def test_packed_training_graph_replays_with_new_lengths_and_weights(width, retur
     torch.manual_seed(42)
     config = ModelConfig(
         d_model=width, n_heads=4, num_kv_heads=1, n_layers=2, ff_dim=96, dropout=0.0,
-        transformer_activation="swiglu", full_attention_residuals=False,
+        transformer_activation="swiglu",
     )
     encoder = CausalPolicyModel(make_data_spec(), config, vocab_size=3).encoder.cuda().train()
     graph = causal.capture_training_graph(encoder, 3, 16, torch.bfloat16, return_prefix=return_prefix)

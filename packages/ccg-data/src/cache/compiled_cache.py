@@ -47,8 +47,7 @@ MANIFEST_SCHEMA_GLOBALS = tuple(
 DEFAULT_CACHE_SHARD_SIZE = 512
 DEFAULT_CACHE_MAX_SHARDS = 8
 _TENSOR_COLUMNS = ("action_values", "action_legal_mask", *(field.name for field in CURRENT_STATE_RAW_FIELDS))
-_SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action_key",
-                   "label_cast_time_seconds", "raw_event_index")
+_SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action_key", "raw_event_index")
 
 
 def _pack_scalars(rows, names):
@@ -543,9 +542,10 @@ class CompiledCacheReader:
         if not isinstance(columns, dict) or columns.keys() != set(_TENSOR_COLUMNS):
             raise ValueError("invalid compiled shard tensor columns")
         self._validate_tensors(columns, count=count)
-        fields = _scalar_columns(payload.get("fields"), count)
-        if fields.keys() != set(_SCALAR_COLUMNS):
+        scalars = _scalar_columns(payload.get("fields"), count)
+        if not set(_SCALAR_COLUMNS).issubset(scalars):
             raise ValueError("invalid compiled shard sample fields")
+        fields = {name: scalars[name] for name in _SCALAR_COLUMNS}
         metadata = _scalar_columns(payload.get("metadata"), count)
         variable = "scene_rows" in payload
         if variable != ("scene_offsets" in payload) or (variable and "scene_vectors" in payload):

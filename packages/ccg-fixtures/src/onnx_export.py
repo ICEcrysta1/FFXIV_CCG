@@ -39,7 +39,7 @@ def _load_current_checkpoint() -> dict[str, object]:
 
 
 def _write_small_checkpoint(
-    path: Path, *, activation: str = "gelu", full_attention_residuals: bool = False,
+    path: Path, *, activation: str = "gelu",
     qk_norm_scale: float = 1.2, logit_softcap: float = 15.0,
 ) -> tuple[DataSpec, ModelInputContract]:
     data_spec = DataSpec(
@@ -64,7 +64,6 @@ def _write_small_checkpoint(
         context_capacity=12,
         history_reset_keep=4,
         transformer_activation=activation,
-        full_attention_residuals=full_attention_residuals,
         qk_norm_scale=qk_norm_scale,
         logit_softcap=logit_softcap,
     )
@@ -75,10 +74,9 @@ def _write_small_checkpoint(
         with torch.no_grad():
             # 保存独立头训练后的值，恢复时不得重新拷贝输入 embedding。
             model.output_head.weight[0].add_(0.125)
-            if not full_attention_residuals:
-                for index, module in enumerate(model.encoder.residual_mix):
-                    module.scale.copy_(torch.tensor([.2, .4, .3]))
-                    module.base.add_(torch.linspace(-.6, .5, 24) * (index + 1))
+            for index, module in enumerate(model.encoder.residual_mix):
+                module.scale.copy_(torch.tensor([.2, .4, .3]))
+                module.base.add_(torch.linspace(-.6, .5, 24) * (index + 1))
     normalizer = Normalizer()
     normalizer.configure_job_resources("black_mage")
     scene_windows = tuple(

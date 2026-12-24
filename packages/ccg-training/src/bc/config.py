@@ -12,7 +12,6 @@ from ccg_config.project import (
     resolve_env_bool,
 )
 from ccg_contracts.optimizer import parse_optimizer_settings
-from ccg_contracts.oversampling import parse_oversampling_config
 from ccg_contracts.policy import (
     load_policy_config,
     parse_policy_run_settings,
@@ -206,7 +205,6 @@ def load_run_config(path: Path) -> RunConfig:
             training_raw.get("pin_memory", RunConfig.pin_memory),
             field_name="training.pin_memory",
         ),
-        oversampling=parse_oversampling_config(raw.get("oversampling"), config_path=path),
         repetition=parse_repetition_config(training_raw.get("repetition")),
         action_quality_loss=parse_action_quality_loss_config(
             training_raw, raw.get("action_quality")

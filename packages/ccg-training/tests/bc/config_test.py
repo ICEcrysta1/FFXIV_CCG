@@ -353,23 +353,7 @@ def test_artzip_optimizer_settings_are_centralized():
         ),
         ({"model": {"transformer_activation": "swish"}}, "transformer_activation must be gelu, relu or swiglu"),
         ({"model": {"ff_dim": 0}}, "model.ff_dim must be positive"),
-        (
-            {
-                "model": {
-                    "full_attention_residuals": True,
-                    "transformer_norm_first": False,
-                }
-            },
-            "requires transformer_norm_first=true",
-        ),
-        (
-            {"model": {"full_attention_residuals": "maybe"}},
-            "model.full_attention_residuals must be a boolean",
-        ),
-        (
-            {"model": {"full_attention_residuals": 2}},
-            "model.full_attention_residuals must be a boolean",
-        ),
+        ({"model": {"transformer_norm_first": False}}, "requires transformer_norm_first=true"),
         (
             {"model": {"position_encoding": "absolute"}},
             "model.position_encoding is removed",
@@ -475,31 +459,6 @@ def test_load_run_config_parses_max_files(tmp_path: Path):
     assert fixed_validation.validation_files == 20
 
 
-@pytest.mark.parametrize(
-    ("raw_value", "expected"),
-    [
-        ("true", True),
-        ("YES", True),
-        ("1", True),
-        (1, True),
-        ("false", False),
-        (" No ", False),
-        ("0", False),
-        (0, False),
-    ],
-)
-def test_load_run_config_parses_full_attention_residuals_string_aliases(
-    tmp_path: Path,
-    raw_value: object,
-    expected: bool,
-):
-    config = load_run_config(
-        _write_config(tmp_path, {"model": {"full_attention_residuals": raw_value}})
-    )
-
-    assert config.model.full_attention_residuals is expected
-
-
 def test_load_run_config_parses_pps_settings(tmp_path, monkeypatch):
     monkeypatch.delenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, raising=False)
     monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
@@ -561,7 +520,7 @@ def test_job_model_config_loads_training_precision(tmp_path):
     config_path = _write_config(tmp_path, {
         "raw_data_dir": "data/human/job/black_mage/raw/FRU",
         "output_dir": "artifacts/checkpoints/test",
-        "model": {"d_model": 192, "full_attention_residuals": True},
+        "model": {"d_model": 192},
         "training": {"precision": "bf16"},
     })
 
@@ -569,7 +528,6 @@ def test_job_model_config_loads_training_precision(tmp_path):
 
     assert config.precision == "bf16"
     assert config.model.d_model == 192
-    assert config.model.full_attention_residuals is True
     assert config.model.transformer_norm_first is True
     assert config.model.transformer_activation == "gelu"
 
@@ -640,7 +598,6 @@ def test_black_mage_artzip_uses_current_mainline_architecture():
     assert config.model.transformer_norm_first is True
     assert config.model.transformer_activation == "swiglu"
     assert config.model.context_capacity == 512
-    assert config.model.full_attention_residuals is False
     assert "candidate_shuffle_enabled" not in config.__dict__
     assert "candidate_order_file" not in config.__dict__
 

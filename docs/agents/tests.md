@@ -49,8 +49,7 @@ FFXIV_CCG/
 │   │   │   └── state_features_test.py                状态特征读取、顺序校验与冻结技能表组装
 │   │   ├── collator_test.py                          密集窗口与单决策输入对齐、裁剪保护、填充和跨片 MTP 标签
 │   │   ├── dataset_test.py                           分片读取、缓存复用、密集窗口切分边界，验证 MTP 标签跨片保留等待动作并在死亡或战斗结束时截断
-│   │   ├── oversampling_test.py                      职业动作模式、序列边界与样本权重
-│   │   └── sampler_test.py                           分片采样、窗口合批、续训洗牌顺序、按决策过采样和加载器集成
+│   │   └── sampler_test.py                           分片采样、窗口合批、续训洗牌顺序和加载器集成
 │   ├── ccg-fflogs-action-quality/tests/              离线标注的 Python 和 Node 测试，与包内 src/ 的目录和模块对应
 │   │   ├── runtime/
 │   │   │   ├── extract/
@@ -170,8 +169,6 @@ FFXIV_CCG/
 │   │   ├── attention/
 │   │   │   ├── attention_masks_test.py               非法 token 长度校验
 │   │   │   └── grouped_attention_test.py             MQA/GQA 投影、分组 SDPA、掩码、梯度和 trace
-│   │   ├── attnres/
-│   │   │   └── attention_residual_test.py            Full AttnRes 初始化和深度聚合梯度
 │   │   ├── causal/
 │   │   │   └── encoder_test.py                       因果层、紧凑输入、变长注意力与等价梯度
 │   │   ├── cuda_graph/

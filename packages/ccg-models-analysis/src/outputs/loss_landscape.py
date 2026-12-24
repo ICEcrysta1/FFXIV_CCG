@@ -8,14 +8,9 @@ from time import perf_counter
 
 import numpy as np
 from ccg_config.json import write_json
-from ccg_kernels.causal.encoder import (
-    collapse_encoder_state,
-    initialize_encoder_state,
-    run_causal_layer,
-)
+from ccg_kernels.causal.encoder import run_causal_layer
 from ccg_kernels.pytorch.backend import F, nn, torch
 from ccg_kernels.pytorch.precision import model_dtype
-from ccg_models.model import CausalPolicyModel
 from ccg_models.repetition import build_repetition_penalty_mask
 from matplotlib import colormaps
 from matplotlib.cm import ScalarMappable
@@ -150,7 +145,7 @@ def plot_loss_landscape(
     metadata = {
         "evaluation_seconds": evaluation_seconds,
         "total_seconds": perf_counter() - started,
-        "prefix_cache": _supports_prefix_cache(model),
+        "prefix_cache": True,
         "batch_schedule": "one device transfer per batch per layer; GPU grid accumulation",
         "checkpoint": str(getattr(context, "checkpoint_path", "")),
         "source": str(getattr(context, "source_path", "")),
@@ -283,37 +278,25 @@ def _direction_statistics(
     return x_norm, y_norm, dot / denominator
 
 
-def _supports_prefix_cache(model: nn.Module) -> bool:
-    """仅对普通因果 encoder 复用前层；Full AttnRes 保留完整前向语义。"""
-    return (
-        isinstance(model, CausalPolicyModel)
-        and getattr(model.encoder, "attention_residual", None) is None
-    )
-
-
 class _LayerForward:
     """分析专用的单 batch 前层缓存，不修改模型或持有全数据集 GPU 激活。"""
 
     def __init__(self, context, batch, layer_index: int):
         self.context = context
-        self.batch = batch
         self.layer_index = layer_index
-        self.encoded = None
-        if _supports_prefix_cache(context.model):
-            # 重复动作惩罚只依赖固定输入，每批只构建并传输一次。
-            self.batch = dict(batch)
-            self.batch["repetition_penalty_mask"] = build_repetition_penalty_mask(
-                batch, context.model.repetition, device=context.device,
-            )
-            self.batch["repetition_penalty_config"] = context.model.repetition
-            with context.autocast():
-                encoded = context.model.input_encoder(batch)
-                self.encoded = encoded
-                hidden, pre_mix, _ = initialize_encoder_state(context.model.encoder, encoded["tokens"])
-                for index, layer in enumerate(context.model.encoder.layers[:layer_index]):
-                    hidden, pre_mix = self._step(layer, hidden, pre_mix, index)
-                self.hidden = hidden
-                self.pre_mix = pre_mix
+        # 重复动作惩罚只依赖固定输入，每批只构建并传输一次。
+        self.batch = dict(batch)
+        self.batch["repetition_penalty_mask"] = build_repetition_penalty_mask(
+            batch, context.model.repetition, device=context.device,
+        )
+        self.batch["repetition_penalty_config"] = context.model.repetition
+        with context.autocast():
+            self.encoded = context.model.input_encoder(batch)
+            hidden, pre_mix = context.model.encoder.residual_mix[0].expand(self.encoded["tokens"])
+            for index, layer in enumerate(context.model.encoder.layers[:layer_index]):
+                hidden, pre_mix = self._step(layer, hidden, pre_mix, index)
+            self.hidden = hidden
+            self.pre_mix = pre_mix
 
     def _step(self, layer, hidden, pre_mix, layer_index):
         encoded = self.encoded
@@ -322,7 +305,7 @@ class _LayerForward:
             key_valid=encoded["valid"],
             position_ids=encoded["position_ids"],
             rotary_position_encoding=self.context.model.encoder.rotary_position_encoding,
-            residual_mix=getattr(self.context.model.encoder, "residual_mix", None),
+            residual_mix=self.context.model.encoder.residual_mix,
             pre_mix=pre_mix,
             layer_index=layer_index,
         )
@@ -331,18 +314,13 @@ class _LayerForward:
     def logits(self):
         model = self.context.model
         with self.context.autocast():
-            if self.encoded is None:
-                # 不计算训练用 top-k 和重复的低精度交叉熵。
-                return model({k: v for k, v in self.batch.items() if k != "label_index"})["logits"]
             hidden = self.hidden
             pre_mix = self.pre_mix
             for index, layer in enumerate(
                 model.encoder.layers[self.layer_index:], start=self.layer_index,
             ):
                 hidden, pre_mix = self._step(layer, hidden, pre_mix, index)
-            hidden = collapse_encoder_state(model.encoder, hidden, pre_mix)
-            if model.encoder.norm is not None:
-                hidden = model.encoder.norm(hidden)
+            hidden = model.encoder.residual_mix[0].collapse(hidden, pre_mix, model.encoder.norm)
             return model.score_hidden(self.encoded, hidden, self.batch)
 
 
