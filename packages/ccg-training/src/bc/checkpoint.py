@@ -21,6 +21,8 @@ from ccg_models.input_contract import ModelInputContract
 
 logger = logging.getLogger(__name__)
 
+_TRAINING_SUPERVISION = "dense"
+
 
 def _top1_val_pps_average(top1_accuracy: float, normalized_val_pps: float) -> float:
     """把 top1 与独立验证集 PPS（已归一）合成主评分。"""
@@ -129,6 +131,12 @@ def _validate_resume_checkpoint(
                 "resume checkpoint model variant mismatch: "
                 f"{checkpoint_model_variant!r} != {config.model_variant!r}"
             )
+
+    if checkpoint.get("training_supervision") != _TRAINING_SUPERVISION:
+        raise ValueError(
+            "resume checkpoint training_supervision mismatch: "
+            "密集监督改变了批次划分和优化器步数，请开始新训练。"
+        )
 
     checkpoint_run_config = checkpoint.get("run_config", {})
     if not isinstance(checkpoint_run_config, Mapping):
@@ -297,6 +305,7 @@ def _save_checkpoint(
         "job_tag": data_spec.job_tag,
         "model_variant": model_variant,
         "input_contract": input_contract.to_dict(),
+        "training_supervision": _TRAINING_SUPERVISION,
         "training_precision": config.precision,
         "training_parameter_precision": config.parameter_precision,
         "run_config": stringify_paths(asdict(config)),

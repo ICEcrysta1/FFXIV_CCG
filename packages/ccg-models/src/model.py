@@ -156,9 +156,12 @@ class CausalPolicyModel(nn.Module):
                 and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
             )
             encoded = self.input_encoder(batch, packed=True) if packed else self.input_encoder(batch)
+            if "decision_rows" in batch:
+                encoded["decision_rows"] = batch["decision_rows"]
+                encoded["decision_offsets"] = batch["decision_offsets"]
         mtp = self.mtp if self.training or "mtp_targets" in batch else None
         with self._debug_stage("encoder"):
-            if self.training or mtp is not None or not self._kv_cache_enabled:
+            if self.training or mtp is not None or "decision_rows" in batch or not self._kv_cache_enabled:
                 result = run_causal_encoder(
                     self.encoder, encoded, current_only=True, training_graph=self._training_graph,
                     return_prefix=mtp is not None,
@@ -187,6 +190,8 @@ class CausalPolicyModel(nn.Module):
             future = mtp(
                 current_hidden, self.input_encoder.skill_embed(ids), result.prefix,
                 self.encoder.rotary_position_encoding,
+                rows=batch.get("decision_rows"), columns=batch.get("decision_columns"),
+                offsets=batch.get("decision_offsets"), width=batch.get("_decision_width", 1),
             )
             output["mtp_logits"] = self.compute_action_logits(future)
         top1, top3 = topk_hits(logits, label_index)

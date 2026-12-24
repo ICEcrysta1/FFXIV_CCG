@@ -343,6 +343,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         "data_spec": asdict(DataSpec.from_dataset(dataset)),
         "model_variant": "artzip",
         "input_contract": resume_input_contract.to_dict(),
+        "training_supervision": "dense",
         "training_precision": config.precision,
         "run_config": {
             "max_files": None, "validation_files": config.validation_files,

@@ -114,6 +114,7 @@ def build_dataloaders(
         seed=config.seed,
         shuffle=True,
         sample_weights=sample_weights,
+        dense_supervision=True,
     )
     val_batch_sampler = build_batch_sampler(
         val_dataset,

@@ -223,7 +223,7 @@ def summarize_batch(batch: Mapping[str, object], *, context_capacity: int) -> di
         if isinstance(value, torch.Tensor):
             shapes[str(key)] = [int(size) for size in value.shape]
 
-    batch_size = _shape_value(batch, "label_index", 0)
+    decisions = _shape_value(batch, "label_index", 0)
     history_length = _shape_value(batch, "history_skill_ids", 1)
     if history_length is None:
         history_length = _shape_value(batch, "history_mask", 1)
@@ -235,7 +235,8 @@ def summarize_batch(batch: Mapping[str, object], *, context_capacity: int) -> di
     if scene_length is not None and history_length is not None:
         sequence_length = min(scene_length + history_token_length + dead_length + 1, context_capacity)
     return {
-        "batch_size": batch_size,
+        "batch_size": _shape_value(batch, "history_mask", 0) if "decision_rows" in batch else decisions,
+        "decisions": decisions,
         "history_length": history_length,
         "history_token_length": history_token_length,
         "scene_length": scene_length,

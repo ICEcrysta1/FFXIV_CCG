@@ -29,21 +29,29 @@ def test_packed_training_graph_replays_with_new_lengths_and_weights(width, retur
         seen.append(output is not None)
         return output
 
-    # 交替图的执行顺序，随后覆盖满长批次、尾批和超出捕获批量的动态路径。
-    for lengths in ([1, 4, 16], [9, 8, 10], [8, 7, 4], [16, 16, 16], [6], [7, 8, 6, 3]):
+    # 同一档交替单点和密集读出，覆盖满长批次、尾批和超出捕获窗口数的动态路径。
+    for lengths, dense in (
+        ([1, 4, 16], False), ([9, 8, 10], True), ([8, 7, 4], False), ([16, 16, 16], True),
+        ([6], False), ([5], True), ([7, 8, 6, 3], True),
+    ):
         tokens = torch.randn(len(lengths), 16, width, device="cuda", requires_grad=True)
         valid = torch.arange(16, device="cuda") < torch.tensor(lengths, device="cuda")[:, None] - 1
         valid[:, -1] = True
-        probe = torch.randn_like(tokens[:, -1])
+        encoded = {"tokens": tokens, "valid": valid}
+        count = len(lengths)
+        if dense:
+            decisions = [(row, offset) for row, n in enumerate(lengths) for offset in reversed(range(0, n, 2))]
+            encoded["decision_rows"], encoded["decision_offsets"] = torch.tensor(decisions, device="cuda").unbind(1)
+            count = len(decisions)
+        probe = torch.randn(count, width, device="cuda")
         results = []
         for runner in (replay, None):
-            encoded = {"tokens": tokens, "valid": valid}
-            if runner is not None:
-                encoded["_packed_count"] = sum(lengths)
+            batch = {**encoded, "_packed_count": sum(lengths)} if runner is not None else encoded
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 output = causal.run_causal_encoder(
-                    encoder, encoded, current_only=True, training_graph=runner, return_prefix=return_prefix,
+                    encoder, batch, current_only=True, training_graph=runner, return_prefix=return_prefix,
                 )
+            assert output.hidden.shape == probe.shape
             loss = (output.hidden * probe).sum()
             if return_prefix:
                 prefix = output.prefix
@@ -56,4 +64,4 @@ def test_packed_training_graph_replays_with_new_lengths_and_weights(width, retur
             assert (actual - expected).norm() < 0.03 * expected.norm()
         with torch.no_grad():
             encoder.layers[0].linear1.weight.mul_(0.8)
-    assert seen == [True, True, True, True, True, False]
+    assert seen == [True, True, True, True, True, True, False]

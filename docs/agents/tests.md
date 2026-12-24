@@ -47,10 +47,10 @@ FFXIV_CCG/
 │   │   │   ├── normalization_test.py                 归一化共享尺度的 YAML 默认值与 FP32 正规数范围
 │   │   │   ├── normalizer_test.py                    时间、威力、资源、技能与状态的归一化上限
 │   │   │   └── state_features_test.py                状态特征读取、顺序校验与冻结技能表组装
-│   │   ├── collator_test.py                          历史裁剪、填充、合批与监督字段
-│   │   ├── dataset_test.py                           分片批量读取、缓存复用和动作顺序，验证 MTP 标签跨片保留等待动作并在死亡或战斗结束时截断
+│   │   ├── collator_test.py                          密集窗口与单决策输入对齐、裁剪保护、填充和跨片 MTP 标签
+│   │   ├── dataset_test.py                           分片读取、缓存复用、密集窗口切分边界，验证 MTP 标签跨片保留等待动作并在死亡或战斗结束时截断
 │   │   ├── oversampling_test.py                      职业动作模式、序列边界与样本权重
-│   │   └── sampler_test.py                           分片采样、续训洗牌顺序、加权重复和加载器集成
+│   │   └── sampler_test.py                           分片采样、窗口合批、续训洗牌顺序、按决策过采样和加载器集成
 │   ├── ccg-fflogs-action-quality/tests/              离线标注的 Python 和 Node 测试，与包内 src/ 的目录和模块对应
 │   │   ├── runtime/
 │   │   │   ├── extract/
@@ -175,7 +175,7 @@ FFXIV_CCG/
 │   │   ├── causal/
 │   │   │   └── encoder_test.py                       因果层、紧凑输入、变长注意力与等价梯度
 │   │   ├── cuda_graph/
-│   │   │   ├── training_test.py                      变长、尾批和权重更新后的 CUDA 图重放及回退
+│   │   │   ├── training_test.py                      单点与密集读出、变长、尾批和权重更新后的 CUDA 图重放及回退
 │   │   │   └── warmup_test.py                        预热成功或失败均保持随机状态、权重及梯度
 │   │   ├── kv_cache/
 │   │   │   └── prefix_test.py                        缓存追加、当前状态变化、上下文重建、残差与分组注意力、训练模式和参数稳定性
@@ -189,7 +189,7 @@ FFXIV_CCG/
 │   │   ├── mhc/
 │   │   │   └── residual_mix_test.py                  多路残差、Sinkhorn、CUDA 首层和非对齐投影梯度、重算与 KV 一致性
 │   │   ├── mtp/
-│   │   │   └── prediction_test.py                    串行预测的历史 K/V 读取、未来标签隔离、分级权重与梯度
+│   │   │   └── prediction_test.py                    密集预测与独立因果前缀对照、历史 K/V 读取、未来标签隔离、分级权重与梯度
 │   │   ├── muon/
 │   │   │   └── optimizer_test.py                     Muon 和 AdamW 分组、批量 CUDA 更新与原生实现对照、优化器状态及 BC 集成
 │   │   ├── normalization/
@@ -218,7 +218,7 @@ FFXIV_CCG/
 │   │   ├── input_contract_test.py                    输入与归一化契约的序列化、恢复、残差结构和字段漂移校验
 │   │   ├── input_encoder_test.py                     状态和技能交错、死亡标记、容量、FP32 归一化、梯度和初始化随机状态
 │   │   ├── model_test.py                             因果执行、注意力与 trace、独立动作头、FP32 softcap、低精度权重恢复
-│   │   └── repetition_test.py                        固定词表的重复惩罚、缓存失效与梯度
+│   │   └── repetition_test.py                        密集窗口逐决策重复惩罚、等待动作、缓存失效与梯度
 │   ├── ccg-models-analysis/tests/                    模型分析测试
 │   │   ├── job_labels/
 │   │   │   └── black_mage_test.py                    黑魔 AF/UI 状态和 MP 标签
@@ -286,7 +286,7 @@ FFXIV_CCG/
 │   │   └── server_test.py                            进程生命周期、监控配置和浏览器启动
 │   └── ccg-training/tests/
 │       ├── bc/
-│       │   ├── checkpoint_test.py                    续训契约、策略与 MTP 权重分离、优化器、数据配额、指标和随机状态恢复
+│       │   ├── checkpoint_test.py                    续训监督方式校验、策略与 MTP 权重分离、优化器、数据配额、指标和随机状态恢复
 │       │   ├── config_test.py                        BC 参数、MTP 默认值和校验、动作质量权重、优化器与 GRPO 隔离、训练精度、验证配额和 PPS 配置
 │       │   ├── dataloaders_test.py                   缓存装配、训练和验证 MTP 标签、采样和职业动作价值校验
 │       │   ├── epochs_test.py                        样本加权、梯度监控、训练与验证的 GCD、oGCD、MTP 各级准确率及续训时的 MTP 权重和原始损失

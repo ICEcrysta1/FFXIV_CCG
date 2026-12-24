@@ -6,7 +6,7 @@ import hashlib
 import logging
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from itertools import accumulate, pairwise
 from pathlib import Path
 
@@ -137,6 +137,20 @@ def _scalar_columns(columns, count):
     return result
 
 
+@dataclass
+class _CompiledShard:
+    """监督行共用列式状态存储，只为实际需要编码的位置还原完整输入。"""
+
+    decisions: list[dict[str, object]]
+    inputs: dict[str, object]
+
+    def __getitem__(self, index: int):
+        row = self.decisions[index]
+        if not self.inputs:
+            return row
+        return {**row, **{key: values[index] for key, values in self.inputs.items()}}
+
+
 class CompiledShardCache:
     """跨所有 raw source 共享的有限 shard LRU。"""
 
@@ -144,15 +158,15 @@ class CompiledShardCache:
         if max_shards < 1:
             raise ValueError("max_shards must be >= 1")
         self.max_shards = int(max_shards)
-        self._items: OrderedDict[tuple[object, int], list[dict[str, object]]] = OrderedDict()
+        self._items: OrderedDict[tuple[object, int], _CompiledShard] = OrderedDict()
         from threading import RLock
         self._lock = RLock()
 
     def get(
         self,
         key: tuple[object, int],
-        loader: Callable[[], list[dict[str, object]]],
-    ) -> list[dict[str, object]]:
+        loader: Callable[[], _CompiledShard],
+    ) -> _CompiledShard:
         with self._lock:
             cached = self._items.get(key)
             if cached is not None:
@@ -419,18 +433,47 @@ class CompiledCacheReader:
         }
         return [loaded_shards[shard_index][offset] for shard_index, offset in offsets]
 
-    def _get_shard(self, shard_index: int) -> list[dict[str, object]]:
+    def decision_rows(self, start: int, stop: int) -> list[dict[str, object]]:
+        """读取同片连续决策的监督字段，不还原中间位置的输入张量。"""
+        shard_index, offset = divmod(start, self._shard_size)
+        if not 0 <= start < stop <= min(self.num_samples, (shard_index + 1) * self._shard_size):
+            raise ValueError("supervision window must stay within one shard")
+        return self._get_shard(shard_index).decisions[offset:offset + stop - start]
+
+    def has_aligned_history(self, shard_index: int) -> bool:
+        """整列检查常规连续历史；排队、逐行场景或死亡边界交由逐决策规划。"""
+        shard = self._get_shard(shard_index)
+        inputs, rows = shard.inputs, shard.decisions
+        if self._history_markers or not inputs or isinstance(inputs["scene_types"], tuple):
+            return False
+        if any(not inputs[key][1:].equal(inputs[key][:-1]) for key in ("scene_types", "scene_vectors")):
+            return False
+        start = shard_index * self._shard_size + 1
+        stop = start + len(rows) - 1
+        if any(row["history_end"] != step or row["history_length"] != step - 1
+               or row["metadata"]["step"] != step for step, row in enumerate(rows, start)):
+            return False
+        if any(self._history_bank["action_keys"][i] != row["label_action_key"]
+               for i, row in enumerate(rows[:-1], start)):
+            return False
+        return all(inputs["current_" + f.name][:-1].equal(self._history_bank[f.name][start:stop])
+                   for f in STATE_BANK_FIELDS)
+
+    def _get_shard(self, shard_index: int) -> _CompiledShard:
         return self._shard_cache.get(
             (self._shard_cache_id, shard_index),
             lambda shard_index=shard_index: self._load_shard(shard_index),
         )
 
-    def _load_shard(self, shard_index: int) -> list[dict[str, object]]:
+    def _load_shard(self, shard_index: int) -> _CompiledShard:
         shard_path = self._shard_paths[shard_index]
         payload = safe_torch_load(shard_path, mmap=True)
-        return self.decode_shard(payload, shard_index)
+        return self._decode_shard(payload, shard_index)
 
     def decode_shard(self, payload, shard_index: int) -> list[dict[str, object]]:
+        return list(self._decode_shard(payload, shard_index))
+
+    def _decode_shard(self, payload, shard_index: int) -> _CompiledShard:
         """在读取边界校验两种分片布局，向调用方保持相同的逐样本接口。"""
         if not is_compiled_cache(payload):
             raise ValueError("invalid compiled cache shard")
@@ -440,17 +483,17 @@ class CompiledCacheReader:
         if "shard_layout" in payload:
             if payload["shard_layout"] != COLUMN_SHARD_LAYOUT or payload.get("shard_index") != shard_index:
                 raise ValueError("invalid compiled cache shard layout or index")
-            samples = self._decode_columns(payload, count)
+            shard = self._decode_columns(payload, count)
         else:
-            samples = self._decode_rows(payload, count)
-        for sample in samples:
+            shard = _CompiledShard(self._decode_rows(payload, count), {})
+        for sample in shard.decisions:
             end, length = sample.get("history_end"), sample.get("history_length")
             if type(end) is not int or type(length) is not int or not 1 <= end <= len(self._history_bank["action_keys"]) or not 0 <= length <= end - 1:
                 raise ValueError("compiled sample must reference the complete history bank")
             index = sample.get("label_index")
             if type(index) is not int or not 0 <= index < self.num_actions or sample.get("label_action_key") != self.action_keys[index]:
                 raise ValueError("compiled sample label must match its fixed output action index")
-        return samples
+        return shard
 
     def _validate_scene(self, scene, types):
         from ccg_kernels.pytorch.backend import torch
@@ -510,14 +553,15 @@ class CompiledCacheReader:
         scene = payload.get("scene_rows" if variable else "scene_vectors")
         types = payload.get("scene_types")
         self._validate_scene(scene, types)
+        inputs = {field.name: columns[field.name] for field in CURRENT_STATE_RAW_FIELDS}
         if variable:
             lengths = _column_lengths(payload["scene_offsets"], count, len(scene))
-            fields["scene_vectors"] = scene.split(lengths)
-            fields["scene_types"] = types.split(lengths)
+            inputs["scene_vectors"] = scene.split(lengths)
+            inputs["scene_types"] = types.split(lengths)
         else:
             # 还原后各行场景必须互不影响，不能向调用方返回共享存储的 expand 视图。
-            fields["scene_vectors"] = scene.repeat(count, 1, 1).unbind()
-            fields["scene_types"] = types.repeat(count, 1).unbind()
+            inputs["scene_vectors"] = scene.repeat(count, 1, 1)
+            inputs["scene_types"] = types.repeat(count, 1)
         levels = payload.get("quality_label_levels")
         if (not isinstance(levels, torch.Tensor) or levels.ndim != 1 or levels.dtype not in (torch.int32, torch.int64)
                 or bool(((levels < 1) | (levels > 3)).any())):
@@ -531,9 +575,10 @@ class CompiledCacheReader:
         fields["quality_label_levels"] = levels.split(lengths)
         fields["quality_labels"] = [labels.get(i, []) for i in range(count)]
         fields["metadata"] = [dict(zip(metadata, row, strict=True)) for row in zip(*metadata.values(), strict=True)]
-        fields.update({key: value.unbind() for key, value in columns.items()})
-        return [dict(zip(fields, row, strict=True), action_keys=list(self.action_keys))
-                for row in zip(*fields.values(), strict=True)]
+        fields.update({key: value.unbind() for key, value in columns.items() if key not in inputs})
+        decisions = [dict(zip(fields, row, strict=True), action_keys=list(self.action_keys))
+                     for row in zip(*fields.values(), strict=True)]
+        return _CompiledShard(decisions, inputs)
 
 
 def cache_path_for_source(cache_dir: Path, source_path: Path) -> Path:

@@ -195,7 +195,7 @@ def run_causal_encoder(
     training_graph=None,
     return_prefix: bool = False,
 ) -> EncoderOutput:
-    """按样本做因果编码，current_only 只返回各样本末尾的当前状态。"""
+    """按窗口做因果编码，current_only 仅读出有监督的状态，推理默认读末位。"""
     tokens = encoded["tokens"]
     valid = encoded["valid"]
     position_ids = encoded.get("position_ids")
@@ -211,6 +211,7 @@ def run_causal_encoder(
         raise ValueError("encoder is missing the required RotaryPositionEncoding module")
     collect_layer_hidden = collect_layer_hidden or collect_attention
     readout = None
+    rows = encoded.get("decision_rows") if current_only else None
     if (
         current_only and encoder.training and not collect_layer_hidden and not force_explicit_mask
         and tokens.is_cuda and torch.is_autocast_enabled("cuda")
@@ -223,15 +224,17 @@ def run_causal_encoder(
             # BC 输入投影前已压紧，只需复用样本边界。
             if tokens.shape[0] != 1 or cu.shape != (valid.shape[0] + 1,):
                 raise ValueError("packed input must provide one boundary per sample")
+        readout = cu[1:] - 1
+        if rows is not None:
+            readout = readout.index_select(0, rows) - encoded["decision_offsets"].int()
         if training_graph is not None and torch.is_grad_enabled():
-            result = training_graph(tokens, position_ids, cu)
+            result = training_graph(tokens, position_ids, cu, readout)
             if result is not None:
                 if return_prefix:
                     hidden, key, value = result
                     return EncoderOutput(hidden, prefix=_unpack_prefix(key, value, cu, valid.shape[1]))
                 return EncoderOutput(result)
         mask = SegmentAttentionMask(None, None, None, True, cu_seqlens=cu, max_seqlen=valid.shape[1])
-        readout = cu[1:] - 1
     else:
         if cu is not None:
             raise ValueError("packed input requires variable-length attention")
@@ -243,11 +246,16 @@ def run_causal_encoder(
             force_explicit_mask=force_explicit_mask,
         )
     output = _run_encoder_layers(
-        encoder, tokens, position_ids, mask, readout, valid=valid, current_only=current_only,
+        encoder, tokens, position_ids, mask, readout, valid=valid, current_only=current_only and rows is None,
         collect_layer_hidden=collect_layer_hidden,
         collect_attention=collect_attention, force_explicit_mask=force_explicit_mask,
         return_prefix=return_prefix,
     )
+    if rows is not None and cu is None:
+        # 普通批次的末状态固定在最后一列，历史与末状态之间可能有 padding。
+        offsets = encoded["decision_offsets"]
+        columns = torch.where(offsets == 0, valid.shape[1] - 1, valid.sum(1)[rows] - 1 - offsets)
+        output = output._replace(hidden=output.hidden[rows, columns])
     if return_prefix and cu is not None:
         return output._replace(prefix=_unpack_prefix(output.prefix.key, output.prefix.value, cu, valid.shape[1]))
     return output
@@ -321,9 +329,8 @@ class _PackedEncoder(torch.nn.Module):
         self.batch_size = batch_size
         self.return_prefix = return_prefix
 
-    def forward(self, tokens, positions, cu):
+    def forward(self, tokens, positions, cu, readout):
         # 将补齐区划为独立序列，绝不延长最后一条样本，也不参与读出。
-        readout = cu[1:] - 1
         tail = torch.arange(1, self.batch_size + 1, dtype=cu.dtype, device=cu.device)
         ends = (cu[-1] + tail * self.capacity).clamp_max(tokens.shape[1])
         mask = SegmentAttentionMask(None, None, None, True, torch.cat((cu, ends)), self.capacity)

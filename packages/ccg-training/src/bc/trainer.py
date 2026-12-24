@@ -31,6 +31,7 @@ from ccg_tensorboard.writer import (
 from ..diagnostics import RuntimeDebugRecorder
 from ..optimizer import build_optimizer
 from .checkpoint import (
+    _TRAINING_SUPERVISION,
     _best_metric_key,
     _epoch_checkpoint_name,
     _load_resume_checkpoint,
@@ -268,6 +269,7 @@ def run_training(
                 initial_step=global_step,
                 metadata={
                     "training": asdict(config),
+                    "training_supervision": _TRAINING_SUPERVISION,
                     "resume_path": str(resume_path) if resume_path is not None else None,
                     "resume_epoch": resume_epoch,
                 },

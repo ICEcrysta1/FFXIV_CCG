@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import random
-from bisect import bisect_right
 from collections.abc import Mapping
 
 from ccg_contracts.context_fields import (
@@ -14,7 +13,7 @@ from ccg_contracts.context_fields import (
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
-from .encoding.history_window import fit_history_suffix_length
+from .encoding.history_window import fit_history_suffix_length, visible_scene_count
 
 
 class TrainingCollator:
@@ -52,52 +51,54 @@ class TrainingCollator:
         if not samples:
             return {}
 
-        samples = [self._truncate_early_history(sample) for sample in samples]
-        action_keys = tuple(samples[0]["action_keys"])
-        if not action_keys or any(tuple(sample["action_keys"]) != action_keys for sample in samples):
+        windows = [self._truncate_early_history(sample) for sample in samples]
+        dense = "_decisions" in windows[0]
+        decisions = [decision for window in windows for decision in window["_decisions"]] if dense else windows
+        action_keys = tuple(decisions[0]["action_keys"])
+        if not action_keys or any(tuple(sample["action_keys"]) != action_keys for sample in decisions):
             raise ValueError("batch samples must share the same fixed action output space")
-        for sample in samples:
+        for sample in decisions:
             if sample["action_values"].shape != (len(action_keys),) or sample["action_legal_mask"].shape != (len(action_keys),):
                 raise ValueError("action supervision width must match the fixed output action space")
             label_index = int(sample["label_index"])
             if not 0 <= label_index < len(action_keys) or str(sample["label_action_key"]) != action_keys[label_index]:
                 raise ValueError("label must match the fixed output action index")
 
-        history_lengths = [int(sample["history_length"]) for sample in samples]
-        scene_lengths = [sample["scene_abs_values"].shape[0] for sample in samples]
-        history_action_batches = [_compact_history_action_keys(sample) for sample in samples]
-        dead_positions = [_history_dead_positions(sample) for sample in samples]
-
         quality_supervision = _collate_quality_supervision(
-            samples, int_dtype=self._int_dtype, float_dtype=self._float_dtype,
+            decisions, int_dtype=self._int_dtype, float_dtype=self._float_dtype,
         )
 
         batch = {
-            "metadata": [sample["metadata"] for sample in samples],
-            "history_action_keys": history_action_batches,
-            "action_keys": [sample["action_keys"] for sample in samples],
-            "label_action_key": [sample["label_action_key"] for sample in samples],
+            "metadata": [sample["metadata"] for sample in decisions],
+            "action_keys": [sample["action_keys"] for sample in windows],
+            "history_action_keys": [_compact_history_action_keys(sample) for sample in windows],
+            "label_action_key": [sample["label_action_key"] for sample in decisions],
             **quality_supervision,
             "label_index": torch.tensor(
-                [sample["label_index"] for sample in samples],
+                [sample["label_index"] for sample in decisions],
                 dtype=self._index_dtype,
             ),
             "action_legal_mask": torch.stack(
-                [sample["action_legal_mask"] for sample in samples]
+                [sample["action_legal_mask"] for sample in decisions]
             ),
-            "action_values": torch.stack([sample["action_values"] for sample in samples]),
+            "action_values": torch.stack([sample["action_values"] for sample in decisions]),
         }
-        if "mtp_targets" in samples[0]:
+        if "mtp_targets" in decisions[0]:
             batch["mtp_targets"] = torch.tensor(
-                [sample["mtp_targets"] for sample in samples], dtype=self._index_dtype,
+                [sample["mtp_targets"] for sample in decisions], dtype=self._index_dtype,
             )
-        for field in CURRENT_STATE_RAW_FIELDS:
-            key = field.name
-            batch[key] = torch.stack([sample[key] for sample in samples])
         _validate_quality_supervision(
             batch, require_percentile=self._require_quality_percentile,
         )
-        bank, history_ends = _merge_history_banks(samples)
+        if dense:
+            batch.update(_decision_layout(windows))
+        history_lengths = [int(sample["history_length"]) for sample in windows]
+        scene_lengths = [sample["scene_abs_values"].shape[0] for sample in windows]
+        dead_positions = [_history_dead_positions(sample) for sample in windows]
+        for field in CURRENT_STATE_RAW_FIELDS:
+            key = field.name
+            batch[key] = torch.stack([sample[key] for sample in windows])
+        bank, history_ends = _merge_history_banks(windows)
         batch["history_lengths"] = torch.tensor(history_lengths, dtype=self._index_dtype)
         batch["history_ends"] = torch.tensor(history_ends, dtype=self._index_dtype)
         for key, value in bank.items():
@@ -112,29 +113,26 @@ class TrainingCollator:
         batch["scene_mask"] = _build_length_mask(scene_lengths)
         if self._plan_packing:
             # 在随机裁短后按实际锚点重算可见数，供 CUDA 直接分配紧凑输出。
-            visible = []
-            for sample, length in zip(samples, history_lengths, strict=True):
-                budget = sample["_history_budget"]
-                anchor = (budget["request_times"][budget["total_history"] - length]
-                          if length else budget["current_request_time"])
-                ends = budget["scene_end_times"]
-                visible.append(len(ends) - bisect_right(ends, anchor))
+            visible = [visible_scene_count(window["_history_budget"], length)
+                       for window, length in zip(windows, history_lengths, strict=True)]
             batch["_scene_width"] = max(visible)
             batch["_history_count"] = sum(history_lengths)
             batch["_death_count"] = sum(dead_lengths)
-            batch["_packed_count"] = sum(visible) + 2 * batch["_history_count"] + batch["_death_count"] + len(samples)
+            batch["_packed_count"] = sum(visible) + 2 * batch["_history_count"] + batch["_death_count"] + len(windows)
 
         pad_sequence = torch.nn.utils.rnn.pad_sequence
         for field in RAW_SCENE_FIELDS:
             batch[field.name] = pad_sequence(
-                [sample[field.name] for sample in samples], batch_first=True,
+                [sample[field.name] for sample in windows], batch_first=True,
                 padding_value=field.padding_value,
             )
         return batch
 
     def _truncate_early_history(self, sample: dict[str, object]) -> dict[str, object]:
         """仅截掉早期历史，保留最近状态；scene 和当前请求状态保持原样。"""
-        history_length = int(sample["history_length"])
+        # 只有首个待预测状态之前的历史可裁短，窗口内所有决策必须保留。
+        protected = len(sample["_decisions"]) - 1 if "_decisions" in sample else 0
+        history_length = int(sample["history_length"]) - protected
         if (
             history_length <= self.history_min_recent
             or not self.history_truncation_enabled
@@ -144,10 +142,38 @@ class TrainingCollator:
             return sample
 
         keep_length = self._rng.randint(self.history_min_recent, history_length - 1)
-        keep_length = fit_history_suffix_length(keep_length, **sample["_history_budget"])
+        keep_length = fit_history_suffix_length(keep_length + protected, **sample["_history_budget"])
+        if keep_length < protected:
+            return sample
         truncated = dict(sample)
         truncated["history_length"] = keep_length
         return truncated
+
+
+def _decision_layout(windows):
+    """读出位置从末条状态向前按状态/动作对计数，重复惩罚只看对应决策之前的动作。"""
+    rows, columns, offsets, counts, targets = [], [], [], [], []
+    for row, window in enumerate(windows):
+        decisions = window["_decisions"]
+        count = len(decisions)
+        counts.append(count)
+        rows.extend([row] * count)
+        columns.extend(range(count))
+        offsets.extend(range(2 * (count - 1), -1, -2))
+        if "mtp_targets" in window:
+            tail = window["mtp_targets"]
+            labels = [d["label_index"] for d in decisions] + tail
+            targets.extend(labels[i:i + len(tail)] for i in range(1, count + 1))
+    result = {
+        "decision_counts": counts,
+        "decision_rows": torch.tensor(rows, dtype=torch.long),
+        "decision_columns": torch.tensor(columns, dtype=torch.long),
+        "decision_offsets": torch.tensor(offsets, dtype=torch.long),
+        "_decision_width": max(counts),
+    }
+    if targets:
+        result["mtp_targets"] = torch.tensor(targets, dtype=torch.long)
+    return result
 
 
 def _collate_quality_supervision(
@@ -157,13 +183,11 @@ def _collate_quality_supervision(
     empty = torch.empty(0, dtype=int_dtype)
     quality_levels = [sample.get("quality_label_levels", empty) for sample in samples]
     quality_lengths = [int(levels.numel()) for levels in quality_levels]
-    padded_quality_levels = torch.nn.utils.rnn.pad_sequence(
-        # 保留切片赋值对标量和前导单例维度的广播规则，以及目标 dtype/默认设备。
-        [levels.squeeze(tuple(range(levels.ndim - 1))).expand(levels.numel()).to(
-            dtype=int_dtype, device=torch.get_default_device(),
-        ) for levels in quality_levels],
-        batch_first=True,
-    )
+    # 稀疏标签只复制有值的行，避免为每个未标注决策创建空张量视图。
+    padded_quality_levels = torch.zeros((len(samples), max(quality_lengths)), dtype=int_dtype)
+    for index, (levels, length) in enumerate(zip(quality_levels, quality_lengths, strict=True)):
+        if length or levels.ndim != 1:
+            padded_quality_levels[index, :length] = levels.squeeze(tuple(range(levels.ndim - 1))).expand(length)
     quality_label_mask = _build_length_mask(quality_lengths)
     quality_statuses = [sample["metadata"].get("quality_label_status", "unannotated") for sample in samples]
     return {

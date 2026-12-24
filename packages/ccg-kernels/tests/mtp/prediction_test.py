@@ -9,6 +9,42 @@ from ccg_models.model import CausalPolicyModel
 from torch.nn import functional as F
 
 
+def test_dense_policy_and_mtp_match_individual_causal_prefixes():
+    torch.manual_seed(63)
+    config = ModelConfig(
+        d_model=16, n_layers=2, n_heads=2, ff_dim=24, dropout=0.0, transformer_activation="swiglu",
+    )
+    spec = make_data_spec(action_to_vocab_id=(3, 2))
+    model = CausalPolicyModel(spec, config, vocab_size=4)
+    model.mtp = MultiTokenPrediction(config, depth=2)
+    batch = make_batch(spec, batch_size=2, history_length=3)
+    batch["history_mask"][1, 1:] = False
+    batch["history_state_vectors"].normal_()
+    batch["history_skill_features"].normal_()
+    batch["current_state_vectors"].normal_()
+    rows = torch.tensor([0, 0, 0, 1, 1])
+    targets = torch.tensor([[1, 0], [0, 1], [1, -100], [0, 0], [0, -100]])
+    labels = torch.tensor([0, 1, 0, 1, 0])
+    dense = model({
+        **batch, "decision_rows": rows, "decision_columns": torch.tensor([0, 1, 2, 0, 1]),
+        "decision_offsets": torch.tensor([4, 2, 0, 2, 0]), "_decision_width": 3,
+        "action_legal_mask": batch["action_legal_mask"][rows], "label_index": labels, "mtp_targets": targets,
+    })
+    # 单决策对照物理移除未来状态和技能，覆盖窗口前缀、不同长度和末状态。
+    singles = []
+    for i, (row, length) in enumerate(zip(rows.tolist(), (1, 2, 3, 0, 1), strict=True)):
+        sample = {key: value[row:row + 1] for key, value in batch.items()}
+        if length < int(sample["history_mask"].sum()):
+            for field in ("vectors", "null_mask", "reset_mask"):
+                sample["current_state_" + field] = sample["history_state_" + field][:, length]
+        for key in ("history_mask", "history_skill_ids", "history_skill_features",
+                    "history_state_vectors", "history_state_null_mask", "history_state_reset_mask"):
+            sample[key] = sample[key][:, :length]
+        singles.append(model({**sample, "label_index": labels[i:i + 1], "mtp_targets": targets[i:i + 1]}))
+    for key in ("logits", "mtp_logits"):
+        torch.testing.assert_close(dense[key], torch.cat([result[key] for result in singles]))
+
+
 def test_serial_prediction_only_uses_previous_actions_and_valid_history():
     torch.manual_seed(47)
     config = ModelConfig(

@@ -22,10 +22,9 @@ class _PredictionStage(nn.Module):
 
     def forward(self, previous, teacher, positions, rotary, prefix, mask):
         fused = self.projection(torch.cat((previous, teacher), dim=-1))
-        # 每级只计算一个新查询，读取主干末层的完整因果前缀以及本级融合动作。
         hidden, *_ = run_causal_layer(
             self.block,
-            fused[:, None],
+            fused,
             key_valid=None,
             position_ids=positions,
             rotary_position_encoding=rotary,
@@ -34,7 +33,7 @@ class _PredictionStage(nn.Module):
             existing_length=prefix.key.shape[2],
             segment_mask=mask,
         )
-        return normalize_tokens(hidden[:, 0])
+        return normalize_tokens(hidden)
 
 
 class MultiTokenPrediction(nn.Module):
@@ -55,21 +54,40 @@ class MultiTokenPrediction(nn.Module):
         teacher_embeddings: torch.Tensor,
         prefix: AttentionPrefix,
         rotary: RotaryPositionEncoding,
+        *,
+        rows: torch.Tensor | None = None,
+        columns: torch.Tensor | None = None,
+        offsets: torch.Tensor | None = None,
+        width: int = 1,
     ) -> torch.Tensor:
-        """输入 [B, H] 与 [B, D, H]，返回未来 D 个动作的 [B, D, H] 表示。"""
-        # 新查询位于末尾，能看见自身和所有有效历史，不能用左上对齐的 1×T 三角掩码。
-        allowed = F.pad(prefix.valid, (0, 1), value=True)[:, None, None, :]
-        mask = SegmentAttentionMask(allowed, allowed, None, False)
+        """同一窗口内的决策共享主干 K/V，各级只读自己的前缀和融合动作。"""
         positions = prefix.valid.sum(1, keepdim=True)
-        teachers = normalize_tokens(teacher_embeddings).unbind(dim=1)
-        previous = normalize_tokens(current_hidden)
+        if rows is None:
+            allowed = F.pad(prefix.valid, (0, 1), value=True)[:, None, None, :]
+            previous = current_hidden[:, None]
+            teachers = teacher_embeddings[:, None]
+        else:
+            # K/V 在普通批次的末位前可能有 padding，按有效位置编号截断。
+            shape = (prefix.valid.shape[0], width)
+            positions = positions.expand(shape).clone()
+            positions[rows, columns] -= offsets
+            visible = prefix.valid[:, None, :] & (prefix.valid.cumsum(1)[:, None, :] <= positions[:, :, None])
+            own = torch.eye(width, dtype=torch.bool, device=rows.device).expand(shape[0], -1, -1)
+            allowed = torch.cat((visible, own), dim=-1)[:, None]
+            previous = current_hidden.new_zeros(*shape, current_hidden.shape[-1])
+            teachers = teacher_embeddings.new_zeros(*shape, *teacher_embeddings.shape[1:])
+            previous[rows, columns] = current_hidden
+            teachers[rows, columns] = teacher_embeddings
+        mask = SegmentAttentionMask(allowed, allowed, None, False)
+        previous = normalize_tokens(previous)
         outputs = []
-        for stage, teacher in zip(self.stages, teachers, strict=True):
+        for stage, teacher in zip(self.stages, normalize_tokens(teachers).unbind(dim=2), strict=True):
             previous = stage(previous, teacher, positions, rotary, prefix, mask)
             outputs.append(previous)
             # 历史按状态、动作交替编号。跳过未来状态的位置，不引入它的值。
             positions = positions + 2
-        return torch.stack(outputs, dim=1)
+        future = torch.stack(outputs, dim=2)
+        return future[:, 0] if rows is None else future[rows, columns]
 
 
 def mtp_loss(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:

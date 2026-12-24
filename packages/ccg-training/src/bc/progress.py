@@ -136,12 +136,16 @@ class EpochProgress:
         window_elapsed = now - window_start
         return (self.n - first_count) / window_elapsed if window_elapsed else 0.0
 
-    def _progress_suffix(self, elapsed: float, column_width: int, n: int = 0, rate: float = 0.0) -> str:
+    def _progress_suffix(
+        self, elapsed: float, column_width: int, n: int = 0, rate: float = 0.0, decisions: int = 0,
+    ) -> str:
         speed = f"{1 / rate:.1f}s/it" if 0 < rate < 1 else f"{rate:.1f}it/s"
+        decisions_per_second = decisions / elapsed if elapsed else 0.0
         fraction = min(1.0, n / self.total) if self.total else 0.0
         remaining = (self.total - n) / rate if rate and n < self.total else 0.0
         prefix = f": {int(fraction * 100):3d}% "
-        tail = f" {n}/{self.total} {speed} {elapsed:.1f}s<{remaining:.1f}s"
+        # 进度行按字符数分配列宽，单位保持单列字符，避免双宽汉字触发折行。
+        tail = f" {n}/{self.total} {speed} {decisions_per_second:.0f}dec/s {elapsed:.1f}s<{remaining:.1f}s"
         bar_width = (
             min(12, max(1, self.display_width - column_width - len(prefix) - len(tail)))
             if self.interactive else 12
@@ -170,12 +174,14 @@ class EpochProgress:
             n, rate = self.n, self._rate(now)
         else:
             n, now, rate = snapshot
-        suffix = self._progress_suffix(max(0.0, now - self.started), len(columns), n, rate)
+        if self.interactive:
+            self.display_width = self._terminal_width()
+        suffix = self._progress_suffix(max(0.0, now - self.started), len(columns), n, rate, totals.weight)
         if self.interactive:
             columns = columns[:max(0, self.display_width - len(suffix))]
-        line = columns + suffix
-        if self.interactive:
-            line = "\r" + line.ljust(self.display_width)
+            line = "\r" + (columns + suffix)[:self.display_width] + "\x1b[K"
+        else:
+            line = columns + suffix
         self.stream.write(line + ("\n" if final else ""))
         if final and not interrupted and totals.count_names:
             # 分组结果只在轮末另起一行，窄终端仍能看到实时训练速度。

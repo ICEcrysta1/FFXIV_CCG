@@ -79,6 +79,7 @@ def resume_context(tmp_path):
         "data_spec": asdict(data_spec),
         "model_variant": config.model_variant,
         "input_contract": input_contract.to_dict(),
+        "training_supervision": "dense",
         "run_config": asdict(config),
         "metrics": {
             "loss": 1.0,
@@ -225,6 +226,13 @@ def test_resume_rejects_inactive_vocab_row_drift_even_when_outputs_match(resume_
         skill_vocab_entries=((1001, 1), (1002, 2), (900001, 4), (900002, 3)),
     )
     with pytest.raises(ValueError, match="resume checkpoint skill vocab mismatch.*raw_skill_id=900001"):
+        _validate(resume_context, force=force)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_resume_rejects_checkpoint_without_dense_supervision(resume_context, force):
+    resume_context.checkpoint.pop("training_supervision")
+    with pytest.raises(ValueError, match="training_supervision mismatch.*新训练"):
         _validate(resume_context, force=force)
 
 
@@ -515,6 +523,7 @@ def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
 
     assert payload["job_tag"] == "black_mage"
     assert payload["model_variant"] == "artzip"
+    assert payload["training_supervision"] == "dense"
     assert payload["data_spec"]["job_tag"] == "black_mage"
 
 
@@ -572,6 +581,7 @@ def test_load_resume_checkpoint_rejects_missing_and_non_mapping(tmp_path):
         ("model_config", {"d_model": 16}, "resume checkpoint model config mismatch", ValueError),
         ("model_config", {"transformer_activation": "swiglu"}, "resume checkpoint model config mismatch", ValueError),
         ("training_precision", "bf16", "resume checkpoint training precision mismatch", ValueError),
+        ("training_supervision", "single", "resume checkpoint training_supervision mismatch", ValueError),
         ("model_variant", None, "resume checkpoint missing model_variant", ValueError),
         ("model_variant", "other_variant", "resume checkpoint model variant mismatch", ValueError),
         ("model_config", {"scorer_use_raw_projection": False, "scorer_use_candidate_hidden": True}, "removed model options", ValueError),

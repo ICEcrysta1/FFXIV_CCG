@@ -60,7 +60,11 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path,
     assert isinstance(val_loader.batch_sampler, ShardBatchSampler)
     assert all(reader.shard_size == config.compiled_cache_shard_size for reader in train_loader.dataset._readers)
     assert all(reader.shard_size == config.compiled_cache_shard_size for reader in val_loader.dataset._readers)
-    assert next(iter(train_loader))["label_index"].shape == (1,)
+    training, validation = next(iter(train_loader)), next(iter(val_loader))
+    assert training["decision_counts"] == [2]
+    assert training["label_index"].shape == (2,)
+    assert validation["label_index"].shape == (1,)
+    assert "decision_rows" not in validation
 
 
 def test_shard_batch_sampler_keeps_batches_local_and_shuffles_each_epoch():
@@ -112,6 +116,19 @@ def test_weighted_shard_batch_sampler_preserves_seeded_epoch_order():
 
     assert list(sampler) == [[3, 2], [1, 1], [0, 1]]
     assert list(sampler) == [[2, 3], [0, 1], [1, 1]]
+
+
+def test_dense_sampling_fills_across_shards_and_repeats_only_requested_decisions():
+    shards = [(range(3), range(3, 7)), (range(7, 10),)]
+    weights = (1, 2, 2, 1, 1, 3, 1, 1, 1, 1)
+    sampler = WeightedShardBatchSampler(shards, weights, batch_size=4, shuffle=True, seed=17)
+    batches = list(sampler)
+    assert len(sampler) == len(batches) == 2
+    assert list(map(len, batches)) == [4, 2]
+    indices = [index for batch in batches for window in batch for index in window]
+    assert tuple(indices.count(i) for i in range(10)) == weights
+    sampler.set_epoch(0)
+    assert list(sampler) == batches
 
 
 def test_build_batch_sampler_selects_by_shards_and_weights():

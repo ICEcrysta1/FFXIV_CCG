@@ -11,6 +11,7 @@ from ccg_contracts.context_fields import (
     HISTORY_BANK_FIELDS,
     HISTORY_BANK_METADATA_NAMES,
     RAW_SCENE_FIELDS,
+    STATE_BANK_FIELDS,
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.backend import Dataset
@@ -25,6 +26,7 @@ from .cache.compiled_cache import (
 from .encoding.history_window import (
     history_window_length,
     scene_window_end_times,
+    visible_scene_count,
 )
 from .encoding.normalizer import Normalizer
 
@@ -189,6 +191,34 @@ class TrainingDataset(Dataset):
         """按 source 返回只读 compiled cache reader，供整场验证回放使用。"""
         return iter(tuple(self._readers))
 
+    def supervision_windows(self, shard: range) -> tuple[range, ...]:
+        """将同源分片划分为不重叠的决策范围，跨窗口保留的历史只作前缀。"""
+        reader_index, first = self._resolve_sample_ref(shard.start)
+        reader = self._readers[reader_index]
+        windows = []
+        start = shard.start
+        if reader.has_aligned_history(first // reader.shard_size) and self._max_history is None:
+            while start < shard.stop:
+                local = start - self._sample_offsets[reader_index]
+                sample = self._prepare_sample(reader.sample(local), reader, local, targets=False)
+                length = sample["history_length"]
+                visible = visible_scene_count(sample["_history_budget"], length)
+                capacity = (self._context_capacity - visible - 1) // 2
+                # 到下一次重置前，锚点和可见场景不变，新增决策只占用一对状态/动作。
+                stop = min(shard.stop, start + capacity - length + 1)
+                windows.append(range(start, stop))
+                start = stop
+            return tuple(windows)
+        previous = None
+        for index, raw in enumerate(reader.samples(range(first, first + len(shard))), shard.start):
+            sample = self._prepare_sample(raw, reader, first + index - shard.start, previous, targets=False)
+            if previous is not None and not _shares_prefix(previous, sample):
+                windows.append(range(start, index))
+                start = index
+            previous = sample
+        windows.append(range(start, shard.stop))
+        return tuple(windows)
+
     def __getstate__(self):
         """Windows worker 只传递 raw source 路径，避免 pickle 整份 cache payload。"""
         state = self.__dict__.copy()
@@ -232,15 +262,23 @@ class TrainingDataset(Dataset):
         if reader.action_keys != self._action_keys or reader.action_to_vocab_id != self._action_to_vocab_id or reader.action_is_gcd != self._action_is_gcd:
             raise ValueError("compiled cache action output mapping mismatch")
 
-    def __getitem__(self, index: int) -> dict[str, object]:
+    def __getitem__(self, index: int | range) -> dict[str, object]:
+        if isinstance(index, range):
+            reader_index, last = self._resolve_sample_ref(index.stop - 1)
+            reader = self._readers[reader_index]
+            window = self._prepare_sample(reader.sample(last), reader, last)
+            window["_decisions"] = reader.decision_rows(last + 1 - len(index), last + 1)
+            return window
         reader_index, sample_idx = self._resolve_sample_ref(index)
         reader = self._readers[reader_index]
         return self._prepare_sample(reader.sample(sample_idx), reader, sample_idx)
 
-    def __getitems__(self, indices: list[int]) -> list[dict[str, object]]:
+    def __getitems__(self, indices: list[int] | list[range]) -> list[dict[str, object]]:
         """批量读取 DataLoader 请求，避免同一 shard 重复执行单样本查找。"""
         if not indices:
             return []
+        if isinstance(indices[0], range):
+            return [self[index] for index in indices]
         references = [self._resolve_sample_ref(index) for index in indices]
         grouped: dict[int, list[tuple[int, int]]] = {}
         for output_index, (reader_index, sample_idx) in enumerate(references):
@@ -264,10 +302,12 @@ class TrainingDataset(Dataset):
         reader: CompiledCacheReader,
         sample_idx: int,
         previous: dict[str, object] | None = None,
+        *,
+        targets: bool = True,
     ) -> dict[str, object]:
         sample = self._attach_history_bank(sample, reader)
         sample["_history_markers"] = reader.history_markers(sample_idx, sample=sample)
-        if self._mtp_depth:
+        if targets and self._mtp_depth:
             sample["mtp_targets"] = reader.future_labels(sample_idx, self._mtp_depth)
         if tuple(sample["action_keys"]) != self._action_keys:
             raise ValueError("compiled sample action output order mismatch")
@@ -329,3 +369,17 @@ class TrainingDataset(Dataset):
             raise IndexError(f"training sample index out of range: {index}")
         reader_index = bisect_right(self._sample_offsets, index) - 1
         return reader_index, index - self._sample_offsets[reader_index]
+
+
+def _shares_prefix(previous, current):
+    # 排队可能使实际历史停滞或跳行，只有完整的上一决策进入历史后才能共用前缀。
+    end = previous["history_end"]
+    return (
+        current["metadata"]["step"] == previous["metadata"]["step"] + 1
+        and current["history_end"] == end + 1
+        and current["history_length"] == previous["history_length"] + 1
+        and current["_history_markers"] == previous["_history_markers"]
+        and current["history_bank_action_keys"][end] == previous["label_action_key"]
+        and all(current[f.name].equal(previous[f.name]) for f in RAW_SCENE_FIELDS)
+        and all(current[f"history_bank_{f.name}"][end].equal(previous[f"current_{f.name}"]) for f in STATE_BANK_FIELDS)
+    )
