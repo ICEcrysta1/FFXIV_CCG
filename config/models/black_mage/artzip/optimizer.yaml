@@ -8,10 +8,10 @@ optimizers:
   bc:
     name: muon
     # BC 基础学习率与权重衰减系数。
-    learning_rate: 0.0001
+    learning_rate: 0.0005
     weight_decay: 0.125
-    # 密集监督每步约 5000 个决策，3 步预热接近原先的 16000 个决策。
-    warmup_steps: 3
+    # 学习率和 MTP 总权重共用预热步数。
+    warmup_steps: 48
     # 以下参数仅在 name: muon 时生效。
     # 动量系数必须位于 [0, 1)；nesterov 控制 Nesterov 动量更新。
     momentum: 0.95

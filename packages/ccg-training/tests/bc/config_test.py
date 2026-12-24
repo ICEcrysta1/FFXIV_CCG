@@ -334,7 +334,7 @@ def test_artzip_optimizer_settings_are_centralized():
     _, grpo = load_grpo_run_config(model_dir / "config.yaml")
     assert bc.optimizer == OptimizerConfig(name="muon")
     assert grpo.optimizer == OptimizerConfig(name="adamw")
-    assert (bc.learning_rate, bc.weight_decay, bc.warmup_steps) == (1e-4, 0.125, 3)
+    assert (bc.learning_rate, bc.weight_decay, bc.warmup_steps) == (5e-4, 0.125, 48)
     assert (grpo.learning_rate, grpo.weight_decay, grpo.warmup_steps) == (1e-6, 0.0, 20)
 
 
