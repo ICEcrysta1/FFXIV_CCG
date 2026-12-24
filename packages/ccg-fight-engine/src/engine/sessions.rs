@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::config::PolicyActionRegistry;
 use crate::outputs::OutputFormatter;
-use crate::policy::{PolicyDecision, PolicySession};
+use crate::policy::{HistoryWindow, PolicyDecision, PolicySession, ReplayCursor};
 use crate::state::{ExternalCombatEvent, ValidationResult};
 
 use super::simulator::{ActionSubmissionResult, ExternalEventResult, Simulator};
@@ -150,6 +150,7 @@ impl SimulationEngine {
                 options.history_limit,
             )?,
             policy: PolicySession::new(self.policy_registry.clone(), options.history_limit),
+            history_cursor: ReplayCursor::default(),
             formatter: OutputFormatter::new(
                 self.rules.project.clone(),
                 self.rules.system.clone(),
@@ -190,6 +191,7 @@ impl Drop for SimulationEngine {
 pub(super) struct SessionRuntime {
     pub(super) simulator: Simulator,
     policy: PolicySession,
+    history_cursor: ReplayCursor,
     pub(super) formatter: OutputFormatter,
 }
 
@@ -328,10 +330,10 @@ impl SimulationSession {
                 return Err("next observation timestamp must be finite and non-past".into());
             }
             runtime.simulator.advance_clock_to(timestamp)?;
-            runtime.policy.build_vector_delta_context(
+            runtime.policy.build_context(
                 &runtime.simulator,
                 next_observation_timestamp,
-                after_sequence,
+                HistoryWindow::Delta(after_sequence, Some(&mut runtime.history_cursor)),
             )
         })
     }

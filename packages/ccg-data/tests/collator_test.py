@@ -10,6 +10,7 @@ from ccg_contracts.policy import ModelConfig
 from ccg_contracts.repetition import RepetitionConfig
 from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_data.sampler import build_batch_sampler
 from ccg_fixtures.model import (
     make_batch,
     make_data_spec,
@@ -19,6 +20,54 @@ from ccg_fixtures.training_cache import make_dataset, make_demo_pt
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_models import repetition as repetition_module
+
+
+def test_dense_windows_match_single_decisions_including_resets_and_future_labels(tmp_path):
+    path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "fire_iv", "fire_iv"], fight_id="dense")
+    dataset = make_dataset([path], context_capacity=8, history_reset_keep=1, mtp_depth=2)
+    sampler = build_batch_sampler(dataset, batch_size=32, seed=7, shuffle=False, dense_supervision=True)
+    windows, = sampler
+    assert [index for window in windows for index in window] == list(range(len(dataset)))
+    assert 1 < len(windows) < len(dataset)
+    collator = TrainingCollator(plan_packing=True)
+    dense = collator(dataset.__getitems__(windows))
+    plain = collator(dataset.__getitems__(list(range(len(dataset)))))
+    for field in ("label_index", "action_values", "action_legal_mask", "quality_label_levels", "mtp_targets"):
+        assert dense[field].equal(plain[field])
+    assert dense["metadata"] == plain["metadata"]
+    assert dense["decision_counts"] == list(map(len, windows))
+    assert dense["_decision_width"] == max(map(len, windows))
+    assert dense["_packed_count"] < plain["_packed_count"]
+    encoder = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout)
+    batch, reference = encoder.encode(dense), encoder.encode(plain)
+    for idx, (row, column, offset) in enumerate(zip(
+        batch["decision_rows"], batch["decision_columns"], batch["decision_offsets"], strict=True,
+    )):
+        assert windows[row][column] == idx
+        assert offset == 2 * (windows[row].stop - 1 - idx)
+        assert batch["scene_vectors"][row, batch["scene_mask"][row]].equal(
+            reference["scene_vectors"][idx, reference["scene_mask"][idx]],
+        )
+        length = int(plain["history_lengths"][idx])
+        for name in ("state_vectors", "state_null_mask", "state_reset_mask"):
+            value = batch[f"history_{name}"][row, length] if offset else batch[f"current_{name}"][row]
+            assert value.equal(reference[f"current_{name}"][idx])
+
+
+def test_dense_crop_keeps_the_supervised_suffix_across_shards(tmp_path):
+    path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "fire_iv", "fire_iv"], fight_id="dense_crop")
+    dataset = make_dataset([path], cache_dir=tmp_path / "shards", compiled_cache_shard_size=3, mtp_depth=2)
+    sampler = build_batch_sampler(dataset, batch_size=2, seed=7, shuffle=False, dense_supervision=True)
+    windows, = sampler
+    assert windows == [range(3), range(3, 6)]
+    collator = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0,
+                                history_min_recent=2)
+    batch = collator(dataset.__getitems__(windows))
+    assert batch["history_lengths"].tolist() == [2, 4]
+    keys = dataset[5]["history_bank_action_keys"]
+    assert batch["history_action_keys"] == [list(keys[1:3]), list(keys[2:6])]
+    assert batch["decision_offsets"].tolist() == [4, 2, 0] * 2
+    assert batch["mtp_targets"].tolist() == [dataset[i]["mtp_targets"] for i in range(6)]
 
 
 def test_compact_collator_deduplicates_copied_bank_by_explicit_id(tmp_path):

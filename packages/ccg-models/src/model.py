@@ -7,15 +7,15 @@ from contextlib import nullcontext
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.repetition import RepetitionConfig
-from ccg_kernels.attnres.attention_residual import FullAttentionResidual
 from ccg_kernels.causal.encoder import run_causal_encoder
 from ccg_kernels.causal.trace import ModelTrace, trace_encoder
 from ccg_kernels.kv_cache.prefix import TransformerKVCache, encode_with_kv_cache
 from ccg_kernels.mhc.residual_mix import HyperConnections
+from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.rope.position_encoding import RotaryPositionEncoding
-from ccg_kernels.sampling.logits import softcap
+from ccg_kernels.sampling.logits import softcap, topk_hits
 
 from .input_encoder import CausalInputEncoder
 from .repetition import apply_repetition_penalty
@@ -43,21 +43,14 @@ class CausalPolicyModel(nn.Module):
             torch.tensor(data_spec.action_to_vocab_id, dtype=torch.long),
             persistent=False,
         )
-        encoder_layer = TraceableTransformerEncoderLayer(
-            d_model=config.d_model,
-            nhead=config.n_heads,
-            num_kv_heads=config.num_kv_heads,
-            qk_norm_scale=config.qk_norm_scale,
-            dim_feedforward=config.ff_dim,
-            dropout=config.dropout,
-            activation=config.transformer_activation,
-            swiglu_limit=config.swiglu_limit,
-            batch_first=True,
-            norm_first=config.transformer_norm_first,
+        self.register_buffer(
+            "action_groups",
+            torch.tensor([(gcd, not gcd) for gcd in data_spec.action_is_gcd]),
+            persistent=False,
         )
         # PreNorm 支路与最终输出统一使用无参数 RMSNorm，不对残差流施加幅度上限。
         self.encoder = nn.TransformerEncoder(
-            encoder_layer,
+            TraceableTransformerEncoderLayer.from_config(config),
             config.n_layers,
             norm=nn.RMSNorm(config.d_model, eps=1e-5, elementwise_affine=False),
         )
@@ -66,21 +59,13 @@ class CausalPolicyModel(nn.Module):
             config.d_model // config.n_heads,
             theta=config.rope_theta,
         )
-        if config.full_attention_residuals:
-            # attention 与 FFN 各占一个深度步，最后再用一个 query 聚合输出。
-            self.encoder.attention_residual = FullAttentionResidual(
-                d_model=config.d_model,
-                num_queries=2 * config.n_layers + 1,
+        self.encoder.residual_mix = nn.ModuleList(
+            HyperConnections(
+                config.d_model, hc_mult=config.hc_mult,
+                hc_sinkhorn_iters=config.hc_sinkhorn_iters, hc_eps=config.hc_eps,
             )
-        else:
-            # 每个 attention/FFN 子层独立生成四路残差系数，不与 Full AttnRes 叠加。
-            self.encoder.residual_mix = nn.ModuleList(
-                HyperConnections(
-                    config.d_model, hc_mult=config.hc_mult,
-                    hc_sinkhorn_iters=config.hc_sinkhorn_iters, hc_eps=config.hc_eps,
-                )
-                for _ in range(2 * config.n_layers)
-            )
+            for _ in range(2 * config.n_layers)
+        )
         self._init_weights()
         initial_weight = self.input_encoder.skill_embed.weight[self.action_to_vocab_id]
         # 复制输入动作行作为独立权重；跳过随后会被覆盖的默认随机初始化。
@@ -94,15 +79,13 @@ class CausalPolicyModel(nn.Module):
         self._kv_cache: TransformerKVCache | None = None
         self._runtime_debug = None
         self._training_graph = None
+        self.mtp: MultiTokenPrediction | None = None
 
     def _init_weights(self) -> None:
         for name, parameter in self.named_parameters():
             if parameter.dim() > 1 and name != "input_encoder.state_reset_proj.weight":
                 nn.init.xavier_uniform_(parameter)
-        attention_residual = getattr(self.encoder, "attention_residual", None)
-        if attention_residual is not None:
-            attention_residual.reset_parameters()
-        for residual_mix in getattr(self.encoder, "residual_mix", ()):
+        for residual_mix in self.encoder.residual_mix:
             residual_mix.reset_parameters()
 
     def train(self, mode: bool = True):
@@ -161,11 +144,17 @@ class CausalPolicyModel(nn.Module):
                 and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
             )
             encoded = self.input_encoder(batch, packed=True) if packed else self.input_encoder(batch)
+            if "decision_rows" in batch:
+                encoded["decision_rows"] = batch["decision_rows"]
+                encoded["decision_offsets"] = batch["decision_offsets"]
+        mtp = self.mtp if self.training or "mtp_targets" in batch else None
         with self._debug_stage("encoder"):
-            if self.training or not self._kv_cache_enabled:
-                current_hidden, _, _ = run_causal_encoder(
+            if self.training or mtp is not None or "decision_rows" in batch or not self._kv_cache_enabled:
+                result = run_causal_encoder(
                     self.encoder, encoded, current_only=True, training_graph=self._training_graph,
+                    return_prefix=mtp is not None,
                 )
+                current_hidden = result.hidden
             else:
                 with torch.no_grad():
                     hidden, self._kv_cache = encode_with_kv_cache(
@@ -182,17 +171,22 @@ class CausalPolicyModel(nn.Module):
             return output
 
         label_index = batch["label_index"]
-        predictions = logits.argmax(dim=-1)
-        top_k = min(3, self.data_spec.num_actions)
-        top_indices = logits.topk(top_k, dim=-1).indices
-        output.update(
-            {
-                "top1_accuracy": (predictions == label_index).float().mean(),
-                "top3_accuracy": (
-                    (top_indices == label_index.unsqueeze(-1)).any(dim=-1).float().mean()
-                ),
-            }
-        )
+        if mtp is not None:
+            # 预测 t+1 时只给 t，后续各级依次右移。缺失的前一动作映射到 padding。
+            teachers = torch.cat((label_index[:, None], batch["mtp_targets"][:, :-1]), dim=1)
+            ids = self.action_to_vocab_id[teachers.clamp_min(0)].masked_fill(teachers < 0, 0)
+            future = mtp(
+                current_hidden, self.input_encoder.skill_embed(ids), result.prefix,
+                self.encoder.rotary_position_encoding,
+                rows=batch.get("decision_rows"), columns=batch.get("decision_columns"),
+                offsets=batch.get("decision_offsets"), width=batch.get("_decision_width", 1),
+            )
+            output["mtp_logits"] = self.compute_action_logits(future)
+        top1, top3 = topk_hits(logits, label_index)
+        output["top1_accuracy"] = top1.float().mean()
+        output["top3_accuracy"] = top3.float().mean()
+        groups = self.action_groups[label_index]
+        output["action_top1_counts"] = torch.stack((groups & top1[:, None], groups), dim=-1).sum(dim=0)
         return output
 
     @torch.no_grad()

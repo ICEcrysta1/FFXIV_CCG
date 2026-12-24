@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 _PREFIX_LABELS = {
     "train/step": "训练/记录区间",
     "train/epoch": "训练/每轮",
@@ -22,17 +24,30 @@ _METRIC_LABELS = {
     "loss": "总损失",
     "cross_entropy_loss": "交叉熵损失",
     "value_preference_loss": "动作价值偏好损失",
+    "mtp_loss": "MTP原始损失",
+    "mtp_weight": "MTP总权重",
     "top1_accuracy": "Top-1准确率",
     "top3_accuracy": "Top-3准确率",
+    "gcd_top1_accuracy": "GCD Top-1准确率",
+    "ogcd_top1_accuracy": "oGCD Top-1准确率",
     "learning_rate": "本次更新学习率",
     "next_learning_rate": "下次更新学习率",
     "gradient_norm": "裁剪前梯度范数",
     "grad_norm": "裁剪前梯度范数",
-    "val_ppg": "真实副本每GCD平均威力（val_ppg）",
-    "none_ppg": "空场景每GCD平均威力（none_ppg）",
-    "val_ppg_normalized": "归一化真实副本每GCD平均威力（val_ppg_normalized）",
-    "none_ppg_normalized": "归一化空场景每GCD平均威力（none_ppg_normalized）",
-    "top1_val_ppg_average": "Top-1与归一化副本PPG均值",
+    "val_pps": "真实副本每秒平均威力（val_pps）",
+    "none_pps": "空场景每秒平均威力（none_pps）",
+    "val_pps_normalized": "归一化真实副本每秒平均威力（val_pps_normalized）",
+    "none_pps_normalized": "归一化空场景每秒平均威力（none_pps_normalized）",
+    "val_pps_fights": "真实副本回放场次",
+    "val_pps_duration_seconds": "真实副本模拟总时长（秒）",
+    "none_pps_duration_seconds": "空场景模拟时长（秒）",
+    "val_pps_output_gcds": "真实副本已执行GCD总数",
+    "none_pps_output_gcds": "空场景已执行GCD总数",
+    "val_pps_cumulative_potency": "真实副本直伤总威力",
+    "none_pps_cumulative_potency": "空场景直伤总威力",
+    "val_pps_cumulative_dot_potency": "真实副本DoT总威力",
+    "none_pps_cumulative_dot_potency": "空场景DoT总威力",
+    "top1_val_pps_average": "Top-1与归一化副本PPS均值",
     "logits": "动作原始得分",
     "probabilities": "动作预测概率",
     "predicted_action": "预测动作编号",
@@ -63,12 +78,12 @@ _METRIC_LABELS = {
     "legal_logits": "合法动作原始得分",
     "legal_probabilities": "合法动作概率",
     "selected_probability": "已选动作概率",
-    "greedy_ppg_before": "更新前贪心PPG",
-    "greedy_ppg_after": "更新后贪心PPG",
-    "greedy_ppg_after_update": "更新后贪心PPG（回滚前）",
-    "best_greedy_ppg": "最佳贪心PPG",
-    "sample_ppg": "采样PPG",
-    "sample_ppg_mean": "采样PPG均值",
+    "greedy_pps_before": "更新前贪心PPS",
+    "greedy_pps_after": "更新后贪心PPS",
+    "greedy_pps_after_update": "更新后贪心PPS（回滚前）",
+    "best_greedy_pps": "最佳贪心PPS",
+    "sample_pps": "采样PPS",
+    "sample_pps_mean": "采样PPS均值",
     "reward_delta": "相对基准奖励差",
     "reward_delta_mean": "相对基准奖励差均值",
     "reward_delta_std": "相对基准奖励差标准差",
@@ -112,9 +127,6 @@ _PARAMETER_LABELS = {
     "residual_mix": "残差混合",
     "r": "残差尺度r",
     "a": "初始Token注入系数a",
-    "attention_residual": "注意力残差",
-    "pseudo_queries": "深度查询参数",
-    "key_norms": "键归一化",
     "weight": "权重",
     "bias": "偏置",
 }
@@ -132,6 +144,12 @@ def _parameter_label(name: str) -> str:
         for part in parts
     )
     return "/".join(labels) + f"（{name}）"
+
+
+def _metric_label(name: str) -> str:
+    if match := re.fullmatch(r"mtp_([1-9][0-9]*)_(top[13]_accuracy)", name):
+        return f"MTP第{match[1]}级{_METRIC_LABELS[match[2]]}"
+    return _METRIC_LABELS.get(name, name)
 
 
 def tensorboard_tag(tag: str) -> str:
@@ -153,7 +171,7 @@ def tensorboard_tag(tag: str) -> str:
         if tag.startswith(prefix + "/"):
             suffix = tag[len(prefix) + 1:]
             return label + "/" + "/".join(
-                _PREFIX_LABELS.get(part, _METRIC_LABELS.get(part, part))
+                _PREFIX_LABELS.get(part, _metric_label(part))
                 for part in suffix.split("/")
             )
-    return _METRIC_LABELS.get(tag, tag)
+    return _metric_label(tag)

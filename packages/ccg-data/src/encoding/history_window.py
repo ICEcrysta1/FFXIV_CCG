@@ -19,6 +19,14 @@ def scene_window_end_times(values, types, schema) -> tuple[float, ...]:
     return tuple(sorted(ends))
 
 
+def visible_scene_count(budget, length: int) -> int:
+    """窗口首个可见请求决定场景裁剪起点，历史为空时使用当前请求。"""
+    anchor = (budget["request_times"][budget["total_history"] - length]
+              if length else budget["current_request_time"])
+    ends = budget["scene_end_times"]
+    return len(ends) - bisect_right(ends, anchor)
+
+
 def history_window_length(
     total_history: int, context_capacity: int, reset_keep: int, *,
     request_times: Sequence[float], scene_end_times: Sequence[float], current_request_time: float,

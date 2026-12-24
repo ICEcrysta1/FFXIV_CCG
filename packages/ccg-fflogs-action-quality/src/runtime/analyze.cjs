@@ -82,7 +82,7 @@ async function analyze(request) {
     observations: createTimeline(pull.timestamp).evidence({...common.observations, ...specific.observations}),
     coverage: {common: true, job_evidence: Boolean(extractors[actor.job]), action_attribution: 'partial'},
     limitations: ['已支持的动作规则沿用整场聚合等级，未定位的类别保留空 actions。',
-      '训练权重接入尚未完成；没有标签不代表动作正确。', '未计算 PPG，原始 ranking 保持不变。'],
+      '没有标签不代表动作正确。', '未计算 PPS，原始 ranking 保持不变。'],
   };
 }
 

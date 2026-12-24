@@ -40,7 +40,7 @@ class HistoricalReport:
         return percentile_bucket(self.percentile)
 
     def ranking_metadata(self) -> dict:
-        """记录 FFLogs 历史排名口径；此百分位不代表训练 PPG 分位数。"""
+        """记录 FFLogs 历史排名口径；此百分位不代表训练 PPS 分位数。"""
         return {
             "comparison": "rankings",
             "timeframe": "historical",

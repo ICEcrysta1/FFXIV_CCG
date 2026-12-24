@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ffxiv-ccg.local/schemas/onnx-manifest-v17.json",
+  "$id": "https://ffxiv-ccg.local/schemas/onnx-manifest-v18.json",
   "title": "FFXIV_CCG ONNX Deployment Manifest",
   "type": "object",
   "additionalProperties": false,
@@ -21,7 +21,7 @@
       "const": "manifest.schema.json"
     },
     "manifest_version": {
-      "const": 17
+      "const": 18
     },
     "format": {
       "const": "onnx"
@@ -228,52 +228,25 @@
         "capacity_provenance",
         "signatures"
       ],
-      "allOf": [
-        {
-          "if": {
-            "properties": {"precision": {"const": "float16"}},
-            "required": ["precision"]
-          },
-          "then": {
+      "if": {
+        "properties": {"precision": {"const": "float16"}},
+        "required": ["precision"]
+      },
+      "then": {
+        "properties": {
+          "model_config": {
             "properties": {
-              "model_config": {
-                "properties": {
-                  "logit_softcap": {
-                    "minimum": 0.00006103515625,
-                    "maximum": 65504
-                  }
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "model_config": {
-                "properties": {"full_attention_residuals": {"const": true}}
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "residual_composition": {
-                "properties": {"type": {"const": "full_attention_residual"}}
-              }
-            }
-          },
-          "else": {
-            "properties": {
-              "residual_composition": {
-                "properties": {"type": {"const": "hyper_connections"}}
+              "logit_softcap": {
+                "minimum": 0.00006103515625,
+                "maximum": 65504
               }
             }
           }
         }
-      ],
+      },
       "properties": {
         "contract_version": {
-          "const": 29
+          "const": 30
         },
         "job_tag": {
           "type": "string",
@@ -322,7 +295,7 @@
           ],
           "properties": {
             "version": {
-              "const": 26
+              "const": 27
             },
             "token_encoding": {
               "const": {
@@ -372,28 +345,20 @@
                   "elementwise_affine": false
                 },
                 "backbone_residual": {
-                  "selection": "model_config.full_attention_residuals",
-                  "ordinary": {
-                    "type": "hyper_connections",
-                    "position": "around_each_attention_and_ffn_sublayer",
-                    "hc_mult": "model_config.hc_mult",
-                    "hc_sinkhorn_iters": "model_config.hc_sinkhorn_iters",
-                    "hc_eps": "model_config.hc_eps",
-                    "mixing_rms_eps": 1e-20,
-                    "compute_dtype": "float32",
-                    "stream_initialization": "repeat_input_tokens",
-                    "initial_pre_mix": "first_stream",
-                    "pre_mix": "sigmoid + eps",
-                    "post_mix": "2 * sigmoid",
-                    "residual_mix": "row_softmax_then_column_then_alternating_row_column_sinkhorn",
-                    "pre_handoff": "next_sublayer",
-                    "final_collapse": "weighted_sum_last_ffn_pre_mix"
-                  },
-                  "full_attention": {
-                    "type": "full_attention_residual",
-                    "depth_sources": "initial_tokens_and_previous_sublayer_outputs",
-                    "hyper_connections": false
-                  }
+                  "type": "hyper_connections",
+                  "position": "around_each_attention_and_ffn_sublayer",
+                  "hc_mult": "model_config.hc_mult",
+                  "hc_sinkhorn_iters": "model_config.hc_sinkhorn_iters",
+                  "hc_eps": "model_config.hc_eps",
+                  "mixing_rms_eps": 1e-20,
+                  "compute_dtype": "float32",
+                  "stream_initialization": "repeat_input_tokens",
+                  "initial_pre_mix": "first_stream",
+                  "pre_mix": "sigmoid + eps",
+                  "post_mix": "2 * sigmoid",
+                  "residual_mix": "row_softmax_then_column_then_alternating_row_column_sinkhorn",
+                  "pre_handoff": "next_sublayer",
+                  "final_collapse": "weighted_sum_last_ffn_pre_mix"
                 },
                 "swiglu_clamp": {
                   "limit": "model_config.swiglu_limit",
@@ -483,7 +448,6 @@
             "hc_eps",
             "swiglu_limit",
             "transformer_norm_first",
-            "full_attention_residuals",
             "qk_norm_scale",
             "logit_softcap",
             "context_capacity",
@@ -511,9 +475,6 @@
             "transformer_norm_first": {
               "const": true
             },
-            "full_attention_residuals": {
-              "type": "boolean"
-            },
             "qk_norm_scale": {
               "type": "number",
               "exclusiveMinimum": 0
@@ -534,83 +495,72 @@
           }
         },
         "residual_composition": {
-          "oneOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "type",
-                "position",
-                "hc_mult",
-                "hc_sinkhorn_iters",
-                "hc_eps",
-                "mixing_rms_eps",
-                "compute_dtype",
-                "stream_initialization",
-                "initial_pre_mix",
-                "pre_mix",
-                "post_mix",
-                "residual_mix",
-                "pre_handoff",
-                "final_collapse"
-              ],
-              "properties": {
-                "type": {
-                  "const": "hyper_connections"
-                },
-                "position": {
-                  "const": "around_each_attention_and_ffn_sublayer"
-                },
-                "hc_mult": {
-                  "type": "integer",
-                  "minimum": 2
-                },
-                "hc_sinkhorn_iters": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "hc_eps": {
-                  "type": "number",
-                  "minimum": 1.1754943508222875e-38,
-                  "maximum": 3.4028234663852886e+38
-                },
-                "mixing_rms_eps": {
-                  "const": 1e-20
-                },
-                "compute_dtype": {
-                  "const": "float32"
-                },
-                "stream_initialization": {
-                  "const": "repeat_input_tokens"
-                },
-                "initial_pre_mix": {
-                  "const": "first_stream"
-                },
-                "pre_mix": {
-                  "const": "sigmoid + eps"
-                },
-                "post_mix": {
-                  "const": "2 * sigmoid"
-                },
-                "residual_mix": {
-                  "const": "row_softmax_then_column_then_alternating_row_column_sinkhorn"
-                },
-                "pre_handoff": {
-                  "const": "next_sublayer"
-                },
-                "final_collapse": {
-                  "const": "weighted_sum_last_ffn_pre_mix"
-                }
-              }
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "position",
+            "hc_mult",
+            "hc_sinkhorn_iters",
+            "hc_eps",
+            "mixing_rms_eps",
+            "compute_dtype",
+            "stream_initialization",
+            "initial_pre_mix",
+            "pre_mix",
+            "post_mix",
+            "residual_mix",
+            "pre_handoff",
+            "final_collapse"
+          ],
+          "properties": {
+            "type": {
+              "const": "hyper_connections"
             },
-            {
-              "const": {
-                "type": "full_attention_residual",
-                "depth_sources": "initial_tokens_and_previous_sublayer_outputs",
-                "hyper_connections": false
-              }
+            "position": {
+              "const": "around_each_attention_and_ffn_sublayer"
+            },
+            "hc_mult": {
+              "type": "integer",
+              "minimum": 2
+            },
+            "hc_sinkhorn_iters": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "hc_eps": {
+              "type": "number",
+              "minimum": 1.1754943508222875e-38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "mixing_rms_eps": {
+              "const": 1e-20
+            },
+            "compute_dtype": {
+              "const": "float32"
+            },
+            "stream_initialization": {
+              "const": "repeat_input_tokens"
+            },
+            "initial_pre_mix": {
+              "const": "first_stream"
+            },
+            "pre_mix": {
+              "const": "sigmoid + eps"
+            },
+            "post_mix": {
+              "const": "2 * sigmoid"
+            },
+            "residual_mix": {
+              "const": "row_softmax_then_column_then_alternating_row_column_sinkhorn"
+            },
+            "pre_handoff": {
+              "const": "next_sublayer"
+            },
+            "final_collapse": {
+              "const": "weighted_sum_last_ffn_pre_mix"
             }
-          ]
+          }
         },
         "vocab": {
           "type": "object",

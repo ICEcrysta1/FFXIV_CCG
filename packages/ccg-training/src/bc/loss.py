@@ -9,6 +9,7 @@ from ccg_contracts.training import ActionQualityLossConfig, ValuePreferenceConfi
 from ccg_kernels.losses.action_quality import action_quality_sample_weights
 from ccg_kernels.losses.primary import primary_loss
 from ccg_kernels.losses.value_preference import compute_value_preference_loss
+from ccg_kernels.mtp.prediction import mtp_loss
 from ccg_kernels.pytorch.backend import torch
 
 
@@ -54,8 +55,9 @@ def compose_training_loss(
     auxiliary_losses: Sequence[AuxiliaryLoss] = (),
     *,
     action_quality: ActionQualityLossConfig | None = None,
+    mtp_weight: float | None = None,
 ) -> LossBreakdown:
-    """主交叉熵固定存在；辅助项仅由显式配置列表决定。"""
+    """组合主交叉熵、固定权重辅助项和按更新步调度的 MTP。"""
     sample_weights = action_quality_sample_weights(
         batch, action_quality or ActionQualityLossConfig()
     )
@@ -75,4 +77,9 @@ def compose_training_loss(
         else:
             value = primary.new_zeros(())
         auxiliary[term.metric_name] = value
+    if mtp_weight is not None:
+        # 预热首步权重为零，仍记录原始损失，但避免优化器对 MTP 参数做权重衰减。
+        auxiliary["mtp_loss"] = mtp_loss(output["mtp_logits"], batch["mtp_targets"])
+        if mtp_weight:
+            total = total + mtp_weight * auxiliary["mtp_loss"]
     return LossBreakdown(total=total, primary=primary, auxiliary=auxiliary)

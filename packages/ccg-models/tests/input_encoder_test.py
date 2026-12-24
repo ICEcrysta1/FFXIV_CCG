@@ -26,12 +26,11 @@ from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
 
 
-def _model(*, full_attention_residuals=False, context_capacity=12):
+def _model(*, context_capacity=12):
     spec = make_data_spec(num_scene_types=2)
     config = ModelConfig(d_model=8, n_heads=2, num_kv_heads=1, n_layers=2,
                          ff_dim=16, dropout=0.0, context_capacity=context_capacity,
-                         history_reset_keep=min(8, (context_capacity - 1) // 2),
-                         full_attention_residuals=full_attention_residuals)
+                         history_reset_keep=min(8, (context_capacity - 1) // 2))
     return CausalPolicyModel(spec, config, vocab_size=3).eval()
 
 
@@ -114,11 +113,10 @@ def test_availability_uses_shared_state_projection_without_auxiliary_columns():
     torch.testing.assert_close(original["skill"], updated["skill"], atol=0, rtol=0)
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
 @pytest.mark.parametrize("changed_field", ["history_skill_ids", "history_skill_features"])
-def test_skill_cannot_change_its_preceding_request_state(full_attention_residuals, changed_field):
+def test_skill_cannot_change_its_preceding_request_state(changed_field):
     torch.manual_seed(913)
-    model = _model(full_attention_residuals=full_attention_residuals)
+    model = _model()
     batch = make_batch(model.data_spec)
     original = model.trace(batch)
     changed = dict(batch)
@@ -135,10 +133,9 @@ def test_skill_cannot_change_its_preceding_request_state(full_attention_residual
     assert not torch.allclose(original.hidden[:, skill_position], updated.hidden[:, skill_position])
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_request_state_is_visible_to_its_skill_and_later_tokens(full_attention_residuals):
+def test_request_state_is_visible_to_its_skill_and_later_tokens():
     torch.manual_seed(914)
-    model = _model(full_attention_residuals=full_attention_residuals)
+    model = _model()
     batch = make_batch(model.data_spec)
     original = model.trace(batch)
     changed = dict(batch)
@@ -244,10 +241,9 @@ def test_complementary_batch_padding_is_compacted_within_shared_budget():
     torch.testing.assert_close(masked["tokens"], encoded["tokens"], atol=0, rtol=0)
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_packed_shared_budget_matches_full_forward_with_kv_cache(full_attention_residuals):
+def test_packed_shared_budget_matches_full_forward_with_kv_cache():
     torch.manual_seed(916)
-    model = _model(context_capacity=8, full_attention_residuals=full_attention_residuals)
+    model = _model(context_capacity=8)
     batch = make_batch(model.data_spec, batch_size=2, scene_length=7, history_length=3)
     batch["scene_mask"][1, 1:] = False
     batch["history_mask"][0] = False
@@ -329,9 +325,8 @@ def test_death_tokens_count_towards_capacity_and_ignore_padded_boundaries():
         model(batch)
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_death_embedding_only_affects_its_token_and_later_context(full_attention_residuals):
-    model = _model(full_attention_residuals=full_attention_residuals)
+def test_death_embedding_only_affects_its_token_and_later_context():
+    model = _model()
     batch = make_batch(model.data_spec)
     batch["history_dead_positions"] = torch.tensor([[1]])
     batch["history_dead_mask"] = torch.ones((1, 1), dtype=torch.bool)
@@ -346,9 +341,8 @@ def test_death_embedding_only_affects_its_token_and_later_context(full_attention
                               model.score_hidden(changed.encoded, changed.hidden, batch))
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_death_prefix_append_and_insertion_match_uncached_forward(full_attention_residuals):
-    model = _model(full_attention_residuals=full_attention_residuals)
+def test_death_prefix_append_and_insertion_match_uncached_forward():
+    model = _model()
     batch = make_batch(model.data_spec)
     model.enable_kv_cache(True)
     for positions in ([], [2], [2, 2], [0, 1, 2]):
@@ -374,9 +368,8 @@ def test_death_padding_and_action_padding_match_standalone_samples():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 验证死亡 token 的 BF16 主干路径")
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_death_bf16_cuda_preserves_fp32_embedding_gradients_and_cached_logits(full_attention_residuals):
-    model = _model(full_attention_residuals=full_attention_residuals).cuda().train()
+def test_death_bf16_cuda_preserves_fp32_embedding_gradients_and_cached_logits():
+    model = _model().cuda().train()
     set_parameter_dtype(model, torch.bfloat16)
     batch = make_batch(model.data_spec)
     batch["history_dead_positions"] = torch.tensor([[0, 1, 1, 2]])
@@ -617,8 +610,7 @@ def test_fp32_input_keeps_differences_that_bf16_would_merge(route, raw_values, s
     torch.testing.assert_close(tokens[:, 0] / tokens[:, 1], normalized, atol=1e-7, rtol=1e-6)
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_state_reset_projection_preserves_common_initialization(monkeypatch, full_attention_residuals):
+def test_state_reset_projection_preserves_common_initialization(monkeypatch):
     spec = DataSpec(
         job_tag="black_mage", num_actions=4, base_state_dim=86, state_dim=(86) + 2 * (4), scene_dim=7,
         skill_feature_dim=18, num_scene_types=4,
@@ -629,7 +621,6 @@ def test_state_reset_projection_preserves_common_initialization(monkeypatch, ful
     config = ModelConfig(
         n_layers=4, d_model=256, n_heads=4, ff_dim=1024,
         transformer_activation="swiglu", context_capacity=1024,
-        full_attention_residuals=full_attention_residuals,
     )
     projection_rng = {}
 

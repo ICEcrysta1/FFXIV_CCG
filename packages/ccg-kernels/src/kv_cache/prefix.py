@@ -8,11 +8,7 @@ import torch
 
 from ..attention.attention_masks import build_segment_mask
 from ..attention.attention_utils import kv_head_count
-from ..causal.encoder import (
-    collapse_encoder_state,
-    initialize_encoder_state,
-    run_causal_layer,
-)
+from ..causal.encoder import run_causal_layer
 
 
 @dataclass
@@ -36,8 +32,6 @@ def encode_with_kv_cache(encoder, encoded, cache=None):
     prefix_valid = encoded["prefix_valid"]
     position_ids = encoded["position_ids"]
     prefix_positions = position_ids[:, :prefix_length]
-    residual = getattr(encoder, "attention_residual", None)
-    residual_mix = getattr(encoder, "residual_mix", None)
     rotary = getattr(encoder, "rotary_position_encoding", None)
     if rotary is None:
         raise ValueError("encoder is missing the required RotaryPositionEncoding module")
@@ -52,10 +46,10 @@ def encode_with_kv_cache(encoder, encoded, cache=None):
     if cache is None or new_prefix_length:
         cache = _encode_prefix(
             encoder, prefix_tokens, prefix_valid, prefix_positions, scene_length,
-            cache=cache, cached_length=cached_length, attention_residual=residual,
+            cache=cache, cached_length=cached_length,
             rotary_position_encoding=rotary, rotary_cosine_sine=prefix_cosine_sine,
         )
-    hidden, pre_mix, sources = initialize_encoder_state(encoder, tokens[:, prefix_length:])
+    hidden, pre_mix = encoder.residual_mix[0].expand(tokens[:, prefix_length:])
     valid = encoded["valid"]
     mask = build_segment_mask(
         valid, query_count=1, key_count=valid.shape[1],
@@ -69,11 +63,10 @@ def encode_with_kv_cache(encoder, encoded, cache=None):
             rotary_cosine_sine=current_cosine_sine,
             existing_key=cache.key_cache[index], existing_value=cache.value_cache[index],
             existing_length=prefix_length,
-            attention_residual=residual, sources=sources,
-            residual_mix=residual_mix, pre_mix=pre_mix, layer_index=index,
+            residual_mix=encoder.residual_mix, pre_mix=pre_mix, layer_index=index,
             segment_mask=mask,
         )
-    hidden = collapse_encoder_state(encoder, hidden, pre_mix, encoder.norm)
+    hidden = encoder.residual_mix[0].collapse(hidden, pre_mix, encoder.norm)
     return hidden, cache
 
 
@@ -107,13 +100,11 @@ def _encode_prefix(
     *,
     cache: TransformerKVCache | None,
     cached_length: int,
-    attention_residual,
     rotary_position_encoding,
     rotary_cosine_sine: tuple[torch.Tensor, torch.Tensor],
 ) -> TransformerKVCache:
-    hidden, pre_mix, sources = initialize_encoder_state(encoder, prefix_tokens[:, cached_length:])
+    hidden, pre_mix = encoder.residual_mix[0].expand(prefix_tokens[:, cached_length:])
     positions = prefix_position_ids[:, cached_length:]
-    residual_mix = getattr(encoder, "residual_mix", None)
     key_cache: list[torch.Tensor] = []
     value_cache: list[torch.Tensor] = []
 
@@ -136,11 +127,9 @@ def _encode_prefix(
             existing_length=cached_length,
             rotary_position_encoding=rotary_position_encoding,
             rotary_cosine_sine=rotary_cosine_sine,
-            attention_residual=attention_residual,
-            residual_mix=residual_mix,
+            residual_mix=encoder.residual_mix,
             pre_mix=pre_mix,
             layer_index=layer_index,
-            sources=sources,
         )
         key_cache.append(key)
         value_cache.append(value)

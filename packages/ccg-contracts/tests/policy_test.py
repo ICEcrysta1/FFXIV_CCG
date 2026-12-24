@@ -164,14 +164,9 @@ def test_removed_residual_mix_fields_are_rejected(field, value):
         ModelConfig(**{field: value})
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_removed_residual_mix_fields_are_rejected_from_yaml(
-    tmp_path, full_attention_residuals,
-):
+def test_removed_residual_mix_fields_are_rejected_from_yaml(tmp_path):
     config_path = tmp_path / "model.yaml"
-    write_yaml(config_path, {"model": {
-            "residual_mix_r_start": True, "full_attention_residuals": full_attention_residuals,
-        }})
+    write_yaml(config_path, {"model": {"residual_mix_r_start": True}})
     with pytest.raises(ValueError, match="residual_mix_r_start"):
         load_model_config(config_path)
 

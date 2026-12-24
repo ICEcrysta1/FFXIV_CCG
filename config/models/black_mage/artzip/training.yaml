@@ -8,7 +8,7 @@ training:
   # ------------------------------
 
   # 只控制 BC 预训练；事件写入 output_dir 父目录/<model_variant>_tensorboard/<run_name>-<timestamp>/。
-  # 按记录区间写样本加权训练指标，验证 PPG 按轮记录。
+  # 按记录区间写样本加权训练指标，验证 PPS 按轮记录。
   tensorboard:
     enabled: true
     log_every_steps: 50
@@ -28,11 +28,11 @@ training:
   # 训练运行参数
   # ------------------------------
 
-  # 每个 GPU batch 的样本数；显存不足时优先降低此值。
-  batch_size: 32
+  # 每批训练窗口数。窗口内全部新决策参与监督，验证仍按单个决策合批。
+  batch_size: 8
 
   # 最大训练轮数。
-  max_epochs: 8
+  max_epochs: 24
 
   # 训练输入 JSON 文件数上限；null 表示使用模型输入目录下全部有效文件。
   # 训练文件先按副本子目录比例分配，再在已有百分位区间均分。
@@ -91,7 +91,7 @@ training:
   # p = exp(-((x / scale) ^ exponent))；最终错误不学习率 r = p * s。
   # s 由 action_quality.yaml 的 severity_weights 按错误等级提供。
   action_quality_loss:
-    enabled: true
+    enabled: false
     percentile_decay:
       function: exp_negative_power
       scale: 0.6
@@ -105,15 +105,25 @@ training:
 
   # 可选的技能价值辅助损失；不会修改推理 logits 或绕过状态机合法性。
   value_preference:
-    enabled: true
+    enabled: false
     loss_weight: 0.05
     margin_scale: 0.25
 
-  # 训练期间的验证集 PPG 与空场景自回归 PPG 评估。
-  ppg:
+  # BC 串行多步预测。depth 表示在当前动作之后额外预测的动作数。
+  mtp:
     enabled: true
-    gcd_count: 128
-    normalization: 1000.0
+    depth: 2
+    # 总权重在 optimizers.bc.warmup_steps 内从 0 线性升至峰值，随后按余弦曲线降至终值。
+    # 不预热时从峰值开始。两级预测按 2:1 分配总权重。
+    peak_weight: 0.3
+    final_weight: 0.1
+
+  # 按每秒平均威力（PPS）评估，真实副本按战斗时长回放，木桩按指定秒数回放。
+  pps:
+    enabled: true
+    duration_seconds: 300.0
+    # 验证 PPS 除以此值后，与 Top-1 准确率取均值作为主评分。
+    normalization: 400.0
 
   # 连续重复动作的 soft penalty；只降低动作 logit，不改变状态机合法性。
   repetition:
@@ -127,26 +137,3 @@ training:
     max_steps: 1
     synchronize: true
     output_filename: runtime_memory.jsonl
-
-# ------------------------------
-# 序列过采样
-# ------------------------------
-
-oversampling:
-  # 是否启用职业专用的完整动作序列过采样。
-  enabled: false
-
-  # 这些动作从序列匹配比较中忽略；命中区间内仍跟随整段样本加权。
-  ignored_actions: [high_thunder, high_thunder_ii, xenoglossy, foul, ley_lines]
-
-  # 每条规则按单个 raw JSON 的完整 label 时间线匹配；命中后整段样本加权。
-  # weight=4 表示按基础样本的 4 倍频率出现，重叠规则取最高权重。
-  rules:
-    - sequence: [paradox, transpose, paradox, fire_iii(0)]
-      weight: 4
-    - sequence: [transpose, swiftcast, blizzard_iii(0), blizzard_iv, paradox, transpose]
-      weight: 4
-    - sequence: [transpose, blizzard_iii(0), blizzard_iv, paradox, transpose]
-      weight: 4
-    - sequence: [transpose, triplecast, blizzard_iii(0), blizzard_iv, paradox, transpose]
-      weight: 3

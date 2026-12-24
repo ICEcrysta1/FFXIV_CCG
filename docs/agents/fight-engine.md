@@ -26,7 +26,7 @@ packages/ccg-fight-engine/
 │   │   ├── mod.rs                                   声明引擎子模块，导出规则和动作计划类型
 │   │   ├── rules.rs                                 从注册表装配规则，动作校验、排队判定、时序计划、效果与历史
 │   │   ├── simulator.rs                             单队列时钟、动作生命周期、外部批次、死亡取消及 snapshot/fork
-│   │   ├── sessions.rs                              共享引擎、容量、独立队列锁、重置关闭和原子观测回执
+│   │   ├── sessions.rs                              共享引擎、容量、独立队列锁、重置关闭、队列增量游标和原子观测回执
 │   │   └── replay.rs                                绝对动作序列、SplitMix64 固定种子随机回放与完整快照缓存
 │   ├── outputs/
 │   │   ├── mod.rs                                   声明输出子模块，导出上下文、格式和 token 接口
@@ -35,7 +35,7 @@ packages/ccg-fight-engine/
 │   │   └── format.rs                                秒/GCD 快照、canonical/tensor、场景与 schema 元数据
 │   ├── policy/
 │   │   ├── mod.rs                                   声明策略子模块，导出决策和会话类型
-│   │   ├── session.rs                               策略等待、冻结决策和向量观测，按动作和等待游标合并批内新增历史
+│   │   ├── session.rs                               策略等待、冻结决策和向量观测，队列与批量回放按动作和等待游标合并新增历史，回读旧游标时重新校验完整历史
 │   │   └── replay.rs                                绝对时间批量请求与同刻事实、等待及死亡标记回放，首帧校验已有历史
 │   ├── state/
 │   │   ├── mod.rs                                   声明状态子模块，导出状态、事件和快照类型
@@ -79,7 +79,7 @@ packages/ccg-fight-engine-python/
 ├── Cargo.toml                                       fight-engine-python 的 PyO3、核心库与职业库依赖
 ├── pyproject.toml                                   Maturin 构建入口，默认以 release 模式构建 fight-engine-native
 └── src/
-    ├── lib.rs                                       原生引擎与队列句柄、职业注册、单次观测和批量回放帧列表的编码
+    ├── lib.rs                                       原生引擎与队列句柄、职业注册、完整观测、契约 21 新增的 observe_vector_delta_at 增量观测和批量回放帧列表的编码
     └── packet.rs                                    私有 pickle 2 基础值编码，不复用可变容器
 ```
 

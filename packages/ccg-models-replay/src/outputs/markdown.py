@@ -51,7 +51,8 @@ def write_markdown(result: ReplayResult, output_path: Path) -> Path:
             f"- input tensor device: `{result.device}`",
             f"- decisions: `{len(result.rows)}`",
             f"- history limit: `{result.history_limit}`",
-            f"- PPG: `{result.ppg}`",
+            f"- 模拟时长（秒） `{result.duration_seconds}`",
+            f"- PPS（直伤与持续伤害总威力 / 模拟秒数） `{result.pps}`",
             (
                 f"- backend metrics（共享后端累计；内存为进程/PyTorch 设备峰值）: `{result.backend_metrics}`"
                 if result.backend_metrics is not None

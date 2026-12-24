@@ -10,7 +10,7 @@ from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_contracts.tensorboard import TensorBoardConfig
-from ccg_contracts.training import RunConfig
+from ccg_contracts.training import MTPConfig, RunConfig
 from ccg_fixtures.model import (
     TinyModel,
     make_training_dataset,
@@ -43,6 +43,22 @@ def test_seed_everything_seeds_python_cpu_and_available_cuda(seed):
 def test_learning_rate_warmup_and_decay():
     assert trainer._lr_lambda(0, 2, 10) == pytest.approx(0.5)
     assert 0.0 <= trainer._lr_lambda(5, 2, 10) <= 1.0
+
+
+@pytest.mark.parametrize(("warmup", "expected"), [
+    (3, [0.0, 0.15, 0.3, 0.25, 0.15, 0.1]),
+    (0, [0.3, 0.2, 0.1]),
+    (1, [0.0, 0.3, 0.1]),
+    (500, [0.0, 0.3, 0.1]),
+    (500, [0.0, 0.1]),
+    (500, [0.0]),
+    (0, [0.3]),
+])
+def test_mtp_schedule_uses_actual_update_endpoints(warmup, expected):
+    steps = len(expected)
+    mtp = MTPConfig(enabled=True)
+    weights = [trainer._mtp_weight(step, warmup, steps, mtp) for step in range(steps)]
+    assert weights == pytest.approx(expected)
 
 
 def test_run_training_rejects_device_and_data_contract_errors(tmp_path, monkeypatch):
@@ -190,14 +206,14 @@ def test_run_training_orchestrates_checkpoint_saving(
             "top3_accuracy": 0.9,
         }
 
-    def fake_ppg(**kwargs):
+    def fake_pps(**kwargs):
         del kwargs
-        ppg = 700.0 if calls["validation_count"] == 1 else 900.0
+        pps = 280.0 if calls["validation_count"] == 1 else 360.0
         return {
-            "val_ppg": ppg,
-            "val_ppg_normalized": ppg / 1000.0,
-            "none_ppg": ppg - 100.0,
-            "none_ppg_normalized": (ppg - 100.0) / 1000.0,
+            "val_pps": pps,
+            "val_pps_normalized": pps / 400.0,
+            "none_pps": pps - 40.0,
+            "none_pps_normalized": (pps - 40.0) / 400.0,
         }
 
     def fake_save_checkpoint(
@@ -246,7 +262,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         tensorboard=TensorBoardConfig(enabled=True, log_every_steps=1),
         model=ModelConfig(d_model=8, n_layers=1, n_heads=2, ff_dim=16),
     )
-    monkeypatch.setattr("ccg_models_replay.ppg.evaluate_training_metrics", fake_ppg)
+    monkeypatch.setattr("ccg_models_replay.pps.evaluate_training_metrics", fake_pps)
     result = trainer.run_training(
         config,
         raw_paths=[Path("sample.json")],
@@ -259,16 +275,16 @@ def test_run_training_orchestrates_checkpoint_saving(
     )
 
     assert result["best_val_top1_accuracy"] == pytest.approx(0.8)
-    assert result["best_val_ppg"] == pytest.approx(700.0)
+    assert result["best_val_pps"] == pytest.approx(280.0)
     assert result["best_val_score"] == pytest.approx(0.75)
     assert result["last_val_metrics"]["top1_accuracy"] == pytest.approx(0.6)
-    assert result["last_val_metrics"]["val_ppg"] == pytest.approx(900.0)
+    assert result["last_val_metrics"]["val_pps"] == pytest.approx(360.0)
     assert result["output_dir"] == tmp_path / "override-output"
     assert calls["train_step_offsets"] == [0, 1]
     assert tensorboard_output_dirs == [config.output_dir]
     assert tensorboard_writer.closed
     assert any(
-        tag == "验证/真实副本每GCD平均威力（val_ppg）" and step == 1
+        tag == "验证/真实副本每秒平均威力（val_pps）" and step == 1
         for tag, _value, step in tensorboard_writer.values
     )
     assert calls["model_args"][2] == dataset.skill_vocab.size()
@@ -282,9 +298,9 @@ def test_run_training_orchestrates_checkpoint_saving(
     assert f"encoder_parameter_dtype={expected_parameter_dtype}" in model_log
     assert f"output_head_parameter_dtype={expected_parameter_dtype}" in model_log
     assert [entry[0].name for entry in calls["checkpoints"]] == [
-        "epoch_001_val_ppg_700.00.pt",
+        "epoch_001_val_pps_280.00.pt",
         "best.pt",
-        "epoch_002_val_ppg_900.00.pt",
+        "epoch_002_val_pps_360.00.pt",
         "final.pt",
     ]
     assert calls["checkpoints"][0][1] == 1
@@ -317,7 +333,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         schema=dataset.schema,
         normalizer=dataset.normalizer,
     )
-    resume_checkpoint = tmp_path / "epoch_001_val_ppg_600.00.pt"
+    resume_checkpoint = tmp_path / "epoch_001_val_pps_240.00.pt"
     resume_payload = {
         "epoch": 1,
         "model_state_dict": resume_model.state_dict(),
@@ -327,6 +343,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         "data_spec": asdict(DataSpec.from_dataset(dataset)),
         "model_variant": "artzip",
         "input_contract": resume_input_contract.to_dict(),
+        "training_supervision": "dense",
         "training_precision": config.precision,
         "run_config": {
             "max_files": None, "validation_files": config.validation_files,
@@ -338,11 +355,11 @@ def test_run_training_orchestrates_checkpoint_saving(
             "value_preference_loss": 0.0,
             "top1_accuracy": 0.8,
             "top3_accuracy": 0.9,
-            "val_ppg": 700.0,
-            "val_ppg_normalized": 0.7,
-            "none_ppg": 600.0,
-            "none_ppg_normalized": 0.6,
-            "top1_val_ppg_average": 0.75,
+            "val_pps": 280.0,
+            "val_pps_normalized": 0.7,
+            "none_pps": 240.0,
+            "none_pps_normalized": 0.6,
+            "top1_val_pps_average": 0.75,
         },
     }
     write_pt(resume_checkpoint, resume_payload)
@@ -363,15 +380,15 @@ def test_run_training_orchestrates_checkpoint_saving(
     )
 
     assert resumed["best_val_top1_accuracy"] == pytest.approx(0.8)
-    assert resumed["best_val_ppg"] == pytest.approx(700.0)
+    assert resumed["best_val_pps"] == pytest.approx(280.0)
     assert resumed["last_val_metrics"]["top1_accuracy"] == pytest.approx(0.6)
     assert calls["train_step_offsets"] == [saved_scheduler_step if saved_scheduler_step is not None else 1]
     assert [entry[0].name for entry in calls["checkpoints"]] == [
-        "epoch_002_val_ppg_900.00.pt",
+        "epoch_002_val_pps_360.00.pt",
         "final.pt",
     ]
 
-    forced_checkpoint = tmp_path / "epoch_001_val_ppg_500.00.pt"
+    forced_checkpoint = tmp_path / "epoch_001_val_pps_200.00.pt"
     forced_payload = {
         **resume_payload,
         "run_config": {"max_files": 1280, "fp32_gradients": fp32_gradients},
@@ -380,9 +397,9 @@ def test_run_training_orchestrates_checkpoint_saving(
             **resume_payload["metrics"],
             "top1_accuracy": 0.99,
             "top3_accuracy": 0.99,
-            "val_ppg": 9999.0,
-            "val_ppg_normalized": 9.999,
-            "top1_val_ppg_average": 5.494,
+            "val_pps": 3999.6,
+            "val_pps_normalized": 9.999,
+            "top1_val_pps_average": 5.494,
         },
     }
     write_pt(forced_checkpoint, forced_payload)
@@ -401,16 +418,16 @@ def test_run_training_orchestrates_checkpoint_saving(
         force_resume_data_mismatch=True,
     )
 
-    assert forced["best_val_ppg"] == pytest.approx(900.0)
+    assert forced["best_val_pps"] == pytest.approx(360.0)
     assert calls["train_step_offsets"] == [saved_scheduler_step if saved_scheduler_step is not None else 1]
     assert [entry[0].name for entry in calls["checkpoints"]] == [
-        "epoch_002_val_ppg_900.00.pt",
+        "epoch_002_val_pps_360.00.pt",
         "best.pt",
         "final.pt",
     ]
 
 
-@pytest.mark.parametrize("failure_stage", ("ppg", "hparams"))
+@pytest.mark.parametrize("failure_stage", ("pps", "hparams"))
 def test_run_training_closes_tensorboard_writer_when_monitoring_or_validation_raises(
     tmp_path,
     monkeypatch,
@@ -452,13 +469,13 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_validation_ra
         lambda *_args, **_kwargs: writer,
     )
 
-    def fail_ppg(**_kwargs):
-        if failure_stage == "ppg":
-            raise RuntimeError("PPG evaluation failed")
-        return {"val_ppg": 1.0, "val_ppg_normalized": 0.1,
-                "none_ppg": 1.0, "none_ppg_normalized": 0.1}
+    def fail_pps(**_kwargs):
+        if failure_stage == "pps":
+            raise RuntimeError("PPS evaluation failed")
+        return {"val_pps": 1.0, "val_pps_normalized": 0.1,
+                "none_pps": 1.0, "none_pps_normalized": 0.1}
 
-    monkeypatch.setattr("ccg_models_replay.ppg.evaluate_training_metrics", fail_ppg)
+    monkeypatch.setattr("ccg_models_replay.pps.evaluate_training_metrics", fail_pps)
     config = RunConfig(
         raw_data_dir=tmp_path / "raw",
         output_dir=tmp_path / "output",
@@ -492,7 +509,7 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_validation_ra
     monkeypatch.setattr(trainer, "CausalPolicyModel", FakeModel)
     monkeypatch.setattr(trainer, "_save_checkpoint", lambda *_args, **_kwargs: None)
 
-    expected_error = "PPG evaluation failed" if failure_stage == "ppg" else "hparams failed"
+    expected_error = "PPS evaluation failed" if failure_stage == "pps" else "hparams failed"
     with pytest.raises(RuntimeError, match=expected_error):
         trainer.run_training(
             config,

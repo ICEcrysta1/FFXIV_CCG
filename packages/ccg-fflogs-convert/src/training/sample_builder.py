@@ -155,8 +155,6 @@ class TrainingSampleBuilder:
             "scene_types": scene_types,
             "label_index": label_index,
             "label_action_key": str(label.get("action_key", "")),
-            # 实际读条只用于监督侧序列采样，不进入模型输入。
-            "label_cast_time_seconds": label.get("cast_time_seconds"),
             "raw_event_index": label.get("raw_event_index"),
             "quality_labels": quality_labels,
             "quality_label_levels": torch.tensor(severity_levels, dtype=self._int_dtype),

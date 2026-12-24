@@ -37,7 +37,7 @@ from .checkpoint import (
     _save_grpo_checkpoint,
     _snapshot_optimizer_state,
 )
-from .rollout import _ppg_from_result, _run_scene_rollout
+from .rollout import _pps_from_result, _run_scene_rollout
 from .storage import GrpoRolloutStore
 from .update import _update_policy, _weighted_advantage_stats
 
@@ -174,13 +174,13 @@ def run_grpo_training(
             engine=engine, workers=rollouts.workers,
         )
 
-    def greedy_ppgs(paths):
+    def evaluate_greedy_pps(paths):
         tasks = ((path, 0.0, False, None) for path in paths)
-        return [_ppg_from_result(result) for result, _ in rollouts.map(run_rollout_task, tasks, prepare=prepare_rollouts)]
+        return [_pps_from_result(result) for result, _ in rollouts.map(run_rollout_task, tasks, prepare=prepare_rollouts)]
 
     tensorboard_writer = None
     tensorboard_monitor = None
-    best_greedy_ppg = float("-inf")
+    best_greedy_pps = float("-inf")
     last_metrics: dict[str, float] = {}
     total_optimizer_updates = 0
     try:
@@ -209,7 +209,7 @@ def run_grpo_training(
                     "run_config": asdict(config),
                     "grpo_config": asdict(grpo),
                     "iteration_step": "累计优化器更新次数",
-                    "greedy_ppg_after_update": "贪心保护回滚前的候选模型 PPG",
+                    "greedy_pps_after_update": "贪心保护回滚前的候选模型 PPS",
                 },
             )
         optimizer = build_optimizer(
@@ -246,7 +246,7 @@ def run_grpo_training(
             ]
             model.eval()
             rollout_store = GrpoRolloutStore(rollout_root, iteration=iteration, input_contract=input_contract)
-            baseline_ppgs = greedy_ppgs(selected_scenes)
+            baseline_pps = evaluate_greedy_pps(selected_scenes)
             reward_groups: list[list[float]] = [[] for _ in selected_scenes]
             sampling_tasks = (
                 (path, grpo.temperature, True,
@@ -260,13 +260,13 @@ def run_grpo_training(
             ):
                 scene_index = task_index // grpo.group_size
                 scene_path = selected_scenes[scene_index]
-                greedy_ppg = baseline_ppgs[scene_index]
-                sampled_ppg = _ppg_from_result(sampled_result)
-                delta = sampled_ppg - greedy_ppg
+                greedy_pps = baseline_pps[scene_index]
+                sampled_pps = _pps_from_result(sampled_result)
+                delta = sampled_pps - greedy_pps
                 reward_groups[scene_index].append(delta)
                 rollout_store.write_trajectory(
                     scene_json_path=scene_path, decisions=decisions,
-                    ppg=sampled_ppg, greedy_ppg=greedy_ppg, reward=delta,
+                    pps=sampled_pps, greedy_pps=greedy_pps, reward=delta,
                 )
                 del decisions, sampled_result
 
@@ -313,8 +313,8 @@ def run_grpo_training(
             total_optimizer_updates += int(update_metrics["optimizer_updates"])
 
             model.eval()
-            post_update_greedy = greedy_ppgs(selected_scenes)
-            pre_mean = sum(baseline_ppgs) / len(baseline_ppgs)
+            post_update_greedy = evaluate_greedy_pps(selected_scenes)
+            pre_mean = sum(baseline_pps) / len(baseline_pps)
             post_mean = sum(post_update_greedy) / len(post_update_greedy)
             rolled_back = post_mean < pre_mean - grpo.greedy_guard_tolerance
             if rolled_back:
@@ -328,7 +328,7 @@ def run_grpo_training(
                     scheduler=scheduler,
                 )
                 logger.warning(
-                    "GRPO iteration %d 因贪心基准下降回滚: before=%.4f after=%.4f",
+                    "GRPO iteration %d 因贪心 PPS 下降回滚，更新前 %.4f，更新后 %.4f",
                     iteration,
                     pre_mean,
                     post_mean,
@@ -340,10 +340,10 @@ def run_grpo_training(
             mean_reward = sum(trajectory.reward for trajectory in trajectories) / len(trajectories)
             metrics = {
                 "iteration": float(iteration),
-                "greedy_ppg_before": float(pre_mean),
-                "greedy_ppg_after": float(post_mean),
-                "sample_ppg_mean": float(
-                    sum(trajectory.ppg for trajectory in trajectories) / len(trajectories)
+                "greedy_pps_before": float(pre_mean),
+                "greedy_pps_after": float(post_mean),
+                "sample_pps_mean": float(
+                    sum(trajectory.pps for trajectory in trajectories) / len(trajectories)
                 ),
                 "reward_delta_mean": float(mean_reward),
                 "reward_delta_std": float(
@@ -375,9 +375,9 @@ def run_grpo_training(
             if tensorboard_monitor is not None:
                 tensorboard_monitor.log_distributions(
                     {
-                        "greedy_ppg_before": baseline_ppgs,
-                        "greedy_ppg_after_update": post_update_greedy,
-                        "sample_ppg": [trajectory.ppg for trajectory in trajectories],
+                        "greedy_pps_before": baseline_pps,
+                        "greedy_pps_after_update": post_update_greedy,
+                        "sample_pps": [trajectory.pps for trajectory in trajectories],
                         "reward_delta": [trajectory.reward for trajectory in trajectories],
                         "trajectory_advantage": trajectory_advantages,
                         "decision_count": [trajectory.decision_count for trajectory in trajectories],
@@ -389,20 +389,20 @@ def run_grpo_training(
                 tensorboard_monitor.log_epoch(global_step=total_optimizer_updates)
             last_metrics = metrics
             logger.info(
-                "GRPO iteration %d | greedy %.2f -> %.2f | sample delta %.4f | "
+                "GRPO iteration %d | greedy PPS %.2f -> %.2f | sample PPS delta %.4f | "
                 "loss %.5f kl %.5f rollback=%s",
                 iteration,
-                metrics["greedy_ppg_before"],
-                metrics["greedy_ppg_after"],
+                metrics["greedy_pps_before"],
+                metrics["greedy_pps_after"],
                 metrics["reward_delta_mean"],
                 metrics["loss"],
                 metrics["kl"],
                 rolled_back,
             )
 
-            is_best = post_mean >= best_greedy_ppg
+            is_best = post_mean >= best_greedy_pps
             if is_best:
-                best_greedy_ppg = post_mean
+                best_greedy_pps = post_mean
                 best_metrics = metrics
             _save_grpo_checkpoint(
                 output_path,
@@ -424,7 +424,7 @@ def run_grpo_training(
             "final_checkpoint": output_path / "final.pt",
             "best_checkpoint": output_path / "best.pt",
             "data_spec": data_spec,
-            "best_greedy_ppg": best_greedy_ppg,
+            "best_greedy_pps": best_greedy_pps,
             "best_metrics": best_metrics,
             "last_metrics": last_metrics,
         }
@@ -438,7 +438,7 @@ def run_grpo_training(
                             f"grpo/iteration/{name}": value
                             for name, value in last_metrics.items()
                         },
-                        "grpo/best_greedy_ppg": best_greedy_ppg,
+                        "grpo/best_greedy_pps": best_greedy_pps,
                     },
                     global_step=total_optimizer_updates,
                 )

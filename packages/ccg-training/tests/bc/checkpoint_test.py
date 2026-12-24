@@ -14,14 +14,16 @@ from ccg_contracts.optimizer import OptimizerConfig
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.schema import TrainingSchema
 from ccg_contracts.skill_vocab import SkillVocab
-from ccg_contracts.training import RunConfig
+from ccg_contracts.training import MTPConfig, RunConfig
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures.model import (
     make_state_groups,
+    make_training_dataset,
 )
 from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
+from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.input_contract import ModelInputContract
 from ccg_training.bc import trainer
 from ccg_training.bc.checkpoint import _save_checkpoint, _validate_resume_checkpoint
@@ -77,6 +79,7 @@ def resume_context(tmp_path):
         "data_spec": asdict(data_spec),
         "model_variant": config.model_variant,
         "input_contract": input_contract.to_dict(),
+        "training_supervision": "dense",
         "run_config": asdict(config),
         "metrics": {
             "loss": 1.0,
@@ -226,6 +229,13 @@ def test_resume_rejects_inactive_vocab_row_drift_even_when_outputs_match(resume_
         _validate(resume_context, force=force)
 
 
+@pytest.mark.parametrize("force", [False, True])
+def test_resume_rejects_checkpoint_without_dense_supervision(resume_context, force):
+    resume_context.checkpoint.pop("training_supervision")
+    with pytest.raises(ValueError, match="training_supervision mismatch.*新训练"):
+        _validate(resume_context, force=force)
+
+
 @pytest.mark.parametrize("missing_run_config", [False, True])
 def test_legacy_adamw_checkpoint_remains_resumable(resume_context, missing_run_config):
     if missing_run_config:
@@ -361,6 +371,66 @@ def test_resume_rejects_non_mapping_run_configuration(resume_context, value):
         _validate(resume_context, force=True)
 
 
+def test_legacy_checkpoint_only_resumes_without_mtp(resume_context):
+    resume_context.checkpoint["run_config"].pop("mtp")
+    assert _validate(resume_context) == 1
+    resume_context.config = replace(resume_context.config, mtp=MTPConfig(enabled=True))
+    with pytest.raises(ValueError, match="mtp.enabled"):
+        _validate(resume_context, force=True)
+
+
+def test_resume_requires_matching_mtp_structure_and_weights(resume_context):
+    mtp = MTPConfig(enabled=True)
+    resume_context.checkpoint["run_config"]["mtp"] = asdict(mtp)
+    with pytest.raises(ValueError, match="mtp.enabled"):
+        _validate(resume_context, force=True)
+    resume_context.config = replace(resume_context.config, mtp=replace(mtp, depth=1))
+    with pytest.raises(ValueError, match="mtp.depth"):
+        _validate(resume_context, force=True)
+    resume_context.config = replace(resume_context.config, mtp=mtp)
+    with pytest.raises(TypeError, match="mtp_state_dict"):
+        _validate(resume_context, force=True)
+
+
+@pytest.mark.parametrize("fp32_gradients", [False, True])
+def test_mtp_checkpoint_keeps_policy_loadable_and_resumes_training(
+    resume_context, tmp_path, monkeypatch, fp32_gradients,
+):
+    config = replace(
+        resume_context.config, mtp=MTPConfig(enabled=True),
+        pps=replace(resume_context.config.pps, enabled=False),
+        precision="bf16", fp32_gradients=fp32_gradients,
+    )
+    dataset = make_training_dataset()
+    dataset.skill_vocab = resume_context.dataset.skill_vocab
+    metrics = resume_context.checkpoint["metrics"]
+    monkeypatch.setattr(trainer, "build_dataloaders", lambda *_a, **_kw: ([0], [0], dataset, dataset))
+    monkeypatch.setattr(trainer, "validate", lambda *_a, **_kw: metrics)
+
+    def train_epoch(model, _loader, optimizer, scheduler, *_args, epoch, **_kwargs):
+        if epoch == 1:
+            for parameter in model.mtp.parameters():
+                parameter.grad = torch.ones_like(parameter)
+            optimizer.step()
+            scheduler.step()
+        else:
+            torch.testing.assert_close(model.mtp.state_dict(), saved["mtp_state_dict"], rtol=0, atol=0)
+            assert len(optimizer.state) == len(list(model.mtp.parameters()))
+        return metrics
+
+    monkeypatch.setattr(trainer, "train_epoch", train_epoch)
+    paths = {"raw_paths": [tmp_path / "raw"], "validation_paths": [tmp_path / "val"]}
+    trainer.run_training(config, **paths, device_name="cpu", max_epochs=1)
+    path = config.output_dir / "final.pt"
+    saved = safe_torch_load(path)
+    policy = ModelCheckpoint.from_mapping(saved).load_model(parameter_dtype=torch.float32)
+    assert policy.state_dict().keys() == saved["model_state_dict"].keys()
+    assert saved["mtp_state_dict"]
+    trainer.run_training(
+        replace(config, seed=config.seed + 1), **paths, device_name="cpu", max_epochs=2, resume_path=path,
+    )
+
+
 @pytest.mark.parametrize("precision", ["float32", "bf16", "float16"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_checkpoint_records_forward_and_parameter_precision(
@@ -394,6 +464,7 @@ def test_checkpoint_records_forward_and_parameter_precision(
     assert saved["run_config"]["raw_data_dir"] == str(config.raw_data_dir)
     assert saved["run_config"]["output_dir"] == str(config.output_dir)
     assert saved["model_state_dict"]["weight"].dtype == dtype
+    assert "mtp_state_dict" not in saved
 
 
 def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
@@ -452,6 +523,7 @@ def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
 
     assert payload["job_tag"] == "black_mage"
     assert payload["model_variant"] == "artzip"
+    assert payload["training_supervision"] == "dense"
     assert payload["data_spec"]["job_tag"] == "black_mage"
 
 
@@ -476,19 +548,19 @@ def test_best_metric_key_uses_requested_tie_break_order():
         "top1_accuracy": 0.8,
         "top3_accuracy": 0.9,
         "value_preference_loss": 0.3,
-        "top1_val_ppg_average": 0.75,
+        "top1_val_pps_average": 0.75,
     }
     better_top3 = {**base, "top3_accuracy": 0.95}
     better_value_loss = {**better_top3, "value_preference_loss": 0.1}
 
     assert checkpoint_module._best_metric_key(
         better_top3,
-        ppg_enabled=True,
-    ) > checkpoint_module._best_metric_key(base, ppg_enabled=True)
+        pps_enabled=True,
+    ) > checkpoint_module._best_metric_key(base, pps_enabled=True)
     assert checkpoint_module._best_metric_key(
         better_value_loss,
-        ppg_enabled=True,
-    ) > checkpoint_module._best_metric_key(better_top3, ppg_enabled=True)
+        pps_enabled=True,
+    ) > checkpoint_module._best_metric_key(better_top3, pps_enabled=True)
 
 
 def test_load_resume_checkpoint_rejects_missing_and_non_mapping(tmp_path):
@@ -509,6 +581,7 @@ def test_load_resume_checkpoint_rejects_missing_and_non_mapping(tmp_path):
         ("model_config", {"d_model": 16}, "resume checkpoint model config mismatch", ValueError),
         ("model_config", {"transformer_activation": "swiglu"}, "resume checkpoint model config mismatch", ValueError),
         ("training_precision", "bf16", "resume checkpoint training precision mismatch", ValueError),
+        ("training_supervision", "single", "resume checkpoint training_supervision mismatch", ValueError),
         ("model_variant", None, "resume checkpoint missing model_variant", ValueError),
         ("model_variant", "other_variant", "resume checkpoint model variant mismatch", ValueError),
         ("model_config", {"scorer_use_raw_projection": False, "scorer_use_candidate_hidden": True}, "removed model options", ValueError),
@@ -611,23 +684,27 @@ def test_run_training_rejects_resume_at_configured_epoch_limit(tmp_path, monkeyp
         )
 
 
-def test_restore_best_state_uses_checkpoint_metadata_and_best_fallback(tmp_path, resume_context):
+@pytest.mark.parametrize("pps_enabled", (False, True))
+def test_restore_best_state_uses_checkpoint_metadata_and_best_fallback(tmp_path, resume_context, pps_enabled):
     best_metrics = {
         **resume_context.checkpoint["metrics"],
         "top1_accuracy": 0.8,
         "top3_accuracy": 0.95,
     }
+    if pps_enabled:
+        best_metrics.update(val_pps=280.0, val_pps_normalized=0.7, top1_val_pps_average=0.75)
+    best_key = (0.75 if pps_enabled else 0.8, 0.8, 0.95, -0.2)
     checkpoint = {
         **resume_context.checkpoint,
-        "best_key": (0.8, 0.8, 0.95, -0.2),
+        "best_key": best_key,
         "best_val_metrics": best_metrics,
     }
     key, metrics = checkpoint_module._restore_best_state(
         checkpoint,
         tmp_path / "resume.pt",
-        ppg_enabled=False,
+        pps_enabled=pps_enabled,
     )
-    assert key == (0.8, 0.8, 0.95, -0.2)
+    assert key == best_key
     assert metrics == best_metrics
 
     resume_path = tmp_path / "resume.pt"
@@ -637,10 +714,26 @@ def test_restore_best_state_uses_checkpoint_metadata_and_best_fallback(tmp_path,
     key, metrics = checkpoint_module._restore_best_state(
         resume_context.checkpoint,
         resume_path,
-        ppg_enabled=False,
+        pps_enabled=pps_enabled,
     )
-    assert key == checkpoint_module._best_metric_key(best_metrics, ppg_enabled=False)
+    assert key == best_key
     assert metrics == best_metrics
+
+
+def test_resume_ignores_previous_ppg_scores_even_with_saved_best_key(tmp_path, resume_context):
+    old_metrics = {**resume_context.checkpoint["metrics"], "val_ppg": 550.0, "top1_val_ppg_average": 0.625}
+    checkpoint = {
+        **resume_context.checkpoint,
+        "metrics": old_metrics,
+        "best_key": (0.625, 0.7, 0.9, -0.2),
+        "best_val_metrics": old_metrics,
+    }
+    resume_path = tmp_path / "resume.pt"
+    assert checkpoint_module._restore_best_state(checkpoint, resume_path, pps_enabled=True) == (None, {})
+    write_pt(tmp_path / "best.pt", checkpoint)
+    assert checkpoint_module._restore_best_state(
+        {"metrics": old_metrics}, resume_path, pps_enabled=True,
+    ) == (None, {})
 
 
 def test_restore_scheduler_state_loads_saved_state():

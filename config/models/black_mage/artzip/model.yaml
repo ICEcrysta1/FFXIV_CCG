@@ -46,11 +46,8 @@ model:
   # SwiGLU 在 FP32 中将 up 裁剪至 [-limit, limit]，gate 在 SiLU 前仅裁剪上界。
   swiglu_limit: 10.0
 
-  # false 使用四路 Hyper-Connections；true 使用独立的 Full AttnRes 深度聚合。
-  full_attention_residuals: false
-
   # attention 与 FFN 各自计算动态 pre/post/残差混合；pre 交给下一子层使用。
-  # 残差混合矩阵使用 Sinkhorn 归一化；Full AttnRes 不创建 HC 参数。
+  # 残差混合矩阵使用 Sinkhorn 归一化。
   hc_mult: 4
   hc_sinkhorn_iters: 20
   hc_eps: 1e-6

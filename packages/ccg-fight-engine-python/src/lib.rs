@@ -9,7 +9,7 @@ use fight_engine::config::{PolicyActionRegistry, ProjectConfig, SchemaConfig, Sk
 use fight_engine::contracts::JobRegistry;
 use fight_engine::engine::EngineRules;
 use fight_engine::engine::sessions::{
-    MAX_CAPACITY, SessionOptions, SimulationEngine, SimulationSession,
+    MAX_CAPACITY, SessionOptions, SessionResult, SimulationEngine, SimulationSession,
 };
 use fight_engine::state::ExternalCombatEvent;
 use fight_engine_black_mage::BlackMage;
@@ -41,6 +41,23 @@ type ExternalInput = (
 );
 type ExternalReceipt = (bool, String, f64, Option<f64>, Option<String>, Option<u64>);
 type Observation<'py> = (f64, Option<f64>, Bound<'py, PyBytes>);
+
+fn observation_packet<'py>(
+    py: Python<'py>,
+    observe: impl FnOnce() -> Result<SessionResult<Value>, String> + Send,
+) -> PyResult<Observation<'py>> {
+    let (timestamp, next, packet) = py
+        .detach(|| {
+            let result = observe()?;
+            Ok::<_, String>((
+                result.timestamp,
+                result.next_scheduled_event_time,
+                packet::encode(&result.value)?,
+            ))
+        })
+        .map_err(PyRuntimeError::new_err)?;
+    Ok((timestamp, next, PyBytes::new(py, &packet)))
+}
 
 #[pyclass(name = "SimulationEngine", module = "fight_engine_native", frozen)]
 struct PythonEngine {
@@ -264,19 +281,26 @@ impl PythonSession {
         format: String,
         next_observation_timestamp: Option<f64>,
     ) -> PyResult<Observation<'py>> {
-        let (timestamp, next, packet) = py
-            .detach(|| {
-                let result =
-                    self.inner
-                        .observe_at(timestamp, &format, next_observation_timestamp)?;
-                Ok::<_, String>((
-                    result.timestamp,
-                    result.next_scheduled_event_time,
-                    packet::encode(&result.value)?,
-                ))
-            })
-            .map_err(PyRuntimeError::new_err)?;
-        Ok((timestamp, next, PyBytes::new(py, &packet)))
+        observation_packet(py, || {
+            self.inner
+                .observe_at(timestamp, &format, next_observation_timestamp)
+        })
+    }
+
+    fn observe_vector_delta_at<'py>(
+        &self,
+        py: Python<'py>,
+        timestamp: f64,
+        next_observation_timestamp: f64,
+        after_sequence: u64,
+    ) -> PyResult<Observation<'py>> {
+        observation_packet(py, || {
+            self.inner.observe_vector_delta_at(
+                timestamp,
+                next_observation_timestamp,
+                after_sequence,
+            )
+        })
     }
 
     fn replay_policy_sequence<'py>(

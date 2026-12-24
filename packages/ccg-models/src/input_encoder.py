@@ -256,7 +256,7 @@ class CausalInputEncoder(nn.Module):
             if bool((token_counts > self.config.context_capacity).any()):
                 raise ValueError("context token count exceeds model.context_capacity")
         if "action_legal_mask" in batch and batch["action_legal_mask"].shape != (
-            batch["scene_vectors"].shape[0], expected.num_actions,
+            batch.get("decision_rows", batch["scene_vectors"]).shape[0], expected.num_actions,
         ):
             raise ValueError("action legal mask does not match the data spec")
 

@@ -14,7 +14,6 @@ from ccg_data.cache.prepared_sources import select_prepared_validation_sources
 from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_data.oversampling import SequenceOversampler, build_sample_weights
 from ccg_data.sampler import build_batch_sampler
 from ccg_kernels.pytorch.backend import DataLoader
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
@@ -62,8 +61,15 @@ def build_dataloaders(
     if set(train_paths) & set(val_paths):
         raise ValueError("training and VAL sources must not overlap")
 
-    train_dataset = _build_dataset(train_paths, config, normalizer, int_dtype, float_dtype, cache_dir)
-    val_dataset = _build_dataset(val_paths, config, normalizer, int_dtype, float_dtype, cache_dir)
+    mtp_depth = config.mtp.depth if config.mtp.enabled else 0
+    train_dataset = _build_dataset(
+        train_paths, config, normalizer, int_dtype, float_dtype, cache_dir,
+        mtp_depth=mtp_depth,
+    )
+    val_dataset = _build_dataset(
+        val_paths, config, normalizer, int_dtype, float_dtype, cache_dir,
+        mtp_depth=mtp_depth,
+    )
     DataSpec.from_dataset(train_dataset).assert_compatible_with(DataSpec.from_dataset(val_dataset))
 
     if config.value_preference.enabled and config.value_preference.loss_weight > 0.0:
@@ -92,21 +98,12 @@ def build_dataloaders(
         float_dtype=float_dtype,
     )
     loader_options = _dataloader_options(config)
-    sequence_oversampler = SequenceOversampler(config.oversampling) if config.oversampling else None
-    sample_weights = build_sample_weights(train_dataset, sequence_oversampler)
-    if sample_weights is not None:
-        logger.info(
-            "职业过采样: weighted_samples=%d expanded_samples=%d original_samples=%d",
-            sum(weight > 1 for weight in sample_weights),
-            sum(sample_weights),
-            len(sample_weights),
-        )
     train_batch_sampler = build_batch_sampler(
         train_dataset,
         batch_size=config.batch_size,
         seed=config.seed,
         shuffle=True,
-        sample_weights=sample_weights,
+        dense_supervision=True,
     )
     val_batch_sampler = build_batch_sampler(
         val_dataset,
@@ -136,7 +133,7 @@ def build_dataloaders(
     return train_loader, val_loader, train_dataset, val_dataset
 
 
-def _build_dataset(paths, config, normalizer, int_dtype, float_dtype, cache_dir):
+def _build_dataset(paths, config, normalizer, int_dtype, float_dtype, cache_dir, *, mtp_depth=0):
     return TrainingDataset(
         paths,
         normalizer=normalizer,
@@ -149,6 +146,7 @@ def _build_dataset(paths, config, normalizer, int_dtype, float_dtype, cache_dir)
         cache_dir=cache_dir,
         compiled_cache_shard_size=config.compiled_cache_shard_size,
         compiled_cache_max_shards=config.compiled_cache_max_shards,
+        mtp_depth=mtp_depth,
     )
 
 

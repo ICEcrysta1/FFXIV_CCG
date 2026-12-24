@@ -551,7 +551,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
             scene_json_path=source, decisions=(GrpoDecision(
                 batch=live, context_metadata=builder.context_metadata, action_keys=tuple(keys),
                 action_index=0, old_logprob=0.0,
-            ),), ppg=0.0, greedy_ppg=0.0, reward=0.0,
+            ),), pps=0.0, greedy_pps=0.0, reward=0.0,
         )
         restored = store._load_decisions(entry)[0]
         for name in TENSOR_INPUT_NAMES:

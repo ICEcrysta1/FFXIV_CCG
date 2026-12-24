@@ -13,17 +13,37 @@ class MetricAccumulator:
         # 与原来的 Python float 累加精度一致，避免长 epoch 的低精度累计误差。
         self.totals = torch.zeros(len(self.names), dtype=torch.float64, device=device)
         self.weight = 0
+        self.count_names: tuple[str, ...] = ()
+        self.counts: torch.Tensor | None = None
 
-    def update(self, metrics: Mapping[str, torch.Tensor], *, weight: int = 1) -> None:
+    def update(
+        self,
+        metrics: Mapping[str, torch.Tensor],
+        *,
+        weight: int = 1,
+        counts: Mapping[str, torch.Tensor] | None = None,
+    ) -> None:
         values = torch.stack([metrics[name].detach() for name in self.names]).to(
             dtype=torch.float64,
         )
         self.totals.add_(values, alpha=weight)
         self.weight += weight
+        if counts:
+            # 分组指标各有分母，按 [命中数, 有效标签数] 累加，不再乘整批样本数。
+            if self.counts is None:
+                self.count_names = tuple(counts)
+                self.counts = self.totals.new_zeros((len(counts), 2))
+            self.counts.add_(torch.stack([counts[name].detach() for name in self.count_names]))
 
     def mean(self) -> dict[str, float]:
-        totals = self.totals.cpu().tolist()
-        return {name: value / max(1, self.weight) for name, value in zip(self.names, totals)}
+        values = self.totals if self.counts is None else torch.cat((self.totals, self.counts.flatten()))
+        totals = iter(values.cpu().tolist())
+        metrics = {name: next(totals) / max(1, self.weight) for name in self.names}
+        for name in self.count_names:
+            hits, valid = next(totals), next(totals)
+            if valid:
+                metrics[name] = hits / valid
+        return metrics
 
 
 __all__ = ["MetricAccumulator"]

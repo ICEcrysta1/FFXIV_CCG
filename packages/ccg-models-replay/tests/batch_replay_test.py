@@ -80,7 +80,7 @@ def test_grpo_sampling_is_independent_of_worker_count(dataset, tmp_path):
                 assert type(cursor) is int
                 assert cursor >= int(decision.batch["history_mask"].sum())
                 assert not {"history_cursor", "history_window_start", "history_window_length"} & decision.batch.keys()
-            return tuple(row.action_key for row in result.rows), result.ppg, tuple(d.old_logprob for d in decisions)
+            return tuple(row.action_key for row in result.rows), result.pps, tuple(d.old_logprob for d in decisions)
 
     with ParallelRollouts(policy, job_tag=spec.job_tag, workers=1) as pool:
         expected = list(pool.map(worker, range(6)))
@@ -95,7 +95,7 @@ def test_grpo_sampling_is_independent_of_worker_count(dataset, tmp_path):
     serial = list(run_replays([config] * 4, backend=policy, workers=1))
     parallel = list(run_replays([config] * 4, backend=policy, workers=3))
     assert [result.rows for result in parallel] == [result.rows for result in serial]
-    assert [result.ppg for result in parallel] == [result.ppg for result in serial]
+    assert [result.pps for result in parallel] == [result.pps for result in serial]
 
 
 def test_cold_cache_compiles_parallel_before_replays_and_ablation_reuses_engine(policy_config, monkeypatch, tmp_path, engines):

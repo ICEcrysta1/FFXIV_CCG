@@ -42,7 +42,6 @@ TENSOR_INPUT_KEYS = (
 def _make_model(
     *,
     repetition: RepetitionConfig | None = None,
-    full_attention_residuals: bool = False,
     activation: str = "gelu",
     action_to_vocab_id: tuple[int, ...] = (1, 2, 3),
     context_capacity: int = 1024,
@@ -71,7 +70,6 @@ def _make_model(
             dropout=0.0,
             context_capacity=context_capacity,
             history_reset_keep=min(8, (context_capacity - 1) // 2),
-            full_attention_residuals=full_attention_residuals,
             transformer_activation=activation,
             logit_softcap=logit_softcap,
         ),
@@ -138,17 +136,9 @@ def test_scene_projection_selects_each_type_without_data_dependent_branch(scene_
     torch.testing.assert_close(encoded["tokens"][:, : len(scene_types)], expected)
 
 
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
 @pytest.mark.parametrize("logit_softcap", (15.0, 2.5))
-def test_raw_head_uses_independent_action_vectors_and_configured_softcap(
-    full_attention_residuals: bool,
-    logit_softcap: float,
-):
-    model = _make_model(
-        action_to_vocab_id=(3, 1, 2),
-        full_attention_residuals=full_attention_residuals,
-        logit_softcap=logit_softcap,
-    )
+def test_raw_head_uses_independent_action_vectors_and_configured_softcap(logit_softcap: float):
+    model = _make_model(action_to_vocab_id=(3, 1, 2), logit_softcap=logit_softcap)
     torch.testing.assert_close(
         model.output_head.weight,
         model.input_encoder.skill_embed.weight[model.action_to_vocab_id],
@@ -230,16 +220,8 @@ def test_forward_and_trace_delegate_action_readout_to_public_model_method(
 
 
 @pytest.mark.parametrize("activation", ("gelu", "swiglu"))
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
-def test_float16_policy_and_trace_cast_after_fp32_softcap(
-    activation: str,
-    full_attention_residuals: bool,
-):
-    model = _make_model(
-        activation=activation,
-        full_attention_residuals=full_attention_residuals,
-        logit_softcap=2.5,
-    )
+def test_float16_policy_and_trace_cast_after_fp32_softcap(activation: str):
+    model = _make_model(activation=activation, logit_softcap=2.5)
     set_parameter_dtype(model, torch.float16)
     policy = OnnxPolicy(model)
     batch = _make_batch()
@@ -336,23 +318,15 @@ def test_padding_validation_checks_both_skill_and_state_keys(padding_key):
         _assert_padding_keys_blocked(trace, scene_valid=1, history_valid=1, contract=CapacityContract(6))
 
 
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
 @pytest.mark.parametrize("activation", ("gelu", "swiglu"))
-def test_onnx_policy_matches_raw_model_logits_and_ignores_string_policy_metadata(
-    full_attention_residuals: bool,
-    activation: str,
-):
+def test_onnx_policy_matches_raw_model_logits_and_ignores_string_policy_metadata(activation: str):
     repetition = RepetitionConfig(
         mode="blacklist",
         skills=("fire_iii",),
         penalty=2.0,
     )
-    policy_model = _make_model(
-        activation=activation,
-        repetition=repetition,
-        full_attention_residuals=full_attention_residuals,
-    )
-    raw_model = _make_model(full_attention_residuals=full_attention_residuals, activation=activation)
+    policy_model = _make_model(activation=activation, repetition=repetition)
+    raw_model = _make_model(activation=activation)
     raw_model.load_state_dict(policy_model.state_dict())
     batch = _make_batch()
     batch["history_action_keys"] = [["fire_iii"]]
@@ -368,18 +342,11 @@ def test_onnx_policy_matches_raw_model_logits_and_ignores_string_policy_metadata
     torch.testing.assert_close(strategy_logits[:, 1:], raw_logits[:, 1:])
 
 
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
 @pytest.mark.parametrize("activation", ("gelu", "swiglu"))
 @pytest.mark.parametrize("dtype", (torch.float32, torch.float16))
-def test_onnx_policy_exports_with_tensor_only_user_inputs(
-    full_attention_residuals: bool,
-    activation: str,
-    dtype: torch.dtype,
-):
+def test_onnx_policy_exports_with_tensor_only_user_inputs(activation: str, dtype: torch.dtype):
     batch = _make_batch()
-    policy = OnnxPolicy(
-        _make_model(full_attention_residuals=full_attention_residuals, activation=activation)
-    ).to(dtype=dtype)
+    policy = OnnxPolicy(_make_model(activation=activation)).to(dtype=dtype)
     inputs = _tensor_args(batch)
     exported = torch.export.export(policy, inputs)
 

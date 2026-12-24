@@ -42,6 +42,20 @@ def test_prepared_repetition_reuses_cached_mask_in_fixed_action_order(mode, monk
         assert torch.equal(logits.grad, torch.ones_like(logits))
 
 
+def test_dense_repetition_uses_only_earlier_actions_in_each_window():
+    config = RepetitionConfig(mode="blacklist", skills=("a", "b"), penalty=1.0)
+    batch = {
+        "action_legal_mask": torch.ones((5, 3), dtype=torch.bool),
+        "action_keys": [["a", "b", "ogcd_wait"]] * 2,
+        "history_action_keys": [["b", "a", "ogcd_wait"], ["b"]],
+        "decision_counts": [3, 2],
+    }
+    result = repetition_module.prepare_repetition_penalty(batch, config)
+    assert result["repetition_penalty_mask"].int().tolist() == [
+        [0, 1, 0], [1, 0, 0], [1, 0, 0], [0, 0, 0], [0, 1, 0],
+    ]
+
+
 def test_repetition_cache_is_bounded_and_policy_changes_rebuild_mask():
     first = RepetitionConfig("blacklist", ("a",), 1.0)
     second = RepetitionConfig("blacklist", ("b",), 2.0)

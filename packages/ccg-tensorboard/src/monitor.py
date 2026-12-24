@@ -88,27 +88,47 @@ class TensorBoardMonitor:
             self.writer.add_text(tensorboard_tag("run/model"), "```text\n" + str(model) + "\n```", initial_step)
             self.writer.add_text(
                 tensorboard_tag("run/metric_semantics"),
-                "步号为累计优化器更新次数；训练曲线为记录区间的样本加权均值。"
-                "learning_rate 是区间内更新实际使用的值。验证混淆矩阵覆盖全部有效验证样本，"
+                "步号表示累计优化器更新次数。训练损失和实际学习率按记录区间内的样本数加权平均。"
+                "PPS 为直伤和 DoT 总威力除以实际模拟秒数。真实副本模拟总时长为多场合计，GCD 次数仅供诊断。"
+                "行为克隆的 GCD 和 oGCD Top-1 按真实动作分组，ogcd_wait 只计入 oGCD。"
+                "启用 MTP 时，各级 Top-1 和 Top-3 按该级有效的未来动作标签统计，包含等待动作。"
+                "验证混淆矩阵覆盖全部有效验证样本，"
                 "拒绝的非有限输出或无效标签由 diagnostic_rejected_samples 单独计数。"
                 "行为克隆 PR 曲线使用有界确定性样本。Embedding 分别展示输入技能表和独立输出头，排除 padding 行。"
                 "Graph 是首个真实编码样本的 eval 前向静态图，形状与分支只代表该样本。",
                 initial_step,
             )
         if self._supports("add_custom_scalars"):
-            grpo = self._run_config["run"].get("stage") == "grpo"
-            panels = ({
-                "损失": ["grpo/update/loss", "grpo/update/policy_loss", "grpo/update/kl"],
-                "回放PPG": ["grpo/iteration/greedy_ppg_before", "grpo/iteration/greedy_ppg_after"],
-                "学习率": ["grpo/update/learning_rate", "grpo/update/next_learning_rate"],
-            } if grpo else {
-                "损失": ["train/step/loss", "train/epoch/loss", "validation/loss"],
-                "准确率": ["train/step/top1_accuracy", "validation/top1_accuracy", "validation/top3_accuracy"],
-                "回放PPG": ["validation/val_ppg", "validation/none_ppg"],
-                "学习率": ["train/step/learning_rate"],
-            })
+            run = self._run_config["run"]
+            if run.get("stage") == "grpo":
+                category = "GRPO训练"
+                panels = {
+                    "损失": ["grpo/update/loss", "grpo/update/policy_loss", "grpo/update/kl"],
+                    "回放PPS": ["grpo/iteration/greedy_pps_before", "grpo/iteration/greedy_pps_after"],
+                    "学习率": ["grpo/update/learning_rate", "grpo/update/next_learning_rate"],
+                }
+            else:
+                category = "行为克隆训练"
+                training = run.get("training", {})
+                prefixes = ("train/step", "train/epoch", "validation")
+                panels = {
+                    "损失": [f"{prefix}/loss" for prefix in prefixes],
+                    "准确率": ["train/step/top1_accuracy", "validation/top1_accuracy", "validation/top3_accuracy"],
+                    "学习率": ["train/step/learning_rate"],
+                }
+                if training.get("pps", {}).get("enabled", True):
+                    panels["回放PPS"] = ["validation/val_pps", "validation/none_pps"]
+                for name in ("gcd_top1_accuracy", "ogcd_top1_accuracy"):
+                    panels[tensorboard_tag(name)] = [f"{prefix}/{name}" for prefix in prefixes]
+                mtp = training.get("mtp", {})
+                if mtp.get("enabled"):
+                    for level in range(1, mtp["depth"] + 1):
+                        panels[f"MTP第{level}级准确率"] = [
+                            f"{prefix}/mtp_{level}_top{k}_accuracy"
+                            for prefix in prefixes for k in (1, 3)
+                        ]
             self.writer.add_custom_scalars({
-                "GRPO训练" if grpo else "行为克隆训练": {
+                category: {
                     title: ["Multiline", [tensorboard_tag(tag) for tag in tags]]
                     for title, tags in panels.items()
                 },

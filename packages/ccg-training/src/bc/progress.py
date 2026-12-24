@@ -16,12 +16,20 @@ from ..metrics import MetricAccumulator
 _LABELS = {
     "cross_entropy_loss": "ce",
     "value_preference_loss": "value_aux",
+    "mtp_loss": "mtp",
+    "mtp_weight": "mtp_w",
     "top1_accuracy": "top1",
     "top3_accuracy": "top3",
-    "val_ppg_normalized": "val_norm",
-    "none_ppg_normalized": "none_norm",
-    "top1_val_ppg_average": "score",
+    "gcd_top1_accuracy": "GCD@1",
+    "ogcd_top1_accuracy": "oGCD@1",
 }
+
+
+def _label(name: str) -> str:
+    if name.startswith("mtp_") and name.endswith("_accuracy"):
+        _, depth, rank, _ = name.split("_")
+        return f"MTP-{depth}@{rank.removeprefix('top')}"
+    return _LABELS.get(name, name)
 
 
 def _columns(values, widths) -> str:
@@ -29,12 +37,22 @@ def _columns(values, widths) -> str:
 
 
 def format_metrics(metrics: Mapping[str, float], *, epoch: str) -> str:
-    """验证附加指标沿用批次进度的列名、列宽和有效数字。"""
-    labels = ("Val", "GPU_mem", *(_LABELS.get(name, name) for name in metrics))
-    widths = tuple(max(8, len(label)) for label in labels)
-    widths = (max(widths[0], len(epoch)), *widths[1:])
-    values = (epoch, "-", *(f"{value:.4g}" for value in metrics.values()))
-    return _columns(labels, widths) + "\n" + _columns(values, widths)
+    """回放按场景分行，避免重复打印已在验证进度中显示的分类指标。"""
+    labels = ("Val", "scene", "PPS", "norm", "fights", "seconds", "GCD", "direct", "DoT", "score")
+    widths = (max(8, len(epoch)), 6, 8, 8, 6, 9, 6, 11, 9, 8)
+    rows = [_columns(labels, widths)]
+    for scene in ("val", "none"):
+        prefix = f"{scene}_pps"
+        values = [epoch, scene]
+        for suffix, precision in (
+            ("", ".2f"), ("_normalized", ".4f"), ("_fights", ".0f"), ("_duration_seconds", ".2f"),
+            ("_output_gcds", ".0f"), ("_cumulative_potency", ".1f"), ("_cumulative_dot_potency", ".1f"),
+        ):
+            value = metrics.get(prefix + suffix)
+            values.append(format(value, precision) if value is not None else "-")
+        values.append(f"{metrics['top1_val_pps_average']:.4f}" if scene == "val" else "-")
+        rows.append(_columns(values, widths))
+    return "\n".join(rows)
 
 
 class EpochProgress:
@@ -52,7 +70,7 @@ class EpochProgress:
     ):
         self.totals, self.device, self.total = totals, device, total
         self.epoch = f"{epoch}/{max_epochs}" if max_epochs is not None else str(epoch)
-        self.labels = (phase, "GPU_mem", *(_LABELS.get(name, name) for name in totals.names))
+        self.labels = (phase, "GPU_mem", *(_label(name) for name in totals.names))
         self.widths = tuple(max(8, len(label)) for label in self.labels)
         self.widths = (max(self.widths[0], len(self.epoch)), *self.widths[1:])
         self.stream = sys.stderr
@@ -118,12 +136,16 @@ class EpochProgress:
         window_elapsed = now - window_start
         return (self.n - first_count) / window_elapsed if window_elapsed else 0.0
 
-    def _progress_suffix(self, elapsed: float, column_width: int, n: int = 0, rate: float = 0.0) -> str:
+    def _progress_suffix(
+        self, elapsed: float, column_width: int, n: int = 0, rate: float = 0.0, decisions: int = 0,
+    ) -> str:
         speed = f"{1 / rate:.1f}s/it" if 0 < rate < 1 else f"{rate:.1f}it/s"
+        decisions_per_second = decisions / elapsed if elapsed else 0.0
         fraction = min(1.0, n / self.total) if self.total else 0.0
         remaining = (self.total - n) / rate if rate and n < self.total else 0.0
         prefix = f": {int(fraction * 100):3d}% "
-        tail = f" {n}/{self.total} {speed} {elapsed:.1f}s<{remaining:.1f}s"
+        # 进度行按字符数分配列宽，单位保持单列字符，避免双宽汉字触发折行。
+        tail = f" {n}/{self.total} {speed} {decisions_per_second:.0f}dec/s {elapsed:.1f}s<{remaining:.1f}s"
         bar_width = (
             min(12, max(1, self.display_width - column_width - len(prefix) - len(tail)))
             if self.interactive else 12
@@ -152,13 +174,22 @@ class EpochProgress:
             n, rate = self.n, self._rate(now)
         else:
             n, now, rate = snapshot
-        suffix = self._progress_suffix(max(0.0, now - self.started), len(columns), n, rate)
+        if self.interactive:
+            self.display_width = self._terminal_width()
+        suffix = self._progress_suffix(max(0.0, now - self.started), len(columns), n, rate, totals.weight)
         if self.interactive:
             columns = columns[:max(0, self.display_width - len(suffix))]
-        line = columns + suffix
-        if self.interactive:
-            line = "\r" + line.ljust(self.display_width)
+            line = "\r" + (columns + suffix)[:self.display_width] + "\x1b[K"
+        else:
+            line = columns + suffix
         self.stream.write(line + ("\n" if final else ""))
+        if final and not interrupted and totals.count_names:
+            # 分组结果只在轮末另起一行，窄终端仍能看到实时训练速度。
+            details = "  ".join(
+                f"{_label(name)} {metrics[name]:.2%}" if name in metrics else f"{_label(name)} -"
+                for name in totals.count_names
+            )
+            self.stream.write(f"{self.labels[0]:>8} {self.epoch:>8}  {details}\n")
         self.stream.flush()
         self.last_display = now
 

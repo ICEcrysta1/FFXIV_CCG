@@ -27,7 +27,8 @@ contracts:
   # 18：模型状态移除累计威力；真实累计统计由独立执行 metadata 输出；绝望最低 MP 改为 800。
   # 19：外部事实新增死亡、普通/LB3 复活及 MP 覆盖，结果新增死亡 token 与历史游标。
   # 20：独立技能状态注册表自动展开可用性、当前充能数与下一层恢复时间；模型状态移除 mp_ratio。
-  sidecar_contract_version: 20
+  # 21：Python 原生队列新增 observe_vector_delta_at，按游标返回新增动作与状态历史。
+  sidecar_contract_version: 21
   scene_context_absolute_mode: "absolute_from_fight_scene_context"
   scene_context_keys:
     targetable: "targetable_window_context"

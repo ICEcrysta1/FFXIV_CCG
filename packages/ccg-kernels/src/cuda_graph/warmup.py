@@ -16,8 +16,6 @@ logger = logging.getLogger(__name__)
 
 def warmup_compiled_training(encoder: nn.Module, config: RunConfig):
     """正式计时前预热真实 encoder 的前后向，不读取数据或改写参数梯度。"""
-    if config.model.full_attention_residuals and config.model.transformer_activation != "swiglu":
-        return
     device = next(encoder.parameters()).device
     started = time.perf_counter()
     batch_sizes = (config.batch_size, 1) if config.batch_size > 1 else (1,)
@@ -35,10 +33,10 @@ def warmup_compiled_training(encoder: nn.Module, config: RunConfig):
                     device=device, dtype=torch.float32, requires_grad=True,
                 )
                 with autocast_context(device, config.precision):
-                    hidden, _, _ = run_causal_encoder(encoder, {
+                    hidden = run_causal_encoder(encoder, {
                         "tokens": tokens,
                         "valid": torch.ones(batch_size, length, device=device, dtype=torch.bool),
-                    }, current_only=True)
+                    }, current_only=True).hidden
                 # 只请求输入梯度，触发所有局部 AOT 反向但不写入 parameter.grad。
                 torch.autograd.grad(hidden.sum(), tokens)
                 del hidden, tokens
@@ -51,11 +49,11 @@ def warmup_compiled_training(encoder: nn.Module, config: RunConfig):
         if (
             device.type == "cuda" and config.precision != "float32" and not config.runtime_debug.enabled
             and not config.activation_checkpoint_attention and not config.activation_checkpoint_ffn
-            and not config.model.full_attention_residuals
         ):
             logger.info("CUDA 预热：捕获变长训练主干前向和反向图")
             graph = capture_training_graph(
                 encoder, config.batch_size, config.model.context_capacity, model_dtype(config.precision),
+                return_prefix=config.mtp.enabled,
             )
     logger.info("CUDA 编译预热完成，耗时 %.1f 秒", time.perf_counter() - started)
     return graph

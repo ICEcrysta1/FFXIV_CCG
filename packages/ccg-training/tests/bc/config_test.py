@@ -12,7 +12,7 @@ from ccg_config.project import PROJECT_ROOT
 from ccg_config.yaml import read_yaml, write_yaml
 from ccg_contracts.optimizer import OptimizerConfig
 from ccg_contracts.policy import ModelConfig
-from ccg_contracts.training import ActionQualityLossConfig, RunConfig
+from ccg_contracts.training import ActionQualityLossConfig, MTPConfig, RunConfig
 from ccg_training.bc.config import load_run_config, parse_action_quality_loss_config
 from ccg_training.grpo.config import load_grpo_run_config
 
@@ -334,7 +334,7 @@ def test_artzip_optimizer_settings_are_centralized():
     _, grpo = load_grpo_run_config(model_dir / "config.yaml")
     assert bc.optimizer == OptimizerConfig(name="muon")
     assert grpo.optimizer == OptimizerConfig(name="adamw")
-    assert (bc.learning_rate, bc.weight_decay, bc.warmup_steps) == (1e-4, 0.125, 500)
+    assert (bc.learning_rate, bc.weight_decay, bc.warmup_steps) == (5e-4, 0.125, 48)
     assert (grpo.learning_rate, grpo.weight_decay, grpo.warmup_steps) == (1e-6, 0.0, 20)
 
 
@@ -353,23 +353,7 @@ def test_artzip_optimizer_settings_are_centralized():
         ),
         ({"model": {"transformer_activation": "swish"}}, "transformer_activation must be gelu, relu or swiglu"),
         ({"model": {"ff_dim": 0}}, "model.ff_dim must be positive"),
-        (
-            {
-                "model": {
-                    "full_attention_residuals": True,
-                    "transformer_norm_first": False,
-                }
-            },
-            "requires transformer_norm_first=true",
-        ),
-        (
-            {"model": {"full_attention_residuals": "maybe"}},
-            "model.full_attention_residuals must be a boolean",
-        ),
-        (
-            {"model": {"full_attention_residuals": 2}},
-            "model.full_attention_residuals must be a boolean",
-        ),
+        ({"model": {"transformer_norm_first": False}}, "requires transformer_norm_first=true"),
         (
             {"model": {"position_encoding": "absolute"}},
             "model.position_encoding is removed",
@@ -413,9 +397,9 @@ def test_artzip_optimizer_settings_are_centralized():
         ({"training": {"value_preference": [1]}}, "value_preference must be a mapping"),
         ({"training": {"value_preference": {"loss_weight": -1}}}, "loss_weight must be >= 0"),
         ({"training": {"value_preference": {"margin_scale": 0}}}, "margin_scale must be > 0"),
-        ({"training": {"ppg": [1]}}, "training.ppg must be a mapping"),
-        ({"training": {"ppg": {"gcd_count": 0}}}, "gcd_count must be >= 1"),
-        ({"training": {"ppg": {"normalization": 0}}}, "normalization must be > 0"),
+        ({"training": {"pps": [1]}}, "training.pps must be a mapping"),
+        ({"training": {"ppg": {"enabled": False}}}, "training.ppg 已移除"),
+        ({"training": {"pps": {"gcd_count": 128}}}, "training.pps.gcd_count 已移除"),
         ({"training": {"max_files": 0}}, "max_files must be >= 1 or null"),
         ({"training": {"max_files": -3}}, "max_files must be >= 1 or null"),
         (
@@ -450,7 +434,7 @@ def test_load_run_config_rejects_invalid_values(tmp_path, payload, message):
         "model and training config sections must be mappings",
         "history_truncation must be a mapping",
         "value_preference must be a mapping",
-        "training.ppg must be a mapping",
+        "training.pps must be a mapping",
     } else ValueError
     with pytest.raises(error_type, match=message):
         load_run_config(_write_config(tmp_path, payload))
@@ -475,74 +459,60 @@ def test_load_run_config_parses_max_files(tmp_path: Path):
     assert fixed_validation.validation_files == 20
 
 
-@pytest.mark.parametrize(
-    ("raw_value", "expected"),
-    [
-        ("true", True),
-        ("YES", True),
-        ("1", True),
-        (1, True),
-        ("false", False),
-        (" No ", False),
-        ("0", False),
-        (0, False),
-    ],
-)
-def test_load_run_config_parses_full_attention_residuals_string_aliases(
-    tmp_path: Path,
-    raw_value: object,
-    expected: bool,
-):
-    config = load_run_config(
-        _write_config(tmp_path, {"model": {"full_attention_residuals": raw_value}})
-    )
-
-    assert config.model.full_attention_residuals is expected
-
-
-def test_load_run_config_parses_ppg_settings(tmp_path, monkeypatch):
-    monkeypatch.delenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, raising=False)
+def test_load_run_config_parses_pps_settings(tmp_path, monkeypatch):
+    monkeypatch.delenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, raising=False)
     monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
+    defaults = load_run_config(_write_config(tmp_path, {})).pps
+    assert defaults.duration_seconds == 300.0
+    assert defaults.normalization == 400.0
     config = load_run_config(
         _write_config(
             tmp_path,
-            {"training": {"ppg": {"enabled": False, "gcd_count": 64, "normalization": 800}}},
+            {"training": {"pps": {"enabled": False, "duration_seconds": 64.5, "normalization": 800}}},
         )
     )
 
-    assert config.ppg.enabled is False
-    assert config.ppg.gcd_count == 64
-    assert config.ppg.normalization == pytest.approx(800.0)
-    assert config.ppg.use_kv_cache is False
+    assert config.pps.enabled is False
+    assert config.pps.duration_seconds == 64.5
+    assert config.pps.normalization == pytest.approx(800.0)
+    assert config.pps.use_kv_cache is False
 
 
-def test_load_run_config_reads_val_ppg_kv_cache_from_dotenv(tmp_path, monkeypatch):
+@pytest.mark.parametrize("field", ("duration_seconds", "normalization"))
+@pytest.mark.parametrize("value", (0, -1, float("nan"), float("inf"), True, "1"))
+def test_load_run_config_rejects_invalid_pps_values(tmp_path, field, value):
+    path = _write_config(tmp_path, {"training": {"pps": {field: value}}})
+    with pytest.raises(TypeError if isinstance(value, (bool, str)) else ValueError, match=field):
+        load_run_config(path)
+
+
+def test_load_run_config_reads_val_pps_kv_cache_from_dotenv(tmp_path, monkeypatch):
     monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
-    monkeypatch.delenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, raising=False)
+    monkeypatch.delenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, raising=False)
     (tmp_path / ".env").write_text(
-        f"{config_module.VAL_PPG_USE_KV_CACHE_ENV}=true\n", encoding="utf-8", newline="\n"
+        f"{config_module.VAL_PPS_USE_KV_CACHE_ENV}=true\n", encoding="utf-8", newline="\n"
     )
     path = _write_config(tmp_path, {})
 
-    assert load_run_config(path).ppg.use_kv_cache is True
+    assert load_run_config(path).pps.use_kv_cache is True
 
-    monkeypatch.setenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, "false")
-    assert load_run_config(path).ppg.use_kv_cache is False
-    monkeypatch.delenv(config_module.VAL_PPG_USE_KV_CACHE_ENV)
+    monkeypatch.setenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, "false")
+    assert load_run_config(path).pps.use_kv_cache is False
+    monkeypatch.delenv(config_module.VAL_PPS_USE_KV_CACHE_ENV)
 
 
 @pytest.mark.parametrize("value", ["TRUE", "yes", "1", "false", "No", "0"])
-def test_load_run_config_parses_val_ppg_kv_cache_env(tmp_path, monkeypatch, value):
+def test_load_run_config_parses_val_pps_kv_cache_env(tmp_path, monkeypatch, value):
     monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
-    monkeypatch.setenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, value)
+    monkeypatch.setenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, value)
     config = load_run_config(_write_config(tmp_path, {}))
-    assert config.ppg.use_kv_cache is (value.lower() in {"true", "yes", "1"})
+    assert config.pps.use_kv_cache is (value.lower() in {"true", "yes", "1"})
 
 
-def test_load_run_config_rejects_invalid_val_ppg_kv_cache_env(tmp_path, monkeypatch):
+def test_load_run_config_rejects_invalid_val_pps_kv_cache_env(tmp_path, monkeypatch):
     monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
-    monkeypatch.setenv(config_module.VAL_PPG_USE_KV_CACHE_ENV, "maybe")
-    with pytest.raises(ValueError, match=config_module.VAL_PPG_USE_KV_CACHE_ENV):
+    monkeypatch.setenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, "maybe")
+    with pytest.raises(ValueError, match=config_module.VAL_PPS_USE_KV_CACHE_ENV):
         load_run_config(_write_config(tmp_path, {}))
 
 
@@ -550,7 +520,7 @@ def test_job_model_config_loads_training_precision(tmp_path):
     config_path = _write_config(tmp_path, {
         "raw_data_dir": "data/human/job/black_mage/raw/FRU",
         "output_dir": "artifacts/checkpoints/test",
-        "model": {"d_model": 192, "full_attention_residuals": True},
+        "model": {"d_model": 192},
         "training": {"precision": "bf16"},
     })
 
@@ -558,7 +528,6 @@ def test_job_model_config_loads_training_precision(tmp_path):
 
     assert config.precision == "bf16"
     assert config.model.d_model == 192
-    assert config.model.full_attention_residuals is True
     assert config.model.transformer_norm_first is True
     assert config.model.transformer_activation == "gelu"
 
@@ -629,7 +598,6 @@ def test_black_mage_artzip_uses_current_mainline_architecture():
     assert config.model.transformer_norm_first is True
     assert config.model.transformer_activation == "swiglu"
     assert config.model.context_capacity == 512
-    assert config.model.full_attention_residuals is False
     assert "candidate_shuffle_enabled" not in config.__dict__
     assert "candidate_order_file" not in config.__dict__
 
@@ -678,6 +646,33 @@ def test_job_model_config_loads_value_preference_switch(tmp_path):
     assert config.value_preference.margin_scale == 0.5
 
 
+def test_bc_mtp_defaults_and_overrides(tmp_path):
+    defaults = load_run_config(_write_config(tmp_path, {"training": {}}))
+    assert defaults.mtp == MTPConfig(enabled=False, depth=2, peak_weight=0.3, final_weight=0.1)
+
+    mtp = {"enabled": True, "depth": 3, "peak_weight": 0.2, "final_weight": 0.2}
+    loaded = load_run_config(_write_config(tmp_path, {"training": {"mtp": mtp}}))
+    assert loaded.mtp == MTPConfig(**mtp)
+
+
+@pytest.mark.parametrize(("mtp", "error"), [
+    (False, TypeError),
+    ({"enabled": "true"}, TypeError),
+    ({"depth": True}, TypeError),
+    ({"depth": 1.5}, TypeError),
+    ({"depth": 0}, ValueError),
+    ({"peak_weight": True}, TypeError),
+    ({"peak_weight": float("inf")}, ValueError),
+    ({"final_weight": 0}, ValueError),
+    ({"final_weight": float("nan")}, ValueError),
+    ({"peak_weight": 0.1, "final_weight": 0.2}, ValueError),
+])
+def test_bc_mtp_rejects_invalid_settings(tmp_path, mtp, error):
+    path = _write_config(tmp_path, {"training": {"mtp": mtp}})
+    with pytest.raises(error, match="training.mtp"):
+        load_run_config(path)
+
+
 def test_job_model_config_loads_repetition_policy(tmp_path):
     config_path = _write_config(tmp_path, {
         "raw_data_dir": "data/human/job/black_mage/raw/FRU",
@@ -704,9 +699,11 @@ def test_job_model_config_loads_bounded_compiled_cache(tmp_path):
 
 
 def test_quality_config_uses_current_manifest_for_curve_and_severity():
-    config = load_run_config("config/models/black_mage/artzip/config.yaml")
+    path = Path("config/models/black_mage/artzip/config.yaml")
+    config = load_run_config(path)
+    training = read_yaml(path.with_name("training.yaml"))["training"]
     assert config.action_quality_loss == ActionQualityLossConfig(
-        enabled=True,
+        enabled=training["action_quality_loss"]["enabled"],
         scale=0.6,
         exponent=4.0,
         severity_weights=(0.25, 0.5, 1.0),

@@ -88,6 +88,16 @@ def read_replay_cumulative_potency(state: ObservationResult) -> tuple[float, flo
         raise RuntimeError("Rust seconds observation lacks cumulative potency execution metrics") from None
 
 
+def replay_potency_per_second(
+    state: ObservationResult, initial_timestamp: float,
+) -> tuple[float, float, float, float | None]:
+    """预读、等待和不可选中阶段都计入实际经过时间。"""
+    direct, dot = read_replay_cumulative_potency(state)
+    duration = state.timestamp - initial_timestamp
+    pps = (direct + dot) / duration if duration > 0.0 else None
+    return direct, dot, duration, pps
+
+
 class NoLegalActionError(RuntimeError):
     """当前时刻没有合法动作，但时间推进后可能恢复。"""
 
@@ -136,7 +146,8 @@ class ReplayResult:
     output_gcds: int | None = None
     cumulative_potency: float | None = None
     cumulative_dot_potency: float | None = None
-    ppg: float | None = None
+    duration_seconds: float | None = None
+    pps: float | None = None
 
 
 class AutoregressiveReplaySession:
@@ -315,10 +326,11 @@ class AutoregressiveReplay:
         )
 
     def run(self) -> ReplayResult:
-        rows, _snapshots, final_state = self._generate_full_trajectory(capture_snapshots=False)
+        rows, _snapshots, start, final_state = self._generate_full_trajectory(capture_snapshots=False)
         return self._build_result(
             rows,
             history_limit=self.config.max_history,
+            initial_timestamp=start,
             final_state=final_state,
         )
 
@@ -331,11 +343,12 @@ class AutoregressiveReplay:
         if len(set(history_limits)) != len(history_limits):
             raise ValueError(f"history limits must be unique, got {history_limits}")
 
-        full_rows, snapshots, final_state = self._generate_full_trajectory()
+        full_rows, snapshots, start, final_state = self._generate_full_trajectory()
         results = [
             self._build_result(
                 full_rows,
                 history_limit=self.config.max_history,
+                initial_timestamp=start,
                 final_state=final_state,
             )
         ]
@@ -372,7 +385,7 @@ class AutoregressiveReplay:
         self,
         *,
         capture_snapshots: bool = True,
-    ) -> tuple[list[ReplayRow], tuple[ReplaySnapshot, ...], object]:
+    ) -> tuple[list[ReplayRow], tuple[ReplaySnapshot, ...], float, ObservationResult]:
         initial_timestamp = 0.0
         if self.config.initial_action:
             initial_skill = self.skill_book.get(self.config.initial_action)
@@ -482,7 +495,7 @@ class AutoregressiveReplay:
                 f"max_steps={action_limit}"
             )
 
-        return rows, tuple(snapshots), state
+        return rows, tuple(snapshots), initial_timestamp, state
 
     def _predict_from_canonical(
         self,
@@ -538,18 +551,16 @@ class AutoregressiveReplay:
         *,
         history_limit: int | None,
         is_history_ablation: bool = False,
+        initial_timestamp: float = 0.0,
         final_state=None,
     ) -> ReplayResult:
         output_gcds = max((row.gcd_step for row in rows), default=0)
         if final_state is None:
-            cumulative_potency = cumulative_dot_potency = None
+            cumulative_potency = cumulative_dot_potency = duration_seconds = pps = None
         else:
-            cumulative_potency, cumulative_dot_potency = read_replay_cumulative_potency(final_state)
-        ppg = (
-            None
-            if output_gcds <= 0 or cumulative_potency is None or cumulative_dot_potency is None
-            else (cumulative_potency + cumulative_dot_potency) / output_gcds
-        )
+            cumulative_potency, cumulative_dot_potency, duration_seconds, pps = replay_potency_per_second(
+                final_state, initial_timestamp,
+            )
         return ReplayResult(
             rows=tuple(rows),
             checkpoint_path=self.config.checkpoint_path,
@@ -564,7 +575,8 @@ class AutoregressiveReplay:
             output_gcds=output_gcds,
             cumulative_potency=cumulative_potency,
             cumulative_dot_potency=cumulative_dot_potency,
-            ppg=ppg,
+            duration_seconds=duration_seconds,
+            pps=pps,
         )
 
 

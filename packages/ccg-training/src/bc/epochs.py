@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import nullcontext
 
 from ccg_contracts.repetition import RepetitionConfig
@@ -9,6 +10,7 @@ from ccg_contracts.training import ActionQualityLossConfig, ValuePreferenceConfi
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
+from ccg_kernels.sampling.logits import topk_hits
 from ccg_models.repetition import prepare_repetition_penalty
 from ccg_tensorboard.monitor import TensorBoardMonitor
 from ccg_tensorboard.writer import write_scalar_metrics
@@ -19,6 +21,22 @@ from .loss import LossBreakdown, compose_training_loss, configured_auxiliary_los
 from .progress import EpochProgress
 
 _EPOCH_METRICS = ("loss", "cross_entropy_loss", "top1_accuracy", "top3_accuracy")
+
+
+def _accuracy_counts(output, batch) -> dict[str, torch.Tensor]:
+    counts = {}
+    if "action_top1_counts" in output:
+        counts["gcd_top1_accuracy"], counts["ogcd_top1_accuracy"] = output["action_top1_counts"].unbind()
+    if "mtp_logits" in output:
+        targets = batch["mtp_targets"]
+        top1, top3 = topk_hits(output["mtp_logits"], targets)
+        # 每一级独立跳过越过战斗或死亡边界的 -100，负标签不会命中任何动作。
+        valid = targets.ne(-100)
+        pairs = torch.stack((top1, valid, top3, valid), dim=-1).sum(dim=0).view(-1, 2, 2)
+        for depth, (first, third) in enumerate(pairs.unbind(), start=1):
+            counts[f"mtp_{depth}_top1_accuracy"] = first
+            counts[f"mtp_{depth}_top3_accuracy"] = third
+    return counts
 
 
 def _batch_metrics(output, losses: LossBreakdown) -> dict[str, torch.Tensor]:
@@ -49,6 +67,7 @@ def train_epoch(
     *,
     action_quality: ActionQualityLossConfig | None = None,
     value_preference: ValuePreferenceConfig | None = None,
+    mtp_schedule: Callable[[int], float] | None = None,
     runtime_debug: RuntimeDebugRecorder | None = None,
     epoch: int = 0,
     max_epochs: int | None = None,
@@ -60,8 +79,9 @@ def train_epoch(
 ) -> dict[str, float]:
     model.train()
     auxiliary_losses = configured_auxiliary_losses(value_preference=value_preference)
+    mtp_metrics = ("mtp_loss", "mtp_weight") if mtp_schedule is not None else ()
     totals = MetricAccumulator(
-        (*_EPOCH_METRICS, *(term.metric_name for term in auxiliary_losses)),
+        (*_EPOCH_METRICS, *(term.metric_name for term in auxiliary_losses), *mtp_metrics),
         device=device,
     )
     if tensorboard_writer is not None and tensorboard_log_every_steps < 1:
@@ -92,11 +112,13 @@ def train_epoch(
                 with _debug_stage(runtime_debug, "forward"), autocast_context(device, precision):
                     output = model(batch)
                 with _debug_stage(runtime_debug, "training_loss"):
+                    mtp_weight = mtp_schedule(scheduler.last_epoch) if mtp_schedule is not None else None
                     losses = compose_training_loss(
                         output,
                         batch,
                         auxiliary_losses,
                         action_quality=action_quality,
+                        mtp_weight=mtp_weight,
                     )
                 with _debug_stage(runtime_debug, "backward"):
                     losses.total.backward()
@@ -116,7 +138,10 @@ def train_epoch(
                     runtime_debug.end_step()
             count = batch["label_index"].shape[0]
             step_metrics = _batch_metrics(output, losses)
-            totals.update(step_metrics, weight=count)
+            counts = _accuracy_counts(output, batch)
+            if mtp_weight is not None:
+                step_metrics["mtp_weight"] = torch.full((), mtp_weight, dtype=torch.float64, device=device)
+            totals.update(step_metrics, weight=count, counts=counts)
             if interval_totals is not None:
                 interval_totals.update(
                     {
@@ -125,6 +150,7 @@ def train_epoch(
                         "gradient_norm": torch.as_tensor(grad_norm, device=device),
                     },
                     weight=count,
+                    counts=counts,
                 )
             if tensorboard_monitor is not None:
                 tensorboard_monitor.log_step(
@@ -189,6 +215,7 @@ def validate(
             totals.update(
                 _batch_metrics(output, losses),
                 weight=count,
+                counts=_accuracy_counts(output, batch),
             )
             progress.update()
     if tensorboard_monitor is not None:

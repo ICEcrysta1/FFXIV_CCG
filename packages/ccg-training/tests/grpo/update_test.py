@@ -39,7 +39,7 @@ def _store_decisions(tmp_path, decisions, advantages):
     for index, (decision, advantage) in enumerate(zip(decisions, advantages, strict=True)):
         store.write_trajectory(
             scene_json_path=tmp_path / f"scene-{index}.json",
-            decisions=(decision,), ppg=float(advantage), greedy_ppg=0.0,
+            decisions=(decision,), pps=float(advantage), greedy_pps=0.0,
             reward=float(advantage),
         )
     store.set_advantages(advantages)

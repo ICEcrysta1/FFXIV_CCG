@@ -203,7 +203,8 @@ def _build_report(config, parity_backend, result, failure, *, compared,
             "cumulative_dot_potency": (
                 None if result is None else result.cumulative_dot_potency
             ),
-            "ppg": None if result is None else result.ppg,
+            "duration_seconds": None if result is None else result.duration_seconds,
+            "pps": None if result is None else result.pps,
             "action_sequence_match": bool(parity_rows) and first_action_divergence is None,
             "first_divergence": first_action_divergence,
         },

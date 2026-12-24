@@ -101,5 +101,6 @@ MODEL_INPUT_FIELDS = (
     TensorField("history_dead_mask", ("raw", "model", "onnx"), "bool", ("batch", "dead"), False, semantic="mask"),
 )
 MODEL_INPUT_FIELDS_BY_NAME = MappingProxyType({field.name: field for field in MODEL_INPUT_FIELDS})
+CONTEXT_FIELDS_BY_NAME = MappingProxyType({**_RAW_FIELDS_BY_NAME, **MODEL_INPUT_FIELDS_BY_NAME})
 MODEL_INPUT_NAMES = tuple(field.name for field in MODEL_INPUT_FIELDS)
 RAW_ONLY_FIELD_NAMES = frozenset(_RAW_FIELDS_BY_NAME).difference(MODEL_INPUT_NAMES)

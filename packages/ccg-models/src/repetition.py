@@ -41,22 +41,28 @@ def _build_repetition_mask_cpu(batch: dict[str, Any], config: RepetitionConfig):
         return torch.zeros(shape, dtype=torch.bool, device="cpu")
     if len(histories) != len(actions):
         raise ValueError("history_action_keys and action_keys batch lengths differ")
-    if len(actions) != shape[0] or any(len(row) != shape[1] for row in actions):
+    counts = batch.get("decision_counts", (1,) * len(histories))
+    if sum(counts) != shape[0] or any(len(row) != shape[1] for row in actions):
         raise ValueError("action_keys shape must match action_legal_mask")
     row_indices = []
     column_indices = []
-    for row_index, (history, action_keys) in enumerate(zip(histories, actions)):
-        last_action = next(
-            (str(key) for key in reversed(history) if str(key) != "ogcd_wait"), None,
-        )
-        if last_action is None:
-            continue
+    row_index = 0
+    for history, action_keys, count in zip(histories, actions, counts, strict=True):
         by_action = _action_penalty_indices(
             tuple(str(key) for key in action_keys), config.mode, config.skills,
         )
-        indices = by_action.get(last_action, ())
-        row_indices.extend([row_index] * len(indices))
-        column_indices.extend(indices)
+        # 从首个监督状态的前缀开始，读完每个状态后才让对应技能对下一条可见。
+        start = len(history) + 1 - count
+        last_action = next(
+            (str(history[i]) for i in range(start - 1, -1, -1) if history[i] != "ogcd_wait"), None,
+        )
+        for end in range(start, len(history) + 1):
+            indices = by_action.get(last_action, ())
+            row_indices.extend([row_index] * len(indices))
+            column_indices.extend(indices)
+            row_index += 1
+            if end < len(history) and history[end] != "ogcd_wait":
+                last_action = str(history[end])
     mask = torch.zeros(shape, dtype=torch.bool, device="cpu")
     if column_indices:
         mask[row_indices, column_indices] = True

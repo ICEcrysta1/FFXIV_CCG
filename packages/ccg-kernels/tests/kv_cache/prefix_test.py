@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 import pytest
 import torch
 from ccg_contracts.data_spec import DataSpec
@@ -14,45 +16,12 @@ from ccg_fixtures.model import (
 from ccg_models.model import CausalPolicyModel
 
 
-def _make_model_pair(
-    *,
-    norm_first: bool = True,
-    full_attention_residuals: bool = False,
-    activation: str = "gelu",
-    n_heads: int = 2,
-    num_kv_heads: int = 1,
-    qk_norm_scale: float = 1.2,
-):
-    cached_model = make_kv_model(
-        activation=activation,
-        norm_first=norm_first,
-        full_attention_residuals=full_attention_residuals,
-        n_heads=n_heads, num_kv_heads=num_kv_heads, qk_norm_scale=qk_norm_scale,
-    )
-    full_model = make_kv_model(
-        activation=activation,
-        norm_first=norm_first,
-        full_attention_residuals=full_attention_residuals,
-        n_heads=n_heads, num_kv_heads=num_kv_heads, qk_norm_scale=qk_norm_scale,
-    )
-    if full_attention_residuals:
-        # 模拟已训练的不同深度权重，避免零 query 的均匀平均掩盖缓存聚合错误。
-        residual = cached_model.encoder.attention_residual
-        with torch.no_grad():
-            residual.pseudo_queries.copy_(torch.linspace(
-                -0.3, 0.4, residual.pseudo_queries.numel(),
-            ).reshape_as(residual.pseudo_queries))
-            for depth, key_norm in enumerate(residual.key_norms):
-                key_norm.weight.copy_(torch.linspace(
-                    0.7 + 0.02 * depth, 1.3 + 0.02 * depth,
-                    key_norm.weight.numel(),
-                ))
-    full_model.load_state_dict(cached_model.state_dict())
-    return cached_model, full_model
+def _make_model_pair(**options):
+    model = make_kv_model(**options)
+    return model, deepcopy(model)
 
 
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
-def test_shared_context_reanchor_and_scene_clip_rebuild_kv(full_attention_residuals):
+def test_shared_context_reanchor_and_scene_clip_rebuild_kv():
     """分块重置重新选择 ABS 锚点和 scene view，完整前向与 KV 前向保持一致。"""
     from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
     from ccg_data.encoding.context_encoding import ContextEncoder
@@ -80,7 +49,6 @@ def test_shared_context_reanchor_and_scene_clip_rebuild_kv(full_attention_residu
     config = ModelConfig(
         d_model=16, n_layers=2, n_heads=2, num_kv_heads=1, ff_dim=32,
         dropout=0.0, context_capacity=12, history_reset_keep=2,
-        full_attention_residuals=full_attention_residuals,
     )
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(738)
@@ -148,10 +116,7 @@ def test_shared_context_reanchor_and_scene_clip_rebuild_kv(full_attention_residu
 
 
 @pytest.mark.parametrize("num_kv_heads", (4, 2, 1))
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
-def test_qk_normalized_kv_reuses_old_keys_once_and_matches_dense_trace(
-    monkeypatch, num_kv_heads, full_attention_residuals,
-):
+def test_qk_normalized_kv_reuses_old_keys_once_and_matches_dense_trace(monkeypatch, num_kv_heads):
     """缓存保存已归一化 K，仅归一化新增块；非默认尺度下仍与 dense/trace 一致。"""
     from ccg_kernels.normalization import qk
 
@@ -159,7 +124,7 @@ def test_qk_normalized_kv_reuses_old_keys_once_and_matches_dense_trace(
     scale = 1.73
     model, dense = _make_model_pair(
         n_heads=4, num_kv_heads=num_kv_heads, qk_norm_scale=scale,
-        full_attention_residuals=full_attention_residuals, activation="swiglu",
+        activation="swiglu",
     )
     model.enable_kv_cache(True)
     calls = []
@@ -231,11 +196,10 @@ def test_kv_cache_matches_full_forward_when_history_appends(activation: str):
     assert not hasattr(model._kv_cache, "layer_outputs")
 
 
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
-def test_kv_cache_keeps_frozen_request_state_before_the_appended_skill(full_attention_residuals):
+def test_kv_cache_keeps_frozen_request_state_before_the_appended_skill():
     """上次最新状态进入历史后仍是同一 token，后续技能不能反向改变该状态。"""
     torch.manual_seed(914)
-    model, full_model = _make_model_pair(full_attention_residuals=full_attention_residuals)
+    model, full_model = _make_model_pair()
     model.enable_kv_cache(True)
     previous = make_kv_batch(0)
     previous["current_state_null_mask"][0, 1] = True
@@ -329,12 +293,9 @@ def test_kv_hyper_connections_match_dense_for_prefix_append_current_and_rebuild(
         previous_history_length = history_length
 
 
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
-def test_kv_cache_handles_empty_prefix_then_append_reuse_and_rebuild(full_attention_residuals):
+def test_kv_cache_handles_empty_prefix_then_append_reuse_and_rebuild():
     """空前缀可追加历史；只改当前状态复用缓存，历史改动则重建。"""
-    model, full_model = _make_model_pair(
-        activation="swiglu", full_attention_residuals=full_attention_residuals,
-    )
+    model, full_model = _make_model_pair(activation="swiglu")
     model.enable_kv_cache(True)
     previous_cache = None
     requests = ((0, 0.0, False), (1, 0.0, False),
@@ -360,7 +321,6 @@ def test_kv_cache_handles_empty_prefix_then_append_reuse_and_rebuild(full_attent
             previous_cache = cache
 
 
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
 @pytest.mark.parametrize(
     "changed_field",
     (
@@ -372,13 +332,9 @@ def test_kv_cache_handles_empty_prefix_then_append_reuse_and_rebuild(full_attent
         "sliding_history",
     ),
 )
-def test_kv_cache_rebuilds_for_state_masks_and_sliding_window(
-    changed_field: str, full_attention_residuals: bool,
-):
+def test_kv_cache_rebuilds_for_state_masks_and_sliding_window(changed_field: str):
     """历史状态、逻辑位置或固定窗口改变时，不沿用旧前缀。"""
-    model, full_model = _make_model_pair(
-        full_attention_residuals=full_attention_residuals,
-    )
+    model, full_model = _make_model_pair()
     model.enable_kv_cache(True)
     model(make_kv_batch(2))
     original_cache = model._kv_cache
@@ -408,13 +364,8 @@ def test_kv_cache_rebuilds_for_state_masks_and_sliding_window(
     )
 
 
-@pytest.mark.parametrize("full_attention_residuals", (False, True))
-def test_kv_cache_rebuilds_when_history_is_not_an_append(
-    full_attention_residuals: bool,
-):
-    model, full_model = _make_model_pair(
-        full_attention_residuals=full_attention_residuals,
-    )
+def test_kv_cache_rebuilds_when_history_is_not_an_append():
+    model, full_model = _make_model_pair()
     model.enable_kv_cache(True)
     model(make_kv_batch(2))
     changed_history = make_kv_batch(2, changed_history=True)
@@ -426,29 +377,6 @@ def test_kv_cache_rebuilds_when_history_is_not_an_append(
         cached_output["logits"], full_logits, rtol=1e-5, atol=1e-6
     )
     assert model._kv_cache.prefix_tokens.shape[1] == 6
-
-
-@pytest.mark.parametrize("activation", ("gelu", "swiglu"))
-def test_full_attention_residual_kv_cache_matches_full_forward(activation):
-    model, full_model = _make_model_pair(full_attention_residuals=True, activation=activation)
-    model.enable_kv_cache(True)
-
-    for history_length in (0, 1, 2):
-        batch = make_kv_batch(history_length)
-        full_logits = full_model(batch)["logits"]
-        cached_logits = model(batch)["logits"]
-        torch.testing.assert_close(cached_logits, full_logits, rtol=1e-5, atol=1e-6)
-
-    trace = full_model.trace(make_kv_batch(2))
-    assert len(trace.layer_hidden) == 2
-    assert len(trace.attentions) == 2
-
-    original_cache = model._kv_cache
-    changed_current = make_kv_batch(2, current_state_offset=10.0)
-    full_logits = full_model(changed_current)["logits"]
-    cached_logits = model(changed_current)["logits"]
-    torch.testing.assert_close(cached_logits, full_logits, rtol=1e-5, atol=1e-6)
-    assert model._kv_cache is original_cache
 
 
 def test_kv_cache_is_eval_only_and_does_not_add_checkpoint_parameters():

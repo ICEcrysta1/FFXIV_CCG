@@ -79,11 +79,11 @@ class OnnxPolicy(nn.Module):
         encoded = compute_model.input_encoder(batch)
         dtype = compute_model.output_head.weight.dtype
         with torch.autocast(device_type=scene_vectors.device.type, dtype=dtype, enabled=dtype != torch.float32):
-            hidden, _, _ = run_causal_encoder(
+            hidden = run_causal_encoder(
                 compute_model.encoder,
                 encoded,
                 force_explicit_mask=True,
-            )
+            ).hidden
             logits = _raw_logits(compute_model, encoded, hidden)
         return logits.to(self.model.output_head.weight.dtype)
 

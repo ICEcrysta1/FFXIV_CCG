@@ -28,6 +28,7 @@ from ccg_kernels.attention.attention_masks import build_causal_attention_mask
 from ccg_kernels.causal.trace import trace_encoder
 from ccg_kernels.losses.primary import primary_loss
 from ccg_kernels.master_weights.optimizer import FP32MasterOptimizer
+from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.preln.transformer import TraceableTransformerEncoderLayer
 from ccg_kernels.pytorch.backend import F, nn, torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
@@ -39,11 +40,11 @@ from ccg_models.repetition import apply_repetition_penalty
 from ccg_training.optimizer import build_optimizer
 
 
-@pytest.mark.parametrize("num_kv_heads,full_attention_residuals,scale", [
-    (4, False, 1.2), (2, False, 1.2), (1, False, 1.2), (1, True, 0.7),
+@pytest.mark.parametrize("num_kv_heads,scale", [
+    (4, 1.2), (2, 1.2), (1, 1.2), (1, 0.7),
 ])
 def test_qk_head_rmsnorm_follows_rope_and_matches_trace_attention(
-    monkeypatch, num_kv_heads, full_attention_residuals, scale,
+    monkeypatch, num_kv_heads, scale,
 ):
     """用实际 attention 边界与独立公式验证 head 范数、位置和 trace 权重。"""
     from ccg_kernels.causal import encoder as causal_encoder
@@ -54,7 +55,7 @@ def test_qk_head_rmsnorm_follows_rope_and_matches_trace_attention(
         spec, ModelConfig(
             d_model=32, n_layers=2, n_heads=4, num_kv_heads=num_kv_heads,
             ff_dim=48, dropout=0.0, transformer_activation="swiglu",
-            full_attention_residuals=full_attention_residuals, qk_norm_scale=scale,
+            qk_norm_scale=scale,
         ), vocab_size=3,
     ).eval()
     batch = make_batch(spec, batch_size=2, history_length=2, scene_length=2,
@@ -123,13 +124,13 @@ def test_qk_head_rmsnorm_follows_rope_and_matches_trace_attention(
     torch.testing.assert_close(logits, traced_logits, rtol=2e-6, atol=2e-6)
 
 
-@pytest.mark.parametrize("num_kv_heads,full_attention_residuals,attention_block", [
-    (4, False, False), (2, False, True), (1, True, False), (1, True, True),
+@pytest.mark.parametrize("num_kv_heads,attention_block", [
+    (4, False), (2, True), (1, False), (1, True),
 ])
 def test_qk_normalization_preserves_recomputed_forward_and_gradients(
-    num_kv_heads, full_attention_residuals, attention_block,
+    num_kv_heads, attention_block,
 ):
-    """非默认 Q/K 尺度下，SDPA/整块/Full AttnRes 重算保留输入和所有参数梯度。"""
+    """非默认 Q/K 尺度下，SDPA 和整块重算保留输入和所有参数梯度。"""
     from ccg_kernels.causal.encoder import run_causal_encoder
 
     torch.manual_seed(821)
@@ -137,7 +138,7 @@ def test_qk_normalization_preserves_recomputed_forward_and_gradients(
     config = ModelConfig(
         d_model=16, n_layers=2, n_heads=4, num_kv_heads=num_kv_heads,
         ff_dim=32, dropout=0.1, transformer_activation="swiglu",
-        full_attention_residuals=full_attention_residuals, qk_norm_scale=0.85,
+        qk_norm_scale=0.85,
     )
     eager = CausalPolicyModel(spec, config, vocab_size=3).float().train()
     recomputed = CausalPolicyModel(spec, config, vocab_size=3).float().train()
@@ -154,9 +155,9 @@ def test_qk_normalization_preserves_recomputed_forward_and_gradients(
         tokens = template.detach().clone().requires_grad_(True)
         # 相同 dropout 起点，同时覆盖会消费 RNG 的层内和外层重算。
         torch.manual_seed(822)
-        hidden, _, _ = run_causal_encoder(model.encoder, {
+        hidden = run_causal_encoder(model.encoder, {
             "tokens": tokens, "valid": valid, "position_ids": positions,
-        })
+        }).hidden
         (hidden * target).sum().backward()
         gradients = {name: parameter.grad.detach().clone()
                      for name, parameter in model.encoder.named_parameters()
@@ -213,6 +214,26 @@ def test_action_supervision_metadata_does_not_enter_transformer():
     with torch.no_grad():
         torch.testing.assert_close(model(batch)["logits"], model(other)["logits"])
     assert model.input_encoder(batch)["tokens"].shape[1] == 6
+
+
+@torch.no_grad()
+def test_eval_mtp_requires_targets_and_preserves_main_logits_with_kv_cache():
+    spec = make_data_spec()
+    config = ModelConfig(d_model=16, n_layers=1, n_heads=2, ff_dim=32, dropout=0.0)
+    model = CausalPolicyModel(spec, config, vocab_size=3)
+    model.mtp = MultiTokenPrediction(config, depth=2)
+    model.eval()
+    batch = make_batch(spec)
+    labeled = dict(batch, mtp_targets=torch.tensor([[1, -100]]))
+    baseline = model(batch)
+    assert "mtp_logits" not in baseline
+    model.enable_kv_cache()
+    validation = model(labeled)
+    assert validation["mtp_logits"].shape == (1, 2, spec.num_actions)
+    torch.testing.assert_close(validation["logits"], baseline["logits"])
+    replay = model(batch)
+    assert "mtp_logits" not in replay
+    torch.testing.assert_close(replay["logits"], baseline["logits"])
 
 
 def test_common_model_uses_pt_dimensions_and_job_route(tmp_path):

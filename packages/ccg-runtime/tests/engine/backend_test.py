@@ -259,6 +259,37 @@ def test_bridge_history_cursor_counts_real_and_wait_without_observation_mutation
 
 
 @pytest.mark.usefixtures("require_engine")
+def test_vector_delta_matches_full_observation_after_real_action_and_wait():
+    with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as backend:
+        assert backend.submit_action(0.0, "fire_iii", actual_cast_seconds=0.0).accepted
+        first = backend.observe_vector_delta_at(0.1, next_observation_timestamp=0.2, after_sequence=0)
+        assert first.context["history_cursor"] == 1
+        backend.record_policy_action(0.1, "ogcd_wait", 0.2)
+        full = backend.observe_at(0.1, format="vector", next_observation_timestamp=0.2)
+        for cursor in (0, 1, 2):
+            delta = backend.observe_vector_delta_at(0.1, next_observation_timestamp=0.2, after_sequence=cursor)
+            assert (delta.timestamp, delta.format, delta.next_scheduled_event_time) == (
+                full.timestamp, full.format, full.next_scheduled_event_time,
+            )
+            history = full.context["state_history_context"]
+            assert delta.context == {
+                **full.context,
+                "history_start": cursor,
+                "skill_history_context": full.context["skill_history_context"][cursor:],
+                "state_history_context": {
+                    **history,
+                    "tokens": history["tokens"][cursor:],
+                    "execution_metrics": history["execution_metrics"][cursor:],
+                },
+            }
+        with pytest.raises(RuntimeError, match="history cursor"):
+            backend.observe_vector_delta_at(1.0, next_observation_timestamp=1.0, after_sequence=3)
+        backend.init(max_history=1)
+        with pytest.raises(RuntimeError, match="full history retention"):
+            backend.observe_vector_delta_at(0.0, next_observation_timestamp=0.0, after_sequence=0)
+
+
+@pytest.mark.usefixtures("require_engine")
 @pytest.mark.parametrize("job,actions", [
     ("black_mage", ("fire_iii", "blizzard_iii")),
     ("machinist", ("heated_split_shot", "heated_slug_shot")),

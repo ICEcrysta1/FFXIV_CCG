@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from ccg_config.json import read_json
-from ccg_kernels.pytorch.backend import nn, torch
+from ccg_fixtures.model import make_kv_batch, make_kv_model
+from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import model_dtype
 from ccg_models.precision import set_parameter_dtype
 from ccg_models_analysis.outputs import loss_landscape as loss_output
@@ -60,37 +61,16 @@ def test_loss_landscape_directions_are_filter_normalized_and_orthogonal():
 def test_loss_landscape_exports_every_layer_and_restores_parameters(
     monkeypatch, tmp_path, precision, parameter_precision,
 ):
-    class TinyModel(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.input_encoder = nn.Linear(2, 2)
-            self.encoder = nn.Module()
-            self.encoder.layers = nn.ModuleList(
-                [
-                    nn.Linear(2, 2),
-                    nn.Linear(2, 2),
-                ]
-            )
-            self.output_head = nn.Linear(2, 2)
-
-        def forward(self, batch):
-            hidden = batch["features"]
-            hidden = torch.tanh(self.encoder.layers[0](hidden))
-            logits = self.encoder.layers[1](hidden)
-            return {"logits": logits}
-
-    model = TinyModel()
+    model = make_kv_model()
     set_parameter_dtype(model, model_dtype(parameter_precision))
     model.train()
     initial_state = {
         name: value.detach().clone()
         for name, value in model.state_dict().items()
     }
-    dataset = [
-        {"features": torch.tensor([1.0, 0.0]), "label_index": 0},
-        {"features": torch.tensor([0.0, 1.0]), "label_index": 1},
-        {"features": torch.tensor([1.0, 1.0]), "label_index": 0},
-    ]
+    dataset = [make_kv_batch(2, current_state_offset=offset) for offset in range(3)]
+    for index, sample in enumerate(dataset):
+        sample["label_index"] = torch.tensor([index])
     context = SimpleNamespace(
         model=model,
         dataset=dataset,
@@ -105,13 +85,7 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
     )
 
     def collate(samples):
-        return {
-            "features": torch.stack([sample["features"] for sample in samples]),
-            "label_index": torch.tensor(
-                [sample["label_index"] for sample in samples],
-                dtype=torch.int64,
-            ),
-        }
+        return {key: torch.cat([sample[key] for sample in samples]) for key in samples[0]}
 
     monkeypatch.setattr("ccg_models_analysis.context.TrainingCollator", lambda: collate)
     paths = loss_output.plot_loss_landscape(
@@ -136,6 +110,7 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
             atol=0.0,
         )
     metadata = read_json(tmp_path / "11_loss_landscape_metadata.json")
+    assert metadata["prefix_cache"] is True
     assert metadata["precision"] == precision
     assert metadata["model_forward_dtype"] == str(model_dtype(precision)).removeprefix("torch.")
     assert metadata["model_parameter_dtypes"] == {
@@ -170,19 +145,16 @@ def test_loss_landscape_rejects_invalid_options(kwargs, message):
         loss_output._validate_options(**options)
 
 
-@pytest.mark.parametrize("full_attention_residuals", [False, True])
-def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residuals):
+def test_loss_landscape_cached_grid_matches_full_forward():
     from ccg_contracts.repetition import RepetitionConfig
-    from ccg_fixtures.model import make_kv_batch, make_kv_model
 
     torch.manual_seed(19)
-    model = make_kv_model(full_attention_residuals=full_attention_residuals)
-    if not full_attention_residuals:
-        # 使用差异明显的四路系数，确保缓存路径没有丢失跨子层的 pre_mix。
-        with torch.no_grad():
-            for index, module in enumerate(model.encoder.residual_mix):
-                module.scale.copy_(torch.tensor([0.3, -0.2, 0.4]))
-                module.base.add_(torch.linspace(-0.4, 0.5, 24) * (index + 1))
+    model = make_kv_model()
+    # 使用差异明显的四路系数，确保缓存路径没有丢失跨子层的 pre_mix。
+    with torch.no_grad():
+        for index, module in enumerate(model.encoder.residual_mix):
+            module.scale.copy_(torch.tensor([0.3, -0.2, 0.4]))
+            module.base.add_(torch.linspace(-0.4, 0.5, 24) * (index + 1))
     model.repetition = RepetitionConfig(mode="blacklist", skills=("fire_iv",), penalty=2.0)
     first = {key: torch.cat((value, value), dim=0) for key, value in make_kv_batch(3).items()}
     batches = (first, make_kv_batch(1))
@@ -216,8 +188,6 @@ def test_loss_landscape_cached_grid_matches_full_forward(full_attention_residual
 
 
 def test_loss_landscape_restores_parameters_on_forward_failure(monkeypatch):
-    from ccg_fixtures.model import make_kv_batch, make_kv_model
-
     model = make_kv_model()
     batch = make_kv_batch(2)
     batch["label_index"] = torch.tensor([0])

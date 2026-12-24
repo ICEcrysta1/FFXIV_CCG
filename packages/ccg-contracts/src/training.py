@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .optimizer import OptimizerConfig
-from .oversampling import OversamplingConfig
 from .policy import PolicyRunConfig
 from .precision import PRECISION_FLOAT32
 from .repetition import RepetitionConfig
@@ -42,12 +41,22 @@ class ValuePreferenceConfig:
 
 
 @dataclass(frozen=True)
-class PpgConfig:
-    """控制训练期间的验证集 PPG 与空场景自回归 PPG 评估。"""
+class MTPConfig:
+    """控制 BC 串行多步预测的额外动作数与辅助损失权重。"""
+
+    enabled: bool = False
+    depth: int = 2
+    peak_weight: float = 0.3
+    final_weight: float = 0.1
+
+
+@dataclass(frozen=True)
+class PpsConfig:
+    """按每秒平均威力评估验证副本与定时木桩。"""
 
     enabled: bool = True
-    gcd_count: int = 128
-    normalization: float = 1000.0
+    duration_seconds: float = 300.0
+    normalization: float = 400.0
     use_kv_cache: bool = False
 
 
@@ -75,11 +84,11 @@ class RunConfig(PolicyRunConfig):
     prefetch_factor: int = 2
     persistent_workers: bool = True
     pin_memory: bool = True
-    oversampling: OversamplingConfig | None = None
     repetition: RepetitionConfig = field(default_factory=RepetitionConfig)
     action_quality_loss: ActionQualityLossConfig = field(default_factory=ActionQualityLossConfig)
     value_preference: ValuePreferenceConfig = ValuePreferenceConfig()
-    ppg: PpgConfig = PpgConfig()
+    mtp: MTPConfig = MTPConfig()
+    pps: PpsConfig = PpsConfig()
     tensorboard: TensorBoardConfig = field(default_factory=TensorBoardConfig)
     optimizer: OptimizerConfig = field(default_factory=OptimizerConfig)
 

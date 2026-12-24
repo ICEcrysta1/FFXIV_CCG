@@ -6,6 +6,7 @@ import math
 from contextlib import nullcontext
 
 import torch
+from ccg_contracts.policy import ModelConfig
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
@@ -17,6 +18,22 @@ from ..swiglu.activation import activation_hidden, project_gate
 
 class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
     """使用无参数 RMSNorm 的 Transformer 层，同时提供逐 head attention。"""
+
+    @classmethod
+    def from_config(cls, config: ModelConfig) -> TraceableTransformerEncoderLayer:
+        """主干和各级多步预测使用相同的注意力、激活和归一化配置。"""
+        return cls(
+            d_model=config.d_model,
+            nhead=config.n_heads,
+            num_kv_heads=config.num_kv_heads,
+            qk_norm_scale=config.qk_norm_scale,
+            dim_feedforward=config.ff_dim,
+            dropout=config.dropout,
+            activation=config.transformer_activation,
+            swiglu_limit=config.swiglu_limit,
+            batch_first=True,
+            norm_first=config.transformer_norm_first,
+        )
 
     def __init__(
         self,

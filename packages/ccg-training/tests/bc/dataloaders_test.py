@@ -4,12 +4,14 @@ import ccg_training.bc.dataloaders as dataloaders_module
 import pytest
 from ccg_contracts.training import (
     ActionQualityLossConfig,
+    MTPConfig,
     RunConfig,
     ValuePreferenceConfig,
 )
 from ccg_fixtures.model import (
     make_training_dataset,
 )
+from ccg_fixtures.training_cache import make_demo_pt
 from ccg_kernels.pytorch.backend import torch
 
 
@@ -21,7 +23,6 @@ def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
     collators = []
 
     monkeypatch.setattr(dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: dataset)
-    monkeypatch.setattr(dataloaders_module, "build_sample_weights", lambda *_args: None)
     monkeypatch.setattr(dataloaders_module, "load_skill_values", lambda _job: {"a": 1.0, "b": 2.0})
 
     class FakeCollator:
@@ -54,6 +55,26 @@ def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
     assert collators[1]["require_quality_percentile"] is False
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_mtp_targets_follow_the_same_setting_in_training_and_validation(tmp_path, enabled):
+    train = make_demo_pt(tmp_path, ["fire_iii"], fight_id="train")
+    val = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="val")
+    config = RunConfig(
+        raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage", pin_memory=False,
+        mtp=MTPConfig(enabled=enabled, depth=2),
+    )
+    train_loader, val_loader, _, _ = dataloaders_module.build_dataloaders(
+        [train], config, validation_paths=[val], cache_dir=tmp_path / ".cache",
+        int_dtype=torch.int32, float_dtype=torch.float32,
+    )
+    training, validation = next(iter(train_loader)), next(iter(val_loader))
+    if enabled:
+        assert training["mtp_targets"].tolist() == [[-100, -100]]
+        assert validation["mtp_targets"].tolist() == [[validation["label_index"][1].item(), -100], [-100, -100]]
+    else:
+        assert "mtp_targets" not in training and "mtp_targets" not in validation
+
+
 def test_build_dataloaders_rejects_empty_inputs_and_missing_skill_values(tmp_path, monkeypatch):
     config = RunConfig(raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage")
     with pytest.raises(ValueError, match="no raw JSON files found"):
@@ -75,7 +96,6 @@ def test_build_dataloaders_rejects_empty_inputs_and_missing_skill_values(tmp_pat
 
     dataset = make_training_dataset(actions=("a", "missing"))
     monkeypatch.setattr(dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: dataset)
-    monkeypatch.setattr(dataloaders_module, "build_sample_weights", lambda *_args: None)
     monkeypatch.setattr(dataloaders_module, "load_skill_values", lambda _job: {"a": 1.0})
 
     config = RunConfig(

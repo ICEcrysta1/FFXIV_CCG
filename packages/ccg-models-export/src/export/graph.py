@@ -255,13 +255,10 @@ def _is_hyper_connection_initializer(initializer, model: torch.nn.Module, *, flo
     """只允许实际 HC 参数、投影转置和导出器折叠的 base 切片保留 FP32。"""
     if initializer.data_type != float_data_type:
         return False
-    residual_mix = getattr(model.encoder, "residual_mix", None)
-    if residual_mix is None:
-        return False
     from onnx import numpy_helper
 
     actual = torch.from_numpy(numpy_helper.to_array(initializer).copy())
-    for connection in residual_mix.children():
+    for connection in model.encoder.residual_mix:
         for name, parameter in connection.named_parameters(recurse=False):
             if name not in {"fn", "base", "scale"} or parameter.dtype != torch.float32:
                 continue
