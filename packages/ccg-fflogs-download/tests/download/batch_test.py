@@ -113,13 +113,18 @@ def test_stratified_download_saves_bucket_metadata_and_replaces_failed_candidate
 def test_complete_quotas_stop_before_requesting_another_candidate(monkeypatch, tmp_path, analysis_meta):
     client = FFLogsV2Client("id", "secret")
     _stub_report_download(monkeypatch, client, analysis_meta)
+    closed = Event()
 
     def candidates():
-        yield _record("FIRST", 95)
-        pytest.fail("配额完成后不应继续请求历史候选")
+        try:
+            yield _record("FIRST", 95)
+            pytest.fail("配额完成后不应继续请求历史候选")
+        finally:
+            closed.set()
 
     result = batch._stratified_batch_download(client, candidates(), {"90-100": 1}, str(tmp_path), selection=SELECTION)
     assert result["counts"] == {"90-100": 1}
+    assert closed.is_set()
     assert read_json_br(next(tmp_path.rglob("*.json.br")))["report_code"] == "FIRST"
 
 

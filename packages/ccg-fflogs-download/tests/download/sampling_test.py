@@ -1,5 +1,7 @@
 """验证历史记录筛选、角色去重和百分位配额。"""
 
+from contextlib import closing
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
@@ -66,11 +68,38 @@ def test_history_uses_non_best_records_and_excludes_anonymous_hidden_and_duplica
         client, 1079, spec_name="BlackMage", metric="rdps", partition=partition,
     ))
     assert [(record.code, record.percentile) for record in records] == [("BEST", 100), ("LOW", 5)]
-    assert [item[0] for item in history_calls] == [2, 3]
+    assert sorted(item[0] for item in history_calls) == [2, 3]
     assert all(item[1]["partition"] == partition for item in history_calls)
     assert [call["partition"] for call in calls] == [partition]
     assert all("server_region" not in call for call in calls)
     assert all(call["page"] == 1 for call in calls)
+
+
+def test_history_prefetch_is_bounded_and_emits_in_ranking_order():
+    started = Barrier(10, timeout=5)
+    second_finished = Event()
+    history_calls = []
+
+    def history(lodestone_id, *args, **kwargs):
+        history_calls.append(lodestone_id)
+        started.wait()
+        if lodestone_id == 1:
+            assert second_finished.wait(5)
+        if lodestone_id == 2:
+            second_finished.set()
+        return {"id": lodestone_id, "encounterRankings": {"ranks": [_rank(f"R{lodestone_id}", 95)]}}
+
+    client = SimpleNamespace(
+        _cancelled=False, get_character_history=history,
+        get_encounter_rankings=lambda *args, **kwargs: {
+            "rankings": [{"name": f"Player {index}", "lodestoneID": index} for index in range(1, 21)],
+            "hasMorePages": False,
+        },
+    )
+
+    with closing(_iter_historical_reports(client, 1079, spec_name="BlackMage", metric="rdps")) as reports:
+        assert next(reports).code == "R1"
+    assert sorted(history_calls) == list(range(1, 11))
 
 
 def test_history_discovery_honors_explicit_pagination_and_page_limit():

@@ -4,6 +4,7 @@ import logging
 import math
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from pathlib import Path
 
 from ccg_config.json_br import JSON_BROTLI_SUFFIX, read_json_br, write_json_br
@@ -216,6 +217,7 @@ def _stratified_batch_download(
         FileInventory(output_dir / ".download-inventory.json") as inventory,
         ThreadPoolExecutor(max_workers=REPORT_WORKERS) as damage_pool,
         ThreadPoolExecutor(max_workers=REPORT_WORKERS) as download_pool,
+        ExitStack() as discovery,
     ):
         counts, seen = _existing_local_inventory(
             output_dir, quotas, mode=mode, selection=selection, bucket_directories=bucket_directories,
@@ -224,7 +226,10 @@ def _stratified_batch_download(
         inventory.save()
         statistics["existing"] = sum(counts.values())
         logger.info("下载预检: 已有有效=%d 待补=%d", statistics["existing"], sum(quotas.values()) - statistics["existing"])
-        candidates = enumerate(reports if counts != quotas and not client._cancelled else ())
+        reports = iter(reports) if counts != quotas and not client._cancelled else iter(())
+        if close := getattr(reports, "close", None):
+            discovery.callback(close)
+        candidates = enumerate(reports)
         available = {bucket: quota - counts[bucket] for bucket, quota in quotas.items()}
         deferred = {bucket: deque() for bucket in quotas}
         pending = {}
