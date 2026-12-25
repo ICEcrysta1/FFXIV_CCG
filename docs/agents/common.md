@@ -108,7 +108,7 @@ FFXIV_CCG/
 │   │   │   │   ├── compiled_cache.py                 校验缓存签名、清单和 FP32 历史数据，按列核对历史与决策是否对齐，按需读取输入和监督字段，跨片提取后续动作时在死亡或战斗结束处截断
 │   │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
 │   │   │   │   ├── scene_source.py                   为模型分析与回放选择可读的高百分位参考场景，逐片验证样本
-│   │   │   │   └── source_selection.py               转换与训练共用的副本比例配额、区间均分和同区间失败补位候选顺序
+│   │   │   │   └── source_selection.py               按副本均分训练和验证配额，按百分位区间分配训练文件并确定补位顺序
 │   │   │   ├── encoding/                             模型外的输入编码与历史窗口
 │   │   │   │   ├── __init__.py                       轻量包入口
 │   │   │   │   ├── context_encoding.py               窗口提取、绝对状态编码、时间重锚与场景裁剪，使用共享归一化算子

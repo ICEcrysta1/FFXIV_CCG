@@ -192,7 +192,7 @@ def _training_parser(action: str, description: str) -> argparse.ArgumentParser:
     parser.add_argument("--raw-data-dir", type=Path, help="覆盖 YAML 中的输入 JSON 目录")
     parser.add_argument("--output-dir", type=Path, help="覆盖训练输出目录")
     parser.add_argument("--lr", type=float, dest="learning_rate", help="覆盖学习率")
-    parser.add_argument("--max-files", type=int, help="覆盖 training.max_files，按副本目录比例最多使用 N 个输入 JSON 文件")
+    parser.add_argument("--max-files", type=int, help="覆盖 training.max_files，将 N 份训练 JSON 均分给各副本")
     parser.add_argument("--device", help="覆盖根目录 .env 中的训练设备，可选 cuda 或 cpu")
     return parser
 

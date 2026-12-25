@@ -32,20 +32,7 @@ def test_select_training_raw_paths_covers_grouped_selection_branches(tmp_path):
     assert sum(path.parent.name == "M12s" for path in selected) == 1
 
 
-def test_select_training_raw_paths_reports_internal_allocation_mismatch(tmp_path, monkeypatch):
-    group = tmp_path / "FRU"
-    other_group = tmp_path / "M12s"
-    group.mkdir()
-    other_group.mkdir()
-    (group / "fight.json.br").touch()
-    (other_group / "fight.json.br").touch()
-    monkeypatch.setattr(cache_paths_module, "zip", lambda *_args: iter(()), raising=False)
-
-    with pytest.raises(RuntimeError, match="proportional raw selection mismatch"):
-        select_training_raw_paths(tmp_path, max_files=1)
-
-
-def test_select_training_raw_paths_uses_directory_proportions(tmp_path):
+def test_training_quotas_ignore_directory_sizes_and_reject_cross_fill(tmp_path):
     directory_counts = {"FRU": 4, "M5s": 6, "M11s": 10, "M12s": 8}
     for directory_name, count in directory_counts.items():
         directory = tmp_path / directory_name
@@ -55,13 +42,15 @@ def test_select_training_raw_paths_uses_directory_proportions(tmp_path):
 
     selected = select_training_raw_paths(tmp_path, max_files=14)
 
-    assert len(selected) == 14
+    assert len(set(selected)) == len(selected) == 14
     assert Counter(path.parent.name for path in selected) == {
-        "FRU": 2,
+        "FRU": 4,
         "M5s": 3,
-        "M11s": 5,
-        "M12s": 4,
+        "M11s": 4,
+        "M12s": 3,
     }
+    with pytest.raises(FileNotFoundError, match="FRU: 4/5"):
+        select_training_raw_paths(tmp_path, max_files=17)
 
 
 def test_validation_groups_are_fixed_per_encounter_without_cross_fill(tmp_path):
@@ -85,6 +74,8 @@ def test_validation_hundred_files_uses_fixed_remainder_order(tmp_path):
     assert [(group.directory_name, group.target_count) for group in groups] == [
         ("FRU", 34), ("M5S", 33), ("P12S", 33),
     ]
+    small = select_validation_raw_path_groups(tmp_path / "raw", 2)
+    assert [(group.directory_name, group.target_count) for group in small] == [("FRU", 1), ("M5S", 1)]
 
 
 def test_conversion_groups_by_encounter_and_bucket(tmp_path):
