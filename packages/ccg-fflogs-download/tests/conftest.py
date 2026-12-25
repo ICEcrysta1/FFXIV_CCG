@@ -12,7 +12,7 @@ def analysis_meta():
         "owner": {"name": "Uploader"}, "zone": {"id": 66, "name": "Ranking zone"},
         "region": {"compactName": "CN"},
         "masterData": {"lang": "cn", "actors": [
-            {"id": 1, "gameID": 1000001, "name": "黑魔", "type": "Player", "subType": "BlackMage"},
+            {"id": 1, "gameID": 1000001, "name": "Player", "type": "Player", "subType": "BlackMage"},
             {"id": 2, "gameID": 17839, "name": "Boss", "type": "NPC", "subType": "Boss"},
             {"id": 3, "gameID": 13961, "name": "宠物", "type": "Pet", "petOwner": 1},
         ]},

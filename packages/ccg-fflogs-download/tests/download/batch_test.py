@@ -3,6 +3,7 @@
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
@@ -21,9 +22,7 @@ SELECTION = {"encounter_id": 1079, "spec_name": "BlackMage", "partition": None, 
 def _stub_report_download(monkeypatch, client, meta):
     monkeypatch.setattr(
         client, "get_report_fights",
-        lambda code, *, player_fight_id=None: replace(
-            meta, code=code, players=[{"id": 1, "name": "Player"}],
-        ),
+        lambda code: replace(meta, code=code),
     )
     monkeypatch.setattr(client, "get_damage_table", lambda *args: {"entries": []})
     monkeypatch.setattr(client, "get_fight_events", lambda *args, **kwargs: [])
@@ -36,13 +35,7 @@ def _record(code, percentile, name="Player"):
 @pytest.mark.parametrize("mode", ["events-only", "default", "damage-only"])
 def test_stratified_download_saves_full_analysis_context(monkeypatch, tmp_path, analysis_meta, mode):
     client = FFLogsV2Client("id", "secret")
-    monkeypatch.setattr(
-        client, "get_report_fights",
-        lambda code, *, player_fight_id=None: replace(
-            analysis_meta, players=[{"id": 1, "name": "Player"}],
-        ),
-    )
-    monkeypatch.setattr(client, "get_damage_table", lambda *args: {"entries": []})
+    _stub_report_download(monkeypatch, client, analysis_meta)
     requests = []
     def get_events(code, fight, source_id=None, *, require_complete=False):
         requests.append((source_id, require_complete))
@@ -61,25 +54,31 @@ def test_stratified_download_saves_full_analysis_context(monkeypatch, tmp_path, 
     assert requests == ([] if mode == "damage-only" else [(None, True)])
 
 
-def test_batch_download_uses_combined_metadata_and_player_query(monkeypatch, tmp_path, analysis_meta):
+@pytest.mark.parametrize("needs_details", [False, True])
+def test_batch_download_resolves_player_from_fight_metadata(monkeypatch, tmp_path, analysis_meta, needs_details):
     client = FFLogsV2Client("id", "secret")
-    calls = []
+    _stub_report_download(monkeypatch, client, analysis_meta)
+    if needs_details:
+        same_name_in_other_fight = {
+            **analysis_meta.report["friendlies"][0], "id": 7, "name": "Player", "fights": [{"id": 34}],
+        }
+        analysis_meta.report["friendlies"][0]["name"] = "Reported Name"
+        analysis_meta.report["friendlies"].append(same_name_in_other_fight)
+    queries = []
 
-    def get_metadata(code, *, player_fight_id=None):
-        calls.append((code, player_fight_id))
-        return replace(analysis_meta, players=[{"id": 1, "name": "Player"}])
+    def query(gql):
+        queries.append(gql)
+        return {"reportData": {"report": {"playerDetails": {"data": {"dps": [{"id": 1, "name": "Player"}]}}}}}
 
-    monkeypatch.setattr(client, "get_report_fights", get_metadata)
-    monkeypatch.setattr(
-        client, "query",
-        lambda *args: pytest.fail("不应再次单独查询玩家"),
-    )
-    monkeypatch.setattr(client, "get_fight_events", lambda *args, **kwargs: [])
+    monkeypatch.setattr(client, "query", query)
     batch._stratified_batch_download(
         client, [_record("ABC123", 95)], {"90-100": 1}, tmp_path, "events-only", selection=SELECTION,
     )
 
-    assert calls == [("ABC123", 33)]
+    assert len(queries) == int(needs_details)
+    if needs_details:
+        assert "playerDetails(fightIDs: [33])" in queries[0]
+        assert "masterData" not in queries[0]
     payload = read_json_br(next(tmp_path.rglob("*.json.br")))
     assert payload["source_id"] == 1
     assert "playerDetails" not in payload
@@ -88,13 +87,13 @@ def test_batch_download_uses_combined_metadata_and_player_query(monkeypatch, tmp
 def test_stratified_download_saves_bucket_metadata_and_replaces_failed_candidate(monkeypatch, tmp_path, analysis_meta):
     client = FFLogsV2Client("id", "secret")
     _stub_report_download(monkeypatch, client, analysis_meta)
-    monkeypatch.setattr(
-        client, "get_report_fights",
-        lambda code, *, player_fight_id=None: replace(
-            analysis_meta, code=code,
-            players=[] if code == "FAIL" else [{"id": 1, "name": "Player"}],
-        ),
-    )
+
+    def events(code, *args, **kwargs):
+        if code == "FAIL":
+            raise RuntimeError("报告不可用")
+        return []
+
+    monkeypatch.setattr(client, "get_fight_events", events)
     records = [_record("FAIL", 95), _record("TOP", 100), _record("TOP", 100)]
     records += [_record(f"R{lower}", lower) for lower in range(80, -1, -10)]
     result = batch._stratified_batch_download(client, records, _allocate_percentile_quotas(10), str(tmp_path), "events-only", selection=SELECTION)
@@ -124,6 +123,57 @@ def test_complete_quotas_stop_before_requesting_another_candidate(monkeypatch, t
     assert read_json_br(next(tmp_path.rglob("*.json.br")))["report_code"] == "FIRST"
 
 
+def test_batch_replaces_one_completed_slot_while_other_nine_are_running(monkeypatch, tmp_path, analysis_meta):
+    client = FFLogsV2Client("id", "secret")
+    _stub_report_download(monkeypatch, client, analysis_meta)
+    original_metadata = client.get_report_fights
+    first_ten_started = Barrier(10, timeout=5)
+    next_started = Event()
+    first_path = tmp_path / "90-100" / batch._build_batch_output_filename("R0", 33, "Player")
+
+    def metadata(code, **kwargs):
+        if code == "R10":
+            assert first_path.is_file()
+            next_started.set()
+        else:
+            first_ten_started.wait()
+            if code != "R0":
+                assert next_started.wait(5)
+        return original_metadata(code, **kwargs)
+
+    monkeypatch.setattr(client, "get_report_fights", metadata)
+    result = batch._stratified_batch_download(
+        client, (_record(f"R{index}", 95) for index in range(11)), {"90-100": 11},
+        tmp_path, "events-only", selection=SELECTION,
+    )
+
+    assert result["success"] == 11 and result["failed"] == 0
+
+
+def test_batch_keeps_first_same_bucket_backup_while_slot_is_reserved(monkeypatch, tmp_path, analysis_meta):
+    client = FFLogsV2Client("id", "secret")
+    _stub_report_download(monkeypatch, client, analysis_meta)
+    original_metadata = client.get_report_fights
+    other_bucket_started = Event()
+
+    def metadata(code, **kwargs):
+        if code == "FAIL":
+            assert other_bucket_started.wait(5)
+            raise RuntimeError("报告不可用")
+        if code == "LOW":
+            other_bucket_started.set()
+        return original_metadata(code, **kwargs)
+
+    monkeypatch.setattr(client, "get_report_fights", metadata)
+    result = batch._stratified_batch_download(
+        client, [_record("FAIL", 95), _record("FIRST", 95), _record("SECOND", 95), _record("LOW", 5)],
+        {"90-100": 1, "00-10": 1}, tmp_path, "events-only", selection=SELECTION,
+    )
+
+    assert result["success"] == 2 and result["failed"] == 1
+    assert {read_json_br(path)["report_code"] for path in tmp_path.rglob("*.json.br")} == {"FIRST", "LOW"}
+
+
 def test_batch_uses_distinct_characters_before_repeating_one_bucket(tmp_path, analysis_meta):
     def rank(code):
         return {"report": {"code": code, "fightID": 33}, "spec": "BlackMage",
@@ -134,7 +184,8 @@ def test_batch_uses_distinct_characters_before_repeating_one_bucket(tmp_path, an
     def metadata(code, **kwargs):
         name = "First" if code.startswith("FIRST") else "Second"
         selected.append((code, name))
-        return replace(analysis_meta, code=code, players=[{"id": 1, "name": name}])
+        friendlies = [{**actor, "name": name} for actor in analysis_meta.report["friendlies"]]
+        return replace(analysis_meta, code=code, report={**analysis_meta.report, "friendlies": friendlies})
 
     client = SimpleNamespace(
         _cancelled=False, server_region=None, get_report_fights=metadata,
@@ -162,7 +213,7 @@ def test_batch_uses_distinct_characters_before_repeating_one_bucket(tmp_path, an
         client, reports, {"90-100": 2}, tmp_path, "events-only", selection=SELECTION,
     )
     assert result["counts"] == {"90-100": 2}
-    assert selected == [("FIRST1", "First"), ("SECOND1", "Second")]
+    assert sorted(selected) == [("FIRST1", "First"), ("SECOND1", "Second")]
 
 
 def test_anonymous_and_duplicate_records_do_not_fill_quota(monkeypatch, tmp_path, analysis_meta):
@@ -300,11 +351,35 @@ def test_named_batch_resolves_encounter_and_output_directory(monkeypatch, tmp_pa
 def test_download_quota_rejects_reports_from_other_queries(monkeypatch, tmp_path, analysis_meta, change):
     client = FFLogsV2Client("id", "secret", server_region="CN")
     _stub_report_download(monkeypatch, client, analysis_meta)
+    monkeypatch.setattr(client, "_get_fight_players", lambda *_args: [{"id": 1, "name": "Player"}])
     for code, selection in (("OLD", SELECTION), ("NEW", {**SELECTION, **change})):
         result = batch._stratified_batch_download(
             client, [_record(code, 95)], {"90-100": 1}, tmp_path, selection=selection,
         )
         assert result["existing"] == 0 and result["success"] == 1
+
+
+def test_batch_reuses_complete_local_report_after_ranking_changes(monkeypatch, tmp_path, analysis_meta):
+    client = FFLogsV2Client("id", "secret", server_region="CN")
+    _stub_report_download(monkeypatch, client, analysis_meta)
+    record = _record("ABC123", 95)
+    batch._stratified_batch_download(client, [record], {"90-100": 1}, tmp_path, selection=SELECTION)
+    path = next(tmp_path.rglob("*.json.br"))
+    before = read_json_br(path)
+
+    def unexpected_metadata(*_args):
+        pytest.fail("完整战斗不应重新下载")
+
+    monkeypatch.setattr(client, "get_report_fights", unexpected_metadata)
+    result = batch._stratified_batch_download(
+        client, [replace(record, amount=456)], {"90-100": 1}, tmp_path,
+        selection={**SELECTION, "metric": "dps"},
+    )
+
+    assert result["existing"] == 1 and result["success"] == 0
+    assert read_json_br(path) == {
+        **before, "player_dps": 456, "ranking": {**before["ranking"], "metric": "dps"},
+    }
 
 
 def test_existing_valid_inventory_fills_quota_without_querying_reports(monkeypatch, tmp_path, analysis_meta):
@@ -381,7 +456,7 @@ def test_inventory_revalidates_changed_reports_and_only_fills_missing(monkeypatc
     )
     assert result["existing"] == 2 and result["success"] == 2
     assert result["counts"] == {"90-100": 4}
-    assert requested == ["STALE", "NEW"]
+    assert sorted(requested) == ["NEW", "STALE"]
     assert {path.name for path in reads} == {
         batch._build_batch_output_filename(code, 33, "Player") for code in ("STALE", "NEW")
     }
@@ -391,12 +466,9 @@ def test_validation_download_is_flat_and_rejects_wrong_report_region(monkeypatch
     client = FFLogsV2Client("id", "secret", server_region="NA")
     requested = []
 
-    def metadata(code, *, player_fight_id=None):
+    def metadata(code):
         requested.append(code)
-        return replace(
-            analysis_meta, code=code, region="CN" if code == "WRONG" else "NA",
-            players=[{"id": 1, "name": "Player"}],
-        )
+        return replace(analysis_meta, code=code, region="CN" if code == "WRONG" else "NA")
 
     monkeypatch.setattr(client, "get_report_fights", metadata)
     monkeypatch.setattr(client, "get_fight_events", lambda *args, **kwargs: [])

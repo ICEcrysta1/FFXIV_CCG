@@ -2,6 +2,7 @@
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 from ccg_config.json_br import JSON_BROTLI_SUFFIX, is_brotli_json, write_json_br
 
@@ -51,7 +52,8 @@ def download_single(
     else:
         logger.info("共 %d 场战斗, 全部保留", len(meta.fights))
 
-    _fetch_contents(client, meta, fight, source_id, mode, result)
+    with ThreadPoolExecutor(max_workers=1) as damage_pool:
+        _fetch_contents(client, meta, fight, source_id, mode, result, damage_pool=damage_pool)
     output_path = output or os.path.join(
         output_dir, _build_output_filename(report_code, result["fight_id"], source_id),
     )
@@ -62,23 +64,29 @@ def download_single(
 
 def _fetch_contents(
     client: FFLogsV2Client, meta: ReportMeta, fight: FightInfo | None,
-    source_id: int | None, mode: str, result: dict,
+    source_id: int | None, mode: str, result: dict, *, damage_pool: ThreadPoolExecutor,
 ) -> None:
     if mode == "damage-only":
         if not fight or not source_id:
             raise ValueError("拉取伤害表需要 --fight 和 --source")
         result["damage_table"] = client.get_damage_table(meta.code, fight, source_id)
         return
-    if mode != "events-only" and source_id and fight:
-        try:
-            result["damage_table"] = client.get_damage_table(meta.code, fight, source_id)
-        except Exception as error:  # noqa: BLE001 -- 伤害表失败时仍保留完整事件
-            logger.warning("伤害表获取失败: %s", error)
-    # 分析器需要整场事实，选定玩家只用于训练索引与伤害表。
-    if fight:
-        events = client.get_fight_events(meta.code, fight, require_complete=True)
-    else:
-        events = client.get_report_events(
-            meta.code, end_time=meta.report["end"] - meta.report["start"], require_complete=True,
-        )
+    damage = (
+        damage_pool.submit(client.get_damage_table, meta.code, fight, source_id)
+        if mode != "events-only" and source_id and fight else None
+    )
+    try:
+        # 分析器需要整场事实，选定玩家只用于训练索引与伤害表。
+        if fight:
+            events = client.get_fight_events(meta.code, fight, require_complete=True)
+        else:
+            events = client.get_report_events(
+                meta.code, end_time=meta.report["end"] - meta.report["start"], require_complete=True,
+            )
+    finally:
+        if damage is not None:
+            try:
+                result["damage_table"] = damage.result()
+            except Exception as error:  # noqa: BLE001 -- 伤害表失败时仍保留完整事件
+                logger.warning("伤害表获取失败: %s", error)
     _attach_analysis_events(result, events)

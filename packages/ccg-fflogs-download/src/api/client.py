@@ -1,6 +1,7 @@
 """FFLogs V2 OAuth、GraphQL 查询、事件分页与排行 API。"""
 
 import logging
+from threading import Lock
 
 from curl_cffi import requests as cf_requests
 
@@ -54,6 +55,7 @@ class FFLogsV2Client:
         self._server_region = server_region
         self._gql_url = self.CN_GQL_URL if server_region == "CN" else self.GQL_URL
         self._token: str | None = None
+        self._token_lock = Lock()
         self._cancelled = False
         self._session: cf_requests.Session | None = None
 
@@ -63,7 +65,7 @@ class FFLogsV2Client:
         return self._server_region
 
     def _http_session(self) -> cf_requests.Session:
-        """单客户端复用 HTTP 连接，避免每个分页请求重新建立连接。"""
+        """复用 curl_cffi 会话，各线程使用独立的 curl 连接。"""
         if self._session is None:
             self._session = cf_requests.Session()
         return self._session
@@ -78,23 +80,24 @@ class FFLogsV2Client:
         self._cancelled = True
 
     def _ensure_token(self) -> str:
-        if self._token:
+        with self._token_lock:
+            if self._token:
+                return self._token
+            resp = self._http_session().post(
+                self.TOKEN_URL,
+                json={
+                    "grant_type": "client_credentials",
+                    "client_id": self._client_id,
+                    "client_secret": self._client_secret,
+                },
+                impersonate=BROWSER_FINGERPRINT,
+                timeout=DEFAULT_REQUEST_TIMEOUT,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            self._token = data["access_token"]
+            logger.info("V2 token 已获取，有效期 %ds", data.get("expires_in", 0))
             return self._token
-        resp = self._http_session().post(
-            self.TOKEN_URL,
-            json={
-                "grant_type": "client_credentials",
-                "client_id": self._client_id,
-                "client_secret": self._client_secret,
-            },
-            impersonate=BROWSER_FINGERPRINT,
-            timeout=DEFAULT_REQUEST_TIMEOUT,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        self._token = data["access_token"]
-        logger.info("V2 token 已获取，有效期 %ds", data.get("expires_in", 0))
-        return self._token
 
     def query(self, gql: str, variables: dict | None = None) -> dict:
         """向当前数据源地区的固定端点执行 GraphQL 查询。"""
@@ -161,6 +164,15 @@ class FFLogsV2Client:
         if player_fight_id is not None:
             meta.players = _extract_report_players(report.get("playerDetails"))
         return meta
+
+    def _get_fight_players(self, report_code: str, fight_id: int) -> list[dict]:
+        report_code = _validate_report_code(report_code)
+        fight_id = validate_integer(fight_id, "fight_id", minimum=1)
+        data = self.query(f"""query {{ reportData {{ report(code: "{report_code}") {{
+            playerDetails(fightIDs: [{fight_id}])
+        }} }} }}""")
+        report = data.get("reportData", {}).get("report") or {}
+        return _extract_report_players(report.get("playerDetails"))
 
     def get_report_events(
         self,
