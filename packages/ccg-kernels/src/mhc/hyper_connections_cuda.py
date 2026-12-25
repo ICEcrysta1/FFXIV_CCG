@@ -1,4 +1,4 @@
-"""训练专用残差混合核；由 CUDA 路径延迟导入，CPU 与导出不依赖 Triton。"""
+"""残差混合核，由 CUDA 路径延迟导入，CPU 与导出不依赖 Triton。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,34 @@ import triton
 import triton.language as tl
 from torch.library import register_autograd, triton_op, wrap_triton
 from triton.language.extra.cuda import libdevice
+
+
+@triton.jit
+def _sinkhorn4_kernel(x, output, count, iterations: tl.constexpr, eps: tl.constexpr, block: tl.constexpr):
+    token = tl.program_id(0) * block + tl.arange(0, block)
+    index = token[:, None] * 16 + tl.arange(0, 16)[None, :]
+    mask = token[:, None] < count
+    values = tl.reshape(tl.load(x + index, mask, 0.0), (block, 4, 4))
+    # 保持 PyTorch FP32 对连续轴和跨行轴各自的归约顺序。
+    for i in tl.range(iterations, loop_unroll_factor=1):
+        if i > 0:
+            ac, bd = tl.split(tl.reshape(values, (block, 4, 2, 2)))
+            a, c = tl.split(ac)
+            b, d = tl.split(bd)
+            values = tl.div_rn(values, ((a + c) + (b + d) + eps)[:, :, None])
+        ac, bd = tl.split(tl.reshape(tl.permute(values, 0, 2, 1), (block, 4, 2, 2)))
+        a, c = tl.split(ac)
+        b, d = tl.split(bd)
+        values = tl.div_rn(values, (a + b + c + d + eps)[:, None, :])
+    tl.store(output + index, tl.reshape(values, (block, 16)), mask)
+
+
+def sinkhorn4(values: torch.Tensor, iterations: int, eps: float) -> torch.Tensor:
+    """回放保留原生 softmax 和门控，只融合反复的行列归一化。"""
+    count = values.numel() // 16
+    result = torch.empty_like(values)
+    _sinkhorn4_kernel[(triton.cdiv(count, 32),)](values, result, count, iterations, eps, 32, num_warps=1)
+    return result
 
 
 @triton.jit

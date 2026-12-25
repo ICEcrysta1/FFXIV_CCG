@@ -10,6 +10,7 @@ class MetricAccumulator:
 
     def __init__(self, names: Sequence[str], *, device):
         self.names = tuple(names)
+        self.display_names = self.names
         # 与原来的 Python float 累加精度一致，避免长 epoch 的低精度累计误差。
         self.totals = torch.zeros(len(self.names), dtype=torch.float64, device=device)
         self.weight = 0
@@ -29,7 +30,7 @@ class MetricAccumulator:
         self.totals.add_(values, alpha=weight)
         self.weight += weight
         if counts:
-            # 分组指标各有分母，按 [命中数, 有效标签数] 累加，不再乘整批样本数。
+            # 按各指标的分子和分母累加，不再乘整批样本数。
             if self.counts is None:
                 self.count_names = tuple(counts)
                 self.counts = self.totals.new_zeros((len(counts), 2))
@@ -40,9 +41,9 @@ class MetricAccumulator:
         totals = iter(values.cpu().tolist())
         metrics = {name: next(totals) / max(1, self.weight) for name in self.names}
         for name in self.count_names:
-            hits, valid = next(totals), next(totals)
+            total, valid = next(totals), next(totals)
             if valid:
-                metrics[name] = hits / valid
+                metrics[name] = total / valid
         return metrics
 
 

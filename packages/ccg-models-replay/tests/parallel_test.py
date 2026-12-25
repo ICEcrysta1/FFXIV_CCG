@@ -86,8 +86,43 @@ def test_bounded_parallel_batches_preserve_order_and_cache_layout(fake_engine):
         assert seen == [0, 1, 2]
         assert list(results) == list(range(1, 7))
         assert max(batch["history_mask"].shape[0] for batch in policy.batches) == 3
-        assert all(policy.cache_changes)
+        assert policy.cache_changes == [True] * 3
     assert pool.engine.closed
+
+
+def test_cache_rows_follow_survivors_until_a_client_resets(fake_engine):
+    policy = FakePolicy()
+
+    def worker(slot, client, engine):
+        client.configure_cache(True)
+        for step in range((4, 1, 2, 4, 3)[slot]):
+            if slot == 3 and step == 3:
+                client.configure_cache(True)
+            client.raw_logits(sample(slot), ("a", "b"))
+
+    with ParallelRollouts(policy, job_tag="test", workers=5) as pool:
+        list(pool.map(worker, range(5)))
+    first, second, third, last = [batch["_kv_cache_slots"] for batch in policy.batches]
+    assert len(set(first)) == 5
+    assert second == [first[0], first[2], first[3], first[4]]
+    assert third == [first[0], first[3], first[4]]
+    assert last[0] is first[0] and last[1] not in first
+    assert policy.cache_changes == [True]
+
+
+def test_each_backend_batches_its_own_trajectories(fake_engine):
+    first, second = FakePolicy(), FakePolicy()
+
+    def worker(slot, client, engine):
+        client.configure_cache(True)
+        for _ in range((3, 1, 2)[slot]):
+            client.raw_logits(sample(slot), ("a", "b"))
+
+    with ParallelRollouts(first, job_tag="test", workers=3) as pool:
+        list(pool.map(worker, range(3), policy_factory=lambda slot: (first, second, first)[slot]))
+    start, middle, end = [batch["_kv_cache_slots"] for batch in first.batches]
+    assert len(start) == 2 and middle == start and end == start[:1]
+    assert second.batches[0]["_kv_cache_slots"][0] not in start
 
 
 def test_collation_preserves_masks_and_variable_lengths():

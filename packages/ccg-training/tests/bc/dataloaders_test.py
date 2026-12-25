@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import ccg_training.bc.dataloaders as dataloaders_module
 import pytest
+from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.training import (
     ActionQualityLossConfig,
     MTPConfig,
     RunConfig,
     ValuePreferenceConfig,
 )
-from ccg_fixtures.model import (
-    make_training_dataset,
-)
+from ccg_data.encoding.context_encoding import ContextEncoder
+from ccg_fixtures.model import make_training_dataset
 from ccg_fixtures.training_cache import make_demo_pt
-from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.mtp.prediction import MultiTokenPrediction
+from ccg_kernels.pytorch.backend import DataLoader, torch
+from ccg_models.model import CausalPolicyModel
+from ccg_training.bc.epochs import validate
 
 
 @pytest.mark.parametrize("quality_enabled", [False, True])
@@ -73,6 +77,32 @@ def test_mtp_targets_follow_the_same_setting_in_training_and_validation(tmp_path
         assert validation["mtp_targets"].tolist() == [[validation["label_index"][1].item(), -100], [-100, -100]]
     else:
         assert "mtp_targets" not in training and "mtp_targets" not in validation
+
+
+def test_dense_validation_matches_individual_decisions_across_resets_and_fights(tmp_path):
+    train = make_demo_pt(tmp_path, ["fire_iii"], fight_id="train")
+    val = [make_demo_pt(tmp_path, ["fire_iii"] + ["fire_iv"] * n, fight_id=f"val{n}") for n in (3, 1)]
+    config = RunConfig(
+        raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage", pin_memory=False,
+        batch_size=2, mtp=MTPConfig(enabled=True, depth=2),
+        model=ModelConfig(d_model=16, n_layers=1, n_heads=2, ff_dim=24, context_capacity=8, history_reset_keep=1),
+        history_truncation_enabled=True, history_truncation_probability=1.0, history_min_recent=1,
+    )
+    _, dense, _, dataset = dataloaders_module.build_dataloaders(
+        [train], config, validation_paths=val, cache_dir=tmp_path / ".cache",
+        int_dtype=torch.int32, float_dtype=torch.float32,
+    )
+    assert [i for batch in dense.batch_sampler for window in batch for i in window] == list(range(len(dataset)))
+    assert not dense.collate_fn.history_truncation_enabled
+    single = DataLoader(dataset, batch_size=1, collate_fn=dense.collate_fn)
+    torch.manual_seed(63)
+    model = CausalPolicyModel(DataSpec.from_dataset(dataset), config.model, vocab_size=dataset.skill_vocab.size())
+    model.mtp = MultiTokenPrediction(config.model, depth=2)
+    encoder = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout)
+    expected = validate(model, single, torch.device("cpu"), context_encoder=encoder)
+    actual = validate(model, dense, torch.device("cpu"), context_encoder=encoder)
+    assert "mtp_2_top3_accuracy" in actual
+    assert actual == pytest.approx(expected, abs=1e-6)
 
 
 def test_build_dataloaders_rejects_empty_inputs_and_missing_skill_values(tmp_path, monkeypatch):

@@ -157,11 +157,18 @@ class CausalPolicyModel(nn.Module):
                 current_hidden = result.hidden
             else:
                 with torch.no_grad():
-                    hidden, self._kv_cache = encode_with_kv_cache(
+                    slots = batch.get("_kv_cache_slots")
+                    hidden, cache = encode_with_kv_cache(
                         self.encoder,
                         encoded,
-                        self._kv_cache,
+                        self._kv_cache if slots is None else TransformerKVCache.from_slots(slots),
+                        capacity=self.config.context_capacity - 1,
                     )
+                    if slots is None:
+                        self._kv_cache = cache
+                    else:
+                        for i, slot in enumerate(slots):
+                            slot.batch, slot.row = cache, i
                 current_hidden = hidden[:, 0, :]
         with self._debug_stage("lm_head"):
             logits = self._score_current_hidden(current_hidden, batch)

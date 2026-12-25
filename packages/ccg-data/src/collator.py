@@ -41,7 +41,8 @@ class TrainingCollator:
         self.history_min_recent = int(history_min_recent)
         self._require_quality_percentile = bool(require_quality_percentile)
         self._plan_packing = plan_packing
-        self._rng = rng or random
+        # forkserver 要序列化合批器，默认随机数模块在 worker 内取用。
+        self._rng = rng
         precision = load_tensor_dtypes() if (int_dtype is None or index_dtype is None or float_dtype is None) else None
         self._int_dtype = int_dtype if int_dtype is not None else precision.int_dtype
         self._index_dtype = index_dtype if index_dtype is not None else precision.index_dtype
@@ -133,15 +134,16 @@ class TrainingCollator:
         # 只有首个待预测状态之前的历史可裁短，窗口内所有决策必须保留。
         protected = len(sample["_decisions"]) - 1 if "_decisions" in sample else 0
         history_length = int(sample["history_length"]) - protected
+        rng = random if self._rng is None else self._rng
         if (
             history_length <= self.history_min_recent
             or not self.history_truncation_enabled
             or self.history_truncation_probability <= 0.0
-            or self._rng.random() >= self.history_truncation_probability
+            or rng.random() >= self.history_truncation_probability
         ):
             return sample
 
-        keep_length = self._rng.randint(self.history_min_recent, history_length - 1)
+        keep_length = rng.randint(self.history_min_recent, history_length - 1)
         keep_length = fit_history_suffix_length(keep_length + protected, **sample["_history_budget"])
         if keep_length < protected:
             return sample

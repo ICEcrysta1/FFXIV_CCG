@@ -77,7 +77,7 @@ def evaluate_none_pps(
     cache_was_enabled = model._kv_cache_enabled
 
     def run_empty(_item, policy, engine):
-        policy.configure_cache(cache_was_enabled)
+        policy.configure_cache(pps_config.use_kv_cache)
         with engine.create_backend(max_history=None, fight_remaining=pps_config.duration_seconds) as backend:
             batcher = LiveBatchBuilder(
                 backend=backend,
@@ -294,10 +294,8 @@ def _run_rollout(
                 "PPS action order mismatch: "
                 f"live={action_keys!r} cache={expected_action_keys!r}"
             )
-        logits = policy.raw_logits(batch, action_keys)[0]
-        legal_mask = batch["action_legal_mask"][0].bool()
-        selected_index, has_legal_action = _select_legal_action(logits, legal_mask)
-        if not has_legal_action:
+        selected_index = _select_legal_action(policy, batch, action_keys)
+        if selected_index is None:
             advanced = scheduler.advance_to_next_decision(state, end_time=end_time)
             if advanced is None:
                 raise RuntimeError("PPS live state has no legal action")
@@ -329,10 +327,10 @@ def _run_rollout(
     )
 
 
-def _select_legal_action(
-    logits: torch.Tensor,
-    legal_mask: torch.Tensor,
-) -> tuple[int, bool]:
-    """整批分数已回到 CPU，每条轨迹按自己的合法动作选 Top-1。"""
-    selected_index = logits.masked_fill(~legal_mask, float("-inf")).argmax()
-    return int(selected_index), bool(legal_mask.any())
+def _select_legal_action(policy, batch, action_keys) -> int | None:
+    """没有合法动作时只推进模拟时钟，不占用模型推理批次。"""
+    legal = batch["action_legal_mask"][0].bool()
+    if not legal.any():
+        return None
+    logits = policy.raw_logits(batch, action_keys)[0]
+    return int(logits.masked_fill(~legal, float("-inf")).argmax())

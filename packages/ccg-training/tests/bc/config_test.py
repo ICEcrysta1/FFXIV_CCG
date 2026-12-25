@@ -475,7 +475,7 @@ def test_load_run_config_parses_pps_settings(tmp_path, monkeypatch):
     assert config.pps.enabled is False
     assert config.pps.duration_seconds == 64.5
     assert config.pps.normalization == pytest.approx(800.0)
-    assert config.pps.use_kv_cache is False
+    assert config.pps.use_kv_cache is True
 
 
 @pytest.mark.parametrize("field", ("duration_seconds", "normalization"))

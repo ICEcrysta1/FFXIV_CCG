@@ -202,26 +202,17 @@ def test_real_pps_counts_queued_gcds_and_masks_policy_wait(cs_backend, monkeypat
     assert [item.queued for item in submissions] == [False, True, True]
 
 
-@pytest.mark.parametrize(
-    ("logits", "legal", "expected_index", "expected_has_legal"),
-    (
-        ([1.0, 10.0, 2.0], [True, False, True], 2, True),
-        ([1.0, 10.0], [False, False], 0, False),
-    ),
-)
-def test_select_legal_action_returns_index_and_legality(
-    logits,
-    legal,
-    expected_index,
-    expected_has_legal,
-):
-    selected_index, has_legal = _select_legal_action(
-        torch.tensor(logits),
-        torch.tensor(legal),
-    )
+def test_select_legal_action_only_requests_logits_when_a_choice_exists():
+    def infer(batch, keys):
+        assert batch["action_legal_mask"].any()
+        return torch.tensor([[1.0, 10.0, 2.0]])
 
-    assert selected_index == expected_index
-    assert has_legal is expected_has_legal
+    policy = SimpleNamespace(raw_logits=infer)
+    keys = ("a", "b", "c")
+    batch = {"action_legal_mask": torch.tensor([[True, False, True]])}
+    assert _select_legal_action(policy, batch, keys) == 2
+    batch["action_legal_mask"].zero_()
+    assert _select_legal_action(policy, batch, keys) is None
 
 
 def test_pps_rollout_counts_output_gcds_and_includes_dot_potency():

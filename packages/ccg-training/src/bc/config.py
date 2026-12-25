@@ -91,7 +91,7 @@ def _parse_pps_config(training: dict[str, object]) -> PpsConfig:
         normalization=_positive_number(
             raw.get("normalization", PpsConfig.normalization), "training.pps.normalization"
         ),
-        use_kv_cache=resolve_env_bool(VAL_PPS_USE_KV_CACHE_ENV, default=False),
+        use_kv_cache=resolve_env_bool(VAL_PPS_USE_KV_CACHE_ENV, default=PpsConfig.use_kv_cache),
     )
 
 
