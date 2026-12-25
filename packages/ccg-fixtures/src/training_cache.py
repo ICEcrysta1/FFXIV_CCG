@@ -107,7 +107,7 @@ def make_illegal_action_pt(tmp_path: Path) -> Path:
         "duration": 12.0,
         "scene_context": build_test_scene_context(
             targetable_tokens=[
-                targetable_window_token(0.0, 12.0, targetable=False, segment_kind="downtime"),
+                targetable_window_token(0.0, 12.0, targetable=True, segment_kind="combat"),
             ],
             forced_movement_tokens=[
                 forced_movement_window_token(0.0, 2.0),
@@ -121,10 +121,12 @@ def make_illegal_action_pt(tmp_path: Path) -> Path:
                 "time_offset": 0.0,
                 "request_time_offset": 0.0,
                 "time_gap": 0.0,
-                "action_key": "lucid_dreaming",
+                "action_key": "blizzard_iii",
+                "actual_cast_seconds": 0.0,
                 "fight_remaining": 12.0,
                 "anchor": "combat",
-            }
+            },
+            {"request_time_offset": 2.5, "action_key": "umbral_soul"},
         ],
     }
     payload = _build_training_samples(fight_payload)

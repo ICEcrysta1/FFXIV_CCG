@@ -197,9 +197,6 @@ impl EngineRules {
     ) -> Result<ActionSubmissionPlan, String> {
         let validation = self.validate_resources(state, skill, actual_cast_seconds_override)?;
         let now = state.time();
-        if !validation.ok {
-            return Ok(ActionSubmissionPlan::rejected(now, validation.reason));
-        }
         let charge = if self.system.has_available_charge(state, skill) {
             Some(now)
         } else {
@@ -210,6 +207,7 @@ impl EngineRules {
             skill.kind,
             charge,
             self.project.engine_timing.action_queue_window_seconds,
+            (!validation.ok).then_some(validation.reason),
         ))
     }
 

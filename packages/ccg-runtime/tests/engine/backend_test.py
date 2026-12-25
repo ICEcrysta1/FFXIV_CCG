@@ -317,7 +317,8 @@ def test_observations_are_independent_after_caller_mutation_and_reset(format):
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=2) as backend:
         assert backend.submit_action(0, "blizzard_iii").accepted
         backend.advance_to(4)
-        backend.record_policy_action(4, "ogcd_wait")
+        with pytest.raises(RuntimeError, match="action window"):
+            backend.record_policy_action(4, "ogcd_wait")
         first = backend.observe_at(4, format=format).context
         expected = deepcopy(first)
         if format == "vector":
@@ -340,9 +341,9 @@ def test_sixteen_python_threads_share_one_engine_without_context_leaks(job, acti
             backend.apply_external_events([{
                 "timestamp": timestamp, "event_kind": "target_count_changed", "target_count": 1 + index % 3,
             }])
-            assert backend.submit_action(timestamp, action).accepted
-            backend.advance_to(timestamp + 4)
-            backend.record_policy_action(timestamp + 4, "ogcd_wait")
+            assert backend.submit_action(timestamp, action, actual_cast_seconds=0.0).accepted
+            backend.advance_to(timestamp + 0.6)
+            backend.record_policy_action(timestamp + 0.6, "ogcd_wait")
             context = backend.observe_at(timestamp + 4, format="vector")
             assert isinstance(context.context, dict)
             assert len(context.context["skill_history_context"]) <= 4
@@ -380,7 +381,7 @@ def test_capacity_reset_close_and_failed_creation_are_isolated(require_engine):
         with pytest.raises(RuntimeError, match="capacity reached"):
             engine.create_backend(max_history=4)
         assert engine.active_count == 2
-        assert first.submit_action(0, "fire_iii").accepted
+        assert first.submit_action(0, "fire_iii", actual_cast_seconds=0.0).accepted
         first.record_policy_action(0, "ogcd_wait")
         with pytest.raises(RuntimeError):
             first.init(actual_base_gcd=float("nan"))
@@ -559,7 +560,7 @@ def test_death_returns_special_token_without_changing_model_inputs(require_engin
         ])
         assert ordinary.token is None
         assert ordinary.history_cursor is None
-        assert backend.history_markers == ()
+        assert "history_markers" not in backend.observe_at(0.0, format="vector").context
         assert backend.submit_action(0.0, "fire_iii").accepted
         assert backend.submit_action(4.0, "high_thunder").accepted
 
@@ -570,11 +571,15 @@ def test_death_returns_special_token_without_changing_model_inputs(require_engin
         assert death.accepted
         assert death.token == "<dead/>"
         assert death.history_cursor == 2
-        assert backend.history_markers == ({"token": "<dead/>", "timestamp": 6.0, "after_history_length": 2},)
-        frozen_markers = backend.history_markers
-        backend.history_markers[0]["after_history_length"] = -1
-        assert backend.history_markers == frozen_markers
         context = backend.observe_at(6.0, format="vector").context
+        frozen_markers = context["history_markers"]
+        expected = [{"token": "<dead/>", "timestamp": 6.0, "after_history_length": 2}]
+        assert frozen_markers == expected
+        assert not any(context["action_legal_mask"])
+        delta = backend.observe_vector_delta_at(6.0, after_sequence=2).context
+        assert delta["history_markers"] == expected
+        delta["history_markers"][0]["after_history_length"] = -1
+        assert backend.observe_at(6.0, format="vector").context == context
         current = context["current_state_context"]
         token = current["tokens"][0]
         assert sum(len(values) for values in token.values()) == 230
@@ -589,5 +594,5 @@ def test_death_returns_special_token_without_changing_model_inputs(require_engin
             assert all(value == 0 for key, value in fields[group].items() if key.startswith("request_state."))
         assert fields["target_buff_state"]["request_state.target.high_thunder.active"] == 1
         backend.init()
-        assert backend.history_markers == ()
-        assert frozen_markers == ({"token": "<dead/>", "timestamp": 6.0, "after_history_length": 2},)
+        assert "history_markers" not in backend.observe_at(0.0, format="vector").context
+        assert frozen_markers == expected

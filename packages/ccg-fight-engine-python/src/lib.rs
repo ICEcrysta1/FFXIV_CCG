@@ -15,7 +15,7 @@ use fight_engine::engine::sessions::{
 use fight_engine::state::ExternalCombatEvent;
 use fight_engine_black_mage::BlackMage;
 use fight_engine_machinist::Machinist;
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use serde_json::Value;
@@ -88,7 +88,7 @@ impl PythonDecisionTiming {
     }
 
     fn gcd_request_delay(&self, remaining: f64) -> f64 {
-        self.0.gcd_request_delay(remaining)
+        ccg_gcd_ogcd::gcd_request_delay(remaining, self.0.gcd_request_lead_seconds)
     }
 
     fn initial_timestamp(&self) -> f64 {
@@ -118,10 +118,17 @@ impl PythonDecisionTiming {
         accepted: f64,
         cast_remaining: f64,
         gcd_remaining: f64,
+        weave_remaining: f64,
         is_gcd: bool,
     ) -> f64 {
         self.0
-            .after_action(accepted, cast_remaining, gcd_remaining, is_gcd)
+            .after_action(
+                accepted,
+                cast_remaining,
+                gcd_remaining,
+                weave_remaining,
+                is_gcd,
+            )
             .timestamp
     }
 }
@@ -386,7 +393,7 @@ impl PythonSession {
                         .ok_or("原生回放缺少观测序列")?,
                 )
             })
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(PyValueError::new_err)?;
         Ok(PyBytes::new(py, &packet))
     }
 

@@ -18,7 +18,6 @@ from ccg_runtime.engine.backend import InProcessEngine, decision_clock
 from ccg_runtime.engine.scheduler import (
     DECISION_TIME_EPSILON,
     DecisionScheduler,
-    is_gcd_decision,
 )
 from ccg_runtime.engine.types import ObservationResult
 
@@ -122,9 +121,6 @@ class ReplaySnapshot:
 
     canonical: dict[str, object]
     reference_row: ReplayRow
-    # 调度阶段只用于调用方动作过滤，不作为模型数值输入。
-    gcd_phase: bool
-    history_markers: tuple[dict[str, object], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -320,7 +316,6 @@ class AutoregressiveReplay:
             max_history=config.max_history,
             model_config=self._session.backend.model_config,
             action_keys=self.data_spec.action_keys,
-            action_is_gcd=self.data_spec.action_is_gcd,
         )
 
     def run(self) -> ReplayResult:
@@ -357,10 +352,8 @@ class AutoregressiveReplay:
                 for snapshot in snapshots:
                     row = self._predict_from_canonical(
                         snapshot.canonical,
-                        gcd_phase=snapshot.gcd_phase,
                         gcd_step=snapshot.reference_row.gcd_step,
                         max_history=history_limit,
-                        history_markers=snapshot.history_markers,
                     )
                     rows.append(
                         replace(
@@ -443,15 +436,11 @@ class AutoregressiveReplay:
                     f"({max_event_count}) before reaching the requested target"
                 )
             decision_canonical = self._state_machine.observe_at(state.timestamp, format="vector").context
-            decision_markers = self._state_machine.history_markers
-            gcd_phase = is_gcd_decision(state)
             try:
                 row = self._predict_from_canonical(
                     decision_canonical,
-                    gcd_phase=gcd_phase,
                     gcd_step=state.context["gcd_index"],
                     max_history=self.config.max_history,
-                    history_markers=decision_markers,
                 )
             except NoLegalActionError:
                 state = scheduler.step(state, None, end_time=end_time)
@@ -460,7 +449,7 @@ class AutoregressiveReplay:
             row = replace(row, gcd_step=state.context["gcd_index"])
             if capture_snapshots:
                 snapshots.append(
-                    ReplaySnapshot(decision_canonical, row, gcd_phase, decision_markers)
+                    ReplaySnapshot(decision_canonical, row)
                 )
             rows.append(row)
         if max_gcds is not None and state.context["gcd_index"] < max_gcds:
@@ -476,16 +465,12 @@ class AutoregressiveReplay:
         self,
         canonical: dict[str, object],
         *,
-        gcd_phase: bool,
         gcd_step: int,
         max_history: int | None,
-        history_markers=(),
     ) -> ReplayRow:
         batch, action_keys = self.batcher.build_from_canonical(
             canonical,
-            gcd_phase=gcd_phase,
             max_history=max_history,
-            history_markers=history_markers,
         )
         raw_logits = self.backend.raw_logits(batch, action_keys)
         logits = apply_repetition_penalty(

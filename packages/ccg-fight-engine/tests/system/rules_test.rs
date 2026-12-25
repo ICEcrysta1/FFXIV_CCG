@@ -122,7 +122,8 @@ fn common_validation_preserves_lock_order_and_queue_exceptions() {
         let mut queue = 0.0;
         match name {
             "dead" => {
-                state.is_dead = true;
+                let death = external(&state, ExternalEventKind::PlayerDeath);
+                rules.apply_external_event(&mut state, &death).unwrap();
                 state.set_boss_targetable(false);
             }
             "boss" => {
@@ -166,16 +167,15 @@ fn common_validation_preserves_lock_order_and_queue_exceptions() {
             _ => {}
         }
         let mut result = rules.validate_common_action(&state, &action, instant);
-        if result.ok {
-            let plan = state.window.submission(
-                state.time(),
-                action.kind,
-                Some(if charge { 0.0 } else { 1.0 }),
-                queue,
-            );
-            result.ok = plan.accepted;
-            result.reason = plan.reason;
-        }
+        let plan = state.window.submission(
+            state.time(),
+            action.kind,
+            Some(if charge { 0.0 } else { 1.0 }),
+            queue,
+            (!result.ok).then_some(result.reason),
+        );
+        result.ok = plan.accepted;
+        result.reason = plan.reason;
         cases.push(json!({"name": name, "result": result}));
     }
     assert_equivalent(&fixture()["validation"], &json!(cases), "root");
@@ -425,7 +425,7 @@ fn apply_external(rules: &SystemRules, timeline: &mut Timeline, external: Extern
 fn lifecycle_projection(timeline: &Timeline, name: &str) -> Value {
     let state = timeline.state();
     json!({
-        "name":name,"time":state.time(),"mp":state.mp,"is_dead":state.is_dead,
+        "name":name,"time":state.time(),"mp":state.mp,"is_dead":state.window.is_dead(),
         "natural_mp_last_tick_at":state.natural_mp_last_tick_at,"boss_targetable":state.boss_targetable(),
         "is_moving":state.is_moving,"target_count":state.target_count,"statuses":statuses(state),
         "dots":state.dots.iter().map(|(key,dot)| (key,json!({"expires_at":dot.expires_at,"next_tick_at":dot.next_tick_at,"potency_per_tick":dot.potency_per_tick}))).collect::<BTreeMap<_,_>>(),
@@ -620,7 +620,8 @@ fn system_rules_never_modify_job_owned_state() {
     };
     assert!(rules.settle_status_expired(&mut state, &foreign).is_err());
     rules.grant_status(&mut state, "probe", None, None).unwrap();
-    rules.apply_death(&mut state);
+    let death = external(&state, ExternalEventKind::PlayerDeath);
+    rules.apply_external_event(&mut state, &death).unwrap();
     assert!(state.statuses.is_empty());
     assert_eq!(state.job, job);
     assert!(

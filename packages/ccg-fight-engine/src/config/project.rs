@@ -615,6 +615,7 @@ pub struct PolicyActionDefinition {
 
 #[derive(Clone, Debug)]
 pub struct PolicyActionRegistry {
+    pub gcd_request_lead_seconds: f64,
     ordered: Vec<PolicyActionDefinition>,
     by_key: BTreeMap<String, usize>,
 }
@@ -623,6 +624,7 @@ impl PolicyActionRegistry {
     pub fn new(
         actions: Vec<PolicyActionDefinition>,
         skill_book: &SkillBook,
+        gcd_request_lead_seconds: f64,
     ) -> Result<Self, String> {
         let mut by_key = BTreeMap::new();
         let mut ids = BTreeSet::new();
@@ -647,6 +649,7 @@ impl PolicyActionRegistry {
             }
         }
         Ok(Self {
+            gcd_request_lead_seconds,
             ordered: actions,
             by_key,
         })
@@ -671,7 +674,12 @@ impl PolicyActionRegistry {
                 tags: optional_string_list(action, "tags")?,
             });
         }
-        Self::new(definitions, skill_book)
+        let timing = require_mapping(&data, "decision_timing", &context)?;
+        Self::new(
+            definitions,
+            skill_book,
+            number(timing, "gcd_request_lead_seconds", &context)?,
+        )
     }
 
     pub fn actions(&self) -> &[PolicyActionDefinition] {

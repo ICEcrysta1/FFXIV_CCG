@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-from collections import deque
 from dataclasses import asdict
 
 from ccg_config.versions import TRAINING_SAMPLE_SCHEMA_VERSION
@@ -51,7 +49,6 @@ def build_training_samples(
         backend, requests, facts, fight_duration=fight_duration, policy_action_key=OGCD_WAIT_ACTION_KEY,
     )
     history = HistoryPrefixInterner()
-    pending_actions: deque[str] = deque()
     history_markers: list[dict[str, object]] = []
     samples: list[dict[str, object]] = []
     resolved_sequence: list[str] = []
@@ -61,14 +58,13 @@ def build_training_samples(
         raw_action = actions[source_index]
         timestamp = float(frame["timestamp"])
         context = rewrite_scene_player_state(frame["context"], scene_state_at=scheduler.state_at)
-        history_start = history.cursor
         history.append_delta(context)
         context["scene_context"] = scheduler.scene_context
         step_index = len(samples) + 1
         action_key = OGCD_WAIT_ACTION_KEY if frame["is_wait"] else str(raw_action["action_key"])
-        _validate_history_delta(
-            context, pending_actions, history_start, markers, step=step_index, action_key=action_key,
-        )
+        # 一个请求最多贡献一行，历史不能包含本次或未来的标签。
+        if history.cursor >= step_index:
+            raise AssertionError(f"label leak: history exceeds prior decisions at step={step_index}")
         history_markers.extend(markers)
         if frame["is_wait"]:
             sample = _wait_sample(context, timestamp, fight_duration)
@@ -80,7 +76,6 @@ def build_training_samples(
                     f"step={step_index}, action={action_key}, request_time={timestamp:.4f}, "
                     f"reason={submission['reason']}"
                 )
-            pending_actions.append(action_key)
             sample = _real_action_sample(
                 raw_action, skill_book.get(action_key), context, timestamp, submission, fight_duration,
             )
@@ -111,18 +106,7 @@ def _replay_facts(scheduler: SceneFactScheduler, external_events: object) -> lis
     facts = [asdict(fact) for fact in scheduler.facts_from(0.0)]
     if not isinstance(external_events, list):
         raise TypeError("external_events must be a list")
-    for event in external_events:
-        if (not isinstance(event, dict) or not {"timestamp", "event_kind"} <= set(event)
-                or set(event) - {"timestamp", "event_kind", "mp"}):
-            raise ValueError("external player events require timestamp, event_kind and optional revival mp")
-        timestamp = event["timestamp"]
-        if (event["event_kind"] not in {"player_death", "player_revived", "player_revived_lb3"} or isinstance(timestamp, bool)
-                or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp) or timestamp < 0.0):
-            raise ValueError("external player events require a finite, non-past timestamp")
-        if "mp" in event and (event["event_kind"] != "player_revived"
-                or isinstance(event["mp"], bool) or not isinstance(event["mp"], int) or event["mp"] < 0):
-            raise ValueError("only revival events accept non-negative integer mp")
-        facts.append({**event, "timestamp": float(timestamp)})
+    facts.extend(external_events)
     return sorted(facts, key=lambda fact: fact["timestamp"])
 
 
@@ -191,37 +175,3 @@ def _find_action_index(action_keys: list[str], action_key: str) -> int:
         return action_keys.index(action_key)
     except ValueError as exc:
         raise ValueError(f"action {action_key} is not present in action_keys") from exc
-
-
-def _validate_history_delta(
-    context, pending_actions: deque[str], start: int, markers, *, step: int, action_key: str,
-) -> None:
-    """新增技能必须按提交顺序生效。死亡只取消到该边界仍未生效的尾部。"""
-    if len(context["current_state_context"]["tokens"]) != 1:
-        raise AssertionError(
-            f"current request state must contain exactly one token: step={step}, action={action_key}"
-        )
-
-    # 三类历史的增量长度和游标已经由 HistoryPrefixInterner 校验。
-    history = context["skill_history_context"]
-    for marker in (*markers, None):
-        end = len(history)
-        if marker is not None:
-            end = marker["after_history_length"]
-            if marker["token"] != "<dead/>" or marker["step"] != step or not start <= end <= len(history):
-                raise AssertionError("death marker does not match the observed history boundary")
-        for index in range(start, end):
-            row = history[index]
-            skill_id = row.get("skill_id")
-            if skill_id is not None and float(skill_id) == 0.0:
-                continue
-            expected = pending_actions.popleft() if pending_actions else None
-            if str(row["skill_key"]) != expected:
-                raise AssertionError(
-                    "label leak: exported skill_history_context is not a prefix of the resolved "
-                    f"pre-label sequence: step={step}, action={action_key}, "
-                    f"history_index={index}, expected={expected}, actual={row['skill_key']}"
-                )
-        if marker is not None:
-            pending_actions.clear()
-        start = end

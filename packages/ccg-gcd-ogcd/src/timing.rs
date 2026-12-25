@@ -1,6 +1,8 @@
 // Copyright (C) 2026 ICE_crystal
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::{ActionKind, ActionWindow};
+
 const EPSILON: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug)]
@@ -20,12 +22,18 @@ pub struct NextDecision {
     pub weave: bool,
 }
 
-impl DecisionTiming {
-    pub fn gcd_request_delay(self, remaining: f64) -> f64 {
-        let delay = remaining - self.gcd_request_lead_seconds;
-        if delay > EPSILON { delay } else { 0.0 }
-    }
+#[derive(Default)]
+pub struct RequestAlignment {
+    pub wait_at: Option<f64>,
+    pub decision_at: Option<f64>,
+}
 
+pub fn gcd_request_delay(remaining: f64, lead: f64) -> f64 {
+    let delay = remaining - lead;
+    if delay > EPSILON { delay } else { 0.0 }
+}
+
+impl DecisionTiming {
     pub fn initial_timestamp(self) -> f64 {
         -self.ogcd_interval_seconds
     }
@@ -38,7 +46,7 @@ impl DecisionTiming {
         scene_event: Option<f64>,
         scene_end: Option<f64>,
     ) -> Option<f64> {
-        let delay = self.gcd_request_delay(gcd_remaining);
+        let delay = gcd_request_delay(gcd_remaining, self.gcd_request_lead_seconds);
         if delay > 0.0 {
             return Some(timestamp + delay);
         }
@@ -60,6 +68,7 @@ impl DecisionTiming {
         accepted: f64,
         cast_remaining: f64,
         gcd_remaining: f64,
+        weave_remaining: f64,
         is_gcd: bool,
     ) -> NextDecision {
         let (delay, reserve) = if is_gcd {
@@ -76,16 +85,58 @@ impl DecisionTiming {
         let mut key = self.jitter_seed ^ accepted.to_bits();
         let uniform = (next_u64(&mut key) >> 11) as f64 / (1u64 << 53) as f64;
         let candidate = delay + (2.0 * uniform - 1.0) * self.max_jitter_seconds;
-        let weave =
-            gcd_remaining - candidate > reserve.max(self.gcd_request_lead_seconds) + EPSILON;
+        let weave = weave_remaining > 0.0
+            && gcd_remaining - candidate > reserve.max(self.gcd_request_lead_seconds) + EPSILON;
         let offset = if weave {
             candidate
         } else {
-            delay.max(self.gcd_request_delay(gcd_remaining))
+            delay.max(gcd_request_delay(
+                gcd_remaining,
+                self.gcd_request_lead_seconds,
+            ))
         };
         NextDecision {
             timestamp: accepted + offset,
             weave,
+        }
+    }
+
+    // 先按在线时钟取样，再用日志选择插入或等待。实际请求时刻不参与采样。
+    pub fn align_request(
+        self,
+        window: &ActionWindow,
+        accepted: f64,
+        was_gcd: bool,
+        request: f64,
+        kind: ActionKind,
+        queue_seconds: f64,
+    ) -> RequestAlignment {
+        if window.is_dead() {
+            return RequestAlignment::default();
+        }
+        let next = self.after_action(
+            accepted,
+            window.cast_remaining(accepted),
+            window.gcd_remaining(accepted),
+            window.weave_window_remaining(accepted),
+            was_gcd,
+        );
+        let mut at = next.timestamp;
+        if at > request {
+            return RequestAlignment::default();
+        }
+        let wait = next.weave && (kind == ActionKind::Gcd || window.gcd_remaining(request) == 0.0);
+        let wait_at = wait.then_some(at);
+        if wait {
+            at += gcd_request_delay(window.gcd_remaining(at), self.gcd_request_lead_seconds);
+        }
+        let aligned = match kind {
+            ActionKind::Gcd => at <= request && request - at <= queue_seconds,
+            ActionKind::Ogcd => next.weave && !wait,
+        };
+        RequestAlignment {
+            wait_at,
+            decision_at: aligned.then_some(at),
         }
     }
 }

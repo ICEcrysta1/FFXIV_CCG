@@ -163,7 +163,6 @@ impl JobStateMachine for ProbeJob {
         }
         Ok(())
     }
-
     fn on_death(&self, state: &mut CombatState) -> Result<(), String> {
         self.runtime
             .resources
@@ -311,7 +310,7 @@ fn state_projection(simulator: &Simulator, previous_cursor: u64) -> Value {
         "time": state.time(), "mp": state.mp, "gcd_index": state.window.gcd_index(),
         "cast_ends_at": state.window.cast_ends_at(), "gcd_ready_at": state.window.gcd_ready_at(),
         "ogcds_weaved": state.window.ogcds_weaved(),
-        "is_dead": state.is_dead, "boss_targetable": state.boss_targetable(),
+        "is_dead": state.window.is_dead(), "boss_targetable": state.boss_targetable(),
         "is_moving": state.is_moving, "target_count": state.target_count,
         "cumulative_potency": state.cumulative_potency, "current_potency": state.current_potency,
         "cumulative_dot_potency": state.cumulative_dot_potency,
@@ -452,7 +451,7 @@ fn context_boundaries_preserve_order_and_at_least_csharp_precision() {
         state.mp = input["mp"].as_i64().unwrap() as i32;
         state.base_gcd = input["base_gcd"].as_f64();
         state.window = serde_json::from_value(json!({
-            "gcd_index": 0, "weaves": 0,
+            "gcd_index": 0, "dead": false, "deaths": [], "weaves": 0, "weave_open": true,
             "cast_ends_at": input["cast_ends_at"], "gcd_ready_at": input["gcd_ready_at"],
         }))
         .unwrap();

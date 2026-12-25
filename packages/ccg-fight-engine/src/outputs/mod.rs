@@ -10,4 +10,4 @@ mod tokens;
 
 pub use context::{ModelHistoryRow, OutputContextBuilder, StateContextBuilder};
 pub use format::{OutputFormatter, output_schema_metadata, pack_tensor_payload, scene_context};
-pub use tokens::{SkillTokenInput, build_death_token, build_skill_token};
+pub use tokens::{SkillTokenInput, build_skill_token};

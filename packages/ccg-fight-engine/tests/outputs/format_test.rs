@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use fight_engine::config::{PrecisionConfig, SchemaConfig, TensorDtype};
 use fight_engine::engine::simulator::Simulator;
-use fight_engine::outputs::{
-    OutputFormatter, build_death_token, pack_tensor_payload, scene_context,
-};
+use fight_engine::outputs::{OutputFormatter, pack_tensor_payload, scene_context};
 use serde_json::json;
 
 use super::observations;
@@ -33,10 +31,10 @@ fn numeric_layouts_scene_schema_and_death_marker_match_baseline() {
     let death = &baseline["death_token"];
     assert_equivalent(
         death,
-        &build_death_token(
+        &json!(ccg_gcd_ogcd::DeathMarker::new(
             death["timestamp"].as_f64().unwrap(),
             death["after_history_length"].as_u64().unwrap(),
-        ),
+        )),
         "death_token",
     );
 }

@@ -82,12 +82,12 @@ def capture_cases():
                     skill_feature_names=reader.skill_feature_names, scene_provider=provider,
                     device=torch.device("cpu"), max_history=5,
                     model_config=ModelConfig(context_capacity=len(scene_values) + 2 * 5 + 1, history_reset_keep=2),
-                    action_keys=reader.action_keys, action_is_gcd=reader.action_is_gcd,
+                    action_keys=reader.action_keys,
                 )
                 encoded = []
                 for sample in payload["samples"]:
                     for limit in (0, 2, 5):
-                        batch, _ = builder.build_from_canonical(sample["context"], gcd_phase=True, max_history=limit)
+                        batch, _ = builder.build_from_canonical(sample["context"], max_history=limit)
                         encoded.append({"step": sample["step"], "max_history": limit, "inputs": {
                             field: _tensor_payload(batch[field]) for field in (
                                 "history_skill_ids", "history_skill_features", "history_mask",

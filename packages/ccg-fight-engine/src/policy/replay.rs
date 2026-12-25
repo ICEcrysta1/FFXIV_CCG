@@ -4,7 +4,7 @@
 
 //! 绝对时间策略回放：同步同刻场景事实，补充停止织入的等待并输出增量观测。
 
-use ccg_gcd_ogcd::DecisionTiming;
+use ccg_gcd_ogcd::{DeathCursor, DecisionTiming, LifeEvent};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -12,7 +12,6 @@ use super::session::{HistoryWindow, ReplayCursor};
 use crate::config::ActionKind;
 use crate::engine::ActionRequest;
 use crate::engine::simulator::{ActionSubmissionResult, Simulator};
-use crate::outputs::build_death_token;
 use crate::policy::PolicySession;
 use crate::state::{ExternalCombatEvent, ExternalEventKind, ModelStateSnapshot};
 
@@ -24,6 +23,7 @@ struct ReplayRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReplayFact {
     timestamp: f64,
     event_kind: ExternalEventKind,
@@ -73,14 +73,19 @@ pub fn run(
         {
             return Err("replay facts must be ordered at or after the initial time".into());
         }
-        facts.push(ExternalCombatEvent {
+        let external = ExternalCombatEvent {
             timestamp: fact.timestamp,
             kind: fact.event_kind,
             value: fact.value,
             target_count: fact.target_count,
             remaining_seconds: fact.remaining_seconds,
             mp: fact.mp,
-        });
+        };
+        simulator
+            .rules()
+            .system()
+            .validate_external_event(&external)?;
+        facts.push(external);
     }
     let initial_time = simulator.time();
     let mut replay = Replay {
@@ -93,9 +98,8 @@ pub fn run(
         fact_index: 0,
         synced_time: initial_time,
         history_cursor: ReplayCursor::default(),
+        deaths: DeathCursor::default(),
         observations: Vec::with_capacity(requests.len()),
-        pending_markers: Vec::new(),
-        pending_death: None,
     };
     let mut previous = None;
     for (index, request) in requests.iter().enumerate() {
@@ -105,21 +109,14 @@ pub fn run(
             .resolve_skill(&request.skill_key)?
             .kind;
         let decision = match previous {
-            Some((accepted, effect, was_gcd)) if accepted < request.timestamp => {
-                replay.decision_before(index, request, kind, accepted, effect, was_gcd)?
+            Some((accepted, was_gcd)) if accepted < request.timestamp => {
+                replay.decision_before(index, request, kind, accepted, was_gcd)?
             }
             _ => None,
         };
 
         replay.sync_and_advance(request.timestamp, true)?;
-        let history_only = kind == ActionKind::Ogcd
-            && decision.is_none()
-            && replay
-                .simulator
-                .get_state_without_history()
-                .window
-                .gcd_remaining(request.timestamp)
-                > 0.0;
+        let aligned = decision.is_some();
         let (timestamp, context, snapshot) = match decision {
             Some(observed) => observed,
             None => replay.observe()?,
@@ -133,7 +130,17 @@ pub fn run(
             Some(snapshot),
         )?;
         let mut receipt = submission_value(&submission);
-        if history_only {
+        // 日志读条覆盖只用于物理执行，监督必须来自模型当时可选的动作。
+        let action_index = context["action_keys"]
+            .as_array()
+            .and_then(|keys| keys.iter().position(|key| key == &request.skill_key))
+            .ok_or_else(|| {
+                format!(
+                    "action {} missing from policy vocabulary",
+                    request.skill_key
+                )
+            })?;
+        if !kind.is_supervised(aligned, context["action_legal_mask"][action_index] == true) {
             receipt["history_only"] = Value::Bool(true);
         }
         replay.add_frame(index, false, timestamp, context, receipt);
@@ -143,17 +150,16 @@ pub fn run(
         if requests
             .get(index + 1)
             .is_none_or(|next| next.timestamp != request.timestamp)
-            && let Some(death) = replay.pending_death.take()
+            && replay
+                .facts
+                .get(replay.fact_index)
+                .is_some_and(|fact| fact.timestamp == request.timestamp)
         {
-            replay.apply_facts(&death)?;
+            replay.sync_and_advance(request.timestamp, false)?;
         }
-        previous = submission.accepted_timestamp.map(|at| {
-            (
-                at,
-                submission.effect_timestamp.unwrap_or(at),
-                submission.kind == ActionKind::Gcd,
-            )
-        });
+        previous = submission
+            .accepted_timestamp
+            .map(|at| (at, submission.kind == ActionKind::Gcd));
     }
     Ok(Value::Object(Map::from_iter([(
         "observations".into(),
@@ -171,9 +177,8 @@ struct Replay<'a> {
     fact_index: usize,
     synced_time: f64,
     history_cursor: ReplayCursor,
+    deaths: DeathCursor,
     observations: Vec<Value>,
-    pending_markers: Vec<Value>,
-    pending_death: Option<Vec<ExternalCombatEvent>>,
 }
 
 impl Replay<'_> {
@@ -183,65 +188,40 @@ impl Replay<'_> {
         request: &ReplayRequest,
         kind: ActionKind,
         accepted: f64,
-        effect: f64,
         was_gcd: bool,
     ) -> Result<Option<(f64, Value, ModelStateSnapshot)>, String> {
         self.sync_and_advance(accepted, false)?;
-        let state = self.simulator.get_state_without_history();
-        if state.is_dead && effect > accepted {
-            return Ok(None);
-        }
-        let plan = self.timing.after_action(
+        let plan = self.timing.align_request(
+            self.simulator.window(),
             accepted,
-            state.window.cast_remaining(state.time()),
-            state.window.gcd_remaining(state.time()),
             was_gcd,
-        );
-        if plan.timestamp > request.timestamp || plan.timestamp >= self.fight_duration {
-            return Ok(None);
-        }
-
-        let mut timestamp = plan.timestamp;
-        if plan.weave {
-            self.sync_and_advance(timestamp, timestamp == request.timestamp)?;
-            let state = self.simulator.get_state_without_history();
-            let delay = self
-                .timing
-                .gcd_request_delay(state.window.gcd_remaining(state.time()));
-            if delay == 0.0 {
-                return Ok(None);
-            }
-            // 下一请求只决定标签，不参与决策时刻的采样。
-            if kind == ActionKind::Gcd || state.window.gcd_remaining(request.timestamp) == 0.0 {
-                let (_, context, _) = self.observe()?;
-                self.policy
-                    .record(self.simulator, timestamp, self.policy_action_key)?;
-                self.add_frame(index, true, timestamp, context, Value::Null);
-                if kind == ActionKind::Ogcd {
-                    return Ok(None);
-                }
-                timestamp += delay;
-            }
-        } else if kind == ActionKind::Ogcd {
-            return Ok(None);
-        }
-
-        if kind == ActionKind::Gcd {
-            // 日志排队过早或停手过久时，保留实际请求，不能越界或跨空档推断标签。
-            let tolerance = self
-                .simulator
+            request.timestamp,
+            kind,
+            self.simulator
                 .rules()
                 .project()
                 .engine_timing
-                .action_queue_window_seconds;
-            if timestamp > request.timestamp
-                || timestamp >= self.fight_duration
-                || request.timestamp - timestamp > tolerance
+                .action_queue_window_seconds,
+        );
+        if let Some(wait) = plan.wait_at.filter(|&at| at < self.fight_duration) {
+            self.sync_and_advance(wait, wait == request.timestamp)?;
+            if self
+                .simulator
+                .window()
+                .decision_kind(wait, self.timing.gcd_request_lead_seconds)
+                != Some(ActionKind::Ogcd)
             {
                 return Ok(None);
             }
-            self.sync_and_advance(timestamp, timestamp == request.timestamp)?;
+            let (_, context, _) = self.observe()?;
+            self.policy
+                .record(self.simulator, wait, self.policy_action_key)?;
+            self.add_frame(index, true, wait, context, Value::Null);
         }
+        let Some(timestamp) = plan.decision_at.filter(|&at| at < self.fight_duration) else {
+            return Ok(None);
+        };
+        self.sync_and_advance(timestamp, timestamp == request.timestamp)?;
         if !self
             .simulator
             .validate_action_at(timestamp, &request.skill_key)?
@@ -249,7 +229,7 @@ impl Replay<'_> {
             || self.facts[self.fact_index..]
                 .iter()
                 .take_while(|fact| fact.timestamp <= request.timestamp)
-                .any(|fact| fact.kind == ExternalEventKind::PlayerDeath)
+                .any(|fact| fact.life_event().is_some())
         {
             return Ok(None);
         }
@@ -271,64 +251,37 @@ impl Replay<'_> {
             {
                 end += 1;
             }
-            let mut batch = self.facts[self.fact_index..end].to_vec();
-            if before_action
-                && batch[0].timestamp == timestamp
-                && batch
-                    .iter()
-                    .any(|fact| fact.kind == ExternalEventKind::PlayerDeath)
-                && !batch.iter().any(|fact| {
-                    matches!(
-                        fact.kind,
-                        ExternalEventKind::PlayerRevived | ExternalEventKind::PlayerRevivedLb3
-                    )
-                })
-            {
-                self.pending_death = Some(
-                    batch
-                        .iter()
-                        .filter(|fact| fact.kind == ExternalEventKind::PlayerDeath)
-                        .cloned()
-                        .collect(),
-                );
-                batch.retain(|fact| fact.kind != ExternalEventKind::PlayerDeath);
+            let batch = &mut self.facts[self.fact_index..end];
+            let count = if before_action && batch[0].timestamp == timestamp {
+                LifeEvent::before_actions(batch, ExternalCombatEvent::life_event)
+            } else {
+                batch.len()
+            };
+            if count > 0 {
+                self.simulator.apply_external_events(&batch[..count])?;
+                self.fact_index += count;
             }
-            if !batch.is_empty() {
-                self.apply_facts(&batch)?;
+            if self.fact_index < end {
+                break;
             }
-            self.fact_index = end;
         }
         self.synced_time = timestamp;
         self.simulator.advance_clock_to(timestamp)
     }
 
-    fn apply_facts(&mut self, batch: &[ExternalCombatEvent]) -> Result<(), String> {
-        let applied = self.simulator.apply_external_events(batch)?;
-        if !applied.accepted {
-            return Err(format!(
-                "scene facts rejected at {}: {}",
-                batch[0].timestamp, applied.reason
-            ));
-        }
-        if applied.token.is_some() {
-            let cursor = applied
-                .history_cursor
-                .ok_or("death marker is missing its history cursor")?;
-            let mut marker = build_death_token(applied.timestamp, cursor);
-            marker["step"] = json!(self.observations.len() + 1);
-            self.pending_markers.push(marker);
-        }
-        Ok(())
-    }
-
     fn observe(&mut self) -> Result<(f64, Value, ModelStateSnapshot), String> {
-        let (context, snapshot) = self.policy.build_context(
+        let (mut context, snapshot) = self.policy.build_context(
             self.simulator,
             HistoryWindow::Delta(
                 self.history_cursor.sequence(),
                 Some(&mut self.history_cursor),
             ),
         )?;
+        // 在线观测携带完整前缀，训练帧只在首次可见时附带标记。
+        context
+            .as_object_mut()
+            .ok_or("invalid replay observation")?
+            .remove("history_markers");
         Ok((self.synced_time, context, snapshot))
     }
 
@@ -343,11 +296,14 @@ impl Replay<'_> {
         let mut frame = json!({
             "source_index":source_index,"is_wait":is_wait,"timestamp":timestamp,
         });
+        if submission.get("history_only").is_none() {
+            let markers = self.deaths.observe(self.simulator.window().deaths());
+            if !markers.is_empty() {
+                frame["history_markers"] = json!(markers);
+            }
+        }
         frame["context"] = context;
         frame["submission"] = submission;
-        if !self.pending_markers.is_empty() {
-            frame["history_markers"] = Value::Array(std::mem::take(&mut self.pending_markers));
-        }
         self.observations.push(frame);
     }
 }

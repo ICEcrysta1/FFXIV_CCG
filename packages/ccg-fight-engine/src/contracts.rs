@@ -41,8 +41,8 @@ pub trait JobStateMachine: Send + Sync {
         skill: &SkillDefinition,
     ) -> Result<(), String>;
 
-    fn on_death(&self, _state: &mut CombatState) -> Result<(), String> {
-        Ok(())
+    fn on_death(&self, state: &mut CombatState) -> Result<(), String> {
+        self.runtime().initialize(state)
     }
 
     fn cast_time_multiplier(
@@ -387,6 +387,8 @@ impl JobRuntime {
     }
 
     pub fn initialize(&self, state: &mut CombatState) -> Result<(), String> {
+        state.job.statuses.clear();
+        state.job.timeline_deadlines.clear();
         self.resources.initialize(state)
     }
 

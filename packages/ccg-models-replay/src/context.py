@@ -22,7 +22,6 @@ from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import move_batch
 from ccg_runtime.data.numeric import flatten_numeric_mapping
-from ccg_runtime.engine.scheduler import is_gcd_decision
 from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
 
 REPLAY_SKILL_IGNORED_FIELDS = frozenset(
@@ -116,7 +115,6 @@ class LiveBatchBuilder:
         max_history: int | None = None,
         model_config,
         action_keys,
-        action_is_gcd,
     ):
         self._backend = backend
         self._vocab = vocab
@@ -138,11 +136,6 @@ class LiveBatchBuilder:
         self._max_history = max_history
         self._model_config = model_config
         self._action_keys = tuple(action_keys)
-        kinds = tuple(action_is_gcd)
-        if len(kinds) != len(self._action_keys) or any(type(value) is not bool for value in kinds):
-            raise ValueError("saved action kinds must be boolean and align with action vocabulary")
-        self._gcd_mask = torch.tensor(kinds, dtype=torch.bool)
-        self._ogcd_mask = ~self._gcd_mask
         self._layout = schema.state_layout(self._action_keys)
         self._request_times: list[float] = []
         self._state_dim = self._layout.base_state_dim
@@ -168,9 +161,7 @@ class LiveBatchBuilder:
         canonical = self._backend.observe_at(state.timestamp, format="vector").context
         return self.build_from_canonical(
             canonical,
-            gcd_phase=is_gcd_decision(state),
             max_history=self._max_history if max_history is None else max_history,
-            history_markers=self._backend.history_markers,
         )
 
     @cached_property
@@ -185,8 +176,8 @@ class LiveBatchBuilder:
         # Rust 观测并行；CPU 小张量操作频繁释放和重取 GIL，多线程交错会拖慢整批。
         with _PPS_INPUT_LOCK:
             return self._raw_batch(
-                canonical, gcd_phase=is_gcd_decision(state),
-                max_history=self._max_history, history_markers=self._backend.history_markers,
+                canonical,
+                max_history=self._max_history,
                 history_start=canonical["history_start"],
             )
 
@@ -194,17 +185,15 @@ class LiveBatchBuilder:
         self,
         canonical,
         *,
-        gcd_phase: bool,
         max_history: int | None = None,
-        history_markers=(),
     ):
-        """复用决策上下文和调用方阶段；调度计时不从模型特征反推。"""
+        """直接使用原生决策快照中冻结的动作掩码。"""
         batch, keys = self._raw_batch(
-            canonical, gcd_phase=gcd_phase, max_history=max_history, history_markers=history_markers,
+            canonical, max_history=max_history,
         )
         return self._context_encoder.encode(move_batch(batch, self._device)), keys
 
-    def _raw_batch(self, canonical, *, gcd_phase, max_history, history_markers, history_start=None):
+    def _raw_batch(self, canonical, *, max_history, history_start=None):
         require_version(canonical.get("schema_version"), self._schema.context_schema_version, "live canonical context schema")
         canonical = rewrite_scene_player_state(canonical, scene_state_at=self._scene_provider.facts.state_at)
         # 元数据始终校验；历史数值仅解析未命中的不可变行，保留增量缓存收益。
@@ -237,6 +226,7 @@ class LiveBatchBuilder:
         if history_start is not None:
             self._request_times.extend(request_times)
             request_times = self._request_times
+        history_markers = canonical.get("history_markers", ())
         visible_length = history_window_length(
             cursor, self._model_config.context_capacity, self._model_config.history_reset_keep,
             request_times=request_times, scene_end_times=self._scene_end_times,
@@ -289,7 +279,6 @@ class LiveBatchBuilder:
         action_legal_mask = torch.tensor(canonical["action_legal_mask"], dtype=torch.bool)
         if action_legal_mask.shape != (len(action_keys),):
             raise ValueError("live action legality width differs from action vocabulary")
-        action_legal_mask &= self._gcd_mask if gcd_phase else self._ogcd_mask
 
         history_length = len(history_action_keys)
         batch = {

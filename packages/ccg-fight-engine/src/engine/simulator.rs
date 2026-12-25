@@ -122,6 +122,10 @@ impl Simulator {
         self.timeline.current_time()
     }
 
+    pub(crate) fn window(&self) -> &ccg_gcd_ogcd::ActionWindow {
+        &self.timeline.state().window
+    }
+
     pub fn history_cursor(&self) -> u64 {
         self.timeline.state().last_history_sequence
     }
@@ -194,7 +198,7 @@ impl Simulator {
         let mut next = self.get_state();
         next.last_decision_id = Some(action_instance_id);
         next.last_decision_after = None;
-        next.window.reserve(action_instance_id, &submission);
+        next.window.reserve(action_instance_id, kind, &submission);
         let request_timestamp = request.timestamp;
         let payload = ActionLifecycle {
             action_instance_id,
@@ -285,7 +289,6 @@ impl Simulator {
             .ok_or("external event batch must not be empty")?
             .timestamp;
         let mut kinds = Vec::new();
-        let mut is_dead = self.timeline.state().is_dead;
         for event in events {
             if !event.timestamp.is_finite()
                 || event.timestamp < self.time()
@@ -298,22 +301,10 @@ impl Simulator {
             }
             kinds.push(event.kind);
             self.rules.system.validate_external_event(event)?;
-            match event.kind {
-                ExternalEventKind::PlayerDeath => is_dead = true,
-                ExternalEventKind::PlayerRevived | ExternalEventKind::PlayerRevivedLb3 => {
-                    if !is_dead {
-                        return Err("revival requires a dead player".into());
-                    }
-                    is_dead = false;
-                }
-                _ => {}
-            }
         }
-        if kinds.contains(&ExternalEventKind::PlayerRevived)
-            && kinds.contains(&ExternalEventKind::PlayerRevivedLb3)
-        {
-            return Err("conflicting revival facts".into());
-        }
+        let before = self.window().deaths().len();
+        self.window()
+            .validate_life_events(events.iter().filter_map(ExternalCombatEvent::life_event))?;
         for event in events {
             let kind = match event.kind {
                 ExternalEventKind::PlayerDeath => Kind::PlayerDeath,
@@ -337,13 +328,13 @@ impl Simulator {
             })?;
         }
         self.advance_clock_to(timestamp)?;
-        let has_death = kinds.contains(&ExternalEventKind::PlayerDeath);
+        let marker = self.window().deaths().get(before);
         Ok(ExternalEventResult {
             accepted: true,
             reason: String::new(),
             timestamp,
-            token: has_death.then(|| "<dead/>".into()),
-            history_cursor: has_death.then(|| self.history_cursor()),
+            token: marker.map(|death| death.token.clone()),
+            history_cursor: marker.map(|death| death.after_history_length),
         })
     }
 
@@ -355,8 +346,10 @@ impl Simulator {
         &mut self,
         decision_id: u64,
         model_state: &ModelStateSnapshot,
+        behavior: &str,
     ) -> Result<u64, String> {
         let mut next = self.get_state();
+        next.window.apply_policy_action(behavior);
         next.last_decision_id = Some(decision_id);
         next.last_decision_after = Some(model_state.request_state.clone());
         next.last_completed_decision_after = next.last_decision_after.clone();

@@ -25,6 +25,7 @@ class Timeline:
             timestamp=timestamp,
             context={
                 "gcd_remaining_seconds": max(0, self.gcd_ready - timestamp),
+                "weave_window_seconds": max(0, self.gcd_ready - timestamp),
                 "cast_remaining_seconds": max(0, self.cast_end - timestamp),
             },
             next_scheduled_event_time=None,

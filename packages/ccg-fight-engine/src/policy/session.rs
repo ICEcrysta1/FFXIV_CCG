@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{PolicyActionDefinition, PolicyActionRegistry};
+use crate::config::{ActionKind, PolicyActionDefinition, PolicyActionRegistry};
 use crate::engine::EngineRules;
 use crate::engine::simulator::{Simulator, reserve_decision_id};
 use crate::outputs::{ModelHistoryRow, OutputContextBuilder, SkillTokenInput, build_skill_token};
@@ -45,6 +45,7 @@ struct ContextCache {
     rules: Arc<EngineRules>,
     output: OutputContextBuilder,
     action_keys: Vec<String>,
+    action_kinds: Vec<ActionKind>,
     real_rows: BTreeMap<usize, (Arc<ModelHistoryRow>, Arc<ModelHistoryRow>)>,
     wait_rows: BTreeMap<usize, (Arc<PolicyDecision>, Arc<ModelHistoryRow>)>,
 }
@@ -106,14 +107,26 @@ impl PolicySession {
             ));
         }
         let before = simulator.get_state_without_history();
+        if before
+            .window
+            .decision_kind(before.time(), self.registry.gcd_request_lead_seconds)
+            != Some(ActionKind::parse(&action.kind)?)
+        {
+            return Err(format!(
+                "{action_key} is unavailable in the current action window"
+            ));
+        }
         let model_state = simulator.capture_model_state()?;
-        let history_sequence =
-            simulator.record_policy_decision(reserve_decision_id()?, &model_state)?;
+        let history_sequence = simulator.record_policy_decision(
+            reserve_decision_id()?,
+            &model_state,
+            &action.behavior,
+        )?;
         let decision = PolicyDecision {
             action,
             timestamp,
             gcd_index: before.window.gcd_index(),
-            state_after: before.clone_without_history(),
+            state_after: simulator.get_state_without_history(),
             state_before: before,
             model_state,
             history_sequence,
@@ -199,7 +212,18 @@ impl PolicySession {
             if action_keys.windows(2).any(|pair| pair[0] == pair[1]) {
                 return Err("policy and real action keys must be unique".into());
             }
+            let action_kinds = action_keys
+                .iter()
+                .map(|key| {
+                    if self.registry.contains(key) {
+                        ActionKind::parse(&self.registry.get(key)?.kind)
+                    } else {
+                        Ok(rules.resolve_skill(key)?.kind)
+                    }
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             self.context = Some(ContextCache {
+                action_kinds,
                 rules: rules.clone(),
                 output: OutputContextBuilder::new(
                     rules.project().clone(),
@@ -336,6 +360,18 @@ impl PolicySession {
             &current,
             Some(rows),
         )?;
+        // 技能状态保留原始可用性。动作掩码只允许当前阶段可选的动作。
+        let phase = state
+            .window
+            .decision_kind(state.time(), self.registry.gcd_request_lead_seconds);
+        let legal = output["action_legal_mask"]
+            .as_array_mut()
+            .ok_or("vector observation is missing action_legal_mask")?;
+        for (allowed, &kind) in legal.iter_mut().zip(&cache.action_kinds) {
+            if phase != Some(kind) {
+                *allowed = Value::Bool(false);
+            }
+        }
         if let Some(after) = after_sequence {
             output["history_start"] = json!(after);
         }
@@ -345,6 +381,9 @@ impl PolicySession {
             }
             cursor.actions = state.history.len();
             cursor.waits = self.entries.len();
+        }
+        if !state.window.deaths().is_empty() {
+            output["history_markers"] = json!(state.window.deaths());
         }
         Ok((output, snapshot))
     }

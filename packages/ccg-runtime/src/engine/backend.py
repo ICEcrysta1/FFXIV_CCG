@@ -148,7 +148,6 @@ class InProcessBackend:
         self._initial_timestamp = float(initial_timestamp or 0.0)
         self._session: Any | None = None
         self._lifecycle_lock = threading.RLock()
-        self._history_markers: list[dict[str, object]] = []
         self._engine = engine
         self._closed = False
         try:
@@ -173,13 +172,6 @@ class InProcessBackend:
     def queue_id(self) -> int:
         return int(self._require_session().id)
 
-    @property
-    def history_markers(self) -> tuple[dict[str, object], ...]:
-        """当前轨迹已接受的死亡事件；游标始终按完整动作历史计数。"""
-        with self._lifecycle_lock:
-            self._require_session()
-            return tuple(dict(marker) for marker in self._history_markers)
-
     def init(
         self,
         *,
@@ -202,7 +194,6 @@ class InProcessBackend:
                 self._require_session().reset(history, actual_base_gcd, initial, fight_remaining)
             self._max_history = history
             self._initial_timestamp = initial
-            self._history_markers.clear()
             return initial
 
     def advance_to(self, timestamp: float) -> TimelinePoint:
@@ -247,7 +238,7 @@ class InProcessBackend:
             accepted, reason, timestamp, next_event, token, history_cursor = (
                 self._require_session().apply_external_events(batch)
             )
-            receipt = ExternalEventResult(
+            return ExternalEventResult(
                 accepted=accepted,
                 reason=reason,
                 event_kind=kinds[0] if len(kinds) == 1 else "scene_batch",
@@ -256,9 +247,6 @@ class InProcessBackend:
                 token=token,
                 history_cursor=history_cursor,
             )
-            if marker := receipt.history_marker():
-                self._history_markers.append(marker)
-            return receipt
 
     def observe_at(
         self,

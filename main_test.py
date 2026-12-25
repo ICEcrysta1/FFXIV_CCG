@@ -44,6 +44,7 @@ class _FakeBackend:
                 "time_seconds": timestamp,
                 "cast_remaining_seconds": 0.0,
                 "gcd_remaining_seconds": max(0, self.ready - timestamp),
+                "weave_window_seconds": max(0, self.ready - timestamp),
                 "mp": 0,
                 "astral_fire": 3,
                 "umbral_ice": 0,

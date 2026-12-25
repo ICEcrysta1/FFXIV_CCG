@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections import deque
-
 import pytest
 from ccg_config.versions import TRAINING_SAMPLE_SCHEMA_VERSION
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
@@ -220,12 +218,12 @@ def test_same_timestamp_logged_actions_precede_death(
     fight["scene_context"]["raid_buff_window_context"]["tokens"] = [raid_buff_window_token(death_time, 10.0)]
     fight["external_events"] = [{"timestamp": death_time, "event_kind": "player_death"}]
     if revive:
-        actions.append({"request_time_offset": 12.0, "action_key": "ley_lines"})
+        actions.append({"request_time_offset": 12.0, "action_key": "blizzard_iii"})
         fight["external_events"].append({"timestamp": 10.0, "event_kind": "player_revived"})
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
     payload = build_training_samples(cs_backend, cs_skill_book, fight)
     end = 12.0 if revive else death_time
-    assert cs_backend.validate_at(end, "blizzard_iii").reason == ("" if revive else "player_dead")
+    assert cs_backend.validate_at(end, "blizzard_iii").reason == ("cast_locked" if revive else "player_dead")
     assert payload["resolved_sequence"] == [action["action_key"] for action in actions]
     assert all(sample["label"]["is_legal"] for sample in payload["samples"])
     for sample in payload["samples"]:
@@ -238,7 +236,7 @@ def test_same_timestamp_logged_actions_precede_death(
         expected_history = (["lucid_dreaming"] if death_time else []) + settled_actions
         assert payload["history_markers"] == [{
             "token": "<dead/>", "timestamp": death_time,
-            "after_history_length": len(expected_history), "step": len(actions),
+            "after_history_length": len(expected_history), "step": 1 + int("fire_iii" in same_time_actions),
         }]
         history = payload["samples"][-1]["context"]["skill_history_context"]
         assert [row["skill_key"] for row in history] == expected_history
@@ -247,25 +245,32 @@ def test_same_timestamp_logged_actions_precede_death(
         assert cs_backend.observe_at(end, format="seconds").context["mp"] == 0
 
 
-def test_deferred_death_marker_is_visible_from_the_next_wait(cs_backend, cs_skill_book):
-    """死亡后的首条等待观测携带边界，死亡前动作的冻结快照仍保留。"""
+@pytest.mark.parametrize("death_time", [0.0, 0.2])
+def test_death_cancels_wait_and_marks_next_action(cs_backend, cs_skill_book, death_time):
+    """同戳及两次请求间的死亡都关闭插入，复活后才有下一帧。"""
     fight = _payload([
         {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
         {"request_time_offset": 12.0, "action_key": "ley_lines"},
+        {"request_time_offset": 13.0, "action_key": "blizzard_iii"},
     ], duration=20.0)
     fight["external_events"] = [
-        {"timestamp": 0.0, "event_kind": "player_death"},
+        {"timestamp": death_time, "event_kind": "player_death"},
         {"timestamp": 10.0, "event_kind": "player_revived"},
     ]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
     payload = build_training_samples(cs_backend, cs_skill_book, fight)
-    assert payload["resolved_sequence"] == ["fire_iii", "ogcd_wait", "ley_lines"]
+    assert payload["resolved_sequence"] == ["fire_iii", "ley_lines", "blizzard_iii"]
     assert payload["history_markers"] == [{
-        "token": "<dead/>", "timestamp": 0.0, "after_history_length": 1, "step": 2,
+        "token": "<dead/>", "timestamp": death_time, "after_history_length": 1, "step": 2,
     }]
-    wait_state = payload["samples"][1]["context"]["current_state_context"]
-    assert history_vector_value(wait_state, "player_state", "request_state.mp") == 0.0
-    assert history_vector_value(wait_state, "player_state", "previous_action_after.mp") == 8000.0
+    assert payload["samples"][1]["history_only"]
+    from ccg_fflogs_convert.source.reader import TrainingSourceReader
+    reader = TrainingSourceReader(payload)
+    assert reader.history_markers(0) == ()
+    assert reader.history_markers(1) == tuple(payload["history_markers"])
+    revived_state = payload["samples"][1]["context"]["current_state_context"]
+    assert history_vector_value(revived_state, "player_state", "request_state.mp") == 2200.0
+    assert history_vector_value(revived_state, "player_state", "previous_action_after.mp") == 8000.0
 
 
 def test_logged_action_strictly_after_death_still_requires_revival(cs_backend, cs_skill_book):
@@ -293,30 +298,42 @@ def test_player_lifecycle_facts_reject_invalid_payload(cs_backend, cs_skill_book
     fight = _payload([{"request_time_offset": 0.0, "action_key": "lucid_dreaming"}])
     fight["external_events"] = [event]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    with pytest.raises(ValueError, match="external player|revival events accept"):
+    with pytest.raises(ValueError, match="external scene event|invalid type|Out of range float"):
         build_training_samples(cs_backend, cs_skill_book, fight)
 
 
-@pytest.mark.parametrize("settled", ["after", "skipped"])
-def test_death_history_check_only_allows_cancellation_at_the_declared_boundary(settled):
-    """死亡只取消未结算的尾部，等待不占用技能，死亡后不能跳过技能。"""
-    from ccg_fflogs_convert.training.replay_samples import _validate_history_delta
+def test_live_and_bc_death_boundary_after_queued_cast(cs_backend, cs_skill_book):
+    from ccg_runtime.engine.scheduler import DecisionScheduler
 
-    pending = deque(["before", "cancelled"])
-    rows = [{"skill_key": "before", "skill_id": 1}]
-    context = {"skill_history_context": rows, "current_state_context": {"tokens": [{}]}}
-    markers = [{"token": "<dead/>", "timestamp": 5.0, "after_history_length": 1, "step": 3}]
-    _validate_history_delta(context, pending, 0, markers, step=3, action_key="ogcd_wait")
-    assert not pending
+    actions = [
+        {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
+        {"request_time_offset": 2.0, "action_key": "blizzard_iii"},
+        {"request_time_offset": 5.0, "action_key": "fire_iii"},
+    ]
+    events = [{"timestamp": 2.2, "event_kind": "player_death"},
+              {"timestamp": 4.0, "event_kind": "player_revived_lb3"}]
+    fight = _payload(actions)
+    fight["external_events"] = events
+    cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
+    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    assert payload["samples"][2]["history_only"]
+    assert payload["samples"][2]["label"]["queued"]
+    assert payload["history_markers"] == [
+        {"token": "<dead/>", "timestamp": 2.2, "after_history_length": 2, "step": 3}
+    ]
 
-    pending.extend(["after", "skipped"])
-    rows.extend([{"skill_key": "ogcd_wait", "skill_id": 0}, {"skill_key": settled, "skill_id": 2}])
-    if settled == "after":
-        _validate_history_delta(context, pending, 1, [], step=6, action_key="next")
-        assert list(pending) == ["skipped"]
-    else:
-        with pytest.raises(AssertionError, match="not a prefix"):
-            _validate_history_delta(context, pending, 1, [], step=6, action_key="next")
+    cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
+    scheduler = DecisionScheduler(cs_backend, stage="bc")
+    state = scheduler.step(scheduler.observe_at(0.0), "fire_iii", actual_cast_seconds=0.0)
+    cs_backend.record_policy_action(state.timestamp, "ogcd_wait")
+    assert cs_backend.submit_action(2.0, "blizzard_iii").queued
+    cs_backend.apply_external_events(events[:1])
+    assert not any(cs_backend.observe_at(2.2, format="vector").context["action_legal_mask"])
+    cs_backend.apply_external_events(events[1:])
+    live = cs_backend.observe_at(5.0, format="vector").context
+    assert live["history_markers"] == [{"token": "<dead/>", "timestamp": 2.2, "after_history_length": 2}]
+    for key in ("skill_history_context", "action_legal_mask", "current_state_context"):
+        assert live[key] == payload["samples"][-1]["context"][key]
 
 
 def _label_payload(actions: list[dict[str, object]], *, duration: float = 10.0) -> dict[str, object]:

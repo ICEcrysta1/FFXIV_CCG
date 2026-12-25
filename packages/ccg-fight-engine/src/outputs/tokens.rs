@@ -316,7 +316,3 @@ fn player_value(player: &PlayerContext, field: &str) -> Result<f64, String> {
         field => return Err(format!("schema.yaml 中未知的玩家状态字段: {field}")),
     })
 }
-
-pub fn build_death_token(timestamp: f64, after_history_length: u64) -> Value {
-    json!({"token":"<dead/>","timestamp":timestamp,"after_history_length":after_history_length})
-}

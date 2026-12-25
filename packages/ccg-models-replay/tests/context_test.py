@@ -419,7 +419,6 @@ def _live_builder_fixture(*, max_history=None, reorder_state_fields=False):
     }
 
     class Backend:
-        history_markers = ()
 
         def observe_at(self, timestamp, *, format):
             assert format == "vector"
@@ -450,7 +449,7 @@ def _live_builder_fixture(*, max_history=None, reorder_state_fields=False):
         scene_provider=SceneTemplateProvider.empty(3),
         device=torch.device("cpu"),
         model_config=ModelConfig(context_capacity=max(3, 2 * fixture_actions + 1), history_reset_keep=max(1, fixture_actions)),
-        action_keys=("fire", "ogcd_wait"), action_is_gcd=(True, False),
+        action_keys=("fire", "ogcd_wait"),
         **({} if max_history is None else {"max_history": max_history}),
     )
     return builder, canonical
@@ -475,6 +474,7 @@ def _append_live_history(canonical, index, *, after=100.0, request_time=None, sk
 @pytest.mark.parametrize("remaining,expected", ((0.0, [True, False]), (1.0, [False, True])))
 def test_live_current_state_is_independent_of_action_legality_and_preserves_phase(remaining, expected):
     builder, canonical = _live_builder_fixture()
+    canonical["action_legal_mask"] = expected
     batch, keys = builder.build(SimpleNamespace(timestamp=1.0, context={"gcd_remaining_seconds": remaining}))
     assert keys == ["fire", "ogcd_wait"]
     assert batch["current_state_vectors"].shape == (1, 20)
@@ -496,23 +496,23 @@ def test_live_dead_events_preserve_action_boundaries_and_frozen_visibility():
         _append_live_history(canonical, index)
     markers = tuple({"token": "<dead/>", "timestamp": float(index), "after_history_length": position}
                     for index, position in enumerate((0, 2, 2, 4)))
-    builder._backend.history_markers = markers
+    canonical["history_markers"] = markers
     state = SimpleNamespace(timestamp=4.0, context={"gcd_remaining_seconds": 0.0})
     live, _ = builder.build(state, max_history=2)
     assert live["history_skill_ids"].tolist() == [[3, 4]]
     assert live["history_dead_positions"].tolist() == [[0, 0, 2]]
     assert live["history_dead_mask"].tolist() == [[True, True, True]]
     assert builder.context_metadata == {"history_cursor": 4}
-    frozen, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2, history_markers=markers[:-1])
+    frozen, _ = builder.build_from_canonical({**canonical, "history_markers": markers[:-1]}, max_history=2)
     assert frozen["history_dead_positions"].tolist() == [[0, 0]]
     assert canonical["history_cursor"] == 4
-    assert "history_markers" not in canonical
+    assert canonical["history_markers"] == markers
 
 
 def test_live_dead_events_support_zero_actions_and_share_context_budget():
     builder, canonical = _live_builder_fixture()
     marker = {"token": "<dead/>", "timestamp": 0.0, "after_history_length": 0}
-    builder._backend.history_markers = (marker, marker)
+    canonical["history_markers"] = (marker, marker)
     empty, _ = builder.build(SimpleNamespace(timestamp=0.0, context={"gcd_remaining_seconds": 0.0}))
     assert empty["history_skill_ids"].shape == (1, 0)
     assert empty["history_dead_positions"].tolist() == [[0, 0]]
@@ -547,7 +547,7 @@ def test_live_history_normalizes_charges_with_each_rows_frozen_maximum():
     _append_live_history(canonical, 1, max_charges=2)
     _append_live_history(canonical, 2, max_charges=3)
 
-    batch, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+    batch, _ = builder.build_from_canonical(canonical, max_history=2)
 
     torch.testing.assert_close(
         batch["history_skill_features"][0, :, 2:],
@@ -561,20 +561,20 @@ def test_live_history_rejects_invalid_frozen_charge_maximum(max_charges):
     _append_live_history(canonical, 1, max_charges=max_charges)
 
     with pytest.raises(ValueError, match="max_charges must be finite and positive"):
-        builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+        builder.build_from_canonical(canonical, max_history=2)
 
 
 def test_live_history_cumulative_potency_does_not_enter_model_inputs():
     builder, canonical = _live_builder_fixture()
     _append_live_history(canonical, 1)
-    baseline, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+    baseline, _ = builder.build_from_canonical(canonical, max_history=2)
     # 累计威力留在原始 token 供统计读取，模型字段只选择单次威力。
     canonical["skill_history_context"][0].update(
         cumulative_potency=1_000_000_000.0,
         cumulative_dot_potency=1_000_000_000.0,
     )
 
-    changed, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+    changed, _ = builder.build_from_canonical(canonical, max_history=2)
 
     torch.testing.assert_close(changed["history_skill_features"], baseline["history_skill_features"])
     assert changed["history_skill_features"].shape[-1] == 3
@@ -595,7 +595,7 @@ def test_live_batch_rejects_same_width_state_field_drift(context_key, change):
     else:
         context["player_state_feature_keys"] = ("wrong.time_seconds", *context["player_state_feature_keys"][1:])
     with pytest.raises(ValueError, match="feature keys mismatch|lacks"):
-        builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+        builder.build_from_canonical(canonical, max_history=2)
 
 
 @pytest.mark.parametrize("raw_id", [None, 900001])
@@ -607,7 +607,7 @@ def test_live_history_does_not_map_missing_or_unknown_skill_to_padding(raw_id):
     _append_live_history(canonical, 1)
     canonical["skill_history_context"][0]["skill_id"] = raw_id
     with pytest.raises(ValueError, match="live replay raw_skill_id"):
-        builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+        builder.build_from_canonical(canonical, max_history=2)
 
 
 def test_live_history_cache_reuses_unchanged_rows_and_refreshes_mutated_rows(monkeypatch):
@@ -656,14 +656,14 @@ def test_live_default_uses_shared_budget_and_keeps_cache_when_explicit_limit_cha
     monkeypatch.setattr(builder, "_build_cached_history_row", track)
     for index in range(1, 5):
         _append_live_history(canonical, index)
-    default, _ = builder.build_from_canonical(canonical, gcd_phase=True)
+    default, _ = builder.build_from_canonical(canonical)
     assert default["history_skill_ids"].tolist() == [[3, 4]]
     assert calls == [3, 4]
     rows = tuple(builder._cached_history_rows)
     tensors = builder._cached_history_device_tensors
 
     live, _ = builder.build(SimpleNamespace(timestamp=5.0, context={"gcd_remaining_seconds": 0.0}))
-    generous, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=10_000)
+    generous, _ = builder.build_from_canonical(canonical, max_history=10_000)
     assert calls == [3, 4]
     assert all(current is previous for current, previous in zip(builder._cached_history_rows, rows, strict=True))
     assert builder._cached_history_device_tensors is tensors
@@ -674,11 +674,11 @@ def test_live_default_uses_shared_budget_and_keeps_cache_when_explicit_limit_cha
         else:
             assert live[key] == generous[key] == value
 
-    shorter, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=1)
+    shorter, _ = builder.build_from_canonical(canonical, max_history=1)
     assert shorter["history_skill_ids"].tolist() == [[4]]
     assert builder._cached_history_rows[0] is rows[-1]
     assert calls == [3, 4]
-    empty, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=0)
+    empty, _ = builder.build_from_canonical(canonical, max_history=0)
     assert empty["history_skill_ids"].shape == (1, 0)
     assert builder._cached_history_rows == []
     assert empty["current_state_reset_mask"].tolist() == [[True, False, True, False, False, False, False, False]]
@@ -703,7 +703,7 @@ def test_live_and_cached_decisions_use_identical_caller_phase():
     builder, canonical = _live_builder_fixture()
     state = SimpleNamespace(timestamp=1.0, context={"gcd_remaining_seconds": 0.03})
     batch, _ = builder.build(state)
-    cached, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+    cached, _ = builder.build_from_canonical(canonical, max_history=2)
     torch.testing.assert_close(batch["action_legal_mask"], cached["action_legal_mask"])
     torch.testing.assert_close(batch["current_state_vectors"], cached["current_state_vectors"])
 
@@ -763,7 +763,7 @@ def test_live_history_rejects_invalid_request_timestamp(invalid_time):
     request_index = canonical["state_history_context"]["player_state_feature_keys"].index("request_state.time_seconds")
     canonical["state_history_context"]["tokens"][0]["player_state"][request_index] = invalid_time
     with pytest.raises(ValueError, match="request_state.time_seconds must be finite numeric"):
-        builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+        builder.build_from_canonical(canonical, max_history=2)
 
 
 def test_live_history_rejects_old_skill_timestamp_even_with_new_state_schema():
@@ -771,7 +771,7 @@ def test_live_history_rejects_old_skill_timestamp_even_with_new_state_schema():
     _append_live_history(canonical, 1)
     canonical["skill_history_context"][0]["time_seconds"] = 1.0
     with pytest.raises(ValueError, match="live skill token must not include time_seconds"):
-        builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+        builder.build_from_canonical(canonical, max_history=2)
 
 
 def test_live_window_reconstructs_resets_from_complete_history():
@@ -785,7 +785,7 @@ def test_live_window_reconstructs_resets_from_complete_history():
         _append_live_history(canonical, index, after=100.0)
         if index not in expected_lengths:
             continue
-        actual, _ = builder.build_from_canonical(canonical, gcd_phase=True)
+        actual, _ = builder.build_from_canonical(canonical)
         expected_length = expected_lengths[index]
         assert actual["history_skill_ids"].shape[1] == expected_length
         assert builder.context_metadata == {"history_cursor": index}
@@ -793,7 +793,7 @@ def test_live_window_reconstructs_resets_from_complete_history():
         assert not {"history_cursor", "history_window_start", "history_window_length"} & actual.keys()
         assert actual["history_skill_ids"][0, 0].item() == index - expected_length + 1
         assert actual["history_state_reset_mask"][0, 0].tolist() == [True, False, True, False, False, False, False, False]
-        repeated, _ = builder.build_from_canonical(canonical, gcd_phase=True)
+        repeated, _ = builder.build_from_canonical(canonical)
         torch.testing.assert_close(repeated["history_state_vectors"], actual["history_state_vectors"])
         assert canonical["history_cursor"] == index
 
@@ -820,7 +820,7 @@ def test_pps_delta_matches_full_context_across_resets_and_unchanged_cursors():
         for index in range(canonical["history_cursor"] + 1, count + 1):
             _append_live_history(canonical, index)
         if count >= 3:
-            full._backend.history_markers = delta._backend.history_markers = ({"after_history_length": 3},)
+            canonical["history_markers"] = ({"after_history_length": 3},)
         state = SimpleNamespace(timestamp=float(count), context={"gcd_remaining_seconds": 0.0})
         expected, keys = full.build(state)
         raw, actual_keys = delta.build_raw(state)
@@ -844,7 +844,7 @@ def test_live_shared_budget_uses_new_anchor_after_scene_windows_expire():
     for index in range(1, 19):
         _append_live_history(canonical, index, request_time=index - 1)
         if index in expected_lengths:
-            batch, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=30)
+            batch, _ = builder.build_from_canonical(canonical, max_history=30)
             assert int(batch["history_mask"].sum()) == expected_lengths[index]
             assert int(batch["scene_mask"].sum() + 2 * batch["history_mask"].sum() + 1) <= 24
 
@@ -860,8 +860,8 @@ def test_live_history_ablation_rechecks_budget_for_nonmonotonic_request_times():
     _append_live_history(canonical, 1, request_time=0.1)
     _append_live_history(canonical, 2, request_time=0.0)
     canonical["current_state_context"]["tokens"][0]["player_state"][builder._history_request_time_index] = 0.2
-    full, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=4)
-    cropped, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=1)
+    full, _ = builder.build_from_canonical(canonical, max_history=4)
+    cropped, _ = builder.build_from_canonical(canonical, max_history=1)
     assert int(full["history_mask"].sum()) == 2
     assert int(cropped["history_mask"].sum()) == 0
     assert int(cropped["scene_mask"].sum()) == 0
@@ -872,16 +872,16 @@ def test_live_rejects_missing_or_invalid_accumulated_cursor(cursor):
     builder, canonical = _live_builder_fixture()
     canonical["history_cursor"] = cursor
     with pytest.raises(ValueError, match="history_cursor"):
-        builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+        builder.build_from_canonical(canonical, max_history=2)
 
 
 def test_live_history_limit_can_be_smaller_than_saved_reset_keep():
     builder, canonical = _live_builder_fixture(max_history=8)
     for index in range(1, 10):
         _append_live_history(canonical, index)
-    limited, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=4)
+    limited, _ = builder.build_from_canonical(canonical, max_history=4)
     assert limited["history_skill_ids"].tolist() == [[6, 7, 8, 9]]
-    no_history, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=0)
+    no_history, _ = builder.build_from_canonical(canonical, max_history=0)
     assert no_history["current_state_reset_mask"].tolist() == [[True, False, True, False, False, False, False, False]]
     assert builder.context_metadata == {"history_cursor": 9}
 
@@ -898,7 +898,7 @@ def test_live_history_limit_does_not_change_model_reset_cycle(capacity, total, l
     builder._model_config = replace(builder._model_config, history_reset_keep=8)
     for index in range(1, total + 1):
         _append_live_history(canonical, index)
-    limited, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=limit)
+    limited, _ = builder.build_from_canonical(canonical, max_history=limit)
     assert limited["history_skill_ids"].shape[1] == expected
     assert limited["history_skill_ids"].tolist() == [list(range(total - expected + 1, total + 1))]
     assert builder.context_metadata == {"history_cursor": total}
@@ -915,14 +915,14 @@ def test_live_history_limit_does_not_change_model_reset_cycle(capacity, total, l
 def test_live_rejects_invalid_history_limit(limit):
     builder, canonical = _live_builder_fixture()
     with pytest.raises(ValueError, match="max_history"):
-        builder.build_from_canonical(canonical, gcd_phase=True, max_history=limit)
+        builder.build_from_canonical(canonical, max_history=limit)
 
 
 def test_live_unknown_recovery_preserves_absolute_mp_and_checks_current_time():
     builder, canonical = _live_builder_fixture()
     _append_live_history(canonical, 1, after=None)
     _append_live_history(canonical, 2, after=150.0)
-    actual, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+    actual, _ = builder.build_from_canonical(canonical, max_history=2)
     assert actual["history_state_null_mask"][0, 0, 3]
     assert not actual["history_state_reset_mask"][0, 0, 3]
     assert actual["history_state_vectors"][0, 0, 3].item() == -1.0
@@ -930,7 +930,7 @@ def test_live_unknown_recovery_preserves_absolute_mp_and_checks_current_time():
     assert actual["history_state_vectors"][0, 1, 3].item() == pytest.approx(.015)
     canonical["current_state_context"]["tokens"][0]["player_state"][2] = None
     with pytest.raises(ValueError, match="request_state.time_seconds.*finite"):
-        builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+        builder.build_from_canonical(canonical, max_history=2)
 
 
 def test_live_scene_eta_is_shared_by_both_build_entries_and_preserves_other_tokens():
@@ -949,7 +949,7 @@ def test_live_scene_eta_is_shared_by_both_build_entries_and_preserves_other_toke
     vector[keys.index("request_state.time_seconds")] = 15.0
     baseline = deepcopy(canonical)
     live, _ = builder.build(SimpleNamespace(timestamp=15.0, context={"gcd_remaining_seconds": 0.0}))
-    cached, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+    cached, _ = builder.build_from_canonical(canonical, max_history=2)
     assert canonical == baseline
     for key in live:
         if isinstance(live[key], torch.Tensor):
@@ -961,7 +961,7 @@ def test_live_scene_eta_is_shared_by_both_build_entries_and_preserves_other_toke
     before_non_state = {key: value.clone() for key, value in live.items()
                         if isinstance(value, torch.Tensor) and not key.startswith("current_state")}
     context["tokens"][0]["skill_state"][0] = 0
-    changed, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+    changed, _ = builder.build_from_canonical(canonical, max_history=2)
     for key, value in before_non_state.items():
         torch.testing.assert_close(changed[key], value)
     assert changed["current_state_vectors"][0, -12] == 0.0
@@ -971,9 +971,9 @@ def test_live_history_cache_refreshes_absolute_skill_state_without_delta(monkeyp
     builder, canonical = _live_builder_fixture()
     _append_live_history(canonical, 1)
     _append_live_history(canonical, 2)
-    first, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+    first, _ = builder.build_from_canonical(canonical, max_history=2)
     canonical["state_history_context"]["tokens"][-1]["skill_state"] = [0, 0, 135, 1, 1, 0] * 2
-    changed, _ = builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+    changed, _ = builder.build_from_canonical(canonical, max_history=2)
     torch.testing.assert_close(changed["history_state_vectors"][..., :8], first["history_state_vectors"][..., :8])
     assert changed["history_state_vectors"][0, -1, -12:].tolist() == [0.0, 0.0, 0.5, 1.0, 1.0, 0.0] * 2
 
@@ -986,7 +986,7 @@ def test_live_rejects_missing_old_or_future_canonical_version(version):
     else:
         canonical["schema_version"] = version
     with pytest.raises(ValueError, match="canonical context schema version"):
-        builder.build_from_canonical(canonical, gcd_phase=True, max_history=2)
+        builder.build_from_canonical(canonical, max_history=2)
     with pytest.raises(ValueError, match="canonical context schema version"):
         builder.build(SimpleNamespace(timestamp=0.0, context={"gcd_remaining_seconds": 0.0}))
 
@@ -1011,7 +1011,7 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
 
     # 旧基线在生效时立即等待。保留原窗口，只按新的决策时间平移相对端点。
     wait_offsets = {
-        step: decision_clock("bc").after_action(at, cast, 2.5, True) - effect
+        step: decision_clock("bc").after_action(at, cast, 2.5, 2.5 - cast, True) - effect
         for step, at, cast, effect in [(3, 6.0, 0.0, 6.0), (5, 12.0, 1.75, 13.25), (7, 18.0, 1.75, 19.25)]
     }
 
@@ -1050,7 +1050,13 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
                     for row, original in zip(window["tokens"], old["scene_context"][key]["tokens"], strict=True):
                         assert row == pytest.approx(original, abs=1e-12)
                         original[:] = row
-        check_scaled_values(current_case["raw"]["skill_features"], saved_case["raw"]["skill_features"])
+        # 末尾的 lucid_dreaming 在插入窗口外，不再有监督帧引用它之前的等待。
+        raw = saved_case["raw"]
+        assert raw["bank_action_keys"].pop() == "ogcd_wait"
+        for key in ("skill_ids", "skill_features", "skill_potencies", "cumulative_dot_potencies"):
+            raw[key]["shape"][0] -= 1
+            raw[key]["values"].pop()
+        check_scaled_values(current_case["raw"]["skill_features"], raw["skill_features"])
         assert len(current_case["model"]) == len(saved_case["model"])
         for current_batch, saved_batch in zip(current_case["model"], saved_case["model"], strict=True):
             current_inputs, saved_inputs = current_batch["inputs"], saved_batch["inputs"]

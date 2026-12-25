@@ -15,6 +15,7 @@ from ccg_config.versions import (
     CACHE_FORMAT,
     COLUMN_SHARD_LAYOUT,
     CONVERSION_VERSION,
+    SIDECAR_CONTRACT_VERSION,
     is_compiled_cache,
 )
 from ccg_contracts.action_space import ActionSpace
@@ -412,7 +413,7 @@ class CompiledCacheReader:
             if marker["step"] > start:
                 stop = min(stop, marker["step"] - 1)
                 break
-        # 跳过的真实插入仍在历史中，不能把其后的决策提前作为 MTP 目标。
+        # 跳过的真实动作仍在历史中，不能把其后的决策提前作为 MTP 目标。
         for boundary in self._history_only_before:
             if start <= boundary < stop:
                 stop = boundary
@@ -633,6 +634,7 @@ def build_cache_signature(
         "shard_size": int(shard_size),
         "source_format": "json_brotli",
         "conversion_version": CONVERSION_VERSION,
+        "sidecar_contract_version": SIDECAR_CONTRACT_VERSION,
         "decision_timing": vars(decision_timing("bc")).copy(),
     }
     if source_path is not None:

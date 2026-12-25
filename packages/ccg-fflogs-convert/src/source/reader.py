@@ -48,14 +48,11 @@ class TrainingSourceReader:
         samples = payload.get("samples")
         if not isinstance(samples, list) or not samples:
             raise ValueError("training payload must contain at least one sample")
-        markers = read_history_markers(payload.get("history_markers", ()), num_samples=len(samples))
-        # 过早、窗口不足或决策时尚不合法的插入仍在引擎执行，不能用实际出手时刻补监督。
+        # 策略不可选的日志动作只进入历史，仍按实际请求执行。
         self.history_only_before = []
         if any(row.get("history_only") for row in samples):
-            steps = []
             decisions = []
             for sample in samples:
-                steps.append(len(decisions) + 1)
                 if sample.get("history_only"):
                     self.history_only_before.append(len(decisions))
                 else:
@@ -63,10 +60,7 @@ class TrainingSourceReader:
             if not decisions:
                 raise ValueError("training payload has no supervised decisions")
             samples = decisions
-            markers = tuple(
-                {**marker, "step": steps[marker["step"] - 1]} for marker in markers
-                if steps[marker["step"] - 1] <= len(decisions)
-            )
+        markers = read_history_markers(payload.get("history_markers", ()), num_samples=len(samples))
         self._samples = samples
         self._schema = _build_training_source_schema(payload)
         self._job_tag = str(payload["job_tag"])

@@ -105,7 +105,7 @@ FFXIV_CCG/
 │   │   ├── src/
 │   │   │   ├── cache/                                转换、训练和回放共享的数据来源与缓存格式
 │   │   │   │   ├── __init__.py                       轻量包入口
-│   │   │   │   ├── compiled_cache.py                 校验缓存签名与 FP32 特征，读取独立的 FP64 时间线，跨片提取后续动作时在死亡、无监督插入或战斗结束处截断
+│   │   │   │   ├── compiled_cache.py                 校验含原生契约和 BC 时序的缓存签名与 FP32 特征，读取独立的 FP64 时间线，后续动作目标在死亡、无监督动作或战斗结束处截断
 │   │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
 │   │   │   │   ├── scene_source.py                   为模型分析与回放选择可读的高百分位参考场景，逐片验证样本
 │   │   │   │   └── source_selection.py               按副本均分训练和验证配额，按百分位区间分配训练文件并确定补位顺序
@@ -123,7 +123,7 @@ FFXIV_CCG/
 │   │   └── tests/                                    选择、缓存、编码、数据集、合批与采样测试
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
 │   ├── ccg-fflogs-download/                          uv 工作区成员，负责 FFLogs API 查询、报告解析和单场及批量下载
-│   ├── ccg-gcd-ogcd/                                 状态机、日志标注和在线回放共用的动作窗口与决策时钟
+│   ├── ccg-gcd-ogcd/                                 状态机、日志标注和在线回放共用的动作窗口、决策时钟和生死管理
 │   ├── ccg-fight-engine/                             Rust 状态机核心和共享基线测试工具
 │   ├── ccg-fight-engine-black-mage/                  黑魔职业库与黑魔回放基线
 │   ├── ccg-fight-engine-machinist/                   机工职业库与机工回放基线

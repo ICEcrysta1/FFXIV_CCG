@@ -221,10 +221,11 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
         return training_payload, {}
 
     monkeypatch.setattr(compiler, "convert_raw_file", convert)
-    if replace_during:
-        manifest.parent.mkdir(parents=True)
-        manifest.write_bytes(b"previous manifest")
-        shard.write_bytes(b"previous shard")
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes(b"previous manifest")
+    shard.write_bytes(b"previous shard")
+    tail = manifest.with_name(f"{manifest.stem}.shard-00001.pt")
+    tail.write_bytes(b"previous tail")
     if replace_during == "write":
         def save_and_replace(path, payload):
             write_pt(path, payload)
@@ -258,11 +259,13 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     if replace_during:
         assert raw_path.read_bytes() == b'{"new":true}'
         assert valid_paths == []
-        assert set(manifest.parent.iterdir()) == {manifest, shard}
+        assert set(manifest.parent.iterdir()) == {manifest, shard, tail}
+        assert tail.read_bytes() == b"previous tail"
         assert manifest.read_bytes() == b"previous manifest"
         assert shard.read_bytes() == b"previous shard"
         return
     assert valid_paths == [raw_path]
+    assert not tail.exists()
     assert raw_path.read_bytes() == raw_before
     assert manifest.parent == cache_dir / "FRU" / "00-10"
     assert manifest.is_file()
@@ -704,7 +707,7 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     )
     original_scene = deepcopy(scene)
     cs_backend.init(initial_timestamp=0.0, max_history=None, actual_base_gcd=2.435125)
-    actions = [(0.0, "lucid_dreaming"), (600.004, "potion"), (606.0, "lucid_dreaming")]
+    actions = [(0.0, "blizzard_iii"), (599.9, "swiftcast"), (600.004, "fire_iii")]
     payload = build_training_samples(cs_backend, cs_skill_book, {
         "fight_id": "scene_fp64_roundtrip", "job_tag": "black_mage", "duration": 610.0, "gcd_time": 2.435125,
         "scene_context": scene,

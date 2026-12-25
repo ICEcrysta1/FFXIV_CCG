@@ -65,6 +65,7 @@ class _FakeBackend:
             context={
                 "gcd_index": self.state.gcd_index,
                 "gcd_remaining_seconds": self.state.gcd_remaining,
+                "weave_window_seconds": self.state.gcd_remaining,
                 "cast_remaining_seconds": self.state.cast_remaining,
                 "execution_metrics": {
                     "cumulative_potency": self.state.cumulative_potency,
@@ -149,8 +150,6 @@ def test_real_pps_counts_queued_gcds_and_masks_policy_wait(cs_backend, monkeypat
     groups = {group: state_context[f"{group}_feature_keys"]
               for group in ("player_state", "buff_state", "target_buff_state", "resource_state")}
     keys = tuple(canonical["action_keys"])
-    from ccg_contracts.action_space import ActionSpace
-    action_space = ActionSpace.from_job_tag("black_mage")
     schema = TrainingSchema(
         scene_context_mode="absolute",
         state_groups=tuple(StateFeatureGroup(group, f"{group}_feature_keys", tuple(fields), "anchored_delta")
@@ -174,7 +173,7 @@ def test_real_pps_counts_queued_gcds_and_masks_policy_wait(cs_backend, monkeypat
         scene_provider=SceneTemplateProvider.empty(3),
         device=torch.device("cpu"), max_history=20,
         model_config=ModelConfig(context_capacity=42),
-        action_keys=keys, action_is_gcd=action_space.action_is_gcd,
+        action_keys=keys,
     )
 
     class Policy:

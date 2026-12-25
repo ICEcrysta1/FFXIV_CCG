@@ -87,7 +87,6 @@ def evaluate_none_pps(
                 device=torch.device("cpu"),
                 model_config=config.model,
                 action_keys=data_spec.action_keys,
-                action_is_gcd=data_spec.action_is_gcd,
             )
             return _run_rollout(
                 policy,
@@ -137,7 +136,8 @@ def evaluate_validation_pps(
     def run_source(item, policy, engine):
         source_index, reader = item
         policy.configure_cache(pps_config.use_kv_cache)
-        initial_time = float(reader.step_metadata(0)["time_offset"])
+        # 原始请求已归零，第一条有监督的决策可能晚于开场。
+        initial_time = 0.0
         scene_provider = SceneTemplateProvider.from_reader(reader)
         fight_end_time = scene_provider.facts.lookup.last_targetable_end()
         if fight_end_time <= initial_time + DECISION_TIME_EPSILON:
@@ -161,7 +161,6 @@ def evaluate_validation_pps(
                 device=torch.device("cpu"),
                 model_config=config.model,
                 action_keys=data_spec.action_keys,
-                action_is_gcd=data_spec.action_is_gcd,
             )
             return _run_rollout(
                 policy,

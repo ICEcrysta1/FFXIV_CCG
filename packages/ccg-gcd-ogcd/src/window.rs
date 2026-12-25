@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::life::{DeathMarker, LifeEvent};
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
@@ -19,20 +21,28 @@ impl ActionKind {
             _ => Err(format!("unsupported action kind: {value}")),
         }
     }
+
+    // GCD 可以在实际请求时观测。插入动作必须命中时钟给出的决策点。
+    pub fn is_supervised(self, aligned: bool, legal: bool) -> bool {
+        legal && (self == Self::Gcd || aligned)
+    }
 }
 
 const MAX_OGCD_PER_WINDOW: i32 = 3;
 pub const ZERO_EPSILON: f64 = 0.0001;
 pub const TIME_EPSILON: f64 = 0.000_000_1;
 
-/// 每条轨迹独占窗口。只保存绝对截止时刻，当前时间由引擎时间线提供。
+/// 每条轨迹独占动作窗口和生死记录，当前时间由引擎时间线提供。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActionWindow {
     gcd_index: i32,
     cast_ends_at: f64,
     gcd_ready_at: f64,
-    weaves: Option<i32>,
-    queued_action: Option<u64>,
+    weaves: i32,
+    weave_open: bool,
+    queued_action: Option<(u64, ActionKind, f64)>,
+    dead: bool,
+    deaths: Vec<DeathMarker>,
 }
 
 impl ActionWindow {
@@ -41,8 +51,11 @@ impl ActionWindow {
             gcd_index: 0,
             cast_ends_at: now,
             gcd_ready_at: now,
-            weaves: None,
+            weaves: 0,
+            weave_open: false,
             queued_action: None,
+            dead: false,
+            deaths: Vec::new(),
         }
     }
 
@@ -67,18 +80,40 @@ impl ActionWindow {
     }
 
     pub fn weave_window_remaining(&self, now: f64) -> f64 {
-        if self.weaves.is_none() || self.at_weave_limit() {
+        if !self.weave_open || self.at_weave_limit() {
             return 0.0;
         }
         self.gcd_remaining(now.max(self.cast_ends_at))
     }
 
+    pub fn decision_kind(&self, now: f64, lead: f64) -> Option<ActionKind> {
+        if self.dead {
+            None
+        } else if crate::gcd_request_delay(self.gcd_remaining(now), lead) == 0.0 {
+            Some(ActionKind::Gcd)
+        } else if self.weave_window_remaining(now) > 0.0 && self.cast_remaining(now) <= ZERO_EPSILON
+        {
+            Some(ActionKind::Ogcd)
+        } else {
+            None
+        }
+    }
+
     pub fn ogcds_weaved(&self) -> i32 {
-        self.weaves.unwrap_or(0)
+        self.weaves
+    }
+
+    pub fn apply_policy_action(&mut self, behavior: &str) {
+        if behavior == "end_weave_window" {
+            self.weave_open = false;
+        }
     }
 
     fn at_weave_limit(&self) -> bool {
-        self.ogcds_weaved() >= MAX_OGCD_PER_WINDOW
+        // 已排队且会在本窗口内执行的插入也占一个名额。
+        let reserved =
+            matches!(self.queued_action, Some((_, ActionKind::Ogcd, at)) if at < self.gcd_ready_at);
+        self.ogcds_weaved() + i32::from(reserved) >= MAX_OGCD_PER_WINDOW
     }
 
     pub fn has_queued_action(&self) -> bool {
@@ -91,10 +126,14 @@ impl ActionWindow {
         kind: ActionKind,
         charge_at: Option<f64>,
         queue_seconds: f64,
+        resource_error: Option<String>,
     ) -> ActionSubmissionPlan {
         let gcd_locked = self.gcd_remaining(now) > ZERO_EPSILON;
-        if kind == ActionKind::Ogcd && gcd_locked && self.at_weave_limit() {
-            return ActionSubmissionPlan::rejected(now, "ogcd_limit".into());
+        if self.dead {
+            return ActionSubmissionPlan::rejected(now, "player_dead".into());
+        }
+        if let Some(reason) = resource_error {
+            return ActionSubmissionPlan::rejected(now, reason);
         }
         let Some(charge_at) = charge_at else {
             return ActionSubmissionPlan::rejected(now, "cooldown_locked".into());
@@ -107,6 +146,9 @@ impl ActionWindow {
         }
         if waiting_gcd {
             ready = ready.max(self.gcd_ready_at);
+        }
+        if kind == ActionKind::Ogcd && gcd_locked && self.at_weave_limit() {
+            return ActionSubmissionPlan::rejected(now, "ogcd_limit".into());
         }
         if ready == now {
             return ActionSubmissionPlan::accepted(now, false);
@@ -127,9 +169,9 @@ impl ActionWindow {
         ActionSubmissionPlan::accepted(ready, true)
     }
 
-    pub fn reserve(&mut self, id: u64, plan: &ActionSubmissionPlan) {
+    pub fn reserve(&mut self, id: u64, kind: ActionKind, plan: &ActionSubmissionPlan) {
         if plan.queued {
-            self.queued_action = Some(id);
+            self.queued_action = Some((id, kind, plan.accepted_timestamp));
         }
     }
 
@@ -141,7 +183,10 @@ impl ActionWindow {
         timing: &ActionTimingPlan,
         requested: f64,
     ) {
-        if self.queued_action == Some(id) {
+        if self
+            .queued_action
+            .is_some_and(|(queued, _, _)| queued == id)
+        {
             self.queued_action = None;
         }
         match kind {
@@ -149,9 +194,10 @@ impl ActionWindow {
                 self.gcd_index += 1;
                 self.cast_ends_at = timing.cast_ends_at(now);
                 self.gcd_ready_at = now.max(requested + timing.gcd_window_seconds);
-                self.weaves = Some(0);
+                self.weaves = 0;
+                self.weave_open = true;
             }
-            ActionKind::Ogcd => self.weaves = Some(self.ogcds_weaved() + 1),
+            ActionKind::Ogcd => self.weaves += 1,
         }
     }
 
@@ -161,14 +207,50 @@ impl ActionWindow {
 
     pub fn settle(&mut self, now: f64) {
         if self.gcd_ready_at <= now + ZERO_EPSILON {
-            self.weaves = None;
+            self.weaves = 0;
+            self.weave_open = false;
         }
     }
 
-    pub fn interrupt(&mut self, now: f64) {
-        self.queued_action = None;
-        self.cast_ends_at = now;
-        self.weaves = None;
+    pub fn is_dead(&self) -> bool {
+        self.dead
+    }
+
+    pub fn deaths(&self) -> &[DeathMarker] {
+        &self.deaths
+    }
+
+    pub fn validate_life_events(
+        &self,
+        events: impl Iterator<Item = LifeEvent>,
+    ) -> Result<(), String> {
+        let mut dead = self.dead;
+        let mut revived = false;
+        for event in events {
+            if revived && event != LifeEvent::Death {
+                return Err("conflicting revival facts".into());
+            }
+            dead = event.transition(dead)?;
+            revived |= !dead;
+        }
+        Ok(())
+    }
+
+    pub fn apply_life_event(
+        &mut self,
+        now: f64,
+        event: LifeEvent,
+        history_cursor: u64,
+    ) -> Result<(), String> {
+        self.dead = event.transition(self.dead)?;
+        if self.dead {
+            self.deaths.push(DeathMarker::new(now, history_cursor));
+            self.queued_action = None;
+            self.cast_ends_at = now;
+            self.weaves = 0;
+            self.weave_open = false;
+        }
+        Ok(())
     }
 }
 
@@ -198,7 +280,7 @@ impl ActionSubmissionPlan {
         }
     }
 
-    pub fn rejected(accepted_timestamp: f64, reason: String) -> Self {
+    fn rejected(accepted_timestamp: f64, reason: String) -> Self {
         Self {
             accepted: false,
             queued: false,

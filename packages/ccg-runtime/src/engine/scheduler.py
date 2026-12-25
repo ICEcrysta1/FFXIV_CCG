@@ -47,7 +47,9 @@ class DecisionScheduler:
         """提交一次动作并推进到下一次观测。无合法动作时只推进时间。"""
         now = state.timestamp
         remaining = state.context["gcd_remaining_seconds"]
-        if action is None:
+        if action is None or action == OGCD_WAIT_ACTION_KEY:
+            if action == OGCD_WAIT_ACTION_KEY:
+                self._backend.record_policy_action(now, action)
             target = self.clock.next_without_action(
                 now,
                 remaining,
@@ -59,12 +61,6 @@ class DecisionScheduler:
                 raise RuntimeError(
                     "live state has no legal action and no future time event"
                 )
-        elif action == OGCD_WAIT_ACTION_KEY:
-            delay = self.clock.gcd_request_delay(remaining)
-            if delay == 0.0:
-                raise RuntimeError("selected ogcd_wait while GCD is already ready")
-            target = now + delay
-            self._backend.record_policy_action(now, action)
         else:
             result = self._backend.submit_action(
                 now, action, actual_cast_seconds=actual_cast_seconds
@@ -78,6 +74,7 @@ class DecisionScheduler:
                 state.timestamp,
                 state.context["cast_remaining_seconds"],
                 state.context["gcd_remaining_seconds"],
+                state.context["weave_window_seconds"],
                 result.is_gcd,
             )
         return self.observe_at(

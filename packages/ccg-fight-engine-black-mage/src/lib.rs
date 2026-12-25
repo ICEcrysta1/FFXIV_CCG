@@ -464,13 +464,6 @@ impl JobStateMachine for BlackMage {
         Ok(())
     }
 
-    fn on_death(&self, state: &mut CombatState) -> Result<(), String> {
-        self.runtime.initialize(state)?;
-        state.job.statuses.clear();
-        state.job.timeline_deadlines.clear();
-        Ok(())
-    }
-
     fn cast_time_multiplier(
         &self,
         state: &CombatState,

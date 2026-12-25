@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ccg_gcd_ogcd::ActionWindow;
+use ccg_gcd_ogcd::{ActionWindow, LifeEvent};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +54,18 @@ pub struct ExternalCombatEvent {
     pub target_count: Option<i32>,
     pub remaining_seconds: Option<f64>,
     pub mp: Option<i32>,
+}
+
+impl ExternalCombatEvent {
+    pub(crate) fn life_event(&self) -> Option<LifeEvent> {
+        match self.kind {
+            ExternalEventKind::PlayerDeath => Some(LifeEvent::Death),
+            ExternalEventKind::PlayerRevived | ExternalEventKind::PlayerRevivedLb3 => {
+                Some(LifeEvent::Revive)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,7 +176,6 @@ pub struct CombatState {
     downtime_duration: f64,
     pub mp: i32,
     pub max_mp: i32,
-    pub is_dead: bool,
     pub natural_mp_last_tick_at: f64,
     pub is_moving: bool,
     boss_targetable: bool,
@@ -197,7 +208,6 @@ impl Default for CombatState {
             downtime_duration: 0.0,
             mp: 10_000,
             max_mp: 10_000,
-            is_dead: false,
             natural_mp_last_tick_at: 0.0,
             is_moving: false,
             boss_targetable: true,

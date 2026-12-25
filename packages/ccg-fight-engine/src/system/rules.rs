@@ -98,9 +98,7 @@ impl SystemRules {
         skill: &SkillDefinition,
         is_instant: bool,
     ) -> ValidationResult {
-        let reason = if state.is_dead {
-            Some("player_dead")
-        } else if !state.boss_targetable() && skill.requires_target {
+        let reason = if !state.boss_targetable() && skill.requires_target {
             Some("boss_untargetable")
         } else if state.is_moving && !is_instant {
             Some("movement_locked")
@@ -428,17 +426,10 @@ impl SystemRules {
         event: &TimelineEvent<P>,
         resolved_amount: i32,
     ) {
-        if !state.is_dead {
+        if !state.window.is_dead() {
             self.recover_mp(state, resolved_amount.max(0));
         }
         state.natural_mp_last_tick_at = event.timestamp;
-    }
-
-    pub fn apply_death(&self, state: &mut CombatState) {
-        state.window.interrupt(state.time());
-        state.is_dead = true;
-        state.mp = 0;
-        state.statuses.clear();
     }
 
     pub fn validate_external_event(&self, external: &ExternalCombatEvent) -> Result<(), String> {
@@ -486,7 +477,6 @@ impl SystemRules {
         Ok(())
     }
 
-    /// 批次原子性、生死转换顺序及未完成动作取消由模拟游标负责。
     pub fn apply_external_event(
         &self,
         state: &mut CombatState,
@@ -494,6 +484,11 @@ impl SystemRules {
     ) -> Result<(), String> {
         use ExternalEventKind as External;
         self.validate_external_event(external)?;
+        if let Some(event) = external.life_event() {
+            state
+                .window
+                .apply_life_event(state.time(), event, state.last_history_sequence)?;
+        }
         match external.kind {
             External::BossTargetableChanged => state.set_boss_targetable(external.value.unwrap()),
             External::MovementChanged => state.is_moving = external.value.unwrap(),
@@ -505,17 +500,15 @@ impl SystemRules {
                 }
             }
             External::TargetCountChanged => state.target_count = external.target_count.unwrap(),
-            External::PlayerDeath => self.apply_death(state),
+            External::PlayerDeath => {
+                state.mp = 0;
+                state.statuses.clear();
+            }
             External::PlayerRevived => {
-                state.is_dead = false;
-                state.mp = state.max_mp.min(external.mp.unwrap_or(
-                    (f64::from(state.max_mp) * self.config.mp_recovery.revival_ratio) as i32,
-                ));
+                let default_mp = f64::from(state.max_mp) * self.config.mp_recovery.revival_ratio;
+                state.mp = state.max_mp.min(external.mp.unwrap_or(default_mp as i32));
             }
-            External::PlayerRevivedLb3 => {
-                state.is_dead = false;
-                state.mp = state.max_mp;
-            }
+            External::PlayerRevivedLb3 => state.mp = state.max_mp,
         }
         Ok(())
     }
