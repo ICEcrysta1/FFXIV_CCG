@@ -72,7 +72,6 @@ def write_compiled_cache_stream(
             "job_tag": reader.job_tag,
             "fight_id": reader.fight_id,
             "num_samples": written_samples,
-            "history_only_before": reader.history_only_before,
             # 回放使用原始场景时间线，分片中的 FP32 特征只供模型输入。
             "timeline": {
                 "base_gcd": reader.base_gcd,

@@ -17,7 +17,11 @@ from ccg_fixtures.model import (
     make_data_spec,
     make_input_contract,
 )
-from ccg_fixtures.training_cache import make_dataset, make_demo_pt
+from ccg_fixtures.training_cache import (
+    make_dataset,
+    make_demo_pt,
+    write_test_compiled_cache,
+)
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_models import repetition as repetition_module
@@ -53,6 +57,36 @@ def test_dense_windows_match_single_decisions_including_resets_and_future_labels
         for name in ("state_vectors", "state_null_mask", "state_reset_mask"):
             value = batch[f"history_{name}"][row, length] if offset else batch[f"current_{name}"][row]
             assert value.equal(reference[f"current_{name}"][idx])
+
+
+def test_dense_decisions_share_intervening_history_without_predicting_across_it(tmp_path, cs_backend, cs_skill_book):
+    from ccg_fflogs_convert.training.replay_samples import build_training_samples
+    from ccg_fixtures.scene import build_test_scene_context
+
+    payload = build_training_samples(cs_backend, cs_skill_book, {
+        "job_tag": "black_mage", "duration": 10.0, "scene_context": build_test_scene_context(),
+        "actions": [
+            {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
+            {"request_time_offset": 0.25, "action_key": "amplifier"},
+            {"request_time_offset": 2.5, "action_key": "blizzard_iii"},
+        ],
+    })
+    source = tmp_path / "raw" / "gap.json"
+    source.parent.mkdir()
+    source.write_text("{}")
+    write_test_compiled_cache(source, payload, tmp_path / ".cache", {})
+    dataset = make_dataset([source], mtp_depth=2)
+    shard, = dataset.compiled_shard_indices()
+    windows = dataset.supervision_windows(shard)
+    assert windows == (range(len(dataset)),)
+    collate = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0)
+    dense = collate(dataset.__getitems__(list(windows)))
+    plain = collate(dataset.__getitems__(list(shard)))
+    assert dense["history_action_keys"][0][:2] == ["fire_iii", "amplifier"]
+    assert dense["decision_offsets"][0] - dense["decision_offsets"][1] == 4
+    assert dense["mtp_targets"][0].tolist() == [-100, -100]
+    for field in ("label_index", "action_legal_mask", "mtp_targets"):
+        assert dense[field].equal(plain[field])
 
 
 def test_dense_crop_keeps_the_supervised_suffix_across_shards(tmp_path):

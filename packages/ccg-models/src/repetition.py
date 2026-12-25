@@ -45,6 +45,7 @@ def _build_repetition_mask_cpu(batch: dict[str, Any], config: RepetitionConfig):
     counts = batch.get("decision_counts", (1,) * len(histories))
     if sum(counts) != shape[0] or any(len(row) != shape[1] for row in actions):
         raise ValueError("action_keys shape must match action_legal_mask")
+    offsets = batch["decision_offsets"].tolist() if "decision_offsets" in batch else [0] * len(histories)
     row_indices = []
     column_indices = []
     row_index = 0
@@ -52,18 +53,20 @@ def _build_repetition_mask_cpu(batch: dict[str, Any], config: RepetitionConfig):
         by_action = _action_penalty_indices(
             tuple(str(key) for key in action_keys), config.mode, config.skills,
         )
-        # 从首个监督状态的前缀开始，读完每个状态后才让对应技能对下一条可见。
-        start = len(history) + 1 - count
-        last_action = next(
-            (str(history[i]) for i in range(start - 1, -1, -1) if history[i] != OGCD_WAIT_ACTION_KEY), None,
-        )
-        for end in range(start, len(history) + 1):
+        # 每个读出位置只看其前缀，包含两次监督之间实际结算的动作。
+        start = 0
+        last_action = None
+        for offset in offsets[row_index:row_index + count]:
+            end = len(history) - offset // 2
+            for i in range(end - 1, start - 1, -1):
+                if history[i] != OGCD_WAIT_ACTION_KEY:
+                    last_action = str(history[i])
+                    break
+            start = end
             indices = by_action.get(last_action, ())
             row_indices.extend([row_index] * len(indices))
             column_indices.extend(indices)
             row_index += 1
-            if end < len(history) and history[end] != OGCD_WAIT_ACTION_KEY:
-                last_action = str(history[end])
     mask = torch.zeros(shape, dtype=torch.bool, device="cpu")
     if column_indices:
         mask[row_indices, column_indices] = True

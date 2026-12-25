@@ -106,7 +106,8 @@ def test_report_downtime_preserves_resumed_request_and_completes_training_conver
         skill_book=skill_book, source_id=10, encounter_name="Demo",
         report_code="party", player_name="Tester", generated_at="2026-10-18",
     )
-    assert training_payload["resolved_sequence"] == ["swiftcast", "fire_iii"]
+    assert training_payload["resolved_sequence"] == ["fire_iii"]
+    assert training_payload["samples"][0]["context"]["skill_history_context"][0]["skill_key"] == "swiftcast"
     sample = training_payload["samples"][-1]
     assert sample["time_offset"] == 17.0
     assert sample["label"]["is_legal"] is True

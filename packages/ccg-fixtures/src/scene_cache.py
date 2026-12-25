@@ -114,7 +114,6 @@ def scene_cache(tmp_path):
             "num_actions": actions["num_actions"], "skill_feature_names": ["potency"],
             "action_keys": actions["action_keys"], "action_to_vocab_id": actions["action_to_vocab_id"],
             "action_is_gcd": actions["action_is_gcd"], "shard_size": 768,
-            "history_only_before": (),
             "timeline": {"base_gcd": 2.5, "scene": torch.empty(0, 0, dtype=torch.float64)},
             "history_bank": bank, "shard_files": [shard.name],
             "history_markers": (),

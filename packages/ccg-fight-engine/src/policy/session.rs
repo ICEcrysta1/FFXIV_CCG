@@ -51,7 +51,7 @@ struct ContextCache {
 }
 
 // 队列和批量回放独占模拟器与策略，已校验的两段历史只会追加。队列重置时一并重建。
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ReplayCursor {
     actions: usize,
     waits: usize,

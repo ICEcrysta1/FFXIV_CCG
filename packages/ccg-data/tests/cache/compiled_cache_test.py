@@ -230,7 +230,7 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
     elif corruption == "shape_mismatch":
         history_bank["skill_ids"] = torch.zeros((1,), dtype=torch.int32)
     elif corruption == "bank_size_mismatch":
-        payload_num_samples = 1
+        payload_num_samples = 0
     elif corruption == "skill_width_mismatch":
         history_bank["skill_features"] = torch.zeros((2, 2))
     elif corruption in {"skill_features_bfloat16", "skill_features_float16"}:
@@ -267,7 +267,6 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
         "action_is_gcd": space.action_is_gcd,
         "shard_size": float("inf") if corruption == "overflow_shard_size" else 1,
         "shard_files": [],
-        "history_only_before": (),
         "timeline": {"base_gcd": 2.5, "scene": torch.empty(0, 0, dtype=torch.float64)},
         "history_bank": history_bank,
         "history_markers": (),
@@ -358,7 +357,6 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
         "shard_size": 1,
         "shard_files": [],
         "history_markers": (),
-        "history_only_before": (),
         "timeline": {"base_gcd": 2.5, "scene": torch.empty(0, 0, dtype=torch.float64)},
         "history_bank": {
             "skill_ids": torch.zeros((1,), dtype=torch.int32),
@@ -483,7 +481,6 @@ def test_cache_uses_caller_action_contract_when_current_configuration_changes(tm
         "skill_feature_names": (), "action_keys": space.action_keys,
         "action_to_vocab_id": space.action_to_vocab_id, "action_is_gcd": space.action_is_gcd, "vocab_signature": ((0, 1),),
         "shard_size": 1, "shard_files": [], "history_markers": (),
-        "history_only_before": (),
         "timeline": {"base_gcd": 2.5, "scene": torch.empty(0, 0, dtype=torch.float64)},
         "history_bank": {"skill_ids": torch.zeros(1, dtype=torch.long), "skill_features": torch.zeros(1, 0),
                          "state_abs_values": torch.zeros(1, 1), "state_delta_values": torch.zeros(1, 1),

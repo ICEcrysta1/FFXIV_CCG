@@ -262,7 +262,7 @@ class TensorBoardMonitor:
             metadata = []
             for row in rows:
                 raw_id = self.vocab.reverse_lookup(row) if self.vocab is not None else ""
-                key, kind = actions.get(row, (f"raw_skill_{raw_id}" if raw_id != "" else f"vocab_{row}", "history_only"))
+                key, kind = actions.get(row, (f"raw_skill_{raw_id}" if raw_id != "" else f"vocab_{row}", "input_only"))
                 metadata.append([_metadata_cell(cell) for cell in (key, raw_id, row, kind)])
             self.writer.add_embedding(
                 embedding.weight.detach()[1:].float().cpu(), metadata=metadata,

@@ -200,7 +200,8 @@ def run_training(
         config.learning_rate,
         config.weight_decay,
     )
-    total_steps = max(1, len(train_loader) * config.max_epochs)
+    steps_per_epoch = len(train_loader)
+    total_steps = steps_per_epoch * (config.max_epochs - resume_epoch)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
         lr_lambda=lambda step: _lr_lambda(step, config.warmup_steps, total_steps),
@@ -230,7 +231,7 @@ def run_training(
             _restore_scheduler_state(
                 scheduler,
                 resume_checkpoint,
-                completed_steps=resume_epoch * len(train_loader),
+                completed_steps=resume_epoch * steps_per_epoch,
             )
             start_epoch = resume_epoch + 1
             sampler = getattr(train_loader, "batch_sampler", None)
@@ -258,8 +259,9 @@ def run_training(
         if device.type == "cuda":
             model._training_graph = warmup_compiled_training(model.encoder, config)
 
-        # 调度器保存真实累计更新数；强制调整数据量续训时不能按新 loader 长度重算历史步号。
+        # 窗口数可能变化，学习率和 MTP 都按已完成的真实步数加剩余批次计算终点。
         global_step = max(0, int(scheduler.last_epoch))
+        total_steps += global_step
         tensorboard_monitor = (
             TensorBoardMonitor(
                 tensorboard_writer,
@@ -305,7 +307,7 @@ def run_training(
                 config.precision,
                 **train_epoch_kwargs,
             )
-            global_step += len(train_loader)
+            global_step += steps_per_epoch
             last_train_metrics = train_metrics
             validation_kwargs = {
                 "value_preference": config.value_preference,

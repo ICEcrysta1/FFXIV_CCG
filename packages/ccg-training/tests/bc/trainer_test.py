@@ -180,6 +180,8 @@ def test_run_training_orchestrates_checkpoint_saving(
         assert all(group["weight_decay"] == config.weight_decay for group in args[2].param_groups)
         if "resume_optimizer" in calls:
             assert all(group["lr"] == 0.02 for group in args[2].param_groups)
+            scheduler = args[3]
+            assert scheduler.lr_lambdas[0](scheduler.last_epoch + len(args[1])) == pytest.approx(0.0)
             for saved_state, current_state in zip(
                 calls["resume_optimizer"].state.values(), args[2].state.values(), strict=True,
             ):
@@ -257,6 +259,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         job_tag="black_mage",
         model_variant="artzip",
         max_epochs=2,
+        warmup_steps=0,
         precision=precision,
         fp32_gradients=fp32_gradients,
         tensorboard=TensorBoardConfig(enabled=True, log_every_steps=1),

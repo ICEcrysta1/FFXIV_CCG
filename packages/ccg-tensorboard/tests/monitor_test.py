@@ -81,7 +81,7 @@ def test_real_event_files_activate_supported_panels_and_projector(tmp_path):
     assert len(metadata_files) == 4
     input_metadata = next(path for path in metadata_files if "输入技能表" in str(path) and "00000" in str(path)).read_text(encoding="utf-8").splitlines()
     assert input_metadata[0] == "技能标识\t原始技能ID\t词表ID\t技能类型"
-    assert input_metadata[1:] == ["second\t101\t1\togcd", "first\t102\t2\tgcd", "raw_skill_103\t103\t3\thistory_only"]
+    assert input_metadata[1:] == ["second\t101\t1\togcd", "first\t102\t2\tgcd", "raw_skill_103\t103\t3\tinput_only"]
     output_metadata = next(path for path in metadata_files if "输出动作头" in str(path) and "00000" in str(path)).read_text(encoding="utf-8").splitlines()
     assert output_metadata[1:] == ["first\t102\t2\tgcd", "second\t101\t1\togcd"]
     assert all(path.name.isdigit() for path in tmp_path.iterdir() if path.is_dir())

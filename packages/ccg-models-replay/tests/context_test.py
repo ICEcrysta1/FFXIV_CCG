@@ -1044,13 +1044,16 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
 
     for name, saved_case in expected.items():
         current_case = actual[name]
+        # 基线末尾的插入在窗口外，移除该帧及其对应的各个裁剪长度。
+        last = saved_case["canonical"].pop()
+        assert last["label_action_key"] == "lucid_dreaming"
+        saved_case["model"] = [row for row in saved_case["model"] if row["step"] != last["step"]]
         for frame, old in zip(current_case["canonical"], saved_case["canonical"], strict=True):
             for key, window in frame["scene_context"].items():
                 if isinstance(window, dict) and "tokens" in window:
                     for row, original in zip(window["tokens"], old["scene_context"][key]["tokens"], strict=True):
                         assert row == pytest.approx(original, abs=1e-12)
                         original[:] = row
-        # 末尾的 lucid_dreaming 在插入窗口外，不再有监督帧引用它之前的等待。
         raw = saved_case["raw"]
         assert raw["bank_action_keys"].pop() == "ogcd_wait"
         for key in ("skill_ids", "skill_features", "skill_potencies", "cumulative_dot_potencies"):

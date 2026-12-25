@@ -52,6 +52,7 @@ def build_training_samples(
     history_markers: list[dict[str, object]] = []
     samples: list[dict[str, object]] = []
     resolved_sequence: list[str] = []
+    waits = 0
     for frame in frames:
         markers = frame.get("history_markers", ())
         source_index = int(frame["source_index"])
@@ -63,11 +64,12 @@ def build_training_samples(
         step_index = len(samples) + 1
         action_key = OGCD_WAIT_ACTION_KEY if frame["is_wait"] else str(raw_action["action_key"])
         # 一个请求最多贡献一行，历史不能包含本次或未来的标签。
-        if history.cursor >= step_index:
+        if history.cursor > source_index + waits:
             raise AssertionError(f"label leak: history exceeds prior decisions at step={step_index}")
         history_markers.extend(markers)
         if frame["is_wait"]:
             sample = _wait_sample(context, timestamp, fight_duration)
+            waits += 1
         else:
             submission = frame["submission"]
             if not submission["accepted"]:
@@ -79,8 +81,6 @@ def build_training_samples(
             sample = _real_action_sample(
                 raw_action, skill_book.get(action_key), context, timestamp, submission, fight_duration,
             )
-            if submission.get("history_only"):
-                sample["history_only"] = True
         sample["step"] = step_index
         sample["source_step"] = source_index + 1
         samples.append(sample)

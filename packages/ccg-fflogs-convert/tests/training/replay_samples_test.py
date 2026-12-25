@@ -224,7 +224,10 @@ def test_same_timestamp_logged_actions_precede_death(
     payload = build_training_samples(cs_backend, cs_skill_book, fight)
     end = 12.0 if revive else death_time
     assert cs_backend.validate_at(end, "blizzard_iii").reason == ("cast_locked" if revive else "player_dead")
-    assert payload["resolved_sequence"] == [action["action_key"] for action in actions]
+    expected = ["fire_iii"] if "fire_iii" in same_time_actions else []
+    if revive:
+        expected.append("blizzard_iii")
+    assert payload["resolved_sequence"] == expected
     assert all(sample["label"]["is_legal"] for sample in payload["samples"])
     for sample in payload["samples"]:
         if sample["time_offset"] == death_time:
@@ -259,18 +262,20 @@ def test_death_cancels_wait_and_marks_next_action(cs_backend, cs_skill_book, dea
     ]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
     payload = build_training_samples(cs_backend, cs_skill_book, fight)
-    assert payload["resolved_sequence"] == ["fire_iii", "ley_lines", "blizzard_iii"]
+    assert payload["resolved_sequence"] == ["fire_iii", "blizzard_iii"]
     assert payload["history_markers"] == [{
         "token": "<dead/>", "timestamp": death_time, "after_history_length": 1, "step": 2,
     }]
-    assert payload["samples"][1]["history_only"]
+    assert payload["samples"][1]["source_step"] == 3
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     reader = TrainingSourceReader(payload)
     assert reader.history_markers(0) == ()
     assert reader.history_markers(1) == tuple(payload["history_markers"])
-    revived_state = payload["samples"][1]["context"]["current_state_context"]
-    assert history_vector_value(revived_state, "player_state", "request_state.mp") == 2200.0
-    assert history_vector_value(revived_state, "player_state", "previous_action_after.mp") == 8000.0
+    context = payload["samples"][1]["context"]
+    assert context["skill_history_context"][-1]["skill_key"] == "ley_lines"
+    revived_state = context["state_history_context"]
+    assert history_vector_value(revived_state, "player_state", "request_state.mp", token_index=-1) == 2200.0
+    assert history_vector_value(revived_state, "player_state", "previous_action_after.mp", token_index=-1) == 8000.0
 
 
 def test_logged_action_strictly_after_death_still_requires_revival(cs_backend, cs_skill_book):
@@ -316,8 +321,8 @@ def test_live_and_bc_death_boundary_after_queued_cast(cs_backend, cs_skill_book)
     fight["external_events"] = events
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
     payload = build_training_samples(cs_backend, cs_skill_book, fight)
-    assert payload["samples"][2]["history_only"]
-    assert payload["samples"][2]["label"]["queued"]
+    assert payload["resolved_sequence"] == ["fire_iii", "ogcd_wait", "fire_iii"]
+    assert payload["samples"][2]["source_step"] == 3
     assert payload["history_markers"] == [
         {"token": "<dead/>", "timestamp": 2.2, "after_history_length": 2, "step": 3}
     ]
@@ -356,26 +361,10 @@ def test_build_training_samples_uses_pre_action_context_as_label_input(
     cs_backend,
     cs_skill_book,
 ):
-    fight_payload = _label_payload(
-        [
-            {
-                "time_offset": 3.5,
-                "request_time_offset": 0.0,
-                "time_gap": 3.5,
-                "action_key": "fire_iii",
-                "fight_remaining": 6.5,
-                "anchor": "combat",
-            },
-            {
-                "time_offset": 3.5,
-                "request_time_offset": 3.5,
-                "time_gap": 0.0,
-                "action_key": "amplifier",
-                "fight_remaining": 6.5,
-                "anchor": "combat",
-            },
-        ]
-    )
+    fight_payload = _label_payload([
+        {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
+        {"request_time_offset": 0.9, "action_key": "amplifier"},
+    ])
 
     payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
     first_sample = payload["samples"][0]
@@ -476,60 +465,28 @@ def test_build_training_samples_keeps_absolute_scene_context_and_syncs_runtime_f
                 "fight_remaining": 8.0,
                 "anchor": "downtime_1",
             },
+            {"request_time_offset": 6.0, "action_key": "fire_iii"},
         ],
     }
 
     payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
 
-    first_sample = payload["samples"][0]
-    second_sample = payload["samples"][1]
-
-    first_index = first_sample["context"]["action_keys"].index("fire_iii")
-    second_index = second_sample["context"]["action_keys"].index("fire_iii")
-    # 移动现在进入同一状态机事实流，原始接受 mask 与冻结技能表一致。
-    assert first_sample["context"]["action_legal_mask"][first_index] is False
-    assert current_state_vector_value(
-        first_sample["context"],
-        "player_state",
-        "request_state.is_moving",
-    ) == 1.0
-    assert first_sample["context"]["scene_context"]["forced_movement_context"]["tokens"] == [
-        forced_movement_window_token(0.0, 1.5)
-    ]
-    assert first_sample["context"]["scene_context"]["targetable_window_context"]["tokens"][0] == (
-        targetable_window_token(0.0, 2.0, targetable=True, segment_kind="combat")
-    )
-    assert current_state_vector_value(
-        first_sample["context"],
-        "buff_state",
-        "request_state.system.raid_buff_window.active",
-    ) == 1.0
-    assert current_state_vector_value(
-        first_sample["context"],
-        "buff_state",
-        "request_state.system.raid_buff_window.remaining_seconds",
+    assert payload["resolved_sequence"] == ["fire_iii"]
+    context = payload["samples"][0]["context"]
+    assert [row["skill_key"] for row in context["skill_history_context"]] == ["lucid_dreaming", "potion"]
+    states = context["state_history_context"]
+    assert history_vector_value(states, "player_state", "request_state.is_moving") == 1.0
+    assert history_vector_value(
+        states, "buff_state", "previous_action_after.system.raid_buff_window.remaining_seconds", token_index=1,
     ) == 4.0
-
-    assert second_sample["context"]["action_legal_mask"][second_index] is False
-    assert current_state_vector_value(second_sample["context"], "buff_state",
-                                      "previous_action_after.system.raid_buff_window.remaining_seconds") == 4.0
-    assert second_sample["context"]["scene_context"] == first_sample["context"]["scene_context"]
-    assert second_sample["context"]["scene_context"]["targetable_window_context"]["tokens"][1] == (
-        targetable_window_token(2.0, 5.0, targetable=False, segment_kind="downtime")
-    )
-    assert second_sample["context"]["scene_context"]["raid_buff_window_context"]["tokens"][0] == (
-        raid_buff_window_token(0.0, 4.0)
-    )
-    assert current_state_vector_value(
-        second_sample["context"],
-        "buff_state",
-        "request_state.system.raid_buff_window.active",
-    ) == 1.0
-    assert current_state_vector_value(
-        second_sample["context"],
-        "buff_state",
-        "request_state.system.raid_buff_window.remaining_seconds",
-    ) == 1.0
+    for index, remaining in enumerate((4.0, 1.0)):
+        assert history_vector_value(
+            states, "buff_state", "request_state.system.raid_buff_window.active", token_index=index,
+        ) == 1.0
+        assert history_vector_value(
+            states, "buff_state", "request_state.system.raid_buff_window.remaining_seconds", token_index=index,
+        ) == remaining
+    assert context["scene_context"] == fight_payload["scene_context"]
 
 
 def test_build_training_samples_keeps_boundary_action_before_inset_downtime(cs_backend, cs_skill_book):
@@ -574,12 +531,6 @@ def test_build_training_samples_keeps_boundary_action_before_inset_downtime(cs_b
     assert payload["samples"][-1]["label"]["is_legal"] is True
 
 
-def current_state_vector_value(context_payload, group_key: str, feature_key: str) -> float:
-    state = context_payload["current_state_context"]
-    index = state[f"{group_key}_feature_keys"].index(feature_key)
-    return state["tokens"][0][group_key][index]
-
-
 def test_jitter_is_shared_for_weave_and_wait_and_optional_for_replay(cs_backend, cs_skill_book):
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_runtime.engine.scheduler import DecisionScheduler
@@ -619,7 +570,7 @@ def test_jitter_is_shared_for_weave_and_wait_and_optional_for_replay(cs_backend,
     assert following["context"]["state_history_context"]["tokens"][-1] == token["tokens"][0]
 
     early = convert(0.25)
-    assert early["samples"][1]["history_only"]
+    assert early["samples"][1]["context"]["skill_history_context"][-1]["skill_key"] == "amplifier"
     reader = TrainingSourceReader(early)
-    assert reader.num_samples == len(early["samples"]) - 1
+    assert reader.num_samples == len(early["samples"])
     assert reader.history_length(1) == 2

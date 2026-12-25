@@ -741,14 +741,19 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
                       math.nextafter(start, math.inf), math.nextafter(end, -math.inf), end):
         assert restored.state_at(timestamp) == expected.state_at(timestamp)
     assert restored.lookup.facts() == expected.facts()
-    for index, (timestamp, key) in enumerate(actions):
+    assert [row["source_step"] for row in payload["samples"]] == [1, 3]
+    decisions = iter(payload["samples"])
+    for timestamp, key in actions:
         restored.sync_through(cs_backend, timestamp)
         current = cs_backend.observe_at(timestamp, format="vector").context
         current = rewrite_scene_player_state(current, scene_state_at=restored.state_at)
-        baseline = payload["samples"][index]["context"]
-        assert current["current_state_context"] == baseline["current_state_context"]
-        assert current["skill_history_context"] == baseline["skill_history_context"]
-        assert current["state_history_context"] == baseline["state_history_context"]
+        if key == "swiftcast":
+            history = payload["samples"][1]["context"]["state_history_context"]
+            assert current["current_state_context"]["tokens"][0] == history["tokens"][-1]
+        else:
+            baseline = next(decisions)["context"]
+            for field in ("current_state_context", "skill_history_context", "state_history_context"):
+                assert current[field] == baseline[field]
         assert cs_backend.submit_action(timestamp, key).accepted
 
 

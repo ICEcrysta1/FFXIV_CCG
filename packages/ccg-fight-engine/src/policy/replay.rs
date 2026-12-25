@@ -117,7 +117,7 @@ pub fn run(
 
         replay.sync_and_advance(request.timestamp, true)?;
         let aligned = decision.is_some();
-        let (timestamp, context, snapshot) = match decision {
+        let (frame, snapshot) = match decision {
             Some(observed) => observed,
             None => replay.observe()?,
         };
@@ -129,9 +129,8 @@ pub fn run(
             request.actual_cast_seconds,
             Some(snapshot),
         )?;
-        let mut receipt = submission_value(&submission);
         // 日志读条覆盖只用于物理执行，监督必须来自模型当时可选的动作。
-        let action_index = context["action_keys"]
+        let action_index = frame.context["action_keys"]
             .as_array()
             .and_then(|keys| keys.iter().position(|key| key == &request.skill_key))
             .ok_or_else(|| {
@@ -140,10 +139,14 @@ pub fn run(
                     request.skill_key
                 )
             })?;
-        if !kind.is_supervised(aligned, context["action_legal_mask"][action_index] == true) {
-            receipt["history_only"] = Value::Bool(true);
+        if !submission.accepted
+            || kind.is_supervised(
+                aligned,
+                frame.context["action_legal_mask"][action_index] == true,
+            )
+        {
+            replay.add_frame(index, frame, submission_value(&submission));
         }
-        replay.add_frame(index, false, timestamp, context, receipt);
         if !submission.accepted {
             break;
         }
@@ -165,6 +168,12 @@ pub fn run(
         "observations".into(),
         Value::Array(replay.observations),
     )])))
+}
+
+struct Observation {
+    timestamp: f64,
+    context: Value,
+    cursor: ReplayCursor,
 }
 
 struct Replay<'a> {
@@ -189,7 +198,7 @@ impl Replay<'_> {
         kind: ActionKind,
         accepted: f64,
         was_gcd: bool,
-    ) -> Result<Option<(f64, Value, ModelStateSnapshot)>, String> {
+    ) -> Result<Option<(Observation, ModelStateSnapshot)>, String> {
         self.sync_and_advance(accepted, false)?;
         let plan = self.timing.align_request(
             self.simulator.window(),
@@ -213,10 +222,10 @@ impl Replay<'_> {
             {
                 return Ok(None);
             }
-            let (_, context, _) = self.observe()?;
+            let (frame, _) = self.observe()?;
             self.policy
                 .record(self.simulator, wait, self.policy_action_key)?;
-            self.add_frame(index, true, wait, context, Value::Null);
+            self.add_frame(index, frame, Value::Null);
         }
         let Some(timestamp) = plan.decision_at.filter(|&at| at < self.fight_duration) else {
             return Ok(None);
@@ -269,40 +278,37 @@ impl Replay<'_> {
         self.simulator.advance_clock_to(timestamp)
     }
 
-    fn observe(&mut self) -> Result<(f64, Value, ModelStateSnapshot), String> {
+    fn observe(&mut self) -> Result<(Observation, ModelStateSnapshot), String> {
+        // 只有导出的决策才推进游标，下一帧一次带走期间已结算的全部动作。
+        let mut cursor = self.history_cursor;
         let (mut context, snapshot) = self.policy.build_context(
             self.simulator,
-            HistoryWindow::Delta(
-                self.history_cursor.sequence(),
-                Some(&mut self.history_cursor),
-            ),
+            HistoryWindow::Delta(cursor.sequence(), Some(&mut cursor)),
         )?;
-        // 在线观测携带完整前缀，训练帧只在首次可见时附带标记。
         context
             .as_object_mut()
             .ok_or("invalid replay observation")?
             .remove("history_markers");
-        Ok((self.synced_time, context, snapshot))
+        Ok((
+            Observation {
+                timestamp: self.synced_time,
+                context,
+                cursor,
+            },
+            snapshot,
+        ))
     }
 
-    fn add_frame(
-        &mut self,
-        source_index: usize,
-        is_wait: bool,
-        timestamp: f64,
-        context: Value,
-        submission: Value,
-    ) {
+    fn add_frame(&mut self, source_index: usize, observation: Observation, submission: Value) {
+        self.history_cursor = observation.cursor;
         let mut frame = json!({
-            "source_index":source_index,"is_wait":is_wait,"timestamp":timestamp,
+            "source_index": source_index, "is_wait": submission.is_null(), "timestamp": observation.timestamp,
         });
-        if submission.get("history_only").is_none() {
-            let markers = self.deaths.observe(self.simulator.window().deaths());
-            if !markers.is_empty() {
-                frame["history_markers"] = json!(markers);
-            }
+        let markers = self.deaths.observe(self.simulator.window().deaths());
+        if !markers.is_empty() {
+            frame["history_markers"] = json!(markers);
         }
-        frame["context"] = context;
+        frame["context"] = observation.context;
         frame["submission"] = submission;
         self.observations.push(frame);
     }
