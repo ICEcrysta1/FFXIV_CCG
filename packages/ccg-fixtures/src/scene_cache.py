@@ -16,6 +16,7 @@ from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
     build_cache_signature,
     cache_path_for_source,
+    pack_compiled_shard,
 )
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
@@ -58,6 +59,8 @@ def _scene_sample():
         "current_state_delta_reset_mask": torch.ones(1, dtype=torch.bool),
         "current_state_skill_state": torch.ones(6 * actions["num_actions"], dtype=torch.float32),
         "history_end": 1, "history_length": 0,
+        "metadata": {"step": 1, "source_step": 1, "time_offset": 0.0},
+        "raw_event_index": None,
         "scene_vectors": torch.zeros(0, 0), "scene_types": torch.zeros(0, dtype=torch.int32),
         "action_values": torch.ones(actions["num_actions"]),
         "action_legal_mask": torch.ones(actions["num_actions"], dtype=torch.bool),
@@ -68,7 +71,7 @@ def _scene_sample():
 @pytest.fixture
 def scene_cache(tmp_path):
     """构造可由正式缓存 reader 校验的最小 manifest 和分片。"""
-    root = tmp_path / "annotated"
+    root = tmp_path / "raw"
     cache_dir = tmp_path / ".cache"
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
@@ -84,7 +87,7 @@ def scene_cache(tmp_path):
             manifest = cache_dir / manifest.name
         manifest.parent.mkdir(parents=True, exist_ok=True)
         shard = manifest.with_suffix(".shard.pt")
-        write_pt(shard, {"cache_format": CACHE_FORMAT, "samples": [_scene_sample()]})
+        write_pt(shard, pack_compiled_shard([_scene_sample()], shard_index=0))
         signature = build_cache_signature(
             source, normalizer=normalizer if cache_normalizer is None else cache_normalizer,
             int_dtype=precision.int_dtype,

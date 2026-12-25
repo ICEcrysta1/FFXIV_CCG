@@ -5,8 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from ccg_contracts.training import ActionQualityLossConfig, ValuePreferenceConfig
-from ccg_kernels.losses.action_quality import action_quality_sample_weights
+from ccg_contracts.training import ValuePreferenceConfig
 from ccg_kernels.losses.primary import primary_loss
 from ccg_kernels.losses.value_preference import compute_value_preference_loss
 from ccg_kernels.mtp.prediction import mtp_loss
@@ -20,7 +19,7 @@ class AuxiliaryLoss:
     metric_name: str
     weight: float
     compute: Callable[
-        [Mapping[str, torch.Tensor], Mapping[str, object], torch.Tensor], torch.Tensor
+        [Mapping[str, torch.Tensor], Mapping[str, object]], torch.Tensor
     ]
 
 
@@ -42,8 +41,8 @@ def configured_auxiliary_losses(
         AuxiliaryLoss(
             metric_name="value_preference_loss",
             weight=config.loss_weight if config.enabled else 0.0,
-            compute=lambda output, batch, sample_weights: compute_value_preference_loss(
-                output["logits"], batch, config, sample_weights,
+            compute=lambda output, batch: compute_value_preference_loss(
+                output["logits"], batch, config,
             ),
         ),
     )
@@ -54,14 +53,10 @@ def compose_training_loss(
     batch: Mapping[str, object],
     auxiliary_losses: Sequence[AuxiliaryLoss] = (),
     *,
-    action_quality: ActionQualityLossConfig | None = None,
     mtp_weight: float | None = None,
 ) -> LossBreakdown:
     """组合主交叉熵、固定权重辅助项和按更新步调度的 MTP。"""
-    sample_weights = action_quality_sample_weights(
-        batch, action_quality or ActionQualityLossConfig()
-    )
-    primary = primary_loss(output, batch, sample_weights)
+    primary = primary_loss(output, batch)
     total = primary
     auxiliary: dict[str, torch.Tensor] = {}
     for term in auxiliary_losses:
@@ -72,7 +67,7 @@ def compose_training_loss(
                 f"auxiliary loss weight must be non-negative: {term.metric_name}"
             )
         if term.weight > 0:
-            value = term.compute(output, batch, sample_weights)
+            value = term.compute(output, batch)
             total = total + term.weight * value
         else:
             value = primary.new_zeros(())

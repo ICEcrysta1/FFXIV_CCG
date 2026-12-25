@@ -308,7 +308,6 @@ def load_policy_config(
         "training_config",
         "optimizer_config",
         "grpo_config",
-        "action_quality_config",
     )
     merged = {key: value for key, value in raw.items() if key not in references}
     for reference_key in references:

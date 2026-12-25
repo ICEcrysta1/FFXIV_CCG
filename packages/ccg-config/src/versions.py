@@ -7,17 +7,15 @@ SIDECAR_CONTRACT_VERSION = int(_schema["contracts"]["sidecar_contract_version"])
 CANONICAL_CONTEXT_SCHEMA_VERSION = int(_schema["canonical_output"]["schema_version"])
 
 DOWNLOAD_SCHEMA_VERSION = 2
-ACTION_QUALITY_SCHEMA_VERSION = 2
-ACTION_QUALITY_BRIDGE_VERSION = 4
-FIGHT_DATA_SCHEMA_VERSION = 4
+FIGHT_DATA_SCHEMA_VERSION = 5
 FILE_INVENTORY_VERSION = 1
 
 TRAINING_SOURCE_FORMAT = "raw_training_source_v1"
 TRAINING_SAMPLE_SCHEMA_VERSION = 12
 # 布局决定分片如何解码，转换语义决定是否需要从日志重建缓存。
-CACHE_FORMAT = "raw_json_compiled_samples_v26_skill_state"
-COLUMN_SHARD_LAYOUT = "columns_v1"
-CONVERSION_VERSION = "raw_json_to_compiled_v29_skill_state_no_mp_ratio"
+CACHE_FORMAT = "raw_json_compiled_samples_v27"
+COLUMN_SHARD_LAYOUT = "columns_v2"
+CONVERSION_VERSION = "raw_json_to_compiled_v30"
 CACHE_VALIDATOR_VERSION = 2
 
 NORMALIZER_CONTRACT_VERSION = 4
@@ -49,15 +47,3 @@ def require_version(value: object, expected: int, name: str, *, hint: str = "") 
 
 def is_compiled_cache(payload: object) -> bool:
     return isinstance(payload, dict) and payload.get("cache_format") == CACHE_FORMAT
-
-
-def require_action_quality_version(analysis: object) -> None:
-    if (
-        not isinstance(analysis, dict)
-        or analysis.get("schema_version") != ACTION_QUALITY_SCHEMA_VERSION
-        or analysis.get("bridge_version") != ACTION_QUALITY_BRIDGE_VERSION
-    ):
-        raise ValueError(
-            f"annotated input requires action quality schema version {ACTION_QUALITY_SCHEMA_VERSION}, "
-            f"bridge version {ACTION_QUALITY_BRIDGE_VERSION}"
-        )

@@ -9,7 +9,6 @@ from ccg_fflogs_convert.config import (
     load_convert_fflogs_job_config,
 )
 
-from .extraction.action_quality import attach_action_quality_labels
 from .extraction.actions import detect_gcd_from_logs, extract_supported_actions
 from .extraction.fight_payload import build_fight_payload, build_output_fight_id
 from .training.replay_samples import build_training_samples
@@ -51,7 +50,6 @@ def convert_report_payload(
     if not actions:
         return None, ignored_skill_counts
 
-    attach_action_quality_labels(report_payload, actions, job_tag=job_tag, source_id=source_id)
 
     fight_payload = build_fight_payload(
         actions,
@@ -72,7 +70,6 @@ def convert_report_payload(
         raw_report=report_payload,
         skill_book=skill_book,
         ranking=report_payload.get("ranking"),
-        annotation_status="partial" if report_payload.get("analysis") is not None else "unannotated",
     )
     return fight_payload, ignored_skill_counts
 

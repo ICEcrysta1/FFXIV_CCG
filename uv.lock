@@ -20,7 +20,6 @@ members = [
     "ccg-config",
     "ccg-contracts",
     "ccg-data",
-    "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
     "ccg-fixtures",
@@ -87,7 +86,6 @@ dependencies = [
     { name = "ccg-config" },
     { name = "ccg-contracts" },
     { name = "ccg-data" },
-    { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
     { name = "ccg-kernels" },
@@ -105,7 +103,6 @@ requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-contracts", editable = "packages/ccg-contracts" },
     { name = "ccg-data", editable = "packages/ccg-data" },
-    { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },
@@ -166,23 +163,6 @@ requires-dist = [
 ]
 
 [[package]]
-name = "ccg-fflogs-action-quality"
-version = "0.2.0"
-source = { editable = "packages/ccg-fflogs-action-quality" }
-dependencies = [
-    { name = "ccg-config" },
-    { name = "ccg-contracts" },
-    { name = "ccg-runtime" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "ccg-config", editable = "packages/ccg-config" },
-    { name = "ccg-contracts", editable = "packages/ccg-contracts" },
-    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
-]
-
-[[package]]
 name = "ccg-fflogs-convert"
 version = "0.2.0"
 source = { editable = "packages/ccg-fflogs-convert" }
@@ -232,7 +212,6 @@ dependencies = [
     { name = "ccg-config" },
     { name = "ccg-contracts" },
     { name = "ccg-data" },
-    { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-kernels" },
     { name = "ccg-models" },
@@ -247,7 +226,6 @@ requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-contracts", editable = "packages/ccg-contracts" },
     { name = "ccg-data", editable = "packages/ccg-data" },
-    { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },
     { name = "ccg-models", editable = "packages/ccg-models" },
@@ -666,7 +644,6 @@ dependencies = [
     { name = "ccg-config" },
     { name = "ccg-contracts" },
     { name = "ccg-data" },
-    { name = "ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert" },
     { name = "ccg-fflogs-download" },
     { name = "ccg-kernels" },
@@ -711,7 +688,6 @@ requires-dist = [
     { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-contracts", editable = "packages/ccg-contracts" },
     { name = "ccg-data", editable = "packages/ccg-data" },
-    { name = "ccg-fflogs-action-quality", editable = "packages/ccg-fflogs-action-quality" },
     { name = "ccg-fflogs-convert", editable = "packages/ccg-fflogs-convert" },
     { name = "ccg-fflogs-download", editable = "packages/ccg-fflogs-download" },
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },

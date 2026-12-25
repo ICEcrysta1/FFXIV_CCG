@@ -4,9 +4,8 @@ import io
 from pathlib import Path
 
 import pytest
-from ccg_config.versions import CACHE_FORMAT
 from ccg_contracts.action_space import ActionSpace
-from ccg_data.cache.compiled_cache import cache_path_for_source
+from ccg_data.cache.compiled_cache import cache_path_for_source, pack_compiled_shard
 from ccg_data.cache.scene_source import find_prepared_scene_source
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures import scene_cache as fixtures
@@ -112,8 +111,8 @@ def test_scene_source_requires_existing_valid_cache(scene_cache):
 
 @pytest.mark.parametrize("later_shard", [False, True])
 @pytest.mark.parametrize("damage", [
-    "truncated", "missing_format", "missing_samples", "invalid_samples",
-    "short_samples", "invalid_sample",
+    "truncated", "missing_format", "missing_columns", "invalid_columns",
+    "short_column", "invalid_label",
 ])
 def test_scene_source_skips_damaged_shard(scene_cache, later_shard, damage, caplog):
     root, cache_dir, create = scene_cache
@@ -124,23 +123,23 @@ def test_scene_source_skips_damaged_shard(scene_cache, later_shard, damage, capl
     shard = manifest.parent / payload["shard_files"][0]
     if later_shard:
         # 第一片完整且可读，损坏只发生在后续分片。
-        write_pt(shard, {"cache_format": CACHE_FORMAT, "samples": [_scene_sample()] * 768})
+        write_pt(shard, pack_compiled_shard([_scene_sample()] * 768, shard_index=0))
         shard = manifest.with_suffix(".second.pt")
         payload["num_samples"] = 769
         payload["shard_files"].append(shard.name)
         write_pt(manifest, payload)
 
-    shard_payload = {"cache_format": CACHE_FORMAT, "samples": [_scene_sample()]}
+    shard_payload = pack_compiled_shard([_scene_sample()], shard_index=int(later_shard))
     if damage == "missing_format":
         del shard_payload["cache_format"]
-    elif damage == "missing_samples":
-        del shard_payload["samples"]
-    elif damage == "invalid_samples":
-        shard_payload["samples"] = {}
-    elif damage == "short_samples":
-        shard_payload["samples"] = []
-    elif damage == "invalid_sample":
-        shard_payload["samples"] = [None]
+    elif damage == "missing_columns":
+        del shard_payload["columns"]
+    elif damage == "invalid_columns":
+        shard_payload["columns"] = []
+    elif damage == "short_column":
+        shard_payload["columns"]["action_legal_mask"] = shard_payload["columns"]["action_legal_mask"][:0]
+    elif damage == "invalid_label":
+        shard_payload["fields"]["label_index"][0] = -1
     write_pt(shard, shard_payload)
     if damage == "truncated":
         shard.write_bytes(shard.read_bytes()[:64])

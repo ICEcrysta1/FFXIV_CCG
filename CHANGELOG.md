@@ -14,6 +14,7 @@
 
 ### Breaking Changes
 
+- 移除离线动作质量标注、XIVanalysis 依赖和 BC 标注降权。黑魔 Artzip 默认从 raw 编译并使用全部有效训练日志。compiled cache 升至 v27，列式分片升至 `columns_v2`，旧缓存须从 raw 重建。可选的技能价值偏好继续使用状态机提供的价值，默认关闭。
 - 主干固定使用 mHC，BC 每轮只采样每个决策一次。checkpoint 输入契约升至 `27`，ONNX 部署契约升至 `30`，manifest 升至 `18`。旧 mHC 检查点需更新契约后加载，部署包与 GRPO 轨迹需重新生成。现有训练缓存可复用。
 - BC 验证、回放报告、GRPO 奖励与贪心保护统一采用每秒威力 PPS。训练配置改为 `training.pps`，木桩按 `duration_seconds` 运行。验证回放的 KV 开关改为 `TRAINING_VAL_PPS_USE_KV_CACHE`。GRPO 轨迹格式升级为 8，旧轨迹需要重新采样。BC 缓存可复用，旧评分不参与 PPS 最佳模型比较。
 - 删除 `scripts/` 目录，所有 `python3 -m scripts.*` 命令停止支持。请改用 `./ffxiv_ccg.sh --action <操作名>`。旧数据的一次性压缩迁移工具一并移除，现有 `.json.br` 文件仍可正常读写。
@@ -30,7 +31,6 @@
 
 - ONNX 导出、部署契约和发布校验迁到 `packages/ccg-models-export`。回放包共用部署契约。菜单第 7 项和 `./ffxiv_ccg.sh --action export` 默认执行完整发布流程，新增的 `graph` 子命令只导出并验证整图。
 - 模型自回归回放迁到 `packages/ccg-models-replay`，训练验证、GRPO 和 ONNX 导出共用该包。`./ffxiv_ccg.sh --action replay` 支持多场景回放、历史消融和一致性验收参数。
-- FFLogs 离线动作质量标注和 Node 桥接迁到 `packages/ccg-fflogs-action-quality`。`./ffxiv_ccg.sh --action annotate` 现在接受输入路径和标注参数。
 - 模型分析迁到 `packages/ccg-models-analysis`。统一入口 `./ffxiv_ccg.sh --action analysis` 支持分析参数，默认输出目录保持不变。分析图和损失地形的元数据使用原子写入。
 - `packages/ccg-runtime` 统一提供原生战斗引擎适配、场景处理、数据文件读写和文件清单。下载、转换、分析和回放等工具共用这些实现。已有环境运行 `uv sync --locked` 即可安装新包。
 - FFLogs 下载器迁到 `packages/ccg-fflogs-download`。菜单第 1 项保留交互下载，`./ffxiv_ccg.sh --action fflogs` 也可直接接 `single`、`batch` 或 `encounters`。

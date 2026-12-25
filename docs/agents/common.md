@@ -11,7 +11,6 @@ FFXIV_CCG/
 ├── .agents/                                          Codex/agent 本地辅助目录，不承载项目业务代码
 ├── .codex/                                           Codex 本地运行目录，存放会话和本地辅助数据，不属于项目实现
 ├── .git/                                             Git 元数据目录，记录版本历史、分支和对象数据，不手动修改内部内容
-├── .node/                                            项目本地 Node 22、pnpm 10 与包缓存，setup.sh 自动安装并复用，不提交
 ├── .tmp/                                             临时输出目录，当前主要放 pytest 缓存和状态机示例导出文件
 ├── .venv/                                            uv 按锁文件同步的项目 Python 虚拟环境
 ├── .vscode/                                          VS Code 本地工作区配置目录，不属于项目实现
@@ -21,10 +20,7 @@ FFXIV_CCG/
 │   ├── exports/                                      导出文件（ONNX/TorchScript 等部署格式）
 │   └── model_analysis/                               科研模型分析 PNG 与 metadata 输出
 ├── config/                                           模拟器 YAML 配置目录，存放项目级、系统级和职业级静态定义
-│   ├── convert_fflogs/                               ccg-fflogs-convert 使用的转换配置，包含全局检测参数、职业日志解释和评估标签准入规则
-│   │   ├── action_quality/                           各职业评估标签进入训练目标的准入配置；不按模型变体拆分
-│   │   │   ├── black_mage.yaml                       黑魔建议、循环码和事件原因开关，仅允许可精确关联成功施法的建议进入 PT
-│   │   │   └── machinist.yaml                        机工建议和通用事件原因开关，当前全部关闭技能负标签
+│   ├── convert_fflogs/                               ccg-fflogs-convert 使用的转换配置，包含全局检测参数和职业日志解释
 │   │   ├── jobs/                                     FFLogs 转换职业配置目录，每个职业一个 YAML，只写该职业的日志解释与 GCD 探针规则
 │   │   │   ├── black_mage.yaml                       黑魔 FFLogs 转换配置，定义基础 GCD 探针技能、`probe_skill_cast_time_seconds` 与需排除的加速 Buff ID
 │   │   │   └── machinist.yaml                        机工 FFLogs 转换配置，定义机工基础 GCD 探针技能与职业专用日志解释参数
@@ -33,24 +29,22 @@ FFXIV_CCG/
 │   │   ├── batch.yaml                                批量下载时验证集目标占训练集目标的比例
 │   │   └── encounters.yaml                           副本代号到 Zone/Encounter ID 的映射：FRU、M1s～M11s、M12sI/II 与 DancingMad
 │   ├── models/                                       训练与推理共用的策略模型配置，按 `.env` 的 `FFXIV_JOB_TAG` 与 `FFXIV_MODEL_VARIANT` 选择职业目录下的模型变体
-│   │   └── <job_tag>/<variant>/                      模型变体配置目录；`action_quality.yaml` 定义动作质量监督的轻微/中等/严重等级权重，由 `config.yaml` 的 `action_quality_config` 引用并合并，与 `training.yaml` 的排名衰减曲线共同生成 BC 主交叉熵和价值辅助损失的逐样本学习权重；`config.yaml` 是清单，`model.yaml` 提供模型架构、输入数据阶段/output 与统一 precision（黑魔 Artzip 默认使用 annotated），`training.yaml` 提供预训练/DataLoader/增强，`optimizer.yaml` 由清单的 `optimizer_config` 引用，通过 `optimizers.bc` / `optimizers.grpo` 独立选择方法并集中维护学习率、权重衰减、warmup 和 Muon 参数；`grpo.yaml` 提供 GRPO rollout 与更新参数（当前 Artzip 每场 16 条样本、仅按 1200 秒时间上限终止），固定动作顺序由启用技能和 policy 配置生成并写入 cache/checkpoint
+│   │   └── <job_tag>/<variant>/                      模型变体配置目录；`config.yaml` 是清单，`model.yaml` 提供模型架构、输入数据阶段/output 与统一 precision（黑魔 Artzip 默认使用全部训练 raw），`training.yaml` 提供预训练/DataLoader/增强，`optimizer.yaml` 由清单的 `optimizer_config` 引用，通过 `optimizers.bc` / `optimizers.grpo` 独立选择方法并集中维护学习率、权重衰减、warmup 和 Muon 参数；`grpo.yaml` 提供 GRPO rollout 与更新参数（当前 Artzip 每场 16 条样本、仅按 1200 秒时间上限终止），固定动作顺序由启用技能和 policy 配置生成并写入 cache/checkpoint
 │   ├── policy/                                       跨训练与策略运行时共享的策略输入配置
 │   │   └── normalizer.yaml                           训练、回放和部署共用的归一化尺度：MP 10000、相对时间与绝对时长分别为 270 秒、目标数 5、单次威力 2000
 │   ├── skills/                                       职业配置目录，每个职业一个 YAML，只写该职业自己的静态定义
 │   │   ├── black_mage.yaml                           黑魔职业配置，定义 timing、量谱上限与时间单位、statuses、统一字段的 skills；绝望/核爆最低 MP 均为 800
 │   │   └── machinist.yaml                            机工职业配置，定义机工资源、状态、技能决策 `value`、野火延迟威力和冷却/连击规则所需的静态参数
-│   ├── action_quality.yaml                           离线动作质量桥接运行配置，维护外部分析源码路径和单份分析超时；批量并发数读取根目录 `.env`，等级权重属于职业模型配置
 │   ├── default.yaml                                  项目总配置入口，只注册 `runtime.job_configs` 职业配置映射和系统配置路径；当前职业严格由根目录 `.env` 的 `FFXIV_JOB_TAG` 选择，不再声明 `active_job` 或单一 `job_config`
 │   ├── policy_actions.yaml                           独立 policy 控制动作配置；`ogcd_wait` 保留 raw id 0，但不进入 FightEngine SkillBook
-│   ├── precision.yaml                                tensor 精度配置入口；`int_dtype` 用于技能 ID 与质量等级，`index_dtype` 用于交叉熵标签和 gather 索引，`float_dtype` 用于执行统计、监督值和权重；模型数值输入与归一化固定 FP32，mask 固定为 bool
+│   ├── precision.yaml                                tensor 精度配置入口；`int_dtype` 用于技能 ID，`index_dtype` 用于交叉熵标签和 gather 索引，`float_dtype` 用于执行统计、监督值和权重；模型数值输入与归一化固定 FP32，mask 固定为 bool
 │   ├── schema.yaml                                   共享 schema 定义（Rust 与 Python 单一事实来源）：共享常量（滑步窗口/绝对时间模式/scene context keys）、scene context 窗口字段模板与 segment kinds、canonical 输出顶层 keys 与状态向量分组、状态向量字段模板；动态部分（职业量谱/Buff/DoT 列表）仍由运行时推导
 │   └── system.yaml                                   系统级共享配置，定义基础 GCD、技能表基准、战斗内自然回蓝 tick、目标威力倍率、爆发药及统一团辅窗口（含 `raid_buff_window.marker_skills` 与权威的 `duration_seconds`）
 ├── data/                                             原始训练数据目录，大文件不进版本控制
 │   └── human/                                        人工战斗记录根目录
 │       └── job/                                      按职业目录名存放训练数据
 │           └── {job}/                                具体职业训练数据目录，转换输出与训练缓存按职业隔离
-│               ├── .cache/                           最终 compiled cache，按 <副本>/<区间>/ 保存 manifest 与分片；独立或旧未分类输入保持对应层级，读取兼容旧平铺缓存
-│               ├── annotated/                        原始 raw 与离线分析结果合并的 `.json.br`，复用公共目录映射保留 <副本>/<区间>/，不替换原始数据
+│               ├── .cache/                           按 <副本>/<区间>/ 保存 compiled manifest 与列式分片
 │               ├── grpo/                             GRPO 自回归 rollout 持久化目录，按 run/iteration 保存 manifest 与轨迹 tensor，不纳入版本控制
 │               └── raw/                              FFLogs 原始 `.json.br` 输入，只读，不接收转换输出
 │                   └── .../                          各个副本原始日志目录
@@ -60,7 +54,7 @@ FFXIV_CCG/
 │   │   ├── tests.md                                  Rust、Python 与 Node 测试目录及覆盖职责
 │   │   ├── common.md                                 共享组件、配置、数据目录及仓库公共文件
 │   │   ├── fight-engine.md                           Rust 核心、职业和原生绑定及状态机运行边界
-│   │   ├── tools.md                                  统一命令行、数据下载、标注、转换、回放、模型分析、导出、TensorBoard 服务及共享运行工具
+│   │   ├── tools.md                                  统一命令行、数据下载、转换、回放、模型分析、导出、TensorBoard 服务及共享运行工具
 │   │   ├── training.md                               BC 和 GRPO 共享训练组件、BC 数据加载、损失与训练循环
 │   │   └── index.md                                  类索引，按任务定位相关文档
 │   ├── fflogs-timestamp-semantics-2026-09-14.md      FFLogs raw JSON 时间戳真实语义实测：begincast=读条开始+实际读条时长、cast=服务器提前结算、damage=落地按技能固定偏移、DoT 3s 节拍与 prepull 裁剪无负时间戳；转换层正常硬读条直接取 begincast，瞬发取 cast，仅开怪首个预读按配置 0.5s 滑步窗口恢复请求，随后统一归零
@@ -72,14 +66,14 @@ FFXIV_CCG/
 │   ├── Tools/                                        旧工具脚本和辅助程序
 │   └── Training/                                     旧训练代码与配置
 ├── packages/
-│   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择、下载、标注、转换、BC 和 GRPO 训练、模型分析、ONNX 导出、回放和 TensorBoard 启停
+│   ├── ccg-cli/                                      uv 工作区成员，负责统一菜单、命令分发、checkpoint 选择、下载、转换、BC 和 GRPO 训练、模型分析、ONNX 导出、回放和 TensorBoard 启停
 │   ├── ccg-config/                                   统一读写 YAML、JSON、JSON.br、PT 和 ONNX 文件，管理项目环境与契约版本
 │   │   ├── pyproject.toml                            将 ccg_config 映射到 src/，声明 Brotli、python-dotenv 和 PyYAML 依赖
 │   │   ├── ruff.toml                                 允许直接读写文件，保留计算后端限制，禁止导入 ccg_kernels 和 ONNX 后端
 │   │   ├── src/
 │   │   │   ├── __init__.py                           提供同目录暂存与原子替换，写入失败时保留原文件
 │   │   │   ├── json.py                               读写 UTF-8 JSON 和 JSONL 记录，按落盘字节计算部署证据哈希
-│   │   │   ├── json_br.py                            识别并读写 Brotli 压缩的 JSON 数据集，保留原始字段顺序供标注复用校验
+│   │   │   ├── json_br.py                            识别、读取和原子写入 Brotli 压缩的 JSON 数据集
 │   │   │   ├── onnx.py                               按路径加载 ONNX 图或会话，原子保存导出的模型和图
 │   │   │   ├── project.py                            解析项目路径和根目录 .env，读取职业、模型变体、并发与端口设置，缓存共享 schema
 │   │   │   ├── pt.py                                 按路径读取 PT 文件以支持 mmap，通过临时文件流原子写入权重、缓存与训练状态
@@ -104,7 +98,7 @@ FFXIV_CCG/
 │   │   │   ├── schema.py                             训练样本、场景窗口、状态字段、快照顺序与死亡标记校验，恢复缓存和 checkpoint 中的训练结构
 │   │   │   ├── skill_vocab.py                        正式技能与 policy 动作组成的模型技能词表
 │   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
-│   │   │   └── training.py                           定义 BC 运行参数、MTP 深度和权重、动作质量和价值偏好损失、PPS 与诊断配置，按梯度精度确定权重精度
+│   │   │   └── training.py                           定义 BC 运行参数、MTP 深度和权重、可选技能价值偏好、PPS 与诊断配置，按梯度精度确定权重精度
 │   │   └── tests/                                    职业、策略、优化器、监控与输入输出契约测试
 │   ├── ccg-data/                                     uv 工作区成员，负责训练数据选择、缓存读写格式、样本合批和模型输入编码
 │   │   ├── pyproject.toml                            声明配置、契约、运行工具和 ccg-kernels 依赖
@@ -127,7 +121,6 @@ FFXIV_CCG/
 │   │   │   ├── dataset.py                            校验缓存与词表，按场景、重置边界和历史状态一致性划分密集监督窗口，支持逐决策读取和批量读取
 │   │   │   └── sampler.py                            训练和验证均按密集窗口合批，每轮覆盖每个决策一次。训练按轮洗牌，续训恢复洗牌顺序，验证保留原始顺序
 │   │   └── tests/                                    选择、缓存、编码、数据集、合批与采样测试
-│   ├── ccg-fflogs-action-quality/                    uv 工作区成员，负责 FFLogs 离线动作质量标注、增量预检和 Node 分析线程池管理
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
 │   ├── ccg-fflogs-download/                          uv 工作区成员，负责 FFLogs API 查询、报告解析和单场及批量下载
 │   ├── ccg-fight-engine/                             Rust 状态机核心和共享基线测试工具
@@ -163,9 +156,8 @@ FFXIV_CCG/
 │   │   │   │   └── prefix.py                         按轨迹保存 K/V，重组批次时逐行匹配有效前缀，合并计算新增历史与当前状态
 │   │   │   ├── losses/
 │   │   │   │   ├── __init__.py                       子包入口
-│   │   │   │   ├── action_quality.py                 按质量标注和排名计算交叉熵及辅助损失的逐样本权重
 │   │   │   │   ├── grpo.py                           相对贪心基线的组内优势、裁剪策略损失、KL 和熵
-│   │   │   │   ├── primary.py                        FP32 逐样本交叉熵与加权归约
+│   │   │   │   ├── primary.py                        FP32 等权交叉熵
 │   │   │   │   └── value_preference.py               计算高价值目标相对低价值合法动作的排序损失，返回损失总和及有效动作对数量供跨批汇总
 │   │   │   ├── master_weights/
 │   │   │   │   ├── __init__.py                       子包入口
@@ -238,34 +230,27 @@ FFXIV_CCG/
 │   └── ccg-training/                                 BC 训练与续训、GRPO 后训练及共用的优化器与指标
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交
-├── third_party/                                      外部项目源码目录，子模块版本由主仓库固定，我们的适配代码放在子模块外
-│   └── xivanalysis/                                  MIT 许可的外部日志分析器 Git 子模块，用于后续离线动作质量标注；保留上游结构与 LICENSE
 ├── .env                                              本机环境变量覆盖文件，维护 FFLogs 路由、职业与模型变体、TensorBoard Web 端口、raw 数据根目录、compiled cache、模型 checkpoint、训练设备和回放解码参数等本地默认值，默认不提交
-├── .env.example                                      项目根目录环境变量示例，统一约定转换与标注并发数、训练、TensorBoard、回放、ONNX 导出与 parity 门禁参数；导出与回放共用模型路径和 Provider
+├── .env.example                                      项目根目录环境变量示例，统一约定转换并发数、训练、TensorBoard、回放、ONNX 导出与 parity 门禁参数；导出与回放共用模型路径和 Provider
 ├── .gitattributes                                    Git 文本属性配置，约束仓库里的换行和文本处理规则
 ├── .gitignore                                        Git 忽略规则，过滤缓存、临时文件和不应提交的本地内容
-├── .gitmodules                                       Git 子模块路径和上游地址声明，记录 third_party/ 下的外部依赖
-├── .node-version                                     项目要求的 Node 主版本，setup.sh 首次安装时选择最新 22.x
 ├── AGENTS.md                                         本地协作规范文件，记录开发约束、发布约定和项目架构说明
 ├── Cargo.toml                                        Cargo 工作区成员、共享依赖与检查规则
 ├── Cargo.lock                                        工作区所有 Rust 包共用的依赖锁文件
 ├── CHANGELOG.md                                      项目变更说明文件，记录当前重构后的里程碑和后续变更
 ├── clippy.toml                                       Clippy 对测试中 expect 和 unwrap 的检查设置
 ├── deny.toml                                         cargo-deny 的依赖安全公告、许可证、版本与来源检查规则
-├── package-lock.json                                 离线动作质量桥接的 DOM 依赖锁文件，Node 依赖统一安装在项目根目录
-├── package.json                                      离线动作质量桥接的独立 DOM 依赖声明（jsdom），Node 依赖统一安装在项目根目录
 ├── pyproject.toml                                    uv 工作区成员、Python 依赖、Rust 绑定路径、PyTorch CUDA 源、开发工具与测试夹具、互斥的 ONNX Runtime 依赖组
 ├── README.md                                         项目命令说明文件
 ├── ruff.toml                                         分两组配置 TID251，分别限制直接调用计算后端和文件读写接口，各包独立继承
 ├── rust-toolchain.toml                               固定 Rust 1.100.1 工具链及 rustfmt、Clippy 组件
 ├── rustfmt.toml                                      工作区 Rust 代码格式设置
-├── THIRD_PARTY_NOTICES.md                            第三方组件来源、使用范围及原始版权和许可文本
 └── uv.lock                                           uv 工作区共用的 Python 依赖锁文件
 ```
 
 ## 上下文与缓存契约
 
-内部推进与公开 `AdvanceTo` 共用同一个事件内核。阶段 3 的历史和最新状态统一为上一动作后与当前请求快照，按请求身份关联并冻结；wait 的动作后状态来自决策落实时，历史裁剪不丢失已知前序快照。真实动作前后统计与模型状态独立保存。阶段 4 已删除技能绝对时间 `time_seconds`，技能数值特征为 16 维，两段基础状态继续保留时间，移除两段累计威力及冗余 mp_ratio 后共 80 维；独立技能状态注册表按两段快照、固定动作顺序、可用性／当前层数／恢复时间展开，使当前黑魔 25 个动作的状态值为 80 + 25 × 2 × 3 = 230 维，null/reset 为 80 维；在线历史身份从当前请求状态获取时间，并逐字段确认复用。阶段 5 编码顺序为场景、状态、技能交错、最新状态，所有有效场景、历史状态/动作、死亡事件及最新状态共用 model.context_capacity token 总预算，默认 1024；每条死亡标记占一个 token，各样本有效前缀压紧后统一补齐，物理序列也不超过预算。窗口重置和额外裁剪保留所选动作窗口首尾边界的死亡标记，同边界多次死亡保持原顺序，零动作历史也可包含死亡 token；历史游标仍只统计动作。当前 canonical 17、桥接 21、checkpoint 输入 27、样本 schema 12、cache v26/转换 v29、部署 30/manifest 18、GRPO rollout 8；字段归一化契约为 4。
+内部推进与公开 `AdvanceTo` 共用同一个事件内核。阶段 3 的历史和最新状态统一为上一动作后与当前请求快照，按请求身份关联并冻结；wait 的动作后状态来自决策落实时，历史裁剪不丢失已知前序快照。真实动作前后统计与模型状态独立保存。阶段 4 已删除技能绝对时间 `time_seconds`，技能数值特征为 16 维，两段基础状态继续保留时间，移除两段累计威力及冗余 mp_ratio 后共 80 维；独立技能状态注册表按两段快照、固定动作顺序、可用性／当前层数／恢复时间展开，使当前黑魔 25 个动作的状态值为 80 + 25 × 2 × 3 = 230 维，null/reset 为 80 维；在线历史身份从当前请求状态获取时间，并逐字段确认复用。阶段 5 编码顺序为场景、状态、技能交错、最新状态，所有有效场景、历史状态/动作、死亡事件及最新状态共用 model.context_capacity token 总预算，默认 1024；每条死亡标记占一个 token，各样本有效前缀压紧后统一补齐，物理序列也不超过预算。窗口重置和额外裁剪保留所选动作窗口首尾边界的死亡标记，同边界多次死亡保持原顺序，零动作历史也可包含死亡 token；历史游标仍只统计动作。当前 canonical 17、桥接 21、checkpoint 输入 27、样本 schema 12、cache v27/转换 v30、部署 30/manifest 18、GRPO rollout 8；字段归一化契约为 4。
 
 完整历史 bank 保存原始 FP32 ABS、相邻 DELTA、null 和 reset；当前状态也保存 raw ABS/DELTA，场景保存完整绝对时间。ContextEncoder 在模型外统一进行窗口 gather、ABS 重锚、场景裁剪排序及有符号归一化，数值输入保持 FP32。基础状态只有 time_seconds 以首个可见 request_state.time_seconds 为原点，首条使用偏移、后续使用 DELTA，缺失恢复和重锚仅为时间列设置 ABS reset；MP、布尔、层数、量谱和有上限的剩余时长逐步使用归一化绝对值，技能三元组也保持绝对值。战斗时间和场景起止坐标使用保存的 normalizer 契约 time_scale，GCD、冷却、Buff/DoT 剩余时间、明确声明秒单位的量谱及场景持续时长使用 duration_scale，两者默认均为 270 秒；时间坐标和场景持续时长不 clipping。MP/耗蓝除以 10000，计数资源和已注册 Buff 层数除以各自上限；场景目标数截断到 0～5 后除以 5，单次威力截断到 0～2000 后除以 2000。状态中的当前层数除以保存的技能注册上限，可用性保持 0/1，下一层恢复秒数除以 duration_scale；历史技能移除充能与恢复时间两列，保留的 max_charges 仍除以冻结记录中的自身原值，累计威力不进入模型，只在真实执行 metadata 中用于 PPS。模型新增零初始化的 state_reset_proj；超过共享 token 预算时保留 K=8 条完整状态/动作记录并重新累积；每次重置按新历史锚点重新计算有效场景，离线随机读取和实时回放共用确定性的分块窗口规则，真实引擎时间、伤害与 PPS 分母不重置。ONNX 宿主执行同一编码，图接收已编码的 14 个输入，包含独立的 `history_dead_positions`／`history_dead_mask`；重锚后 KV prefix 必须重建。
 

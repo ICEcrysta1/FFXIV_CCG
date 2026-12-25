@@ -21,13 +21,13 @@ def config_root(tmp_path, monkeypatch):
     paths = (
         "default.yaml", "system.yaml", "skills/black_mage.yaml", "schema.yaml",
         "policy_actions.yaml", "convert_fflogs/default.yaml",
-        "convert_fflogs/jobs/black_mage.yaml", "convert_fflogs/action_quality/black_mage.yaml",
-        "convert_fflogs/jobs/machinist.yaml", "convert_fflogs/action_quality/machinist.yaml",
+        "convert_fflogs/jobs/black_mage.yaml",
+        "convert_fflogs/jobs/machinist.yaml",
         "skills/machinist.yaml", "precision.yaml", "policy/normalizer.yaml",
         "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
         "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
-        "models/black_mage/artzip/grpo.yaml", "models/black_mage/artzip/action_quality.yaml",
-        "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml", "action_quality.yaml",
+        "models/black_mage/artzip/grpo.yaml",
+        "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml",
     )
     for name in paths:
         target = root / "config" / name
@@ -39,7 +39,6 @@ def config_root(tmp_path, monkeypatch):
     monkeypatch.setattr(config_dependencies, "SCHEMA_CONFIG_PATH", root / "config/schema.yaml")
     monkeypatch.setattr(convert_config, "CONVERT_DEFAULT_CONFIG_PATH", root / "config/convert_fflogs/default.yaml")
     monkeypatch.setattr(convert_config, "CONVERT_JOB_CONFIG_DIR", root / "config/convert_fflogs/jobs")
-    monkeypatch.setattr(convert_config, "CONVERT_ACTION_QUALITY_CONFIG_DIR", root / "config/convert_fflogs/action_quality")
     return root
 
 
@@ -62,7 +61,6 @@ def rewrite(path: Path, keys: tuple[str, ...], value: object):
     ("convert_fflogs/default.yaml", ("convert_fflogs", "movement_detection", "speed_threshold"), 0.5, "convert_fflogs.movement_detection"),
     ("convert_fflogs/default.yaml", ("convert_fflogs", "gcd_detection_defaults", "min_probe_casts"), 5, "convert_fflogs.gcd_detection"),
     ("convert_fflogs/jobs/black_mage.yaml", ("gcd_detection", "probe_skill_cast_time_seconds"), 2.2, "convert_fflogs.gcd_detection"),
-    ("convert_fflogs/action_quality/black_mage.yaml", ("action_quality", "skill_label_enabled", "fight_suggestions", "aoe_usages", "core.aoeusages.suggestion.content"), False, "convert_fflogs.action_quality"),
     ("default.yaml", ("engine_timing", "action_queue_window_seconds"), 0.7, "engine"),
     ("system.yaml", ("potency", "burst_potion_multiplier"), 1.09, "system"),
     ("system.yaml", ("mp_recovery", "revival_ratio"), 0.3, "system"),
@@ -139,10 +137,9 @@ def test_read_side_training_settings_and_other_job_routing_are_excluded(config_r
 @pytest.mark.parametrize("filename", [
     "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
     "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
-    "models/black_mage/artzip/grpo.yaml", "models/black_mage/artzip/action_quality.yaml",
-    "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml", "action_quality.yaml",
+    "models/black_mage/artzip/grpo.yaml",
+    "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml",
     "skills/machinist.yaml", "convert_fflogs/jobs/machinist.yaml",
-    "convert_fflogs/action_quality/machinist.yaml",
 ])
 def test_unrelated_yaml_is_not_loaded(config_root, filename):
     """真正破坏现有文件，确认白名单之外的 YAML 不影响转换依赖收集。"""

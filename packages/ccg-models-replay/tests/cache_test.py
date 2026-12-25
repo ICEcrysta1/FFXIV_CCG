@@ -5,11 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_config.json import write_json
-from ccg_config.versions import CACHE_FORMAT
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.skill_vocab import SkillVocab
-from ccg_data.cache.compiled_cache import cache_path_for_source
+from ccg_data.cache.compiled_cache import cache_path_for_source, pack_compiled_shard
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures import scene_cache as fixtures
 from ccg_fixtures.scene_cache import (
@@ -298,7 +297,7 @@ def test_replay_reloads_replaced_shards_after_reader_eviction(scene_cache):
     sample = _scene_sample()
     sample["current_state_abs_values"].fill_(7)
     new_shard = reader.shard_paths[0].with_suffix(".tmp")
-    write_pt(new_shard, {"cache_format": CACHE_FORMAT, "samples": [sample]})
+    write_pt(new_shard, pack_compiled_shard([sample], shard_index=0))
     new_shard.replace(reader.shard_paths[0])
     assert load(source).sample(0)["current_state_abs_values"].item() == 7
 

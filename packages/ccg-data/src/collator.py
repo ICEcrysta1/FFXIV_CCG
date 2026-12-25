@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Mapping
 
 from ccg_contracts.context_fields import (
     CURRENT_STATE_RAW_FIELDS,
@@ -25,11 +24,8 @@ class TrainingCollator:
         history_truncation_enabled: bool = False,
         history_truncation_probability: float = 0.0,
         history_min_recent: int = 1,
-        require_quality_percentile: bool = False,
         plan_packing: bool = False,
-        int_dtype=None,
         index_dtype=None,
-        float_dtype=None,
         rng=None,
     ):
         if not 0.0 <= history_truncation_probability <= 1.0:
@@ -39,14 +35,10 @@ class TrainingCollator:
         self.history_truncation_enabled = bool(history_truncation_enabled)
         self.history_truncation_probability = float(history_truncation_probability)
         self.history_min_recent = int(history_min_recent)
-        self._require_quality_percentile = bool(require_quality_percentile)
         self._plan_packing = plan_packing
         # forkserver 要序列化合批器，默认随机数模块在 worker 内取用。
         self._rng = rng
-        precision = load_tensor_dtypes() if (int_dtype is None or index_dtype is None or float_dtype is None) else None
-        self._int_dtype = int_dtype if int_dtype is not None else precision.int_dtype
-        self._index_dtype = index_dtype if index_dtype is not None else precision.index_dtype
-        self._float_dtype = float_dtype if float_dtype is not None else precision.float_dtype
+        self._index_dtype = index_dtype if index_dtype is not None else load_tensor_dtypes().index_dtype
 
     def __call__(self, samples: list[dict[str, object]]) -> dict[str, object]:
         if not samples:
@@ -59,22 +51,18 @@ class TrainingCollator:
         if not action_keys or any(tuple(sample["action_keys"]) != action_keys for sample in decisions):
             raise ValueError("batch samples must share the same fixed action output space")
         for sample in decisions:
-            if sample["action_values"].shape != (len(action_keys),) or sample["action_legal_mask"].shape != (len(action_keys),):
+            if (sample["action_values"].shape != (len(action_keys),)
+                    or sample["action_legal_mask"].shape != (len(action_keys),)):
                 raise ValueError("action supervision width must match the fixed output action space")
             label_index = int(sample["label_index"])
             if not 0 <= label_index < len(action_keys) or str(sample["label_action_key"]) != action_keys[label_index]:
                 raise ValueError("label must match the fixed output action index")
-
-        quality_supervision = _collate_quality_supervision(
-            decisions, int_dtype=self._int_dtype, float_dtype=self._float_dtype,
-        )
 
         batch = {
             "metadata": [sample["metadata"] for sample in decisions],
             "action_keys": [sample["action_keys"] for sample in windows],
             "history_action_keys": [_compact_history_action_keys(sample) for sample in windows],
             "label_action_key": [sample["label_action_key"] for sample in decisions],
-            **quality_supervision,
             "label_index": torch.tensor(
                 [sample["label_index"] for sample in decisions],
                 dtype=self._index_dtype,
@@ -88,9 +76,6 @@ class TrainingCollator:
             batch["mtp_targets"] = torch.tensor(
                 [sample["mtp_targets"] for sample in decisions], dtype=self._index_dtype,
             )
-        _validate_quality_supervision(
-            batch, require_percentile=self._require_quality_percentile,
-        )
         if dense:
             batch.update(_decision_layout(windows))
         history_lengths = [int(sample["history_length"]) for sample in windows]
@@ -176,63 +161,6 @@ def _decision_layout(windows):
     if targets:
         result["mtp_targets"] = torch.tensor(targets, dtype=torch.long)
     return result
-
-
-def _collate_quality_supervision(
-    samples: list[dict[str, object]], *, int_dtype, float_dtype,
-) -> dict[str, object]:
-    """统一组装可变长质量标签、标注可用性和来源排名。"""
-    empty = torch.empty(0, dtype=int_dtype)
-    quality_levels = [sample.get("quality_label_levels", empty) for sample in samples]
-    quality_lengths = [int(levels.numel()) for levels in quality_levels]
-    # 稀疏标签只复制有值的行，避免为每个未标注决策创建空张量视图。
-    padded_quality_levels = torch.zeros((len(samples), max(quality_lengths)), dtype=int_dtype)
-    for index, (levels, length) in enumerate(zip(quality_levels, quality_lengths, strict=True)):
-        if length or levels.ndim != 1:
-            padded_quality_levels[index, :length] = levels.squeeze(tuple(range(levels.ndim - 1))).expand(length)
-    quality_label_mask = _build_length_mask(quality_lengths)
-    quality_statuses = [sample["metadata"].get("quality_label_status", "unannotated") for sample in samples]
-    return {
-        "quality_label_levels": padded_quality_levels,
-        "quality_label_mask": quality_label_mask,
-        "quality_annotation_available": torch.tensor(
-            [status in {"attributed_label", "no_attributed_label"} for status in quality_statuses],
-            dtype=torch.bool,
-        ),
-        "source_quality": torch.tensor(
-            [
-                -1.0 if sample["metadata"].get("percentile") is None
-                else float(sample["metadata"]["percentile"]) / 100.0
-                for sample in samples
-            ],
-            dtype=float_dtype,
-        ),
-    }
-
-
-def _validate_quality_supervision(
-    batch: Mapping[str, object], *, require_percentile: bool,
-) -> None:
-    """在 CPU 数据入口校验静态监督字段，损失计算不再读取设备标量。"""
-    levels = batch["quality_label_levels"]
-    mask = batch["quality_label_mask"]
-    available = batch["quality_annotation_available"]
-    quality = batch["source_quality"]
-    if any(value.device.type != "cpu" for value in (levels, mask, available, quality)):
-        raise ValueError("quality supervision must be collated on CPU")
-    if bool((mask & ((levels < 1) | (levels > 3))).any()):
-        raise ValueError("quality label levels must be 1, 2 or 3")
-    tagged = mask.any(dim=1)
-    if bool((tagged & ~available).any()):
-        raise ValueError("attributed quality labels require available annotation")
-    # 精确排名只用于质量加权；验证或关闭质量损失时允许旧数据缺少排名。
-    if not require_percentile:
-        return
-    bad_quality = tagged & (
-        ~torch.isfinite(quality) | (quality < 0.0) | (quality > 1.0)
-    )
-    if bool(bad_quality.any()):
-        raise ValueError("attributed quality labels require a percentile within [0, 100]")
 
 
 def _build_length_mask(lengths: list[int]):

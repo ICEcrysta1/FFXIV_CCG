@@ -13,7 +13,6 @@ from ccg_config.yaml import read_yaml
 from ccg_contracts.game import SkillDefinition, load_project_config
 from ccg_contracts.policy_actions import load_policy_actions
 from ccg_fflogs_convert.config import (
-    load_action_quality_skill_policy,
     load_convert_fflogs_job_config,
 )
 
@@ -33,7 +32,6 @@ def build_conversion_config_dependencies(
     return {
         "convert_fflogs.movement_detection": asdict(convert.movement_detection),
         "convert_fflogs.gcd_detection": asdict(convert.gcd_detection),
-        "convert_fflogs.action_quality": sorted(load_action_quality_skill_policy(job_tag)),
         "engine": {
             "timing": asdict(project.engine_timing),
             "resources": asdict(project.engine_resources),

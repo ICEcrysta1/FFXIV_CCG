@@ -64,7 +64,7 @@ def test_build_fight_payload_uses_new_scene_context_shell(cs_backend, cs_skill_b
     )
 
     assert payload["job_tag"] == "black_mage"
-    assert payload["data_schema_version"] == 4
+    assert payload["data_schema_version"] == 5
     assert set(payload["scene_context"]) == {
         "targetable_window_context",
         "forced_movement_context",

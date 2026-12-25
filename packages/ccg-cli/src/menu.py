@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 
 MENU_ENTRIES = (
     ("fflogs", "FFLogs 数据下载"),
-    ("annotate", "XIVanalysis 数据标记"),
     ("convert", "训练文件转换"),
     ("train", "训练（BC 预训练）"),
     ("resume", "恢复训练（选择 BC checkpoint）"),
@@ -31,7 +30,7 @@ def resolve_action(value: str, *, allow_number: bool = False) -> str:
     value = value.strip().lower()
     if value in ACTIONS:
         return value
-    if allow_number and value == "10":
+    if allow_number and value == str(len(MENU_ENTRIES) + 1):
         return "exit"
     for number, (action, _label) in enumerate(MENU_ENTRIES, 1):
         if allow_number and value == str(number):
@@ -43,7 +42,7 @@ def show_menu() -> str:
     print("\nFFXIV_CCG 常用工具菜单\n所有命令使用项目 .venv，参数读取 config/ 与根目录 .env。\n")
     for number, (_action, label) in enumerate(MENU_ENTRIES, 1):
         print(f"  {number}. {label}")
-    print("  10. 退出\n")
+    print(f"  {len(MENU_ENTRIES) + 1}. 退出\n")
     return resolve_action(input("请输入选项编号："), allow_number=True)
 
 
@@ -318,22 +317,6 @@ def run_download(argv: list[str]) -> None:
     download.run(args, parser)
 
 
-def run_annotation(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action annotate", description="raw JSON -> annotated JSON 离线动作质量标注")
-    parser.add_argument("inputs", nargs="*", type=Path, help="raw JSON 文件或目录，默认从模型输入阶段定位同级 raw")
-    parser.add_argument("--output-root", type=Path, help="评估输出根目录，默认 raw 同级 annotated")
-    parser.add_argument("--source-root", type=Path, help="自定义输入阶段根目录，保留其下相对层级")
-    parser.add_argument("--limit", type=int, help="只处理前 N 份，便于验证")
-    parser.add_argument("--force", action="store_true", help="忽略已有标注，重新分析所选文件")
-    args = parser.parse_args(argv)
-    if args.limit is not None and args.limit < 1:
-        parser.error("--limit must be positive")
-
-    from . import annotate
-
-    return annotate.run(args, parser)
-
-
 def run_conversion(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh --action convert",
@@ -539,8 +522,6 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             action_args = ["batch", target, "--count", str(count)]
         run_download(action_args)
         return 0
-    if action == "annotate":
-        return run_annotation(action_args or [])
     if action == "convert":
         run_conversion(action_args or [])
         return 0
@@ -577,7 +558,7 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、annotate、convert、train、resume、grpo、export、analysis、replay 或 tensorboard 的参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、convert、train、resume、grpo、export、analysis、replay 或 tensorboard 的参数。",
     )
     parser.add_argument("--action", default="menu", help=", ".join(ACTIONS))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")

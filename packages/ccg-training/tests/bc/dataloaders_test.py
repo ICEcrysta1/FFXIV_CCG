@@ -5,7 +5,6 @@ import pytest
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.training import (
-    ActionQualityLossConfig,
     MTPConfig,
     RunConfig,
     ValuePreferenceConfig,
@@ -19,9 +18,8 @@ from ccg_models.model import CausalPolicyModel
 from ccg_training.bc.epochs import validate
 
 
-@pytest.mark.parametrize("quality_enabled", [False, True])
 def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
-    tmp_path, monkeypatch, quality_enabled,
+    tmp_path, monkeypatch,
 ):
     dataset = make_training_dataset()
     collators = []
@@ -38,7 +36,6 @@ def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
         raw_data_dir=tmp_path,
         output_dir=tmp_path,
         job_tag="black_mage",
-        action_quality_loss=ActionQualityLossConfig(enabled=quality_enabled),
         value_preference=ValuePreferenceConfig(enabled=True, loss_weight=0.1),
     )
     train_loader, val_loader, train_dataset, val_dataset = dataloaders_module.build_dataloaders(
@@ -55,8 +52,6 @@ def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
     assert val_dataset is dataset
     assert "skill_values" not in collators[0]
     assert "skill_values" not in collators[1]
-    assert collators[0]["require_quality_percentile"] is quality_enabled
-    assert collators[1]["require_quality_percentile"] is False
 
 
 @pytest.mark.parametrize("enabled", [False, True])

@@ -13,11 +13,10 @@ def compute_value_preference_loss(
     logits: torch.Tensor,
     batch: Mapping[str, object],
     config: ValuePreferenceConfig,
-    sample_weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
     if not config.enabled or config.loss_weight <= 0.0:
         return logits.new_zeros(())
-    total, count = value_preference_totals(logits, batch, config, sample_weights)
+    total, count = value_preference_totals(logits, batch, config)
     return (total / count.clamp_min(1)).to(dtype=logits.dtype)
 
 
@@ -25,7 +24,6 @@ def value_preference_totals(
     logits: torch.Tensor,
     batch: Mapping[str, object],
     config: ValuePreferenceConfig,
-    sample_weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """只强化“人类已选择的高价值技能”相对低价值合法动作的排序。
 
@@ -55,9 +53,5 @@ def value_preference_totals(
     logit_delta = chosen_logits - logits
     pair_margin = value_delta * config.margin_scale
     pair_loss = F.softplus(pair_margin - logit_delta.float())
-    if sample_weights is not None:
-        if sample_weights.shape != labels.shape:
-            raise ValueError("value preference sample weights must be [batch]")
-        pair_loss = pair_loss * sample_weights.float().unsqueeze(1)
     # 没有有效动作对的批次不得增加验证损失的分母。
     return pair_loss.masked_fill(~pair_mask, 0.0).sum(), pair_mask.sum()

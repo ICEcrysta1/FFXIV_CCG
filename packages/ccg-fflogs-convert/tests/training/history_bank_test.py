@@ -357,7 +357,6 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
 ):
     """批量宿主必须保留排队接受、生效时刻和完整监督字段。"""
     fight = _fight_payload(False)
-    fight["annotation_status"] = "partial"
     fight["ranking"] = {"percentile": 97.5, "percentile_bucket": "90-100"}
     fight["actions"] = [
         {
@@ -366,7 +365,6 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
             "action_key": action,
             "actual_cast_seconds": cast_seconds,
             "raw_event_index": 100 + index,
-            "quality_labels": [{"reason_id": "regression", "severity": "minor"}],
             "time_gap": gap,
             "anchor": "combat",
             "cast_timing_source": "begincast_duration",
@@ -382,7 +380,6 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
     payload = build_training_samples(cs_backend, cs_skill_book, fight)
     assert payload["ranking"] == fight["ranking"]
-    assert payload["annotation_status"] == "partial"
     real_labels = [
         sample["label"] for sample in payload["samples"]
         if sample["label"]["action_key"] != "ogcd_wait"
@@ -395,7 +392,6 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
     )
     assert [label["cast_time_seconds"] for label in real_labels] == [3.0, 1.0, 0.0, 1.25]
     assert [label["raw_event_index"] for label in real_labels] == list(range(100, 104))
-    assert all(label["quality_labels"] == fight["actions"][0]["quality_labels"] for label in real_labels)
 
 
 def test_rejected_frame_reports_step_request_time_and_reason(cs_backend, cs_skill_book):

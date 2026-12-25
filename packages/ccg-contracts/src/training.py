@@ -12,16 +12,6 @@ from .tensorboard import TensorBoardConfig
 
 
 @dataclass(frozen=True)
-class ActionQualityLossConfig:
-    """按日志排名衰减错误动作的正向学习权重。"""
-
-    enabled: bool = False
-    scale: float = 0.6
-    exponent: float = 4.0
-    severity_weights: tuple[float, float, float] = (0.25, 0.5, 1.0)
-
-
-@dataclass(frozen=True)
 class RuntimeDebugConfig:
     """控制训练运行时显存调试。"""
 
@@ -85,7 +75,6 @@ class RunConfig(PolicyRunConfig):
     persistent_workers: bool = True
     pin_memory: bool = True
     repetition: RepetitionConfig = field(default_factory=RepetitionConfig)
-    action_quality_loss: ActionQualityLossConfig = field(default_factory=ActionQualityLossConfig)
     value_preference: ValuePreferenceConfig = ValuePreferenceConfig()
     mtp: MTPConfig = MTPConfig()
     pps: PpsConfig = PpsConfig()

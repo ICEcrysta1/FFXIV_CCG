@@ -11,19 +11,19 @@ from ccg_runtime.data.layout import (
 )
 
 
-def test_download_and_annotation_preserve_every_bucket(tmp_path):
+def test_conversion_layout_preserves_every_bucket(tmp_path):
     raw_root = tmp_path / "raw"
-    annotated_root = tmp_path / "annotated"
+    cache_root = tmp_path / ".cache"
     for percentile in range(0, 101, 10):
         bucket = percentile_bucket(percentile)
         source = percentile_directory(raw_root / "FRU", bucket) / f"fight_{percentile}.json.br"
-        output = map_dataset_output_path(source, source_root=raw_root, output_root=annotated_root)
-        assert output == annotated_root / "FRU" / bucket / source.name
+        output = map_dataset_output_path(source, source_root=raw_root, output_root=cache_root)
+        assert output == cache_root / "FRU" / bucket / source.name
         assert output.with_suffix(".pt").parent == output.parent
     assert PERCENTILE_BUCKETS[0] == "90-100"
     assert PERCENTILE_BUCKETS[-1] == "00-10"
     assert len(PERCENTILE_BUCKETS) == 10
-    assert not annotated_root.exists()
+    assert not cache_root.exists()
 
 
 @pytest.mark.parametrize("bucket", ["0-10", "40-60", "../FRU", "/90-100", ""])
@@ -38,7 +38,7 @@ def test_mapping_requires_source_inside_input_root(tmp_path, source):
         map_dataset_output_path(
             tmp_path / "raw" / source,
             source_root=tmp_path / "raw",
-            output_root=tmp_path / "annotated",
+            output_root=tmp_path / ".cache",
         )
 
 
@@ -47,9 +47,9 @@ def test_mapping_preserves_existing_layout_and_filename(tmp_path, relative):
     output = map_dataset_output_path(
         tmp_path / "raw" / relative,
         source_root=tmp_path / "raw",
-        output_root=tmp_path / "annotated",
+        output_root=tmp_path / ".cache",
     )
-    assert output == tmp_path / "annotated" / relative
+    assert output == tmp_path / ".cache" / relative
 
 
 def test_dataset_discovery_ignores_plain_json(tmp_path):
@@ -57,7 +57,7 @@ def test_dataset_discovery_ignores_plain_json(tmp_path):
     assert find_dataset_json_files(tmp_path) == []
 
 
-@pytest.mark.parametrize("stage", ["raw", "annotated", ".cache"])
+@pytest.mark.parametrize("stage", ["raw", ".cache"])
 def test_stage_root_is_inferred_without_each_script_deciding_layout(tmp_path, stage):
     source = tmp_path / stage / "FRU/00-10/fight.json.br"
     output = map_dataset_output_path(source, output_root=tmp_path / ".cache")

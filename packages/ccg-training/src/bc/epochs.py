@@ -6,7 +6,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 
 from ccg_contracts.repetition import RepetitionConfig
-from ccg_contracts.training import ActionQualityLossConfig, ValuePreferenceConfig
+from ccg_contracts.training import ValuePreferenceConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_kernels.losses.primary import primary_loss
 from ccg_kernels.losses.value_preference import value_preference_totals
@@ -64,7 +64,6 @@ def train_epoch(
     device,
     precision: str = "float32",
     *,
-    action_quality: ActionQualityLossConfig | None = None,
     value_preference: ValuePreferenceConfig | None = None,
     mtp_schedule: Callable[[int], float] | None = None,
     runtime_debug: RuntimeDebugRecorder | None = None,
@@ -116,7 +115,6 @@ def train_epoch(
                         output,
                         batch,
                         auxiliary_losses,
-                        action_quality=action_quality,
                         mtp_weight=mtp_weight,
                     )
                 with _debug_stage(runtime_debug, "backward"):

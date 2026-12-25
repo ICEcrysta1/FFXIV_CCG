@@ -43,10 +43,10 @@ def resolve_batch_target(alias: str) -> tuple[int, Path]:
     configured_source = resolve_project_path(load_policy_config()["raw_data_dir"])
     stage = find_source_stage(configured_source)
     if stage is None:
-        raise ValueError(f"模型输入目录不属于 raw/annotated 阶段：{configured_source}")
+        raise ValueError(f"模型输入目录不属于 raw 阶段：{configured_source}")
     logger.info("副本 %s：Zone %d / Encounter %d / %s",
                 target.alias, target.zone_id, target.encounter_id, target.group)
-    return target.encounter_id, stage.with_name("raw") / target.alias
+    return target.encounter_id, stage / target.alias
 
 
 def download_batch(

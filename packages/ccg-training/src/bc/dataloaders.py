@@ -85,17 +85,14 @@ def build_dataloaders(
 
     collator_options = {
         "plan_packing": config.precision != "float32",
-        "int_dtype": int_dtype,
-        "float_dtype": float_dtype,
     }
     train_collator = TrainingCollator(
         **collator_options,
         history_truncation_enabled=config.history_truncation_enabled,
         history_truncation_probability=config.history_truncation_probability,
         history_min_recent=config.history_min_recent,
-        require_quality_percentile=config.action_quality_loss.enabled,
     )
-    val_collator = TrainingCollator(**collator_options, require_quality_percentile=False)
+    val_collator = TrainingCollator(**collator_options)
     loader_options = _dataloader_options(config)
     loaders = []
     for dataset, collator, shuffle in (

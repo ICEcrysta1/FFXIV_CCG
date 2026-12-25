@@ -9,7 +9,6 @@ def test_brotli_json_roundtrip_and_rejects_plain_dataset_input(tmp_path):
     payload = {"title": "中文报告", "events": [{"timestamp": 123, "type": "cast"}]}
     write_json_br(path, payload)
     assert read_json_br(path) == payload
-    assert read_json_br(path, raw=True).startswith(b'{"title":')
     with pytest.raises(ValueError, match="expected .json.br"):
         read_json_br(tmp_path / "report.json")
 

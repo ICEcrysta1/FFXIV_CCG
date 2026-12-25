@@ -19,7 +19,6 @@ from ccg_contracts.policy import (
 from ccg_contracts.repetition import parse_repetition_config
 from ccg_contracts.tensorboard import TensorBoardConfig
 from ccg_contracts.training import (
-    ActionQualityLossConfig,
     MTPConfig,
     PpsConfig,
     RunConfig,
@@ -161,7 +160,7 @@ def load_run_config(path: Path) -> RunConfig:
         raise ValueError("training.history_truncation_probability must be between 0 and 1")
     if history_min_recent < 1:
         raise ValueError("training.history_min_recent must be >= 1")
-    removed = {"candidate_order_file", "candidate_shuffle"}.intersection(training_raw)
+    removed = {"candidate_order_file", "candidate_shuffle", "action_quality_loss"}.intersection(training_raw)
     if removed:
         raise ValueError("removed training options: " + ", ".join(sorted(removed)))
 
@@ -206,56 +205,10 @@ def load_run_config(path: Path) -> RunConfig:
             field_name="training.pin_memory",
         ),
         repetition=parse_repetition_config(training_raw.get("repetition")),
-        action_quality_loss=parse_action_quality_loss_config(
-            training_raw, raw.get("action_quality")
-        ),
         value_preference=_parse_value_preference_config(training_raw),
         mtp=_parse_mtp_config(training_raw),
         pps=_parse_pps_config(training_raw),
         tensorboard=TensorBoardConfig.from_mapping(training_raw.get("tensorboard")),
-    )
-
-
-def parse_action_quality_loss_config(
-    training: Mapping[str, object],
-    quality: object,
-) -> ActionQualityLossConfig:
-    """从同一份已合并模型配置读取曲线与职业等级映射。"""
-    raw = training.get("action_quality_loss")
-    if raw is None:
-        return ActionQualityLossConfig()
-    if not isinstance(raw, Mapping):
-        raise TypeError("training.action_quality_loss must be a mapping")
-    enabled = raw.get("enabled", True)
-    if not isinstance(enabled, bool):
-        raise TypeError("training.action_quality_loss.enabled must be boolean")
-    if not enabled:
-        return ActionQualityLossConfig()
-
-    decay = raw.get("percentile_decay")
-    if not isinstance(decay, Mapping):
-        raise TypeError("training.action_quality_loss.percentile_decay must be a mapping")
-    if decay.get("function") != "exp_negative_power":
-        raise ValueError("training.action_quality_loss.percentile_decay.function must be exp_negative_power")
-    scale = _positive_number(decay.get("scale"), "training.action_quality_loss.percentile_decay.scale")
-    exponent = _positive_number(
-        decay.get("exponent"), "training.action_quality_loss.percentile_decay.exponent"
-    )
-
-    if not isinstance(quality, Mapping):
-        raise TypeError("action_quality must be a mapping when action quality loss is enabled")
-    weights = quality.get("severity_weights")
-    if not isinstance(weights, Mapping):
-        raise TypeError("action_quality.severity_weights must be a mapping")
-    severity_weights = tuple(
-        _severity_weight(weights.get(level), f"action_quality.severity_weights.{level}")
-        for level in ("minor", "medium", "major")
-    )
-    return ActionQualityLossConfig(
-        enabled=True,
-        scale=scale,
-        exponent=exponent,
-        severity_weights=severity_weights,
     )
 
 
@@ -265,13 +218,4 @@ def _positive_number(value: object, name: str) -> float:
     number = float(value)
     if not math.isfinite(number) or number <= 0.0:
         raise ValueError(f"{name} must be finite and > 0")
-    return number
-
-
-def _severity_weight(value: object, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{name} must be numeric")
-    number = float(value)
-    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
-        raise ValueError(f"{name} must be finite and within [0, 1]")
     return number

@@ -425,7 +425,6 @@ def _compile_raw_source_worker(
         num_actions=reader.num_actions,
         history_bank=history_bank,
         ranking=ranking,
-        annotation_status=reader.annotation_status,
     )
 
     def sample_batches():

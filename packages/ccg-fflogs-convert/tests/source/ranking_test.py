@@ -5,7 +5,7 @@ from ccg_fflogs_convert.source.ranking import source_ranking
 
 
 def test_source_ranking_checks_directory_and_preserves_unknown_percentile(tmp_path):
-    source = tmp_path / "annotated" / "FRU" / "00-10" / "fight.json"
+    source = tmp_path / "raw" / "FRU" / "00-10" / "fight.json"
     assert source_ranking(source, None) == {
         "percentile": None, "percentile_bucket": "00-10",
     }

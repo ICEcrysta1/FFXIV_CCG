@@ -124,7 +124,6 @@ def build_fight_payload(
     raw_report: dict[str, object] | None = None,
     skill_book=None,
     ranking: dict[str, object] | None = None,
-    annotation_status: str = "unannotated",
 ) -> dict[str, object]:
     """把一场完整战斗动作转成以最早请求为 0 的训练输入载荷。"""
     # 请求时刻可能因开怪预读落在首个 cast 之前。整场只做一次仿射平移，动作、
@@ -182,7 +181,7 @@ def build_fight_payload(
         target_count_window_context=target_count_window_context,
     )
 
-    annotated_actions: list[dict[str, object]] = []
+    normalized_actions: list[dict[str, object]] = []
     previous_timestamp = fight_start
     for action in fight_actions:
         timestamp = float(action["timestamp"])
@@ -191,14 +190,13 @@ def build_fight_payload(
         previous_timestamp = timestamp
         request_timestamp = float(action.get("request_timestamp", timestamp))
 
-        annotated_actions.append(
+        normalized_actions.append(
             {
                 "time_offset": round_time(time_offset),
                 "request_time_offset": round_time(request_timestamp - fight_start),
                 "action_key": action["action_key"],
                 "skill_id": int(action["skill_id"]),
                 "raw_event_index": action.get("raw_event_index"),
-                "quality_labels": list(action.get("quality_labels", [])),
                 "skill_name": action["skill_name"],
                 "actual_cast_seconds": round_time(float(action.get("actual_cast_seconds", 0.0))),
                 "actual_is_instant": bool(action.get("actual_is_instant", False)),
@@ -229,13 +227,12 @@ def build_fight_payload(
         "duration": round_time(duration),
         "downtime_total": downtime_total,
         "downtime_pct": round_time((downtime_total / duration) * 100.0) if duration > 0 else 0.0,
-        "num_actions": len(annotated_actions),
+        "num_actions": len(normalized_actions),
         "gcd_time": round_time(gcd_time),
         "scene_context": scene_context,
         "external_events": _extract_lifecycle_events(
             fight_actions, raw_events or [], source_id=source_id, fight_start=fight_start, fight_end=fight_end,
         ),
         "ranking": ranking,
-        "annotation_status": annotation_status,
-        "actions": annotated_actions,
+        "actions": normalized_actions,
     }

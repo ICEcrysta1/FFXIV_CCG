@@ -116,10 +116,6 @@ class TrainingSourceReader:
         return self._payload.get("ranking")
 
     @property
-    def annotation_status(self) -> str:
-        return str(self._payload.get("annotation_status", "unannotated"))
-
-    @property
     def num_samples(self) -> int:
         return self._num_samples
 

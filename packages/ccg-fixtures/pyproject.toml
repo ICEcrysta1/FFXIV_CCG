@@ -6,7 +6,6 @@ dependencies = [
     "ccg-config",
     "ccg-contracts",
     "ccg-data",
-    "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-kernels",
     "ccg-models",
@@ -20,7 +19,6 @@ dependencies = [
 ccg-config = { workspace = true }
 ccg-contracts = { workspace = true }
 ccg-data = { workspace = true }
-ccg-fflogs-action-quality = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }

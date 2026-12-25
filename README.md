@@ -11,7 +11,6 @@
   <img src="https://img.shields.io/badge/ONNX%20Runtime-1.27.0%20GPU-005ced?labelColor=555&logo=onnx" alt="ONNX Runtime 1.27.0 GPU" />
   <img src="https://img.shields.io/badge/CUDA-13.x-76b900?labelColor=555&logo=nvidia" alt="CUDA 13.x" />
   <img src="https://img.shields.io/badge/Rust-2024-dea584?labelColor=555&logo=rust" alt="Rust 2024" />
-  <img src="https://img.shields.io/badge/Node-22.x-339933?labelColor=555&logo=nodedotjs" alt="Node 22.x" />
   <img src="https://img.shields.io/badge/license-GPL--3.0--only-blue?labelColor=555" alt="License: GPL-3.0-only" />
 </p>
 
@@ -35,7 +34,7 @@
 
 ## 🚀 通过命令快速开始
 
-项目面向 Linux／WSL2，使用 uv 管理 Python 依赖。先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.12+ 及对应的开发头文件、rustup、C 编译器、Git、curl、tar、xz，以及支持 CUDA 13.x 的 NVIDIA 驱动。rustup 按根目录的 `rust-toolchain.toml` 选择 Rust 工具链。`setup.sh` 按 `uv.lock` 同步根目录 `.venv`，以 release 模式构建 Rust 原生扩展，并安装项目专用的 Node 22 和 pnpm 10。详细参数见 [命令行使用说明](./docs/命令行使用说明.md)。
+项目面向 Linux／WSL2，使用 uv 管理 Python 依赖。先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.12+ 及对应的开发头文件、rustup、C 编译器和 Git，以及支持 CUDA 13.x 的 NVIDIA 驱动。rustup 按根目录的 `rust-toolchain.toml` 选择 Rust 工具链。`setup.sh` 按 `uv.lock` 同步根目录 `.venv`，以 release 模式构建 Rust 原生扩展。详细参数见 [命令行使用说明](./docs/命令行使用说明.md)。
 
 ```bash
 # 1) 准备项目环境，默认安装 GPU 依赖和开发工具
@@ -48,7 +47,7 @@
 uv run --locked python3 main.py validate --job-tag black_mage
 uv run --locked python3 main.py smoke --job-tag black_mage
 
-# 4) 启动工具菜单，输入 1～9 执行对应工具，10 退出
+# 4) 启动工具菜单，输入 1～8 执行对应工具，9 退出
 ./ffxiv_ccg.sh
 ```
 
@@ -56,25 +55,24 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 
 `ccg-data` 负责训练缓存、数据集、采样、合批与输入编码。`ccg-models` 负责组装策略模型、分配各层参数精度、校验输入契约和加载权重。`ccg-training` 负责 BC 训练、续训和 GRPO 后训练，两种训练流程共用优化器装配和指标累积。`ccg-tensorboard` 负责训练事件写入和监控服务。
 
-统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、标注库 `ccg-fflogs-action-quality`、转换库 `ccg-fflogs-convert`、分析库 `ccg-models-analysis` 和回放库 `ccg-models-replay` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。训练、分析、回放和导出通过 `ccg-kernels` 共用 PyTorch、Triton 算子和 checkpoint 读取逻辑。
+统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、转换库 `ccg-fflogs-convert`、分析库 `ccg-models-analysis` 和回放库 `ccg-models-replay` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。训练、分析、回放和导出通过 `ccg-kernels` 共用 PyTorch、Triton 算子和 checkpoint 读取逻辑。
 
 `ccg-models-export` 提供 ONNX 导出、部署契约和发布校验。运行 `./ffxiv_ccg.sh --action export` 执行完整发布流程。只需导出并验证模型图时，使用 `./ffxiv_ccg.sh --action export graph`。
 
 修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
 
-Windows 的 `.venv` 和 `.node` 不能搬入 Linux 复用，需要在 Linux 重新运行 `./setup.sh`。
+Windows 的 `.venv` 无法在 Linux 中复用，需要在 Linux 重新运行 `./setup.sh`。
 
-首次训练按以下顺序准备数据；重复运行下载、标注和转换会复用经校验仍有效的产物：
+首次训练按以下顺序准备数据。重复运行下载和转换会复用经校验仍有效的产物。
 
 | 顺序 | 菜单 | 产物与用途 |
 |---|---|---|
 | 1 | FFLogs 数据下载 | 国服分档训练日志与北美高分验证日志，保存为 `raw/**/*.json.br` |
-| 2 | XIVanalysis 数据标记 | 从 raw 生成 annotated，保留训练分档与 `VAL/<副本>/` 层级 |
-| 3 | 训练文件转换 | 按 `training.max_files` 和独立的 `training.validation_files` 准备完整 compiled cache |
-| 4 | BC 预训练 / 恢复训练 | 只读取已有有效缓存，缺失或过期时提示先转换 |
-| 5 | GRPO / ONNX 导出 / 分析 / 回放 | 使用与当前输入契约兼容的 checkpoint；ONNX 导出菜单包含正式发布门禁 |
+| 2 | 训练文件转换 | 按 `training.max_files` 和独立的 `training.validation_files` 准备完整 compiled cache |
+| 3 | BC 预训练 / 恢复训练 | 只读取已有有效缓存，缺失或过期时提示先转换 |
+| 4 | GRPO / ONNX 导出 / 分析 / 回放 | 使用与当前输入契约兼容的 checkpoint；ONNX 导出菜单包含正式发布门禁 |
 
-运行 `./ffxiv_ccg.sh --action convert` 按训练和验证配额准备缓存。要转换指定目录下的全部 `.json.br` 文件，可运行 `./ffxiv_ccg.sh --action convert data/human/job/black_mage/annotated`。
+运行 `./ffxiv_ccg.sh --action convert` 按训练和验证配额准备缓存。要转换指定目录下的全部 `.json.br` 文件，可运行 `./ffxiv_ccg.sh --action convert data/human/job/black_mage/raw`。
 
 训练配额和验证配额互不借用；验证副本不足时只在同副本内补位。下载器的 `validation_ratio` 决定准备多少验证日志，训练 YAML 的 `validation_files` 决定实际消费多少份，两者独立配置。算法、数据语义和训练参数以 YAML 为准，根目录 `.env` 管理本机配置；BC 与 GRPO 的优化器分别由 `optimizer.yaml` 的 `optimizers.bc` / `optimizers.grpo` 配置。
 
@@ -104,19 +102,6 @@ BC 训练和恢复训练按 `training.yaml` 中的 `training.tensorboard.enabled
 ---
 
 ## 📜 许可
-
-离线动作质量标注的外部分析依赖以 Git 子模块保存在
-`third_party/xivanalysis/`，版本由主仓库的子模块 commit 固定。已有仓库可运行
-以下命令获取该版本；新克隆仓库也可以使用 `git clone --recurse-submodules`：
-
-```bash
-git submodule update --init -- third_party/xivanalysis
-```
-
-该依赖采用 MIT 许可，原始许可证保留在
-[third_party/xivanalysis/LICENSE](./third_party/xivanalysis/LICENSE)，来源与完整许可声明见
-[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。离线桥接入口为
-`./ffxiv_ccg.sh --action annotate`，安装和输出契约见 [命令行说明](./docs/命令行使用说明.md#附录-d离线动作质量标注)。
 
 Project-owned source code in this repository is licensed under the GNU
 General Public License v3.0 only (GPL-3.0-only); see LICENSE. Third-party

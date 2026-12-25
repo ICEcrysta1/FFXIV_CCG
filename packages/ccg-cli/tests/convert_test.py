@@ -12,7 +12,7 @@ from ccg_config.json_br import write_json_br
 def test_cli_training_selection_uses_model_quota(tmp_path, monkeypatch, workers):
     """统一入口按训练配置选择文件，训练入口不参与编译。"""
     run_config = SimpleNamespace(
-        raw_data_dir=tmp_path / "annotated",
+        raw_data_dir=tmp_path / "raw",
         max_files=8,
         validation_files=4,
         compiled_cache_shard_size=16,
@@ -43,7 +43,7 @@ def test_cli_rejects_workers_above_engine_capacity_before_compilation(
 ):
     """环境和命令行的越界值均在选择文件或启动编译前失败。"""
     run_config = SimpleNamespace(
-        raw_data_dir=tmp_path / "annotated", max_files=8, validation_files=4,
+        raw_data_dir=tmp_path / "raw", max_files=8, validation_files=4,
         compiled_cache_shard_size=16, compiled_cache_max_shards=4,
     )
     argv = ["--action", "convert"]
@@ -70,8 +70,8 @@ def test_cli_rejects_workers_above_engine_capacity_before_compilation(
     assert "100" in message
 
 
-def test_cli_fails_when_annotated_inputs_produce_no_compiled_cache(tmp_path, monkeypatch):
-    source = tmp_path / "annotated" / "FRU" / "00-10" / "old_schema.json.br"
+def test_cli_fails_when_raw_inputs_produce_no_compiled_cache(tmp_path, monkeypatch):
+    source = tmp_path / "raw" / "FRU" / "00-10" / "old_schema.json.br"
     source.parent.mkdir(parents=True)
     write_json_br(source, {})
     run_config = SimpleNamespace(

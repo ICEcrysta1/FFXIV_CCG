@@ -34,7 +34,7 @@ scene_cache = fixtures.scene_cache
 
 
 def test_joint_conversion_fills_failed_paths_in_the_same_encounter(tmp_path, monkeypatch):
-    root = tmp_path / "annotated"
+    root = tmp_path / "raw"
     training = [root / name for name in ("FRU", "M5S")]
     validation = [root / "VAL" / name for name in ("FRU", "M5S")]
     for directory in training + validation:
@@ -88,7 +88,7 @@ def test_training_quota_counts_existing_cache_before_compiling(tmp_path, monkeyp
 
 def test_training_shortage_does_not_stop_validation_conversion(tmp_path, monkeypatch):
     """训练档位缺额时仍尝试 VAL 同副本的后备文件，再统一报缺额。"""
-    root = tmp_path / "annotated"
+    root = tmp_path / "raw"
     low = [root / "FRU" / "00-10" / f"train_{index}.json.br" for index in range(3)]
     high = [root / "FRU" / "90-100" / f"train_{index}.json.br" for index in range(3)]
     val_sources = [root / "VAL" / "FRU" / f"val_{index}.json.br" for index in range(2)]
@@ -115,7 +115,7 @@ def test_training_shortage_does_not_stop_validation_conversion(tmp_path, monkeyp
 
 def test_joint_conversion_reports_training_and_validation_shortages(tmp_path, monkeypatch):
     """两个数据集都缺额时，报告列出各自的组，不用另一组补位。"""
-    root = tmp_path / "annotated"
+    root = tmp_path / "raw"
     for source in (
         root / "FRU" / "00-10" / "train.json.br",
         root / "VAL" / "FRU" / "val.json.br",
@@ -142,7 +142,7 @@ def test_joint_conversion_reports_training_and_validation_shortages(tmp_path, mo
 
 def test_missing_validation_directory_is_reported_after_training_conversion(tmp_path, monkeypatch):
     """尚无 VAL 目录时也先编译训练文件，然后报告验证缺额。"""
-    root = tmp_path / "annotated"
+    root = tmp_path / "raw"
     source = root / "FRU" / "00-10" / "train.json.br"
     source.parent.mkdir(parents=True)
     source.touch()
@@ -175,12 +175,9 @@ def test_precompile_rejects_workers_above_engine_capacity_before_loading_convers
         )
 
 
-@pytest.mark.parametrize("source_stage,replace_during", [
-    ("raw", None), ("annotated", None), ("annotated", "convert"),
-    ("annotated", "write"), ("annotated", "publish"),
-])
+@pytest.mark.parametrize("replace_during", [None, "convert", "write", "publish"])
 def test_raw_cache_compiler_only_writes_compiled_cache(
-    cs_backend, cs_skill_book, tmp_path, monkeypatch, source_stage, replace_during,
+    cs_backend, cs_skill_book, tmp_path, monkeypatch, replace_during,
 ):
     fight_payload = {
         "fight_id": "raw_cache_demo",
@@ -204,7 +201,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
         ],
     }
     training_payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
-    raw_path = tmp_path / source_stage / "FRU" / "00-10" / "demo.json.br"
+    raw_path = tmp_path / "raw" / "FRU" / "00-10" / "demo.json.br"
     raw_path.parent.mkdir(parents=True)
     write_json_br(raw_path, {})
     raw_before = raw_path.read_bytes()
@@ -293,7 +290,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     ) == [raw_path]
     # primary 候选 z.json.br 没有缓存；现有 demo PT 已满足配额，不应编译 z.json.br。
     write_json_br(raw_path.parent / "z.json.br", {})
-    validation = tmp_path / source_stage / "VAL" / "FRU" / "val.json.br"
+    validation = tmp_path / "raw" / "VAL" / "FRU" / "val.json.br"
     validation.parent.mkdir(parents=True)
     validation.touch()
 
@@ -303,12 +300,12 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
 
     monkeypatch.setattr(compiler, "convert_raw_file", convert_validation)
     assert prepare_training_and_validation_caches(
-        tmp_path / source_stage, max_files=1, validation_files=1, job_tag="black_mage",
+        tmp_path / "raw", max_files=1, validation_files=1, job_tag="black_mage",
         int_dtype=torch.int32, float_dtype=torch.float32,
         cache_dir=cache_dir, shard_size=1, max_workers=1,
     ) == ([raw_path], [validation])
     assert select_prepared_training_sources(
-        tmp_path / source_stage,
+        tmp_path / "raw",
         max_files=1, job_tag="black_mage",
         int_dtype=torch.int32, float_dtype=torch.float32,
         cache_dir=cache_dir, shard_size=1,
@@ -669,7 +666,7 @@ def test_real_raw_cache_reused_across_windows_and_random_crops(tmp_path, monkeyp
         )
         assert sample["history_length"] == expected
         batch = TrainingCollator(
-            int_dtype=torch.int32, index_dtype=torch.int64, float_dtype=torch.float32,
+            index_dtype=torch.int64,
             history_truncation_enabled=crop, history_truncation_probability=1.0,
             history_min_recent=1, rng=Random(7),
         )([sample])

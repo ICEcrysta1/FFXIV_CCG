@@ -19,7 +19,6 @@ from ..encoding.normalizer import Normalizer
 from .compiled_cache import (
     DEFAULT_CACHE_MAX_SHARDS,
     DEFAULT_CACHE_SHARD_SIZE,
-    MANIFEST_SCHEMA_GLOBALS,
     CompiledShardCache,
     cache_path_for_source,
     load_compiled_cache_for_source,
@@ -159,7 +158,6 @@ def select_prepared_validation_sources(
             try:
                 payload = safe_torch_load(
                     manifest, mmap=True, map_location="meta",
-                    safe_globals=MANIFEST_SCHEMA_GLOBALS,
                 )
                 if not is_compiled_cache(payload):
                     continue
@@ -199,7 +197,7 @@ def select_prepared_validation_sources(
     if shortages:
         raise FileNotFoundError(
             f"验证副本缓存不足：{validation_root} " + ", ".join(shortages)
-            + "；请先标注并转换对应副本的 VAL 日志"
+            + "；请先转换对应副本的 raw/VAL 日志"
         )
     logger.info(
         "验证缓存按副本选择：%s",

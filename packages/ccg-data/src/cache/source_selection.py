@@ -167,10 +167,6 @@ def select_validation_raw_path_groups(
     data_dir = validation_stage_root(data_dir)
     validation_root = data_dir / "VAL"
     encounter_names = {path.name for path in validation_root.iterdir() if path.is_dir()} if validation_root.is_dir() else set()
-    if data_dir.name == "annotated":
-        raw_validation_root = data_dir.parent / "raw" / "VAL"
-        if raw_validation_root.is_dir():
-            encounter_names.update(path.name for path in raw_validation_root.iterdir() if path.is_dir())
     if not encounter_names:
         raise FileNotFoundError(f"没有验证副本目录：{validation_root}")
     encounters = sorted(encounter_names)
@@ -192,5 +188,5 @@ def validation_stage_root(data_dir: Path) -> Path:
     source = Path(data_dir).resolve()
     stage = find_source_stage(source)
     if stage is None:
-        raise ValueError(f"validation source must be under raw or annotated: {source}")
+        raise ValueError(f"validation source must be under raw: {source}")
     return stage

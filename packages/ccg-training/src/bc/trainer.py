@@ -279,7 +279,6 @@ def run_training(
         )
         for epoch in range(start_epoch, config.max_epochs + 1):
             train_epoch_kwargs = {
-                "action_quality": config.action_quality_loss,
                 "value_preference": config.value_preference,
                 "runtime_debug": debug_recorder,
                 "epoch": epoch,

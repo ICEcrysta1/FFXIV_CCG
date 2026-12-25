@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 
 PERCENTILE_BUCKETS = tuple(f"{lower:02d}-{lower + 10}" for lower in range(90, -1, -10))
-DATASET_STAGES = frozenset({"raw", "annotated", ".cache"})
+DATASET_STAGES = frozenset({"raw", ".cache"})
 
 
 def percentile_bucket(percentile: float) -> str:
@@ -25,9 +25,9 @@ def percentile_directory(encounter_dir: str | Path, bucket: str) -> Path:
 
 
 def find_source_stage(directory: Path) -> Path | None:
-    """从源目录或下级副本、区间目录定位最近的 raw 或 annotated 根目录。"""
+    """从源目录或下级副本、区间目录定位最近的 raw 根目录。"""
     return next(
-        (path for path in (directory, *directory.parents) if path.name in {"raw", "annotated"}),
+        (path for path in (directory, *directory.parents) if path.name == "raw"),
         None,
     )
 
@@ -37,8 +37,8 @@ def map_dataset_output_path(
 ) -> Path:
     """替换数据阶段根目录，保留副本、水平区间和文件名，也兼容旧目录层级。
 
-    例如 raw/FRU/00-10/a.json 映射为 annotated/FRU/00-10/a.json。
-    不传 source_root 时自动定位 raw/annotated/.cache 阶段目录；不在阶段目录下的
+    例如 raw/FRU/00-10/a.json 映射为 .cache/FRU/00-10/a.json。
+    不传 source_root 时自动定位 raw/.cache 阶段目录；不在阶段目录下的
     独立输入文件按平铺布局处理。自定义源目录可显式传入 source_root。
     不读取 JSON、不重新评分或分档，也不创建目录；转换产物可再调用 with_suffix。
     """
