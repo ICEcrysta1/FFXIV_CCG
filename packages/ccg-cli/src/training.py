@@ -35,7 +35,7 @@ def run(args: argparse.Namespace) -> None:
     if args.force_resume_data_mismatch and args.resume is None:
         raise ValueError("--force-resume-data-mismatch requires --action resume")
     if config.pps.enabled:
-        decision_clock("pps")
+        decision_clock()
     logger.info(
         "输入 JSON 数量上限: %s（来源: %s）",
         "全部有效文件" if max_files is None else max_files,

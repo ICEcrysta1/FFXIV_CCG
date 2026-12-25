@@ -1,6 +1,8 @@
 // Copyright (C) 2026 ICE_crystal
 // SPDX-License-Identifier: GPL-3.0-only
 
+use serde::Serialize;
+
 use crate::{ActionKind, ActionWindow};
 
 const EPSILON: f64 = 1e-6;
@@ -12,8 +14,6 @@ pub struct DecisionTiming {
     pub gcd_request_lead_seconds: f64,
     pub ogcd_interval_seconds: f64,
     pub weave_reserve_seconds: f64,
-    pub max_jitter_seconds: f64,
-    pub jitter_seed: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -22,10 +22,22 @@ pub struct NextDecision {
     pub weave: bool,
 }
 
-#[derive(Default)]
-pub struct RequestAlignment {
-    pub wait_at: Option<f64>,
-    pub decision_at: Option<f64>,
+/// 上个实际动作之后的决策边界。排队中的请求不会替换已接受动作。
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DecisionWindow {
+    pub opened_at: f64,
+    pub weave_deadline: Option<f64>,
+    pub next_gcd_at: Option<f64>,
+    pub previous: ActionKind,
+    pub cast_seconds: f64,
+    pub delay: f64,
+}
+
+impl DecisionWindow {
+    pub fn gcd_observation(&self, request: f64, queue_seconds: f64) -> Option<f64> {
+        self.next_gcd_at
+            .filter(|at| (0.0..=queue_seconds).contains(&(request - at)))
+    }
 }
 
 pub fn gcd_request_delay(remaining: f64, lead: f64) -> f64 {
@@ -71,77 +83,88 @@ impl DecisionTiming {
         weave_remaining: f64,
         is_gcd: bool,
     ) -> NextDecision {
-        let (delay, reserve) = if is_gcd {
-            let delay = if cast_remaining > 0.0 {
-                cast_remaining + self.post_gcd_delay_seconds
-            } else {
-                self.instant_gcd_delay_seconds
-            };
-            (delay, 2.0 * self.weave_reserve_seconds)
-        } else {
-            (self.ogcd_interval_seconds, self.weave_reserve_seconds)
-        };
-        // 按接受时刻采样，避免线程顺序、批量重排和回读快照改变结果。
-        let mut key = self.jitter_seed ^ accepted.to_bits();
-        let uniform = (next_u64(&mut key) >> 11) as f64 / (1u64 << 53) as f64;
-        let candidate = delay + (2.0 * uniform - 1.0) * self.max_jitter_seconds;
-        let weave = weave_remaining > 0.0
-            && gcd_remaining - candidate > reserve.max(self.gcd_request_lead_seconds) + EPSILON;
-        let offset = if weave {
-            candidate
-        } else {
-            delay.max(gcd_request_delay(
-                gcd_remaining,
-                self.gcd_request_lead_seconds,
-            ))
-        };
+        let window = self.boundaries(
+            accepted,
+            cast_remaining,
+            gcd_remaining,
+            weave_remaining,
+            is_gcd,
+        );
+        let at = window.opened_at + window.delay;
+        let weave = window.weave_deadline.is_some_and(|end| at < end);
         NextDecision {
-            timestamp: accepted + offset,
+            timestamp: if weave {
+                at
+            } else {
+                window.next_gcd_at.unwrap_or(at)
+            },
             weave,
         }
     }
 
-    // 先按在线时钟取样，再用日志选择插入或等待。实际请求时刻不参与采样。
-    pub fn align_request(
+    pub fn decision_window(
         self,
         window: &ActionWindow,
-        accepted: f64,
-        was_gcd: bool,
-        request: f64,
-        kind: ActionKind,
-        queue_seconds: f64,
-    ) -> RequestAlignment {
-        if window.is_dead() {
-            return RequestAlignment::default();
-        }
-        let next = self.after_action(
-            accepted,
-            window.cast_remaining(accepted),
-            window.gcd_remaining(accepted),
-            window.weave_window_remaining(accepted),
-            was_gcd,
+        interrupted_at: Option<f64>,
+    ) -> Option<DecisionWindow> {
+        let (at, kind) = window.last_accepted()?;
+        let mut bounds = self.boundaries(
+            at,
+            window.cast_remaining(at),
+            window.gcd_remaining(at),
+            window.weave_window_remaining(at),
+            kind == ActionKind::Gcd,
         );
-        let mut at = next.timestamp;
-        if at > request {
-            return RequestAlignment::default();
+        if window.has_queued_action() {
+            bounds.weave_deadline = None;
+            bounds.next_gcd_at = None;
+        } else if let Some(stop) = interrupted_at {
+            bounds.weave_deadline = bounds.weave_deadline.map(|end| end.min(stop));
+            bounds.next_gcd_at = None;
         }
-        let wait = next.weave && (kind == ActionKind::Gcd || window.gcd_remaining(request) == 0.0);
-        let wait_at = wait.then_some(at);
-        if wait {
-            at += gcd_request_delay(window.gcd_remaining(at), self.gcd_request_lead_seconds);
-        }
-        let aligned = match kind {
-            ActionKind::Gcd => at <= request && request - at <= queue_seconds,
-            ActionKind::Ogcd => next.weave && !wait,
+        Some(bounds)
+    }
+
+    fn boundaries(
+        self,
+        accepted: f64,
+        cast_seconds: f64,
+        gcd_remaining: f64,
+        weave_remaining: f64,
+        is_gcd: bool,
+    ) -> DecisionWindow {
+        let (delay, reserve) = if !is_gcd {
+            (self.ogcd_interval_seconds, self.weave_reserve_seconds)
+        } else if cast_seconds > 0.0 {
+            (
+                self.post_gcd_delay_seconds,
+                2.0 * self.weave_reserve_seconds,
+            )
+        } else {
+            (
+                self.instant_gcd_delay_seconds,
+                2.0 * self.weave_reserve_seconds,
+            )
         };
-        RequestAlignment {
-            wait_at,
-            decision_at: aligned.then_some(at),
+        let opened_at = accepted + cast_seconds;
+        let end = accepted + gcd_remaining - reserve.max(self.gcd_request_lead_seconds) - EPSILON;
+        let gcd_at = accepted + gcd_request_delay(gcd_remaining, self.gcd_request_lead_seconds);
+        DecisionWindow {
+            opened_at,
+            weave_deadline: (weave_remaining > 0.0 && opened_at < end).then_some(end),
+            next_gcd_at: Some(gcd_at.max(opened_at + delay)),
+            previous: if is_gcd {
+                ActionKind::Gcd
+            } else {
+                ActionKind::Ogcd
+            },
+            cast_seconds,
+            delay,
         }
     }
 }
 
-/// SplitMix64，固定种子回放与决策抖动共用。
+/// SplitMix64，供固定种子的随机回放使用。
 pub fn next_u64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut value = *state;

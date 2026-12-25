@@ -70,7 +70,7 @@ FFXIV_CCG/
 │   │   ├── training/
 │   │   │   ├── history_bank_test.py                  增量前缀与完整观测逐行对照、历史行共享与后续引擎观测隔离
 │   │   │   ├── sample_builder_test.py                死亡标记、变长场景、跨分片批量编码与列损坏校验
-│   │   │   └── replay_samples_test.py                动作排队、真实插入与等待的在线时钟一致性、死亡重置、场景同步、停手边界和标签泄漏检测
+│   │   │   └── replay_samples_test.py                排队期间的真实插入、整场等待采样、死亡重置、场景同步、停手边界和标签泄漏检测
 │   │   ├── config_test.py                            职业配置、GCD 探针与移动阈值
 │   │   └── pipeline_test.py                          转换时保留完整战斗与长停手区间，依据真实施法时长标注移动
 │   ├── ccg-fflogs-download/tests/                    FFLogs 下载测试，目录和 *_test.py 文件名对应包内 src/

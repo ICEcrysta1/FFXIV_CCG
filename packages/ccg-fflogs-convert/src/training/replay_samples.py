@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from math import isfinite
+from random import Random
+from statistics import fmean, pstdev
 
 from ccg_config.versions import TRAINING_SAMPLE_SCHEMA_VERSION
 from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
@@ -45,41 +48,33 @@ def build_training_samples(
         raise ValueError(f"fight payload request timeline must start at 0, got {initial:.4f}")
 
     facts = _replay_facts(scheduler, fight_payload.get("external_events", []))
-    frames = replay_policy_sequence(
-        backend, requests, facts, fight_duration=fight_duration, policy_action_key=OGCD_WAIT_ACTION_KEY,
-    )
+    if not isfinite(fight_duration):
+        raise ValueError("fight duration must be finite")
+    windows = replay_policy_sequence(backend, requests, facts, windows_only=True)
+    fight_id = str(fight_payload.get("fight_id", "unknown_fight"))
+    plan = _plan_requests(requests, windows, fight_duration, fight_id)
+    frames = replay_policy_sequence(backend, [request for _, request in plan], facts)
     history = HistoryPrefixInterner()
     history_markers: list[dict[str, object]] = []
     samples: list[dict[str, object]] = []
     resolved_sequence: list[str] = []
-    next_request = 0
-    for frame in frames:
-        markers = frame.get("history_markers", ())
-        source_index = int(frame["source_index"])
-        if source_index != next_request:
-            raise ValueError("原生回放未按顺序返回全部请求，请重建 FightEngine 扩展")
+    for (source_index, request), frame in zip(plan, frames, strict=True):
         raw_action = actions[source_index]
         timestamp = float(frame["timestamp"])
         context = rewrite_scene_player_state(frame["context"], scene_state_at=scheduler.state_at)
         history.append_delta(context)
         context["scene_context"] = scheduler.scene_context
         step_index = len(samples) + 1
-        action_key = OGCD_WAIT_ACTION_KEY if frame["is_wait"] else str(raw_action["action_key"])
+        action_key = request["skill_key"]
         # 一个请求最多贡献一行，历史不能包含本次或未来的标签。
         if history.cursor > len(samples):
             raise AssertionError(f"label leak: history exceeds prior decisions at step={step_index}")
-        history_markers.extend(markers)
-        if frame["is_wait"]:
+        history_markers.extend(dict(marker, step=step_index) for marker in frame.get("history_markers", ()))
+        if action_key == OGCD_WAIT_ACTION_KEY:
             sample = _wait_sample(context, timestamp, fight_duration)
         else:
-            next_request += 1
             submission = frame["submission"]
-            if not submission["accepted"]:
-                raise ValueError(
-                    "logged action was rejected by the state machine: "
-                    f"step={step_index}, action={action_key}, request_time={requests[source_index]['timestamp']:.4f}, "
-                    f"reason={submission['reason']}"
-                )
+            _require_accepted(submission, request, source_index)
             sample = _real_action_sample(
                 raw_action, skill_book.get(action_key), context, timestamp, submission, fight_duration,
             )
@@ -87,12 +82,10 @@ def build_training_samples(
         sample["source_step"] = source_index + 1
         samples.append(sample)
         resolved_sequence.append(action_key)
-    if next_request != len(requests):
-        raise ValueError("原生回放未返回全部请求，请重建 FightEngine 扩展")
     return {
         "sample_schema_version": TRAINING_SAMPLE_SCHEMA_VERSION,
         "job_tag": str(fight_payload.get("job_tag", backend.job_tag)),
-        "fight_id": str(fight_payload.get("fight_id", "unknown_fight")),
+        "fight_id": fight_id,
         "player": fight_payload.get("player"),
         "encounter": fight_payload.get("encounter"),
         "ranking": fight_payload.get("ranking"),
@@ -103,6 +96,61 @@ def build_training_samples(
         "history_markers": history_markers,
         "samples": samples,
     }
+
+
+def _require_accepted(submission, request, index):
+    if not submission["accepted"]:
+        raise ValueError(
+            "logged action was rejected by the state machine: "
+            f"step={index + 1}, action={request['skill_key']}, request_time={request['timestamp']:.4f}, "
+            f"reason={submission['reason']}"
+        )
+
+
+def _after_instant_gcd(window):
+    return window["previous"] == "gcd" and window["cast_seconds"] == 0
+
+
+def _plan_requests(requests, windows, duration, fight_id):
+    """先收齐真实插入，再在各窗口末次插入之后补一次等待。"""
+    last_weave = {}
+    delays = []
+    for index, (request, row) in enumerate(zip(requests, windows, strict=True)):
+        _require_accepted(row["submission"], request, index)
+        if not row["weave"]:
+            continue
+        window = row["window"]
+        gcd = row["gcd_index"]
+        if gcd not in last_weave and window and _after_instant_gcd(window):
+            delay = request["timestamp"] - window["opened_at"]
+            if delay > 0:
+                delays.append(delay)
+        last_weave[gcd] = index
+
+    # 每场独立采样，进程数、调度顺序和其他战斗不影响结果。
+    rng = Random(fight_id)
+    mean, sigma = (fmean(delays), pstdev(delays)) if delays else (None, 0.0)
+    plan = []
+    for index, (request, row) in enumerate(zip(requests, windows, strict=True)):
+        window = row["window"]
+        if not window or index <= last_weave.get(row["gcd_index"], -1):
+            plan.append((index, request))
+            continue
+        end = window["weave_deadline"]
+        if end is not None:
+            delay = window["delay"]
+            if mean is not None and _after_instant_gcd(window):
+                delay = rng.gauss(mean, sigma)
+                while delay <= 0:
+                    delay = rng.gauss(mean, sigma)
+            at = window["opened_at"] + delay
+            if at < min(end, duration) and at <= request["timestamp"]:
+                plan.append((index, {"timestamp": at, "skill_key": OGCD_WAIT_ACTION_KEY}))
+        at = row["gcd_observation"]
+        if at is not None and at < duration:
+            request = dict(request, observe_at=at)
+        plan.append((index, request))
+    return plan
 
 
 def _replay_facts(scheduler: SceneFactScheduler, external_events: object) -> list[dict[str, object]]:

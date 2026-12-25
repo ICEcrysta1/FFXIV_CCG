@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use ccg_gcd_ogcd::DecisionTiming;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -54,6 +55,7 @@ struct EngineState {
 pub struct SimulationEngine {
     rules: Arc<EngineRules>,
     policy_registry: Arc<PolicyActionRegistry>,
+    timing: DecisionTiming,
     capacity: usize,
     state: Mutex<EngineState>,
 }
@@ -62,6 +64,7 @@ impl SimulationEngine {
     pub fn new(
         rules: Arc<EngineRules>,
         policy_registry: Arc<PolicyActionRegistry>,
+        timing: DecisionTiming,
         capacity: usize,
     ) -> Result<Arc<Self>, String> {
         if !(1..=MAX_CAPACITY).contains(&capacity) {
@@ -72,6 +75,7 @@ impl SimulationEngine {
         Ok(Arc::new(Self {
             rules,
             policy_registry,
+            timing,
             capacity,
             state: Mutex::new(EngineState {
                 next_id: 0,
@@ -149,7 +153,11 @@ impl SimulationEngine {
                 state,
                 options.history_limit,
             )?,
-            policy: PolicySession::new(self.policy_registry.clone(), options.history_limit),
+            policy: PolicySession::new(
+                self.policy_registry.clone(),
+                options.history_limit,
+                self.timing,
+            ),
             history_cursor: ReplayCursor::default(),
             formatter: OutputFormatter::new(
                 self.rules.project.clone(),
@@ -318,9 +326,7 @@ impl SimulationSession {
         &self,
         requests_json: &str,
         facts_json: &str,
-        fight_duration: f64,
-        policy_action_key: &str,
-        timing: ccg_gcd_ogcd::DecisionTiming,
+        windows_only: bool,
     ) -> Result<SessionResult<Value>, String> {
         self.execute(|runtime| {
             crate::policy::replay::run(
@@ -328,9 +334,7 @@ impl SimulationSession {
                 &mut runtime.policy,
                 requests_json,
                 facts_json,
-                fight_duration,
-                policy_action_key,
-                timing,
+                windows_only,
             )
         })
     }

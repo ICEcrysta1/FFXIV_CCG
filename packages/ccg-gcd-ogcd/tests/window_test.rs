@@ -33,6 +33,7 @@ fn queued_gcd_waits_for_all_locks_and_survives_an_instant_weave() {
     assert!(window.has_queued_action());
     window.accept(2, 2.6, Gcd, &timing(2.5, 0.0), 2.0);
     assert!(!window.has_queued_action());
+    assert_eq!(window.last_accepted(), Some((2.6, Gcd)));
     assert_eq!(window.ogcds_weaved(), 0);
 }
 
@@ -45,6 +46,8 @@ fn death_cancels_queue_and_cast_and_closes_weave_but_preserves_recast() {
     assert!(window.has_queued_action());
     window.apply_life_event(1.1, LifeEvent::Death, 0).unwrap();
     assert!(window.is_dead());
+    assert_eq!(window.last_accepted(), None);
+    assert_eq!(window.queued_at(), None);
     assert_eq!(
         window.submission(1.1, Ogcd, Some(1.1), 0.6, None).reason,
         "player_dead"

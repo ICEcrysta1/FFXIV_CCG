@@ -36,6 +36,7 @@ pub struct ActionWindow {
     weaves: i32,
     weave_open: bool,
     queued_action: Option<(u64, ActionKind, f64)>,
+    last_accepted: Option<(f64, ActionKind)>,
     dead: bool,
     deaths: Vec<DeathMarker>,
 }
@@ -49,6 +50,7 @@ impl ActionWindow {
             weaves: 0,
             weave_open: false,
             queued_action: None,
+            last_accepted: None,
             dead: false,
             deaths: Vec::new(),
         }
@@ -115,6 +117,14 @@ impl ActionWindow {
         self.queued_action.is_some()
     }
 
+    pub fn queued_at(&self) -> Option<f64> {
+        self.queued_action.map(|(_, _, at)| at)
+    }
+
+    pub fn last_accepted(&self) -> Option<(f64, ActionKind)> {
+        self.last_accepted
+    }
+
     pub fn submission(
         &self,
         now: f64,
@@ -178,6 +188,7 @@ impl ActionWindow {
         timing: &ActionTimingPlan,
         requested: f64,
     ) {
+        self.last_accepted = Some((now, kind));
         if self
             .queued_action
             .is_some_and(|(queued, _, _)| queued == id)
@@ -241,6 +252,7 @@ impl ActionWindow {
         if self.dead {
             self.deaths.push(DeathMarker::new(now, history_cursor));
             self.queued_action = None;
+            self.last_accepted = None;
             self.cast_ends_at = now;
             self.weaves = 0;
             self.weave_open = false;

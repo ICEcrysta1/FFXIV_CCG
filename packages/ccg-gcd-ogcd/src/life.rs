@@ -55,28 +55,12 @@ impl DeathMarker {
 #[derive(Default)]
 pub struct DeathCursor {
     seen: usize,
-    step: usize,
-}
-
-#[derive(Serialize)]
-pub struct ReplayMarker<'a> {
-    #[serde(flatten)]
-    marker: &'a DeathMarker,
-    step: usize,
 }
 
 impl DeathCursor {
-    // 只在下一次实际观测时发布，取消中的动作和死亡本身都不占历史行。
-    pub fn observe<'a>(&mut self, markers: &'a [DeathMarker]) -> Vec<ReplayMarker<'a>> {
-        self.step += 1;
+    pub fn observe<'a>(&mut self, markers: &'a [DeathMarker]) -> &'a [DeathMarker] {
         let added = &markers[self.seen..];
         self.seen = markers.len();
         added
-            .iter()
-            .map(|marker| ReplayMarker {
-                marker,
-                step: self.step,
-            })
-            .collect()
     }
 }

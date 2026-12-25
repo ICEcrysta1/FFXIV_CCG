@@ -56,9 +56,9 @@ def _load_native_module() -> Any:
 
 
 @cache
-def decision_clock(stage: str = "inference"):
-    """按阶段复用只读的原生时钟。"""
-    return _load_native_module().DecisionTiming(**vars(decision_timing(stage)))
+def decision_clock():
+    """复用只读的原生时钟。"""
+    return _load_native_module().DecisionTiming(**vars(decision_timing()))
 
 
 def _decode_observation(format: str, receipt: tuple[float, float | None, bytes]) -> ObservationResult:
@@ -87,7 +87,7 @@ class InProcessEngine:
         native = _load_native_module()
         self.job_tag = job_tag
         self.capacity = capacity
-        self._engine = native.SimulationEngine(str(PROJECT_ROOT), job_tag, capacity)
+        self._engine = native.SimulationEngine(str(PROJECT_ROOT), job_tag, capacity, decision_clock())
 
     def _require_engine(self) -> Any:
         if self._engine is None:
@@ -274,12 +274,11 @@ class InProcessBackend:
         requests_json: str,
         facts_json: str,
         *,
-        fight_duration: float,
-        policy_action_key: str,
+        windows_only: bool = False,
     ) -> bytes:
         """返回原生基础值数据包，供进程间转发；不在当前 Python 进程展开观测对象。"""
         return self._require_session().replay_policy_sequence(
-            requests_json, facts_json, fight_duration, policy_action_key, decision_clock("bc"),
+            requests_json, facts_json, windows_only,
         )
 
     def close(self) -> None:
@@ -310,13 +309,12 @@ def replay_policy_sequence(
     requests: list[dict[str, object]],
     facts: list[dict[str, object]],
     *,
-    fight_duration: float,
-    policy_action_key: str,
+    windows_only: bool = False,
 ) -> list[dict[str, object]]:
-    """在消费帧的进程编解码，桥接线程只转发原生扩展返回的字节。"""
+    """预览实际动作窗口时使用队列分支，正式回放按输入顺序执行所有显式请求。"""
     packet = backend.replay_policy_sequence_packet(
         json.dumps(requests, allow_nan=False, separators=(",", ":")),
         json.dumps(facts, allow_nan=False, separators=(",", ":")),
-        fight_duration=float(fight_duration), policy_action_key=policy_action_key,
+        windows_only=windows_only,
     )
     return pickle.loads(packet)

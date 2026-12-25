@@ -296,11 +296,10 @@ def test_packet_matches_public_replay_and_decodes_after_engine_close(job, action
                 for timestamp, action in zip((0.0, 3.0), actions, strict=True)]
     facts = [{"timestamp": 1.0, "event_kind": "player_death"},
              {"timestamp": 2.0, "event_kind": "player_revived", "mp": 3000}]
-    options = {"fight_duration": 10.0, "policy_action_key": "ogcd_wait"}
     with InProcessEngine(job) as engine, engine.create_backend(max_history=None, actual_base_gcd=2.46) as backend:
-        expected = backend_module.replay_policy_sequence(backend, requests, facts, **options)
+        expected = backend_module.replay_policy_sequence(backend, requests, facts)
         backend.init(actual_base_gcd=2.46, initial_timestamp=0.0)
-        packet = backend.replay_policy_sequence_packet(json.dumps(requests), json.dumps(facts), **options)
+        packet = backend.replay_policy_sequence_packet(json.dumps(requests), json.dumps(facts))
     assert type(packet) is bytes
     gc.collect()
     decoded = pickle.loads(packet)

@@ -121,7 +121,6 @@ def evaluate_validation_pps(
     vocab,
     config,
     device: torch.device,
-    stage: str = "pps",
 ) -> dict[str, float]:
     """按验证副本执行模型自回归回放，并平均每个副本的最终 PPS。"""
     pps_config = config.pps
@@ -166,7 +165,6 @@ def evaluate_validation_pps(
                 backend,
                 batcher,
                 scene=scene_provider.facts,
-                stage=stage,
                 initial_time=initial_time,
                 end_time=fight_end_time,
                 normalization=pps_config.normalization,
@@ -225,7 +223,6 @@ def _run_rollout(
     scene: SceneFactScheduler | None = None,
     initial_time: float = 0.0,
     source_label: str = "none",
-    stage: str = "pps",
 ) -> PpsResult:
     """木桩和副本都按模拟时间推进，GCD 数仅用于诊断。"""
     if not math.isfinite(normalization) or normalization <= 0.0:
@@ -235,7 +232,7 @@ def _run_rollout(
         raise ValueError(f"PPS requires a positive replay window for {source_label}")
     max_actions = max(1024, int(duration * 32.0))
 
-    scheduler = DecisionScheduler(backend, scene, stage=stage)
+    scheduler = DecisionScheduler(backend, scene)
     state = scheduler.observe_at(initial_time)
     initial_gcd = state.context["gcd_index"]
     action_count = 0

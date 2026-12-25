@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ccg_gcd_ogcd::{ActionKind, ActionTimingPlan};
+use ccg_gcd_ogcd::{ActionKind, ActionTimingPlan, DecisionTiming};
 use serde::{Deserialize, Serialize};
 
 use crate::config::SkillDefinition;
@@ -124,6 +124,11 @@ impl Simulator {
 
     pub(crate) fn window(&self) -> &ccg_gcd_ogcd::ActionWindow {
         &self.timeline.state().window
+    }
+
+    pub(crate) fn decision_kind(&self, timing: DecisionTiming) -> Option<ActionKind> {
+        self.window()
+            .decision_kind(self.time(), timing.gcd_request_lead_seconds)
     }
 
     pub fn history_cursor(&self) -> u64 {

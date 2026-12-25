@@ -301,11 +301,11 @@ def test_real_incremental_replay_matches_full_context_and_transfers_each_history
     transported = []
     replay_calls = []
 
-    def tracked_sequence(backend, requests, facts, *, fight_duration, policy_action_key):
-        frames = replay_sequence(
-            backend, requests, facts, fight_duration=fight_duration, policy_action_key=policy_action_key,
-        )
-        replay_calls.append(len(requests))
+    def tracked_sequence(backend, requests, facts, *, windows_only=False):
+        frames = replay_sequence(backend, requests, facts, windows_only=windows_only)
+        replay_calls.append((windows_only, [row["skill_key"] for row in requests]))
+        if windows_only:
+            return frames
         for frame in frames:
             context = frame["context"]
             start, end = context["history_start"], context["history_cursor"]
@@ -318,7 +318,10 @@ def test_real_incremental_replay_matches_full_context_and_transfers_each_history
     monkeypatch.setattr(replay_samples, "replay_policy_sequence", tracked_sequence)
     incremental = build_training_samples(cs_backend, cs_skill_book, fight)
 
-    assert replay_calls == [len(fight["actions"])]
+    assert replay_calls == [
+        (True, [row["action_key"] for row in fight["actions"]]),
+        (False, incremental["resolved_sequence"]),
+    ]
     assert incremental["resolved_sequence"] == [
         "fire_iii", "high_thunder", "ogcd_wait", "blizzard_iii", "ogcd_wait", "fire_iii",
     ]

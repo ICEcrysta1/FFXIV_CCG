@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // 附加许可：FightEngine 链接例外 1.1 版，见 LICENSE-FightEngine-Linking-Exception。
 
-//! 绝对时间策略回放：同步同刻场景事实，补充停止织入的等待并输出增量观测。
+//! 按绝对时间执行显式请求。窗口预览使用独立分支，不改变当前队列。
 
-use ccg_gcd_ogcd::{DeathCursor, DecisionTiming, LifeEvent};
+use ccg_gcd_ogcd::{DeathCursor, LifeEvent};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::session::{HistoryWindow, ReplayCursor};
 use crate::config::ActionKind;
@@ -20,6 +20,7 @@ struct ReplayRequest {
     timestamp: f64,
     skill_key: String,
     actual_cast_seconds: Option<f64>,
+    observe_at: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -38,18 +39,10 @@ pub fn run(
     policy: &mut PolicySession,
     requests_json: &str,
     facts_json: &str,
-    fight_duration: f64,
-    policy_action_key: &str,
-    timing: DecisionTiming,
+    windows_only: bool,
 ) -> Result<Value, String> {
     if simulator.history_limit().is_some() {
         return Err("policy sequence replay requires full history retention".into());
-    }
-    if !fight_duration.is_finite() {
-        return Err("fight duration must be finite".into());
-    }
-    if policy_action_key.trim().is_empty() {
-        return Err("policy action key must not be empty".into());
     }
     let requests: Vec<ReplayRequest> =
         serde_json::from_str(requests_json).map_err(|error| error.to_string())?;
@@ -87,49 +80,30 @@ pub fn run(
             .validate_external_event(&external)?;
         facts.push(external);
     }
-    let initial_time = simulator.time();
+    let mut branch;
+    let simulator = if windows_only {
+        branch = simulator.fork();
+        &mut branch
+    } else {
+        simulator
+    };
     let mut replay = Replay {
         simulator,
         policy,
-        timing,
-        fight_duration,
-        policy_action_key,
         facts,
         fact_index: 0,
-        synced_time: initial_time,
         history_cursor: ReplayCursor::default(),
         deaths: DeathCursor::default(),
-        observations: Vec::with_capacity(requests.len()),
     };
-    let mut previous = None;
+    let mut frames = Vec::with_capacity(requests.len());
     for (index, request) in requests.iter().enumerate() {
-        let kind = replay
-            .simulator
-            .rules()
-            .resolve_skill(&request.skill_key)?
-            .kind;
-        let decision = match previous {
-            Some((accepted, was_gcd)) if accepted < request.timestamp => {
-                replay.decision_before(index, request, kind, accepted, was_gcd)?
-            }
-            _ => None,
+        let (frame, accepted) = if windows_only {
+            replay.preview(request)?
+        } else {
+            replay.execute(request)?
         };
-
-        replay.sync_and_advance(request.timestamp, true)?;
-        let (timestamp, context, snapshot) = match decision {
-            Some(observed) => observed,
-            None => replay.observe()?,
-        };
-        let submission = replay.simulator.submit_action(
-            ActionRequest {
-                timestamp: request.timestamp,
-                skill_key: request.skill_key.clone(),
-            },
-            request.actual_cast_seconds,
-            Some(snapshot),
-        )?;
-        replay.add_frame(index, timestamp, context, submission_value(&submission));
-        if !submission.accepted {
+        frames.push(frame);
+        if !accepted {
             break;
         }
         if requests
@@ -142,87 +116,122 @@ pub fn run(
         {
             replay.sync_and_advance(request.timestamp, false)?;
         }
-        previous = submission
-            .accepted_timestamp
-            .map(|at| (at, submission.kind == ActionKind::Gcd));
     }
-    Ok(Value::Object(Map::from_iter([(
-        "observations".into(),
-        Value::Array(replay.observations),
-    )])))
+    Ok(Value::Array(frames))
+}
+
+impl ReplayRequest {
+    fn submit(
+        &self,
+        simulator: &mut Simulator,
+        snapshot: Option<ModelStateSnapshot>,
+    ) -> Result<ActionSubmissionResult, String> {
+        simulator.submit_action(
+            ActionRequest {
+                timestamp: self.timestamp,
+                skill_key: self.skill_key.clone(),
+            },
+            self.actual_cast_seconds,
+            snapshot,
+        )
+    }
 }
 
 struct Replay<'a> {
     simulator: &'a mut Simulator,
     policy: &'a mut PolicySession,
-    timing: DecisionTiming,
-    fight_duration: f64,
-    policy_action_key: &'a str,
     facts: Vec<ExternalCombatEvent>,
     fact_index: usize,
-    synced_time: f64,
     history_cursor: ReplayCursor,
     deaths: DeathCursor,
-    observations: Vec<Value>,
 }
 
 impl Replay<'_> {
-    fn decision_before(
-        &mut self,
-        index: usize,
-        request: &ReplayRequest,
-        kind: ActionKind,
-        accepted: f64,
-        was_gcd: bool,
-    ) -> Result<Option<(f64, Value, ModelStateSnapshot)>, String> {
-        self.sync_and_advance(accepted, false)?;
-        let plan = self.timing.align_request(
-            self.simulator.window(),
-            accepted,
-            was_gcd,
-            request.timestamp,
-            kind,
-            self.simulator
-                .rules()
-                .project()
-                .engine_timing
-                .action_queue_window_seconds,
-        );
-        if let Some(wait) = plan.wait_at.filter(|&at| at < self.fight_duration) {
-            self.sync_and_advance(wait, wait == request.timestamp)?;
+    fn preview(&mut self, request: &ReplayRequest) -> Result<(Value, bool), String> {
+        if let Some(at) = self
+            .simulator
+            .window()
+            .queued_at()
+            .filter(|&at| at <= request.timestamp)
+        {
+            self.sync_and_advance(at, at == request.timestamp)?;
+        }
+        let window = self.simulator.window();
+        let gcd_index = window.gcd_index();
+        let interrupted_at = self.facts[self.fact_index..]
+            .iter()
+            .take_while(|event| event.timestamp <= request.timestamp)
+            .find(|event| event.life_event().is_some())
+            .map(|event| event.timestamp);
+        let bounds = self.policy.timing.decision_window(window, interrupted_at);
+        let gcd_at = bounds.and_then(|bounds| {
+            bounds.gcd_observation(
+                request.timestamp,
+                self.simulator
+                    .rules()
+                    .project()
+                    .engine_timing
+                    .action_queue_window_seconds,
+            )
+        });
+        self.sync_and_advance(request.timestamp, true)?;
+        let current = self.simulator.window();
+        let weave = current.weave_window_remaining(request.timestamp) > 0.0;
+        let submission = request.submit(self.simulator, None)?;
+        let gcd_observation = gcd_at.filter(|_| submission.kind == ActionKind::Gcd);
+        Ok((
+            json!({
+                "window": bounds,
+                "gcd_index": gcd_index,
+                "gcd_observation": gcd_observation,
+                "weave": weave && submission.kind == ActionKind::Ogcd,
+                "submission": submission_value(&submission),
+            }),
+            submission.accepted,
+        ))
+    }
+
+    fn execute(&mut self, request: &ReplayRequest) -> Result<(Value, bool), String> {
+        let mut observed = None;
+        if let Some(at) = request.observe_at {
+            if !at.is_finite() || at > request.timestamp {
+                return Err("observation must be at or before the request".into());
+            }
+            self.sync_and_advance(at, at == request.timestamp)?;
             if self
                 .simulator
-                .window()
-                .decision_kind(wait, self.timing.gcd_request_lead_seconds)
-                != Some(ActionKind::Ogcd)
+                .validate_action_at(at, &request.skill_key)?
+                .ok
             {
-                return Ok(None);
+                observed = Some(self.observe(self.simulator.decision_kind(self.policy.timing))?);
             }
-            let (_, context, _) = self.observe()?;
-            self.policy
-                .record(self.simulator, wait, self.policy_action_key)?;
-            self.add_frame(index, wait, context, Value::Null);
         }
-        let Some(timestamp) = plan.decision_at.filter(|&at| at < self.fight_duration) else {
-            return Ok(None);
+        self.sync_and_advance(request.timestamp, true)?;
+        let phase = self.simulator.decision_kind(self.policy.timing);
+        let (timestamp, context, snapshot) = match observed {
+            Some(frame) => frame,
+            None => self.observe(phase)?,
         };
-        self.sync_and_advance(timestamp, timestamp == request.timestamp)?;
-        if !self
-            .simulator
-            .validate_action_at(timestamp, &request.skill_key)?
-            .ok
-            || self.facts[self.fact_index..]
-                .iter()
-                .take_while(|fact| fact.timestamp <= request.timestamp)
-                .any(|fact| fact.life_event().is_some())
-        {
-            return Ok(None);
+        let (submission, accepted) = if self.policy.registry.contains(&request.skill_key) {
+            let action = self.policy.available_action(&request.skill_key, phase)?;
+            self.policy
+                .record_observed(self.simulator, action, snapshot)?;
+            (Value::Null, true)
+        } else {
+            let result = request.submit(self.simulator, Some(snapshot))?;
+            (submission_value(&result), result.accepted)
+        };
+        let mut frame =
+            json!({"timestamp": timestamp, "context": context, "submission": submission});
+        let markers = self.deaths.observe(self.simulator.window().deaths());
+        if !markers.is_empty() {
+            frame["history_markers"] = json!(markers);
         }
-        self.observe().map(Some)
+        Ok((frame, accepted))
     }
 
     fn sync_and_advance(&mut self, timestamp: f64, before_action: bool) -> Result<(), String> {
-        if timestamp < self.synced_time {
+        if timestamp < self.simulator.time() {
             return Err(
                 "scene fact cursor cannot move backwards; reset the trajectory first".into(),
             );
@@ -250,38 +259,22 @@ impl Replay<'_> {
                 break;
             }
         }
-        self.synced_time = timestamp;
         self.simulator.advance_clock_to(timestamp)
     }
 
-    fn observe(&mut self) -> Result<(f64, Value, ModelStateSnapshot), String> {
+    fn observe(
+        &mut self,
+        phase: Option<ActionKind>,
+    ) -> Result<(f64, Value, ModelStateSnapshot), String> {
         let (context, snapshot) = self.policy.build_context(
             self.simulator,
+            phase,
             HistoryWindow::Delta(
                 self.history_cursor.sequence(),
                 Some(&mut self.history_cursor),
             ),
         )?;
-        Ok((self.synced_time, context, snapshot))
-    }
-
-    fn add_frame(
-        &mut self,
-        source_index: usize,
-        timestamp: f64,
-        context: Value,
-        submission: Value,
-    ) {
-        let mut frame = json!({
-            "source_index": source_index, "is_wait": submission.is_null(), "timestamp": timestamp,
-        });
-        let markers = self.deaths.observe(self.simulator.window().deaths());
-        if !markers.is_empty() {
-            frame["history_markers"] = json!(markers);
-        }
-        frame["context"] = context;
-        frame["submission"] = submission;
-        self.observations.push(frame);
+        Ok((self.simulator.time(), context, snapshot))
     }
 }
 

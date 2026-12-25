@@ -43,7 +43,7 @@ pub(crate) fn policy_registry(baseline: &Value, extended: bool) -> Arc<PolicyAct
         .clone(),
     )
     .unwrap();
-    Arc::new(PolicyActionRegistry::new(definitions, &book, 0.05).unwrap())
+    Arc::new(PolicyActionRegistry::new(definitions, &book).unwrap())
 }
 
 pub(crate) fn policy_summary(sim: &Simulator, policy: &PolicySession) -> Value {
@@ -72,7 +72,7 @@ fn open_window(sim: &mut Simulator) {
 fn wait_history_delta_snapshot_and_fork_follow_the_window() {
     let baseline = policy_sessions();
     let mut sim = Simulator::new(rules(&baseline, None), 0.0, None).unwrap();
-    let mut policy = PolicySession::new(policy_registry(&baseline, true), None);
+    let mut policy = PolicySession::new(policy_registry(&baseline, true), None, super::timing());
     assert!(policy.record(&mut sim, 0.0, "ogcd_wait").is_err());
     open_window(&mut sim);
     policy.record(&mut sim, 0.0, "ogcd_wait").unwrap();
@@ -120,7 +120,8 @@ fn policy_record_rejects_invalid_times_without_mutation() {
     for limit in [None, Some(0), Some(1)] {
         let rules = rules(&baseline, limit);
         let mut sim = Simulator::new(rules, -2.0, None).unwrap();
-        let mut policy = PolicySession::new(policy_registry(&baseline, true), limit);
+        let mut policy =
+            PolicySession::new(policy_registry(&baseline, true), limit, super::timing());
         open_window(&mut sim);
         let first = policy.record(&mut sim, -2.0, "ogcd_wait").unwrap();
         let simulator_before = sim.create_snapshot();
@@ -148,7 +149,7 @@ fn policy_composition_preserves_frozen_skill_charges_and_adds_wait_state() {
     let baseline = policy_sessions();
     let rules = rules(&baseline, None);
     let mut sim = Simulator::new(rules, 0.0, None).unwrap();
-    let mut policy = PolicySession::new(policy_registry(&baseline, false), None);
+    let mut policy = PolicySession::new(policy_registry(&baseline, false), None, super::timing());
     assert!(
         sim.submit_action(
             ActionRequest {

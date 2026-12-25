@@ -376,7 +376,8 @@ def test_replay_prediction_modes_and_result_helpers(monkeypatch, tmp_path):
             ["a", "b", "c"],
         )
     )
-    with pytest.raises(RuntimeError, match="no legal action"):
+    monkeypatch.setattr(replay.backend, "raw_logits", lambda *_: pytest.fail("无合法动作时不能执行模型"))
+    with pytest.raises(NoLegalActionError, match="no legal action"):
         replay._predict_from_canonical({}, gcd_step=0, max_history=8)
 
     result = replay._build_result([row], history_limit=2, is_history_ablation=True)

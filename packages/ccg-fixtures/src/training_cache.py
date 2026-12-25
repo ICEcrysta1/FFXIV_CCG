@@ -238,7 +238,7 @@ def build_demo_actions(
     fight_duration: float,
 ) -> list[dict[str, object]]:
     """通过绝对时间状态机接口生成合法的测试动作序列。"""
-    scheduler = DecisionScheduler(backend, stage="bc")
+    scheduler = DecisionScheduler(backend)
     state = scheduler.observe_at(0.0)
     previous = 0.0
     payload = []

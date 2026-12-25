@@ -628,7 +628,7 @@ def build_cache_signature(
         "shard_size": int(shard_size),
         "source_format": "json_brotli",
         "conversion_version": CONVERSION_VERSION,
-        "decision_timing": vars(decision_timing("bc")).copy(),
+        "decision_timing": vars(decision_timing()).copy(),
     }
     if source_path is not None:
         stat = Path(source_path).stat()

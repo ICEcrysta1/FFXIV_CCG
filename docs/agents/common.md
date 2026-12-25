@@ -36,7 +36,7 @@ FFXIV_CCG/
 │   │   ├── black_mage.yaml                           黑魔职业配置，定义 timing、量谱上限与时间单位、statuses、统一字段的 skills；绝望/核爆最低 MP 均为 800
 │   │   └── machinist.yaml                            机工职业配置，定义机工资源、状态、技能决策 `value`、野火延迟威力和冷却/连击规则所需的静态参数
 │   ├── default.yaml                                  项目总配置入口，只注册 `runtime.job_configs` 职业配置映射和系统配置路径；当前职业严格由根目录 `.env` 的 `FFXIV_JOB_TAG` 选择，不再声明 `active_job` 或单一 `job_config`
-│   ├── gcd-ogcd.yaml                                 动作排队、插入窗口、决策延迟、训练抖动与控制动作。`ogcd_wait` 保留 raw id 0，但不进入 FightEngine SkillBook
+│   ├── gcd-ogcd.yaml                                 动作排队、插入窗口、决策延迟与控制动作。`ogcd_wait` 保留 raw id 0，但不进入 FightEngine SkillBook
 │   ├── precision.yaml                                tensor 精度配置入口；`int_dtype` 用于技能 ID，`index_dtype` 用于交叉熵标签和 gather 索引，浮点特征、监督值和执行统计统一 FP32，掩码使用 bool，独立的回放时间线保留 FP64
 │   ├── schema.yaml                                   共享 schema 定义（Rust 与 Python 单一事实来源）：共享常量（滑步窗口/绝对时间模式/scene context keys）、scene context 窗口字段模板与 segment kinds、canonical 输出顶层 keys 与状态向量分组、状态向量字段模板；动态部分（职业量谱/Buff/DoT 列表）仍由运行时推导
 │   └── system.yaml                                   系统级共享配置，定义基础 GCD、技能表基准、战斗内自然回蓝 tick、目标威力倍率、爆发药及统一团辅窗口（含 `raid_buff_window.marker_skills` 与权威的 `duration_seconds`）

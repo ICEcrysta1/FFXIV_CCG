@@ -327,7 +327,7 @@ def test_live_and_bc_death_boundary_after_queued_cast(cs_backend, cs_skill_book)
     ]
 
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    scheduler = DecisionScheduler(cs_backend, stage="bc")
+    scheduler = DecisionScheduler(cs_backend)
     state = scheduler.step(scheduler.observe_at(0.0), "fire_iii", actual_cast_seconds=0.0)
     cs_backend.record_policy_action(state.timestamp, "ogcd_wait")
     assert cs_backend.submit_action(2.0, "blizzard_iii").queued
@@ -530,7 +530,7 @@ def test_build_training_samples_keeps_boundary_action_before_inset_downtime(cs_b
     assert payload["samples"][-1]["label"]["is_legal"] is True
 
 
-def test_jitter_is_shared_for_weave_and_wait_and_optional_for_replay(cs_backend, cs_skill_book):
+def test_only_synthetic_wait_uses_the_decision_delay(cs_backend, cs_skill_book):
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_runtime.engine.scheduler import DecisionScheduler
 
@@ -556,14 +556,10 @@ def test_jitter_is_shared_for_weave_and_wait_and_optional_for_replay(cs_backend,
     assert wait["label"]["action_key"] == "ogcd_wait"
     assert real["label"]["action_key"] == "amplifier"
     assert real["request_time_offset"] == 0.8754321
-    assert real["time_offset"] == wait["time_offset"]
-    assert 0.0 < abs(real["time_offset"] - live.timestamp) <= 0.03
-    assert real["context"] == wait["context"]
-    for stage, expected in (("pps", live.timestamp), ("robustness", real["time_offset"])):
-        cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-        scheduler = DecisionScheduler(cs_backend, stage=stage)
-        initial = scheduler.observe_at(0.0)
-        assert scheduler.step(initial, "fire_iii", actual_cast_seconds=0.0).timestamp == expected
+    assert real["time_offset"] == 0.8754321
+    assert wait["time_offset"] == live.timestamp
+    assert following["label"]["action_key"] == "ogcd_wait"
+    assert following["time_offset"] == pytest.approx(0.8754321 + 0.5)
     token = real["context"]["current_state_context"]
     assert history_vector_value(token, "player_state", "request_state.time_seconds") == real["time_offset"]
     assert following["context"]["state_history_context"]["tokens"][-1] == token["tokens"][0]
@@ -576,3 +572,50 @@ def test_jitter_is_shared_for_weave_and_wait_and_optional_for_replay(cs_backend,
     assert reader.num_samples == len(early["samples"])
     assert reader.history_length(1) == 1
     assert reader.history_length(2) == 2
+
+def test_queued_gcd_does_not_end_the_players_weave(cs_backend, cs_skill_book):
+    actions = [
+        {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
+        {"request_time_offset": 2.0, "action_key": "blizzard_iii", "actual_cast_seconds": 0.0},
+        {"request_time_offset": 2.1, "action_key": "lucid_dreaming"},
+        {"request_time_offset": 4.5, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
+    ]
+    cs_backend.init(actual_base_gcd=2.5, fight_remaining=12.0)
+    converted = build_training_samples(cs_backend, cs_skill_book, _payload(actions))
+    assert converted["resolved_sequence"][:3] == ["fire_iii", "blizzard_iii", "lucid_dreaming"]
+    samples = converted["samples"]
+    real = [s for s in samples if s["label"]["action_key"] != "ogcd_wait"]
+    assert [s["source_step"] for s in real] == [1, 2, 3, 4]
+    assert real[1]["label"]["accepted_offset"] == 0.5
+    assert real[2]["time_offset"] == 2.1
+    assert real[2]["context"]["action_legal_mask"][real[2]["label"]["action_index"]]
+    assert [s["skill_key"] for s in real[-1]["context"]["skill_history_context"]][:3] == [
+        "fire_iii", "lucid_dreaming", "blizzard_iii",
+    ]
+
+
+def test_wait_uses_the_whole_fight_and_actual_window_opening(cs_backend, cs_skill_book):
+    from random import Random
+
+    # 先有空窗口，之后两个瞬发窗口首插延迟分别为 0.5 和 0.75 秒。
+    actions = [
+        {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
+        {"request_time_offset": 2.0, "action_key": "blizzard_iii", "actual_cast_seconds": 0.0},
+        {"request_time_offset": 3.0, "action_key": "lucid_dreaming"},
+        {"request_time_offset": 3.6, "action_key": "swiftcast"},
+        {"request_time_offset": 5.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
+        {"request_time_offset": 5.75, "action_key": "amplifier"},
+        {"request_time_offset": 7.5, "action_key": "blizzard_iii", "actual_cast_seconds": 1.0},
+        {"request_time_offset": 8.6, "action_key": "potion"},
+    ]
+    fight = _payload(actions)
+    for _ in range(2):
+        cs_backend.init(actual_base_gcd=2.5, fight_remaining=12.0)
+        converted = build_training_samples(cs_backend, cs_skill_book, fight)
+        samples = converted["samples"]
+        assert samples[1]["label"]["action_key"] == "ogcd_wait"
+        assert samples[1]["time_offset"] == pytest.approx(Random(fight["fight_id"]).gauss(0.625, 0.125))
+        assert [s["time_offset"] for s in samples if s["label"]["action_key"] in {
+            "lucid_dreaming", "swiftcast", "amplifier", "potion",
+        }] == [3.0, 3.6, 5.75, 8.6]
+        assert "window" not in samples[1]["context"]

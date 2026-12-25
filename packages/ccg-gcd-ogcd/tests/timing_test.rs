@@ -9,30 +9,11 @@ const TIMING: DecisionTiming = DecisionTiming {
     gcd_request_lead_seconds: 0.05,
     ogcd_interval_seconds: 0.50,
     weave_reserve_seconds: 0.10,
-    max_jitter_seconds: 0.03,
-    jitter_seed: 42,
 };
 
 #[test]
-fn jitter_is_repeatable_and_independent_of_other_trajectories() {
-    let at = 600.00412345;
-    let plan = TIMING.after_action(at, 0.0, 2.5, 2.5, true);
-    assert!(plan.weave);
-    assert!((0.57..=0.63).contains(&(plan.timestamp - at)));
-    let other = TIMING.after_action(0.0, 0.0, 2.5, 2.5, true);
-    assert_ne!(plan.timestamp - at, other.timestamp);
-    assert_eq!(
-        plan.timestamp,
-        TIMING.after_action(at, 0.0, 2.5, 2.5, true).timestamp
-    );
-}
-
-#[test]
 fn tight_windows_skip_weaving_without_crossing_a_cast_lock() {
-    let timing = DecisionTiming {
-        max_jitter_seconds: 0.0,
-        ..TIMING
-    };
+    let timing = TIMING;
     let tight = timing.after_action(0.0, 2.25, 2.5, 2.5, true);
     assert!(!tight.weave);
     assert_eq!(tight.timestamp, 2.45);

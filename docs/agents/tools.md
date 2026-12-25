@@ -51,7 +51,7 @@ FFXIV_CCG/
 │   │   ├── training/                                 训练样本子包：决策回放、样本编码与历史 bank 构建
 │   │   │   ├── __init__.py                           训练样本子包入口
 │   │   │   ├── history_bank.py                       完整历史 bank：校验技能、状态和执行统计前缀及增量游标，保存稳定逐行引用且不受模型读取窗口影响
-│   │   │   ├── replay_samples.py                     提交动作与事件，按原始请求序号关联决策、历史增量和死亡标记
+│   │   │   ├── replay_samples.py                     按整场真实插入间隔采样并规划等待，按请求序号关联决策、历史增量和死亡标记
 │   │   │   └── sample_builder.py                     把内存 training source 编码为最终 compiled cache 样本；历史只写完整 bank 的 end/length 引用；编译侧按分片批量编码当前状态、固定动作监督与 scene，样本行互不重叠
 │   │   ├── __init__.py                               转换包入口
 │   │   ├── config.py                                 加载职业日志转换、GCD 检测和移动窗口配置
@@ -170,7 +170,7 @@ FFXIV_CCG/
 │   │   │   └── numeric.py                            按调用方指定的过滤规则展开嵌套数值映射
 │   │   ├── engine/                                   进程内 Rust 战斗引擎接口
 │   │   │   ├── __init__.py                           引擎适配包入口
-│   │   │   ├── backend.py                            InProcessEngine 共享职业规则，InProcessBackend 持有队列句柄，observe_vector_delta_at 按游标读取新增历史，replay_policy_sequence 处理本地与跨进程的批量请求和帧包解码
+│   │   │   ├── backend.py                            InProcessEngine 共享职业规则，InProcessBackend 持有队列句柄，observe_vector_delta_at 按游标读取新增历史，replay_policy_sequence 处理本地与跨进程的窗口预览、显式动作回放和帧包解码
 │   │   │   ├── scheduler.py                          同步场景、提交动作，并按 ccg-gcd-ogcd 返回的绝对时刻观测
 │   │   │   └── types.py                              状态机的不可变返回类型和外部事件回执的历史标记
 │   │   ├── onnx/                                     导出和回放共用的 ONNX Runtime 会话

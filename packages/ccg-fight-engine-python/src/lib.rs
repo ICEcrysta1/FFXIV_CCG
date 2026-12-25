@@ -73,8 +73,6 @@ impl PythonDecisionTiming {
         gcd_request_lead_seconds: f64,
         ogcd_interval_seconds: f64,
         weave_reserve_seconds: f64,
-        max_jitter_seconds: f64,
-        jitter_seed: u64,
     ) -> Self {
         Self(DecisionTiming {
             post_gcd_delay_seconds,
@@ -82,8 +80,6 @@ impl PythonDecisionTiming {
             gcd_request_lead_seconds,
             ogcd_interval_seconds,
             weave_reserve_seconds,
-            max_jitter_seconds,
-            jitter_seed,
         })
     }
 
@@ -146,7 +142,9 @@ impl PythonEngine {
         project_root: String,
         job_tag: String,
         capacity: usize,
+        timing: &PythonDecisionTiming,
     ) -> PyResult<Self> {
+        let timing = timing.0;
         let inner = py
             .detach(|| {
                 let project = Arc::new(ProjectConfig::load(&project_root, &job_tag)?);
@@ -157,7 +155,7 @@ impl PythonEngine {
                 registry.register::<BlackMage>()?;
                 registry.register::<Machinist>()?;
                 let rules = Arc::new(EngineRules::from_project(project, schema, &registry, None)?);
-                SimulationEngine::new(rules, policy, capacity)
+                SimulationEngine::new(rules, policy, timing, capacity)
             })
             .map_err(PyRuntimeError::new_err)?;
         Ok(Self { inner })
@@ -372,26 +370,14 @@ impl PythonSession {
         py: Python<'py>,
         requests_json: &str,
         facts_json: &str,
-        fight_duration: f64,
-        policy_action_key: &str,
-        timing: &PythonDecisionTiming,
+        windows_only: bool,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let timing = timing.0;
         let packet = py
             .detach(|| {
-                let result = self.inner.replay_policy_sequence(
-                    requests_json,
-                    facts_json,
-                    fight_duration,
-                    policy_action_key,
-                    timing,
-                )?;
-                packet::encode(
-                    result
-                        .value
-                        .get("observations")
-                        .ok_or("原生回放缺少观测序列")?,
-                )
+                let result =
+                    self.inner
+                        .replay_policy_sequence(requests_json, facts_json, windows_only)?;
+                packet::encode(&result.value)
             })
             .map_err(PyValueError::new_err)?;
         Ok(PyBytes::new(py, &packet))

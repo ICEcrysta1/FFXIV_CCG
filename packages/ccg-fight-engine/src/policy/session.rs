@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ccg_gcd_ogcd::DecisionTiming;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -69,16 +70,22 @@ pub(crate) enum HistoryWindow<'a> {
 }
 
 pub struct PolicySession {
-    registry: Arc<PolicyActionRegistry>,
+    pub(super) registry: Arc<PolicyActionRegistry>,
+    pub(super) timing: DecisionTiming,
     entries: Vec<Arc<PolicyDecision>>,
     history_limit: Option<usize>,
     context: Option<ContextCache>,
 }
 
 impl PolicySession {
-    pub fn new(registry: Arc<PolicyActionRegistry>, history_limit: Option<usize>) -> Self {
+    pub fn new(
+        registry: Arc<PolicyActionRegistry>,
+        history_limit: Option<usize>,
+        timing: DecisionTiming,
+    ) -> Self {
         Self {
             registry,
+            timing,
             entries: Vec::new(),
             history_limit,
             context: None,
@@ -99,24 +106,39 @@ impl PolicySession {
         timestamp: f64,
         action_key: &str,
     ) -> Result<PolicyDecision, String> {
-        let action = self.registry.get(action_key)?.clone();
         if !timestamp.is_finite() || (simulator.time() - timestamp).abs() > TIME_EPSILON {
             return Err(format!(
                 "policy decision timestamp must equal current observation time: {timestamp} != {}",
                 simulator.time()
             ));
         }
-        let before = simulator.get_state_without_history();
-        if before
-            .window
-            .decision_kind(before.time(), self.registry.gcd_request_lead_seconds)
-            != Some(ActionKind::parse(&action.kind)?)
-        {
+        let action = self.available_action(action_key, simulator.decision_kind(self.timing))?;
+        let model_state = simulator.capture_model_state()?;
+        self.record_observed(simulator, action, model_state)
+    }
+
+    pub(super) fn available_action(
+        &self,
+        action_key: &str,
+        phase: Option<ActionKind>,
+    ) -> Result<PolicyActionDefinition, String> {
+        let action = self.registry.get(action_key)?;
+        if phase != Some(ActionKind::parse(&action.kind)?) {
             return Err(format!(
                 "{action_key} is unavailable in the current action window"
             ));
         }
-        let model_state = simulator.capture_model_state()?;
+        Ok(action.clone())
+    }
+
+    pub(super) fn record_observed(
+        &mut self,
+        simulator: &mut Simulator,
+        action: PolicyActionDefinition,
+        model_state: ModelStateSnapshot,
+    ) -> Result<PolicyDecision, String> {
+        let before = simulator.get_state_without_history();
+        let timestamp = before.time();
         let history_sequence = simulator.record_policy_decision(
             reserve_decision_id()?,
             &model_state,
@@ -152,7 +174,7 @@ impl PolicySession {
     }
 
     pub fn fork(&self) -> Self {
-        let mut fork = Self::new(self.registry.clone(), self.history_limit);
+        let mut fork = Self::new(self.registry.clone(), self.history_limit, self.timing);
         fork.restore_snapshot(&self.create_snapshot());
         fork
     }
@@ -174,7 +196,8 @@ impl PolicySession {
         simulator: &Simulator,
         history: HistoryWindow<'_>,
     ) -> Result<Value, String> {
-        let (mut context, _) = self.build_context(simulator, history)?;
+        let (mut context, _) =
+            self.build_context(simulator, simulator.decision_kind(self.timing), history)?;
         let deaths = simulator.window().deaths();
         if !deaths.is_empty() {
             context["history_markers"] = json!(deaths);
@@ -185,6 +208,7 @@ impl PolicySession {
     pub(super) fn build_context(
         &mut self,
         simulator: &Simulator,
+        phase: Option<ActionKind>,
         history: HistoryWindow<'_>,
     ) -> Result<(Value, ModelStateSnapshot), String> {
         let state = simulator.get_state();
@@ -370,19 +394,8 @@ impl PolicySession {
             &action_values,
             &current,
             Some(rows),
+            |index| phase == Some(cache.action_kinds[index]),
         )?;
-        // 技能状态保留原始可用性。动作掩码只允许当前阶段可选的动作。
-        let phase = state
-            .window
-            .decision_kind(state.time(), self.registry.gcd_request_lead_seconds);
-        let legal = output["action_legal_mask"]
-            .as_array_mut()
-            .ok_or("vector observation is missing action_legal_mask")?;
-        for (allowed, &kind) in legal.iter_mut().zip(&cache.action_kinds) {
-            if phase != Some(kind) {
-                *allowed = Value::Bool(false);
-            }
-        }
         if let Some(after) = after_sequence {
             output["history_start"] = json!(after);
         }

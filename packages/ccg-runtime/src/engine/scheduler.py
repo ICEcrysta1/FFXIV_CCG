@@ -23,12 +23,10 @@ class DecisionScheduler:
         self,
         backend,
         scene: SceneFactScheduler | None = None,
-        *,
-        stage: str = "inference",
     ):
         self._backend = backend
         self._scene = scene
-        self.clock = decision_clock(stage)
+        self.clock = decision_clock()
 
     def observe_at(self, timestamp: float):
         # 场景按边界逐批提交，确保同戳外部事实先于内部事件结算。

@@ -472,6 +472,10 @@ class AutoregressiveReplay:
             canonical,
             max_history=max_history,
         )
+        legal_mask = batch["action_legal_mask"][0].bool()
+        legal = legal_mask.tolist()
+        if not any(legal):
+            raise NoLegalActionError("live state has no legal action")
         raw_logits = self.backend.raw_logits(batch, action_keys)
         logits = apply_repetition_penalty(
             raw_logits,
@@ -479,10 +483,6 @@ class AutoregressiveReplay:
             self.backend.repetition,
         )[0].float()
 
-        legal_mask = batch["action_legal_mask"][0].bool()
-        legal = legal_mask.tolist()
-        if not any(legal):
-            raise NoLegalActionError("live state has no legal action")
         selected_index, probabilities, order = sample_action(
             logits, legal_mask, temperature=self.config.temperature,
             top_p=self.config.top_p, generator=self._sampling_generator,

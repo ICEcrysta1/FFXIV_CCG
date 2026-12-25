@@ -26,8 +26,13 @@ fn options(value: &Value) -> SessionOptions {
 #[test]
 fn incremental_observation_supports_reread_empty_delta_and_reset() {
     let baseline = policy_sessions();
-    let engine =
-        SimulationEngine::new(rules(&baseline, None), policy_registry(&baseline, true), 1).unwrap();
+    let engine = SimulationEngine::new(
+        rules(&baseline, None),
+        policy_registry(&baseline, true),
+        crate::policy::timing(),
+        1,
+    )
+    .unwrap();
     let session = engine.create_session(SessionOptions::default()).unwrap();
     let delta = |after| session.observe_vector_delta_at(0.0, after).unwrap().value;
     let initial = delta(0);
@@ -63,7 +68,8 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
     let expected = &baseline["sessions"];
     let rules = rules(&baseline, None);
     let registry = policy_registry(&baseline, true);
-    let engine = SimulationEngine::new(rules.clone(), registry.clone(), 2).unwrap();
+    let engine =
+        SimulationEngine::new(rules.clone(), registry.clone(), crate::policy::timing(), 2).unwrap();
     let a = engine
         .create_session(options(&expected["options"][0]))
         .unwrap();
@@ -163,9 +169,9 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
         "active_after_engine_close":engine.active_count().unwrap(),"all_closed":[b.is_closed().unwrap(),replacement.is_closed().unwrap()],
         "create_closed_error":engine.create_session(SessionOptions::default()).is_err(),"old_observe_error":b.observe_at(300.0,"seconds").is_err()});
     assert_equivalent(&expected["lifecycle"], &lifecycle, "sessions.lifecycle");
-    let errors = json!({"zero":SimulationEngine::new(rules.clone(),registry.clone(),0).is_err(),"too_large":SimulationEngine::new(rules.clone(),registry.clone(),101).is_err()});
+    let errors = json!({"zero":SimulationEngine::new(rules.clone(),registry.clone(),crate::policy::timing(),0).is_err(),"too_large":SimulationEngine::new(rules.clone(),registry.clone(),crate::policy::timing(),101).is_err()});
     assert_eq!(expected["capacity_errors"], errors);
-    let owner = SimulationEngine::new(rules, registry, 1).unwrap();
+    let owner = SimulationEngine::new(rules, registry, crate::policy::timing(), 1).unwrap();
     let orphan = owner.create_session(SessionOptions::default()).unwrap();
     drop(owner);
     assert!(orphan.is_closed().unwrap());

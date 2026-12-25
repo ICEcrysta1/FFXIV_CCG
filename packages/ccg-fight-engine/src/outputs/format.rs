@@ -89,7 +89,9 @@ impl OutputFormatter {
         history: Option<&[Arc<ModelHistoryRow>]>,
     ) -> Result<Value, String> {
         self.context
-            .build_context(state, action_keys, action_values, current, history)
+            .build_context(state, action_keys, action_values, current, history, |_| {
+                true
+            })
     }
 
     pub fn format_tensors(

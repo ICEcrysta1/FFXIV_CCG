@@ -231,17 +231,9 @@ def test_normalizer_and_precision_are_checked_by_existing_cache_signature(config
     rewrite(precision_path, ("precision", "int_dtype"), "int32")
     clocks = config_root / "config/gcd-ogcd.yaml"
     try:
-        rewrite(clocks, ("ogcd_jitter", "enabled", "inference"), True)
-        project_config.decision_timing.cache_clear()
-        assert project_config.decision_timing("inference") == project_config.decision_timing("bc")
-        assert signature() == normalized
-        rewrite(clocks, ("ogcd_jitter", "seed"), 87)
+        rewrite(clocks, ("decision_timing", "instant_gcd_delay_seconds"), 0.75)
         project_config.decision_timing.cache_clear()
         assert changed_config_dependencies(normalized, signature()) == ("decision_timing",)
-        rewrite(clocks, ("ogcd_jitter", "enabled", "bc"), False)
-        project_config.decision_timing.cache_clear()
-        assert project_config.decision_timing("bc") == project_config.decision_timing("pps")
-        assert signature() != normalized
     finally:
         project_config.decision_timing.cache_clear()
     assert dependencies() == saved

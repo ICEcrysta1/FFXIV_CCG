@@ -98,7 +98,7 @@ fn create_engine(baseline: &Value, capacity: usize) -> Arc<SimulationEngine> {
     let book = SkillBook::from_project_config(rules.project()).unwrap();
     let root = project_root();
     let registry = Arc::new(PolicyActionRegistry::load(root, &book).unwrap());
-    SimulationEngine::new(rules, registry, capacity).unwrap()
+    SimulationEngine::new(rules, registry, crate::policy::timing(), capacity).unwrap()
 }
 
 // 绝对时钟、截止时刻和请求时刻逐值相等；不以时间容差放宽派发结果。

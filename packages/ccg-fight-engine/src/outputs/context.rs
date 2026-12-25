@@ -142,6 +142,7 @@ impl OutputContextBuilder {
         action_values: &[f64],
         current: &ModelStateSnapshot,
         history: Option<&[Arc<ModelHistoryRow>]>,
+        selectable: impl Fn(usize) -> bool,
     ) -> Result<Value, String> {
         if action_keys.len() != action_values.len() {
             return Err("action output arrays must have matching lengths".into());
@@ -195,12 +196,13 @@ impl OutputContextBuilder {
         );
         let legal = action_keys
             .iter()
-            .map(|key| {
+            .enumerate()
+            .map(|(index, key)| {
                 current
                     .request_state
                     .skill_state
                     .get(key)
-                    .map(|skill| skill.available)
+                    .map(|skill| skill.available && selectable(index))
                     .ok_or_else(|| format!("frozen skill state is missing {key}"))
             })
             .collect::<Result<Vec<_>, String>>()?;

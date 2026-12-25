@@ -213,7 +213,7 @@ def _serve_backend_requests(connection: Connection, child_endpoint: Connection, 
                     else:
                         packet = backend.replay_policy_sequence_packet(
                             request["requests_json"], request["facts_json"],
-                            fight_duration=request["fight_duration"], policy_action_key=request["policy_action_key"],
+                            windows_only=request["windows_only"],
                         )
                         connection.send({"ok": True, "packet": True})
                         connection.send_bytes(packet)
@@ -277,10 +277,10 @@ class _ProcessBackendProxy:
     def init(self, **kwargs):
         return self._request("init", kwargs=kwargs)["value"]
 
-    def replay_policy_sequence_packet(self, requests_json, facts_json, *, fight_duration, policy_action_key) -> bytes:
+    def replay_policy_sequence_packet(self, requests_json, facts_json, *, windows_only=False) -> bytes:
         response = self._request(
             "replay", requests_json=requests_json, facts_json=facts_json,
-            fight_duration=fight_duration, policy_action_key=policy_action_key,
+            windows_only=windows_only,
         )
         if not response.get("packet"):
             raise RuntimeError("parent simulation bridge did not return an observation packet")

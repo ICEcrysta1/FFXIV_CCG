@@ -38,7 +38,7 @@ class _FakeBackend:
         return pickle.dumps([{
             "context": {"value": -0.0},
             "history_markers": [{
-                "token": "<dead/>", "timestamp": 1.0, "after_history_length": 0, "step": 1,
+                "token": "<dead/>", "timestamp": 1.0, "after_history_length": 0,
             }],
         }])
 
@@ -104,16 +104,15 @@ def test_process_proxy_transfers_packed_context_and_releases_only_its_queue():
         assert backend.init(initial_timestamp=1.0) == 1.0
         frames = replay_policy_sequence(
             backend, [{"timestamp": 1.0, "action": "fire"}], [],
-            fight_duration=10.0, policy_action_key="fire",
         )
         assert copysign(1.0, frames[0]["context"]["value"]) == -1.0
         assert frames[0]["history_markers"] == [{
-            "token": "<dead/>", "timestamp": 1.0, "after_history_length": 0, "step": 1,
+            "token": "<dead/>", "timestamp": 1.0, "after_history_length": 0,
         }]
         replay = engine.backends[0].calls[-1]
         assert replay == (
             "replay", '[{"timestamp":1.0,"action":"fire"}]', '[]',
-            {"fight_duration": 10.0, "policy_action_key": "fire"},
+            {"windows_only": False},
         )
         proxy.close()
         proxy.close()

@@ -1011,7 +1011,7 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
 
     # 旧基线在生效时立即等待。保留原窗口，只按新的决策时间平移相对端点。
     wait_offsets = {
-        step: decision_clock("bc").after_action(at, cast, 2.5, 2.5 - cast, True) - effect
+        step: decision_clock().after_action(at, cast, 2.5, 2.5 - cast, True) - effect
         for step, at, cast, effect in [(3, 6.0, 0.0, 6.0), (5, 12.0, 1.75, 13.25), (7, 18.0, 1.75, 19.25)]
     }
 
