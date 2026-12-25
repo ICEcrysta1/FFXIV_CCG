@@ -117,7 +117,7 @@ class TrainingCollator:
     def _truncate_early_history(self, sample: dict[str, object]) -> dict[str, object]:
         """仅截掉早期历史，保留最近状态；scene 和当前请求状态保持原样。"""
         # 只有首个待预测状态之前的历史可裁短，窗口内所有决策必须保留。
-        protected = sample["history_end"] - sample["_decisions"][0]["history_end"] if "_decisions" in sample else 0
+        protected = len(sample["_decisions"]) - 1 if "_decisions" in sample else 0
         history_length = int(sample["history_length"]) - protected
         rng = random if self._rng is None else self._rng
         if (
@@ -139,21 +139,28 @@ class TrainingCollator:
 
 def _decision_layout(windows):
     """读出位置从末条状态向前按状态/动作对计数，重复惩罚只看对应决策之前的动作。"""
-    rows, columns, offsets, counts = [], [], [], []
+    rows, columns, offsets, counts, targets = [], [], [], [], []
     for row, window in enumerate(windows):
         decisions = window["_decisions"]
         count = len(decisions)
         counts.append(count)
         rows.extend([row] * count)
         columns.extend(range(count))
-        offsets.extend(2 * (window["history_end"] - d["history_end"]) for d in decisions)
-    return {
+        offsets.extend(range(2 * (count - 1), -1, -2))
+        if "mtp_targets" in window:
+            tail = window["mtp_targets"]
+            labels = [d["label_index"] for d in decisions] + tail
+            targets.extend(labels[i:i + len(tail)] for i in range(1, count + 1))
+    result = {
         "decision_counts": counts,
         "decision_rows": torch.tensor(rows, dtype=torch.long),
         "decision_columns": torch.tensor(columns, dtype=torch.long),
         "decision_offsets": torch.tensor(offsets, dtype=torch.long),
         "_decision_width": max(counts),
     }
+    if targets:
+        result["mtp_targets"] = torch.tensor(targets, dtype=torch.long)
+    return result
 
 
 def _build_length_mask(lengths: list[int]):

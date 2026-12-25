@@ -35,7 +35,11 @@ def test_dense_windows_match_single_decisions_including_resets_and_future_labels
     assert [index for window in windows for index in window] == list(range(len(dataset)))
     assert 1 < len(windows) < len(dataset)
     collator = TrainingCollator(plan_packing=True)
-    dense = collator(dataset.__getitems__(windows))
+    samples = dataset.__getitems__(windows)
+    for sample in samples:
+        assert len(sample["mtp_targets"]) == 2
+        assert all("mtp_targets" not in row for row in sample["_decisions"])
+    dense = collator(samples)
     plain = collator(dataset.__getitems__(list(range(len(dataset)))))
     for field in ("label_index", "action_values", "action_legal_mask", "mtp_targets"):
         assert dense[field].equal(plain[field])
@@ -59,7 +63,7 @@ def test_dense_windows_match_single_decisions_including_resets_and_future_labels
             assert value.equal(reference[f"current_{name}"][idx])
 
 
-def test_dense_decisions_share_intervening_history_without_predicting_across_it(tmp_path, cs_backend, cs_skill_book):
+def test_dense_decisions_keep_early_weave_as_label_and_mtp_target(tmp_path, cs_backend, cs_skill_book):
     from ccg_fflogs_convert.training.replay_samples import build_training_samples
     from ccg_fixtures.scene import build_test_scene_context
 
@@ -83,8 +87,9 @@ def test_dense_decisions_share_intervening_history_without_predicting_across_it(
     dense = collate(dataset.__getitems__(list(windows)))
     plain = collate(dataset.__getitems__(list(shard)))
     assert dense["history_action_keys"][0][:2] == ["fire_iii", "amplifier"]
-    assert dense["decision_offsets"][0] - dense["decision_offsets"][1] == 4
-    assert dense["mtp_targets"][0].tolist() == [-100, -100]
+    assert dense["decision_offsets"][0] - dense["decision_offsets"][1] == 2
+    assert dense["label_action_key"][1] == "amplifier"
+    assert dense["mtp_targets"][0].tolist() == dense["label_index"][1:3].tolist()
     for field in ("label_index", "action_legal_mask", "mtp_targets"):
         assert dense[field].equal(plain[field])
 

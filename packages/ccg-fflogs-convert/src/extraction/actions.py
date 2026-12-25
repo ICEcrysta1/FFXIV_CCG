@@ -140,6 +140,20 @@ def _collect_actions(
     actions: list[dict[str, object]] = []
     ignored_skill_counts: Counter[tuple[int, str]] = Counter()
 
+    # 药效可能晚于下一个技能。用同包的物品施放定位操作，日志只剩药效时沿用药效时间。
+    casts = {
+        (event["packetID"], _get_ability_id(event)): index
+        for index, event in enumerate(events)
+        if isinstance(event, dict) and event.get("sourceID") == source_id
+        and event.get("type") == "cast" and event.get("packetID") is not None
+    }
+    potion_indices = {
+        casts.get((event.get("packetID"), event.get("extraAbilityGameID")), index)
+        for index, event in enumerate(events)
+        if isinstance(event, dict) and event.get("sourceID") == source_id
+        and event.get("type") == "applybuff" and _get_ability_id(event) == POTION_BUFF_ID
+    }
+
     for raw_event_index, event in enumerate(events):
         if not isinstance(event, dict):
             continue
@@ -149,7 +163,7 @@ def _collect_actions(
         event_type = event.get("type")
         skill = None
 
-        if event_type == "applybuff" and _get_ability_id(event) == POTION_BUFF_ID:
+        if raw_event_index in potion_indices:
             if POTION_SKILL_ID in skill_book:
                 skill = skill_book.get(POTION_SKILL_ID)
         elif event_type == "cast":

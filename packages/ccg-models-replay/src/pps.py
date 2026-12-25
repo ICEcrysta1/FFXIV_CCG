@@ -136,7 +136,6 @@ def evaluate_validation_pps(
     def run_source(item, policy, engine):
         source_index, reader = item
         policy.configure_cache(pps_config.use_kv_cache)
-        # 原始请求已归零，第一条有监督的决策可能晚于开场。
         initial_time = 0.0
         scene_provider = SceneTemplateProvider.from_reader(reader)
         fight_end_time = scene_provider.facts.lookup.last_targetable_end()

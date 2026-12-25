@@ -158,8 +158,7 @@ impl PolicySession {
     }
 
     pub fn build_vector_context(&mut self, simulator: &Simulator) -> Result<Value, String> {
-        self.build_context(simulator, HistoryWindow::Full)
-            .map(|(context, _)| context)
+        self.build_live_context(simulator, HistoryWindow::Full)
     }
 
     pub fn build_vector_delta_context(
@@ -167,11 +166,23 @@ impl PolicySession {
         simulator: &Simulator,
         after_sequence: u64,
     ) -> Result<Value, String> {
-        self.build_context(simulator, HistoryWindow::Delta(after_sequence, None))
-            .map(|(context, _)| context)
+        self.build_live_context(simulator, HistoryWindow::Delta(after_sequence, None))
     }
 
-    pub(crate) fn build_context(
+    pub(crate) fn build_live_context(
+        &mut self,
+        simulator: &Simulator,
+        history: HistoryWindow<'_>,
+    ) -> Result<Value, String> {
+        let (mut context, _) = self.build_context(simulator, history)?;
+        let deaths = simulator.window().deaths();
+        if !deaths.is_empty() {
+            context["history_markers"] = json!(deaths);
+        }
+        Ok(context)
+    }
+
+    pub(super) fn build_context(
         &mut self,
         simulator: &Simulator,
         history: HistoryWindow<'_>,
@@ -381,9 +392,6 @@ impl PolicySession {
             }
             cursor.actions = state.history.len();
             cursor.waits = self.entries.len();
-        }
-        if !state.window.deaths().is_empty() {
-            output["history_markers"] = json!(state.window.deaths());
         }
         Ok((output, snapshot))
     }

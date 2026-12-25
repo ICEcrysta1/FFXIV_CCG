@@ -52,10 +52,12 @@ def build_training_samples(
     history_markers: list[dict[str, object]] = []
     samples: list[dict[str, object]] = []
     resolved_sequence: list[str] = []
-    waits = 0
+    next_request = 0
     for frame in frames:
         markers = frame.get("history_markers", ())
         source_index = int(frame["source_index"])
+        if source_index != next_request:
+            raise ValueError("原生回放未按顺序返回全部请求，请重建 FightEngine 扩展")
         raw_action = actions[source_index]
         timestamp = float(frame["timestamp"])
         context = rewrite_scene_player_state(frame["context"], scene_state_at=scheduler.state_at)
@@ -64,18 +66,18 @@ def build_training_samples(
         step_index = len(samples) + 1
         action_key = OGCD_WAIT_ACTION_KEY if frame["is_wait"] else str(raw_action["action_key"])
         # 一个请求最多贡献一行，历史不能包含本次或未来的标签。
-        if history.cursor > source_index + waits:
+        if history.cursor > len(samples):
             raise AssertionError(f"label leak: history exceeds prior decisions at step={step_index}")
         history_markers.extend(markers)
         if frame["is_wait"]:
             sample = _wait_sample(context, timestamp, fight_duration)
-            waits += 1
         else:
+            next_request += 1
             submission = frame["submission"]
             if not submission["accepted"]:
                 raise ValueError(
                     "logged action was rejected by the state machine: "
-                    f"step={step_index}, action={action_key}, request_time={timestamp:.4f}, "
+                    f"step={step_index}, action={action_key}, request_time={requests[source_index]['timestamp']:.4f}, "
                     f"reason={submission['reason']}"
                 )
             sample = _real_action_sample(
@@ -85,6 +87,8 @@ def build_training_samples(
         sample["source_step"] = source_index + 1
         samples.append(sample)
         resolved_sequence.append(action_key)
+    if next_request != len(requests):
+        raise ValueError("原生回放未返回全部请求，请重建 FightEngine 扩展")
     return {
         "sample_schema_version": TRAINING_SAMPLE_SCHEMA_VERSION,
         "job_tag": str(fight_payload.get("job_tag", backend.job_tag)),

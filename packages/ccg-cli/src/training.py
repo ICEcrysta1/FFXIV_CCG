@@ -11,6 +11,7 @@ from ccg_contracts.policy import (
     resolve_policy_model,
 )
 from ccg_data.cache.prepared_sources import load_training_sources
+from ccg_runtime.engine.backend import decision_clock
 from ccg_training.bc.config import load_run_config
 from ccg_training.bc.dataloaders import load_validation_sources
 from ccg_training.bc.trainer import run_training
@@ -33,6 +34,8 @@ def run(args: argparse.Namespace) -> None:
     )
     if args.force_resume_data_mismatch and args.resume is None:
         raise ValueError("--force-resume-data-mismatch requires --action resume")
+    if config.pps.enabled:
+        decision_clock("pps")
     logger.info(
         "输入 JSON 数量上限: %s（来源: %s）",
         "全部有效文件" if max_files is None else max_files,

@@ -731,7 +731,8 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     assert reader is not None
     cs_backend.init(initial_timestamp=0.0, max_history=None, actual_base_gcd=reader.base_gcd)
     assert reader.base_gcd == 2.435125
-    assert reader.step_metadata(1)["time_offset"] == 600.004
+    assert reader.step_metadata(1)["time_offset"] == 599.9
+    assert reader.step_metadata(2)["time_offset"] == 600.004
     provider = SceneTemplateProvider.from_reader(reader)
     assert provider.tokens[0].dtype == torch.float32
     restored = provider.facts
@@ -741,19 +742,13 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
                       math.nextafter(start, math.inf), math.nextafter(end, -math.inf), end):
         assert restored.state_at(timestamp) == expected.state_at(timestamp)
     assert restored.lookup.facts() == expected.facts()
-    assert [row["source_step"] for row in payload["samples"]] == [1, 3]
-    decisions = iter(payload["samples"])
-    for timestamp, key in actions:
+    assert [row["source_step"] for row in payload["samples"]] == [1, 2, 3]
+    for (timestamp, key), sample in zip(actions, payload["samples"], strict=True):
         restored.sync_through(cs_backend, timestamp)
         current = cs_backend.observe_at(timestamp, format="vector").context
         current = rewrite_scene_player_state(current, scene_state_at=restored.state_at)
-        if key == "swiftcast":
-            history = payload["samples"][1]["context"]["state_history_context"]
-            assert current["current_state_context"]["tokens"][0] == history["tokens"][-1]
-        else:
-            baseline = next(decisions)["context"]
-            for field in ("current_state_context", "skill_history_context", "state_history_context"):
-                assert current[field] == baseline[field]
+        for field in ("current_state_context", "skill_history_context", "state_history_context"):
+            assert current[field] == sample["context"][field]
         assert cs_backend.submit_action(timestamp, key).accepted
 
 

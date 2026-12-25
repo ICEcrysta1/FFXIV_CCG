@@ -21,11 +21,6 @@ impl ActionKind {
             _ => Err(format!("unsupported action kind: {value}")),
         }
     }
-
-    // GCD 可以在实际请求时观测。插入动作必须命中时钟给出的决策点。
-    pub fn is_supervised(self, aligned: bool, legal: bool) -> bool {
-        legal && (self == Self::Gcd || aligned)
-    }
 }
 
 const MAX_OGCD_PER_WINDOW: i32 = 3;

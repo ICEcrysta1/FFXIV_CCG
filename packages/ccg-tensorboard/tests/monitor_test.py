@@ -87,6 +87,7 @@ def test_real_event_files_activate_supported_panels_and_projector(tmp_path):
     assert all(path.name.isdigit() for path in tmp_path.iterdir() if path.is_dir())
 
 
+@pytest.mark.filterwarnings("error:Glyph .* missing from font")
 def test_validation_figure_falls_back_without_cjk_fonts(tmp_path, monkeypatch):
     from matplotlib import font_manager, rcParams
 

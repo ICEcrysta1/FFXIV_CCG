@@ -307,13 +307,10 @@ impl SimulationSession {
                 return Err("history cursor is outside the current history".into());
             }
             runtime.simulator.advance_clock_to(timestamp)?;
-            runtime
-                .policy
-                .build_context(
-                    &runtime.simulator,
-                    HistoryWindow::Delta(after_sequence, Some(&mut runtime.history_cursor)),
-                )
-                .map(|(context, _)| context)
+            runtime.policy.build_live_context(
+                &runtime.simulator,
+                HistoryWindow::Delta(after_sequence, Some(&mut runtime.history_cursor)),
+            )
         })
     }
 

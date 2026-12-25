@@ -27,9 +27,18 @@ def test_extract_supported_actions_resolves_action_keys_and_potion(cs_backend, c
                 "sourceResources": {"x": 0.0, "y": 0.0},
             },
             {
+                "type": "cast", "sourceID": 10, "timestamp": 1100,
+                "packetID": 7, "abilityGameID": 34603669,
+            },
+            {
+                "type": "cast", "sourceID": 10, "timestamp": 1722,
+                "packetID": 8, "abilityGameID": 3573,
+            },
+            {
                 "type": "applybuff",
                 "sourceID": 10,
-                "timestamp": 1100,
+                "timestamp": 1766,
+                "packetID": 7, "extraAbilityGameID": 34603669,
                 "abilityGameID": 1000049,
                 "ability": {"name": "强化药"},
                 "sourceResources": {"x": 1.0, "y": 1.0},
@@ -37,7 +46,7 @@ def test_extract_supported_actions_resolves_action_keys_and_potion(cs_backend, c
             {
                 "type": "cast",
                 "sourceID": 10,
-                "timestamp": 1200,
+                "timestamp": 1800,
                 "abilityGameID": 123456,
                 "ability": {"name": "未知技能"},
             },
@@ -53,11 +62,12 @@ def test_extract_supported_actions_resolves_action_keys_and_potion(cs_backend, c
         action_queue_window_seconds=0.5,
     )
 
-    assert [action["action_key"] for action in actions] == ["fire_iii", "potion"]
-    assert [action["raw_event_index"] for action in actions] == [0, 1]
+    assert [action["action_key"] for action in actions] == ["fire_iii", "potion", "ley_lines"]
+    assert [action["raw_event_index"] for action in actions] == [0, 1, 2]
+    assert actions[1]["request_timestamp"] == 1.1
     assert actions[0]["skill_name"] == "爆炎"
     assert actions[1]["skill_name"] == "爆发药"
-    assert ignored[(123456, "未知技能")] == 1
+    assert ignored == {(123456, "未知技能"): 1}
 
 
 def test_annotate_action_movement_prefers_runtime_cast_seconds():

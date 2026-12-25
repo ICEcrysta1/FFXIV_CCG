@@ -88,10 +88,23 @@ fn policy_replay_preserves_external_batch_and_wait_order() {
                 (0.0, 0, false),
                 (0.4, 1, false),
                 (0.8, 2, true),
+                (2.5, 2, false),
                 (2.9, 3, true),
+                (5.0, 3, false),
             ],
-            "deferred_death" => &[(0.0, 0, false), (2.45, 3, false)],
-            "revive_batch_and_queued_cast" => &[(0.0, 0, false), (0.4, 1, true), (5.5, 3, false)],
+            "deferred_death" => &[
+                (0.0, 0, false),
+                (0.0, 1, false),
+                (1.0, 2, false),
+                (2.45, 3, false),
+            ],
+            "revive_batch_and_queued_cast" => &[
+                (0.0, 0, false),
+                (0.4, 1, true),
+                (2.0, 1, false),
+                (2.2, 2, false),
+                (5.5, 3, false),
+            ],
             _ => panic!("missing timing assertion for {path}"),
         };
         assert_eq!(frames.len(), expected.len(), "{path}");
@@ -117,8 +130,8 @@ fn policy_replay_preserves_external_batch_and_wait_order() {
         }
         if path == "deferred_death" {
             assert_eq!(
-                frames[1]["history_markers"],
-                json!([{"token":"<dead/>","timestamp":0.0,"after_history_length":2,"step":2}])
+                frames[2]["history_markers"],
+                json!([{"token":"<dead/>","timestamp":0.0,"after_history_length":2,"step":3}])
             );
         }
         let mut expected_state = scene["state"].clone();

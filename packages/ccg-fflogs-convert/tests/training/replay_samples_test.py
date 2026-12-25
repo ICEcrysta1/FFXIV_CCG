@@ -224,9 +224,7 @@ def test_same_timestamp_logged_actions_precede_death(
     payload = build_training_samples(cs_backend, cs_skill_book, fight)
     end = 12.0 if revive else death_time
     assert cs_backend.validate_at(end, "blizzard_iii").reason == ("cast_locked" if revive else "player_dead")
-    expected = ["fire_iii"] if "fire_iii" in same_time_actions else []
-    if revive:
-        expected.append("blizzard_iii")
+    expected = [a["action_key"] for a in actions]
     assert payload["resolved_sequence"] == expected
     assert all(sample["label"]["is_legal"] for sample in payload["samples"])
     for sample in payload["samples"]:
@@ -239,7 +237,7 @@ def test_same_timestamp_logged_actions_precede_death(
         expected_history = (["lucid_dreaming"] if death_time else []) + settled_actions
         assert payload["history_markers"] == [{
             "token": "<dead/>", "timestamp": death_time,
-            "after_history_length": len(expected_history), "step": 1 + int("fire_iii" in same_time_actions),
+            "after_history_length": len(expected_history), "step": len(actions),
         }]
         history = payload["samples"][-1]["context"]["skill_history_context"]
         assert [row["skill_key"] for row in history] == expected_history
@@ -262,16 +260,16 @@ def test_death_cancels_wait_and_marks_next_action(cs_backend, cs_skill_book, dea
     ]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
     payload = build_training_samples(cs_backend, cs_skill_book, fight)
-    assert payload["resolved_sequence"] == ["fire_iii", "blizzard_iii"]
+    assert payload["resolved_sequence"] == ["fire_iii", "ley_lines", "blizzard_iii"]
     assert payload["history_markers"] == [{
         "token": "<dead/>", "timestamp": death_time, "after_history_length": 1, "step": 2,
     }]
-    assert payload["samples"][1]["source_step"] == 3
+    assert payload["samples"][1]["source_step"] == 2
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     reader = TrainingSourceReader(payload)
     assert reader.history_markers(0) == ()
     assert reader.history_markers(1) == tuple(payload["history_markers"])
-    context = payload["samples"][1]["context"]
+    context = payload["samples"][2]["context"]
     assert context["skill_history_context"][-1]["skill_key"] == "ley_lines"
     revived_state = context["state_history_context"]
     assert history_vector_value(revived_state, "player_state", "request_state.mp", token_index=-1) == 2200.0
@@ -321,10 +319,11 @@ def test_live_and_bc_death_boundary_after_queued_cast(cs_backend, cs_skill_book)
     fight["external_events"] = events
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
     payload = build_training_samples(cs_backend, cs_skill_book, fight)
-    assert payload["resolved_sequence"] == ["fire_iii", "ogcd_wait", "fire_iii"]
-    assert payload["samples"][2]["source_step"] == 3
+    assert payload["resolved_sequence"] == ["fire_iii", "ogcd_wait", "blizzard_iii", "fire_iii"]
+    assert payload["samples"][2]["source_step"] == 2
+    assert payload["samples"][2]["label"]["queued"]
     assert payload["history_markers"] == [
-        {"token": "<dead/>", "timestamp": 2.2, "after_history_length": 2, "step": 3}
+        {"token": "<dead/>", "timestamp": 2.2, "after_history_length": 2, "step": 4}
     ]
 
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
@@ -471,8 +470,8 @@ def test_build_training_samples_keeps_absolute_scene_context_and_syncs_runtime_f
 
     payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
 
-    assert payload["resolved_sequence"] == ["fire_iii"]
-    context = payload["samples"][0]["context"]
+    assert payload["resolved_sequence"] == ["lucid_dreaming", "potion", "fire_iii"]
+    context = payload["samples"][-1]["context"]
     assert [row["skill_key"] for row in context["skill_history_context"]] == ["lucid_dreaming", "potion"]
     states = context["state_history_context"]
     assert history_vector_value(states, "player_state", "request_state.is_moving") == 1.0
@@ -570,7 +569,10 @@ def test_jitter_is_shared_for_weave_and_wait_and_optional_for_replay(cs_backend,
     assert following["context"]["state_history_context"]["tokens"][-1] == token["tokens"][0]
 
     early = convert(0.25)
-    assert early["samples"][1]["context"]["skill_history_context"][-1]["skill_key"] == "amplifier"
+    assert early["samples"][1]["label"]["action_key"] == "amplifier"
+    assert early["samples"][1]["time_offset"] == 0.25
+    assert early["samples"][2]["context"]["skill_history_context"][-1]["skill_key"] == "amplifier"
     reader = TrainingSourceReader(early)
     assert reader.num_samples == len(early["samples"])
-    assert reader.history_length(1) == 2
+    assert reader.history_length(1) == 1
+    assert reader.history_length(2) == 2

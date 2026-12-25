@@ -354,17 +354,18 @@ class TensorBoardMonitor:
             available_fonts = {font.name for font in font_manager.fontManager.ttflist}
             family = next((name for name in (
                 "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "WenQuanYi Micro Hei",
-            ) if name in available_fonts), "sans-serif")
-            # 使用字体族列表，避免 sans-serif 被当作 fontconfig 表达式解析。
-            font = font_manager.FontProperties(family=[family])
+            ) if name in available_fonts), None)
             figure = Figure(figsize=(max(6, len(self.action_keys) * 0.32), max(5, len(self.action_keys) * 0.30)))
             axis = figure.subplots()
             image = axis.imshow(self._confusion.float() / support.clamp_min(1).unsqueeze(1), vmin=0, vmax=1, cmap="Blues")
             axis.set_xticks(range(len(self.action_keys)), self.action_keys, rotation=90, fontsize=7)
             axis.set_yticks(range(len(self.action_keys)), self.action_keys, fontsize=7)
-            axis.set_xlabel("预测动作", fontproperties=font)
-            axis.set_ylabel("真实动作", fontproperties=font)
-            axis.set_title("验证动作混淆矩阵（按真实动作归一化）", fontproperties=font)
+            axis.set_xlabel("预测动作" if family else "Predicted action", fontfamily=family)
+            axis.set_ylabel("真实动作" if family else "True action", fontfamily=family)
+            axis.set_title(
+                "验证动作混淆矩阵（按真实动作归一化）" if family else "Validation confusion matrix (row-normalized)",
+                fontfamily=family,
+            )
             figure.colorbar(image, ax=axis)
             figure.tight_layout()
             self.writer.add_figure(tensorboard_tag("validation/confusion_matrix"), figure, global_step, close=True)

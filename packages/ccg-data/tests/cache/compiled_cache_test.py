@@ -230,7 +230,7 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
     elif corruption == "shape_mismatch":
         history_bank["skill_ids"] = torch.zeros((1,), dtype=torch.int32)
     elif corruption == "bank_size_mismatch":
-        payload_num_samples = 0
+        payload_num_samples = 1
     elif corruption == "skill_width_mismatch":
         history_bank["skill_features"] = torch.zeros((2, 2))
     elif corruption in {"skill_features_bfloat16", "skill_features_float16"}:

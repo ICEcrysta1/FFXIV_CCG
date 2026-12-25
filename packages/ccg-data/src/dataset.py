@@ -261,10 +261,8 @@ class TrainingDataset(Dataset):
         if isinstance(index, range):
             reader_index, last = self._resolve_sample_ref(index.stop - 1)
             reader = self._readers[reader_index]
-            window = self._prepare_sample(reader.sample(last), reader, last, targets=False)
-            window["_decisions"] = reader.decision_rows(
-                last + 1 - len(index), last + 1, mtp_depth=self._mtp_depth,
-            )
+            window = self._prepare_sample(reader.sample(last), reader, last)
+            window["_decisions"] = reader.decision_rows(last + 1 - len(index), last + 1)
             return window
         reader_index, sample_idx = self._resolve_sample_ref(index)
         reader = self._readers[reader_index]
@@ -305,9 +303,7 @@ class TrainingDataset(Dataset):
         sample = self._attach_history_bank(sample, reader)
         sample["_history_markers"] = reader.history_markers(sample_idx, sample=sample)
         if targets and self._mtp_depth:
-            sample["mtp_targets"] = reader.decision_rows(
-                sample_idx, sample_idx + 1, mtp_depth=self._mtp_depth,
-            )[0]["mtp_targets"]
+            sample["mtp_targets"] = reader.future_labels(sample_idx, self._mtp_depth)
         if tuple(sample["action_keys"]) != self._action_keys:
             raise ValueError("compiled sample action output order mismatch")
 
@@ -371,13 +367,12 @@ class TrainingDataset(Dataset):
 
 
 def _shares_prefix(previous, current):
-    # 两次监督之间可以结算多条动作。窗口起点必须相同，且上一决策必须占据预期的历史行。
+    # 排队可能使实际历史停滞或跳行，只有完整的上一决策进入历史后才能共用前缀。
     end = previous["history_end"]
-    advance = current["history_end"] - end
     return (
         current["metadata"]["step"] == previous["metadata"]["step"] + 1
-        and advance > 0
-        and current["history_length"] == previous["history_length"] + advance
+        and current["history_end"] == end + 1
+        and current["history_length"] == previous["history_length"] + 1
         and current["_history_markers"] == previous["_history_markers"]
         and current["history_bank_action_keys"][end] == previous["label_action_key"]
         and all(current[f.name].equal(previous[f.name]) for f in RAW_SCENE_FIELDS)

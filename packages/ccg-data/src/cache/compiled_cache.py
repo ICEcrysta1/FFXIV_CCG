@@ -15,7 +15,6 @@ from ccg_config.versions import (
     CACHE_FORMAT,
     COLUMN_SHARD_LAYOUT,
     CONVERSION_VERSION,
-    SIDECAR_CONTRACT_VERSION,
     is_compiled_cache,
 )
 from ccg_contracts.action_space import ActionSpace
@@ -28,7 +27,6 @@ from ccg_contracts.context_fields import (
 )
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.game import decision_timing
-from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
 from ccg_contracts.schema import (
     TrainingSchema,
     read_history_markers,
@@ -245,8 +243,13 @@ class CompiledCacheReader:
             raise ValueError("compiled cache history_bank action_keys must contain strings")
         bank_size = len(action_keys)
         self._timeline = payload["timeline"]
-        if not bank_size or (not self._num_samples and bank_size != 1):
-            raise ValueError("invalid compiled history bank size")
+        max_bank_size = max(1, self._num_samples)
+        if not 1 <= bank_size <= max_bank_size:
+            raise ValueError(
+                "compiled cache history_bank size exceeds the sample history bound: "
+                f"bank_size={bank_size} max={max_bank_size} "
+                f"num_samples={self._num_samples}"
+            )
         from ccg_kernels.pytorch.backend import torch
         from ccg_kernels.pytorch.fields import tensor_dtype, validate_tensor
 
@@ -398,6 +401,17 @@ class CompiledCacheReader:
         shard_index, offset = divmod(sample_idx, self._shard_size)
         return self._get_shard(shard_index)[offset]
 
+    def future_labels(self, sample_idx: int, depth: int) -> list[int]:
+        """按本场决策顺序取后续动作，死亡标记首次可见的决策属于下一段。"""
+        start = sample_idx + 1
+        stop = min(start + depth, self._num_samples)
+        for marker in self._history_markers:
+            if marker["step"] > start:
+                stop = min(stop, marker["step"] - 1)
+                break
+        labels = [self.sample(i)["label_index"] for i in range(start, stop)]
+        return labels + [-100] * (depth - len(labels))
+
     def samples(self, sample_indices: Sequence[int]) -> list[dict[str, object]]:
         if not sample_indices:
             return []
@@ -417,31 +431,12 @@ class CompiledCacheReader:
         }
         return [loaded_shards[shard_index][offset] for shard_index, offset in offsets]
 
-    def decision_rows(self, start: int, stop: int, *, mtp_depth: int) -> list[dict[str, object]]:
+    def decision_rows(self, start: int, stop: int) -> list[dict[str, object]]:
         """读取同片连续决策的监督字段，不还原中间位置的输入张量。"""
         shard_index, offset = divmod(start, self._shard_size)
         if not 0 <= start < stop <= min(self.num_samples, (shard_index + 1) * self._shard_size):
             raise ValueError("supervision window must stay within one shard")
-        rows = self._get_shard(shard_index).decisions[offset:offset + stop - start]
-        if not mtp_depth:
-            return rows
-
-        # 等待与紧随的请求共用源序号。MTP 只预测连续请求，不能越过缺失标签或死亡。
-        rows.extend(self.sample(i) for i in range(stop, min(stop + mtp_depth, self._num_samples)))
-        deaths = {marker["step"] for marker in self._history_markers}
-        targets = [-100] * mtp_depth
-        for i in range(len(rows) - 1, -1, -1):
-            row = rows[i]
-            if i < stop - start:
-                rows[i] = {**row, "mtp_targets": targets}
-            if i:
-                prev = rows[i - 1]
-                expected = prev["metadata"]["source_step"] + (prev["label_action_key"] != OGCD_WAIT_ACTION_KEY)
-                if row["metadata"]["source_step"] == expected and start + i + 1 not in deaths:
-                    targets = [row["label_index"], *targets[:-1]]
-                else:
-                    targets = [-100] * mtp_depth
-        return rows[:stop - start]
+        return self._get_shard(shard_index).decisions[offset:offset + stop - start]
 
     def has_aligned_history(self, shard_index: int) -> bool:
         """整列检查常规连续历史；排队、逐行场景或死亡边界交由逐决策规划。"""
@@ -633,7 +628,6 @@ def build_cache_signature(
         "shard_size": int(shard_size),
         "source_format": "json_brotli",
         "conversion_version": CONVERSION_VERSION,
-        "sidecar_contract_version": SIDECAR_CONTRACT_VERSION,
         "decision_timing": vars(decision_timing("bc")).copy(),
     }
     if source_path is not None:
