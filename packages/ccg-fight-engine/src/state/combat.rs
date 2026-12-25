@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ccg_gcd_ogcd::ActionWindow;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -155,7 +156,7 @@ impl JobState {
 pub struct CombatState {
     /// 只由中心时间线推进，职业与系统规则只读取。
     pub(crate) time: f64,
-    pub gcd_index: i32,
+    pub window: ActionWindow,
     pub base_gcd: Option<f64>,
     pub fight_ends_at: f64,
     pub next_downtime_starts_at: Option<f64>,
@@ -165,11 +166,6 @@ pub struct CombatState {
     pub max_mp: i32,
     pub is_dead: bool,
     pub natural_mp_last_tick_at: f64,
-    pub cast_ends_at: f64,
-    pub gcd_ready_at: f64,
-    pub weave_ends_at: f64,
-    pub ogcds_weaved: i32,
-    pub max_ogcd_per_window: i32,
     pub is_moving: bool,
     boss_targetable: bool,
     pub target_count: i32,
@@ -193,7 +189,7 @@ impl Default for CombatState {
     fn default() -> Self {
         Self {
             time: 0.0,
-            gcd_index: 0,
+            window: ActionWindow::new(0.0),
             base_gcd: None,
             fight_ends_at: 600.0,
             next_downtime_starts_at: None,
@@ -203,11 +199,6 @@ impl Default for CombatState {
             max_mp: 10_000,
             is_dead: false,
             natural_mp_last_tick_at: 0.0,
-            cast_ends_at: 0.0,
-            gcd_ready_at: 0.0,
-            weave_ends_at: 0.0,
-            ogcds_weaved: 0,
-            max_ogcd_per_window: 3,
             is_moving: false,
             boss_targetable: true,
             target_count: 1,
@@ -270,18 +261,6 @@ impl CombatState {
         (self.time - self.natural_mp_last_tick_at).max(0.0)
     }
 
-    pub fn cast_remaining(&self) -> f64 {
-        (self.cast_ends_at - self.time).max(0.0)
-    }
-
-    pub fn gcd_remaining(&self) -> f64 {
-        (self.gcd_ready_at - self.time).max(0.0)
-    }
-
-    pub fn weave_window_remaining(&self) -> f64 {
-        (self.weave_ends_at - self.time).max(0.0)
-    }
-
     pub fn has_status(&self, key: &str) -> bool {
         self.statuses
             .get(key)
@@ -331,8 +310,6 @@ pub struct PlayerContext {
     pub gcd_remaining_gcds: f64,
     pub weave_window_seconds: f64,
     pub weave_window_gcds: f64,
-    pub ogcd_window_seconds: f64,
-    pub ogcd_window_gcds: f64,
     pub boss_targetable: bool,
     pub next_untargetable_in_seconds: Option<f64>,
     pub next_untargetable_in_gcds: Option<f64>,

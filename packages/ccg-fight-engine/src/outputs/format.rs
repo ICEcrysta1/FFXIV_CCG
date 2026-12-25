@@ -38,13 +38,7 @@ impl OutputFormatter {
     pub fn format(&self, state: &CombatState, mode: &str) -> Result<Value, String> {
         let context = self.context.build_state_context(state)?;
         let player = &context.player;
-        let gcd_units = |seconds: f64| {
-            if player.current_gcd_seconds <= 0.0 {
-                0.0
-            } else {
-                seconds / player.current_gcd_seconds
-            }
-        };
+        let gcd_units = |seconds| ccg_gcd_ogcd::gcd_units(seconds, player.current_gcd_seconds);
         let mut payload = match mode {
             "seconds" => json!({
                 "mode":mode,"time_seconds":player.time_seconds,"gcd_index":player.gcd_index,
@@ -61,10 +55,10 @@ impl OutputFormatter {
             "gcd" => json!({
                 "mode":mode,"gcd_index":player.gcd_index,"current_gcd_seconds":player.current_gcd_seconds,
                 "fight_remaining_gcd":gcd_units(player.fight_remaining_seconds),
-                "gcd_remaining_gcd":gcd_units(player.gcd_remaining_seconds),
-                "weave_window_gcd":gcd_units(player.weave_window_seconds),
-                "next_downtime_eta_gcd":player.next_untargetable_in_seconds.map(gcd_units),
-                "downtime_remaining_gcd":gcd_units(player.downtime_remaining_seconds),
+                "gcd_remaining_gcd":player.gcd_remaining_gcds,
+                "weave_window_gcd":player.weave_window_gcds,
+                "next_downtime_eta_gcd":player.next_untargetable_in_gcds,
+                "downtime_remaining_gcd":player.downtime_remaining_gcds,
                 "boss_targetable":player.boss_targetable,"job_tag":context.job_tag,"job_name":context.job_name,
                 "mp":player.mp,"max_mp":player.max_mp,"mp_ratio":player.mp_ratio,
             }),

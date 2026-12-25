@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // 附加许可：FightEngine 链接例外 1.1 版，见 LICENSE-FightEngine-Linking-Exception。
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ccg_gcd_ogcd::{ActionSubmissionPlan, ActionTimingPlan, GcdScale, gcd_units};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{ActionKind, ProjectConfig, SchemaConfig, SkillBook, SkillDefinition};
@@ -14,33 +14,13 @@ use crate::state::skills::SkillStateRegistry;
 use crate::state::{
     ActionHistoryEntry, CombatState, ModelStateFrame, ModelStateSnapshot, ValidationResult,
 };
-use crate::system::timeline::{TIME_EPSILON, TimelineEvent};
+use crate::system::timeline::TimelineEvent;
 use crate::system::{SystemRules, ZERO_EPSILON};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActionRequest {
     pub timestamp: f64,
     pub skill_key: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ActionTimingPlan {
-    pub gcd_unit_seconds: f64,
-    pub actual_cast_seconds: f64,
-    pub effect_delay_seconds: f64,
-    pub effective_gcd_seconds: f64,
-    pub actual_occupancy_seconds: f64,
-    pub actual_occupancy_source: String,
-    pub gcd_window_seconds: f64,
-    pub next_gcd_window_seconds: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ActionSubmissionPlan {
-    pub accepted: bool,
-    pub queued: bool,
-    pub reason: String,
-    pub accepted_timestamp: f64,
 }
 
 pub struct ActionHistoryMetadata {
@@ -70,7 +50,7 @@ impl EngineRules {
         registry: &JobRegistry,
         max_history: Option<usize>,
     ) -> Result<Self, String> {
-        let mut system = SystemRules::new(project.engine_timing.clone(), project.system.clone())?;
+        let mut system = SystemRules::new(project.system.clone())?;
         system.register_target_dots(
             project
                 .system
@@ -171,19 +151,10 @@ impl EngineRules {
         self.skills.get(key)
     }
 
-    pub fn validate_action(
+    fn validate_resources(
         &self,
         state: &CombatState,
         skill: &SkillDefinition,
-    ) -> Result<ValidationResult, String> {
-        self.validate_action_core(state, skill, true, None)
-    }
-
-    fn validate_action_core(
-        &self,
-        state: &CombatState,
-        skill: &SkillDefinition,
-        include_temporal_locks: bool,
         actual_cast_seconds_override: Option<f64>,
     ) -> Result<ValidationResult, String> {
         if !skill.enabled {
@@ -198,13 +169,7 @@ impl EngineRules {
             Some(observed) => observed <= ZERO_EPSILON,
             None => self.job.is_instant(state, skill)?,
         };
-        let common = self.system.validate_common_action(
-            state,
-            skill,
-            is_instant,
-            self.system.has_available_charge(state, skill),
-            include_temporal_locks,
-        );
+        let common = self.system.validate_common_action(state, skill, is_instant);
         if !common.ok {
             return Ok(common);
         }
@@ -228,66 +193,24 @@ impl EngineRules {
         &self,
         state: &CombatState,
         skill: &SkillDefinition,
-        queue_occupied: bool,
         actual_cast_seconds_override: Option<f64>,
     ) -> Result<ActionSubmissionPlan, String> {
-        let validation =
-            self.validate_action_core(state, skill, true, actual_cast_seconds_override)?;
-        if validation.ok {
-            return Ok(ActionSubmissionPlan {
-                accepted: true,
-                queued: false,
-                reason: String::new(),
-                accepted_timestamp: state.time(),
-            });
+        let validation = self.validate_resources(state, skill, actual_cast_seconds_override)?;
+        let now = state.time();
+        if !validation.ok {
+            return Ok(ActionSubmissionPlan::rejected(now, validation.reason));
         }
-        let rejected = |reason, timestamp| ActionSubmissionPlan {
-            accepted: false,
-            queued: false,
-            reason,
-            accepted_timestamp: timestamp,
+        let charge = if self.system.has_available_charge(state, skill) {
+            Some(now)
+        } else {
+            self.system.next_charge_ready_at(state, skill)
         };
-        if !matches!(
-            validation.reason.as_str(),
-            "cast_locked" | "gcd_locked" | "cooldown_locked"
-        ) {
-            return Ok(rejected(validation.reason, state.time()));
-        }
-        let non_temporal =
-            self.validate_action_core(state, skill, false, actual_cast_seconds_override)?;
-        if !non_temporal.ok {
-            return Ok(rejected(non_temporal.reason, state.time()));
-        }
-        let mut ready_at = state.time();
-        if state.cast_remaining() > ZERO_EPSILON {
-            ready_at = ready_at.max(state.cast_ends_at);
-        }
-        if skill.kind == ActionKind::Gcd && state.gcd_remaining() > ZERO_EPSILON {
-            ready_at = ready_at.max(state.gcd_ready_at);
-        }
-        if !self.system.has_available_charge(state, skill) {
-            let Some(cooldown_ready_at) = self.system.next_charge_ready_at(state, skill) else {
-                return Ok(rejected("cooldown_locked".into(), state.time()));
-            };
-            ready_at = ready_at.max(cooldown_ready_at);
-        }
-        if queue_occupied {
-            return Ok(rejected("action_queue_occupied".into(), state.time()));
-        }
-        let queue_window = self
-            .project
-            .engine_timing
-            .action_queue_window_seconds
-            .max(0.0);
-        if ready_at - state.time() > queue_window + ZERO_EPSILON {
-            return Ok(rejected(validation.reason, ready_at));
-        }
-        Ok(ActionSubmissionPlan {
-            accepted: true,
-            queued: true,
-            reason: String::new(),
-            accepted_timestamp: ready_at,
-        })
+        Ok(state.window.submission(
+            now,
+            skill.kind,
+            charge,
+            self.project.engine_timing.action_queue_window_seconds,
+        ))
     }
 
     pub fn build_action_timing_plan(
@@ -296,108 +219,24 @@ impl EngineRules {
         skill: &SkillDefinition,
         actual_cast_seconds_override: Option<f64>,
     ) -> Result<ActionTimingPlan, String> {
-        let gcd_unit_seconds = self.job.current_gcd_duration(state)?;
-        let is_instant = self.job.is_instant(state, skill)?;
-        let actual_cast_seconds = match actual_cast_seconds_override {
-            Some(observed) => observed.max(0.0),
-            None => self.build_actual_cast_seconds(
-                skill,
-                is_instant,
-                gcd_unit_seconds,
-                self.job.cast_time_multiplier(state, skill)?,
-            )?,
+        let scale = GcdScale {
+            current: self.job.current_gcd_duration(state)?,
+            nominal: self.project.system.skill_table_base_gcd,
+            slidecast: self.schema.slidecast_window_seconds,
         };
-        let effect_delay_seconds = if actual_cast_seconds > TIME_EPSILON {
-            (actual_cast_seconds - self.schema.slidecast_window_seconds).max(0.0)
-        } else {
-            0.0
-        };
-        let effective_gcd_seconds = self.build_effective_gcd_seconds(skill, gcd_unit_seconds)?;
-        let (actual_occupancy_seconds, actual_occupancy_source, gcd_window_seconds) =
-            self.build_action_metrics(skill, actual_cast_seconds, effective_gcd_seconds);
-        let next_gcd_window_seconds = if skill.kind == ActionKind::Gcd {
-            actual_occupancy_seconds.max(gcd_window_seconds)
-        } else {
-            state.gcd_remaining().max(0.0)
-        };
-        Ok(ActionTimingPlan {
-            gcd_unit_seconds,
-            actual_cast_seconds,
-            effect_delay_seconds,
-            effective_gcd_seconds,
-            actual_occupancy_seconds,
-            actual_occupancy_source,
-            gcd_window_seconds,
-            next_gcd_window_seconds,
-        })
-    }
-
-    pub fn build_actual_cast_seconds(
-        &self,
-        skill: &SkillDefinition,
-        is_instant: bool,
-        gcd_unit_seconds: f64,
-        cast_time_multiplier: f64,
-    ) -> Result<f64, String> {
-        if is_instant || skill.cast_time <= 0.0 {
-            Ok(0.0)
-        } else {
-            Ok(
-                self.scale_nominal_gcd_seconds(skill.cast_time, gcd_unit_seconds)?
-                    * cast_time_multiplier.max(0.0),
-            )
-        }
-    }
-
-    pub fn build_effective_gcd_seconds(
-        &self,
-        skill: &SkillDefinition,
-        gcd_unit_seconds: f64,
-    ) -> Result<f64, String> {
-        if skill.kind == ActionKind::Gcd {
-            self.scale_nominal_gcd_seconds(skill.recast_time, gcd_unit_seconds)
-        } else {
-            Ok(skill.recast_time)
-        }
-    }
-
-    pub fn build_action_metrics(
-        &self,
-        skill: &SkillDefinition,
-        actual_cast_seconds: f64,
-        effective_gcd: f64,
-    ) -> (f64, String, f64) {
-        if skill.kind == ActionKind::Gcd {
-            if actual_cast_seconds <= 0.0 {
-                (0.0, "instant".into(), effective_gcd)
+        let multiplier =
+            if actual_cast_seconds_override.is_some() || self.job.is_instant(state, skill)? {
+                0.0
             } else {
-                (actual_cast_seconds, "cast_time".into(), effective_gcd)
-            }
-        } else {
-            (0.0, "instant".into(), 0.0)
-        }
-    }
-
-    pub fn apply_action_timing(
-        &self,
-        state: &mut CombatState,
-        skill: &SkillDefinition,
-        effective_gcd: f64,
-        actual_cast_seconds: f64,
-        gcd_start_timestamp: Option<f64>,
-    ) -> Result<(), String> {
-        self.system.apply_action_timing(
-            state,
-            skill,
-            effective_gcd,
-            actual_cast_seconds,
-            gcd_start_timestamp,
-        );
-        self.system.consume_cooldown(state, skill);
-        if skill.kind == ActionKind::Gcd {
-            self.job.consume_timing_resources(state, skill)?;
-        }
-        Ok(())
+                self.job.cast_time_multiplier(state, skill)?
+            };
+        scale.plan(
+            skill.kind,
+            skill.cast_time,
+            skill.recast_time,
+            multiplier,
+            actual_cast_seconds_override,
+        )
     }
 
     pub fn apply_action_effect(
@@ -425,11 +264,6 @@ impl EngineRules {
         Ok(())
     }
 
-    pub fn apply_death(&self, state: &mut CombatState) -> Result<(), String> {
-        self.system.apply_death(state);
-        self.job.on_death(state)
-    }
-
     /// 跨域同刻事件按资源拥有者的固定装配顺序领取稳定序号。
     pub fn describe_events<P>(&self, state: &CombatState) -> Vec<TimelineEvent<P>> {
         let mut events = self.system.describe_player_events(state);
@@ -446,22 +280,17 @@ impl EngineRules {
         self.skill_states.keys()
     }
 
-    pub fn skill_availability(
-        &self,
-        state: &CombatState,
-        queue_occupied: bool,
-    ) -> Result<BTreeMap<String, bool>, String> {
-        self.skill_states
-            .definitions()
-            .iter()
-            .map(|skill| {
-                Ok((
-                    skill.key.clone(),
-                    self.evaluate_action_submission(state, skill, queue_occupied, None)?
-                        .accepted,
-                ))
-            })
-            .collect()
+    pub(crate) fn available_action_keys(&self, state: &CombatState) -> Result<Vec<String>, String> {
+        let mut keys = Vec::new();
+        for skill in self.skill_states.definitions() {
+            if self
+                .evaluate_action_submission(state, skill, None)?
+                .accepted
+            {
+                keys.push(skill.key.clone());
+            }
+        }
+        Ok(keys)
     }
 
     pub fn action_values(&self, state: &CombatState) -> Result<Vec<f64>, String> {
@@ -472,29 +301,21 @@ impl EngineRules {
             .collect()
     }
 
-    pub fn capture_model_frame(
-        &self,
-        state: &CombatState,
-        queue_occupied: bool,
-    ) -> Result<Arc<ModelStateFrame>, String> {
+    pub fn capture_model_frame(&self, state: &CombatState) -> Result<Arc<ModelStateFrame>, String> {
         Ok(Arc::new(ModelStateFrame {
             state: self.context_builder.build(state)?,
             skill_state: self.skill_states.snapshot(state, &self.system, |skill| {
                 Ok(self
-                    .evaluate_action_submission(state, skill, queue_occupied, None)?
+                    .evaluate_action_submission(state, skill, None)?
                     .accepted)
             })?,
         }))
     }
 
-    pub fn capture_model_state(
-        &self,
-        state: &CombatState,
-        queue_occupied: bool,
-    ) -> Result<ModelStateSnapshot, String> {
+    pub fn capture_model_state(&self, state: &CombatState) -> Result<ModelStateSnapshot, String> {
         Ok(ModelStateSnapshot::capture(
             state.last_decision_after.clone(),
-            self.capture_model_frame(state, queue_occupied)?,
+            self.capture_model_frame(state)?,
         ))
     }
 
@@ -542,7 +363,7 @@ impl EngineRules {
             job_resources_after: transition.after,
             job_resources_consumed: transition.consumed,
             time_seconds: effect.time(),
-            gcd_index: effect.gcd_index,
+            gcd_index: effect.window.gcd_index(),
             state_before,
             state_after,
             request_timestamp: Some(metadata.request_timestamp),
@@ -555,26 +376,5 @@ impl EngineRules {
         let entries = Arc::make_mut(&mut effect.history);
         entries.push(Arc::new(history));
         Ok(())
-    }
-
-    fn scale_nominal_gcd_seconds(
-        &self,
-        nominal: f64,
-        gcd_unit_seconds: f64,
-    ) -> Result<f64, String> {
-        let base = self.project.system.skill_table_base_gcd;
-        if base <= 0.0 {
-            Err("skill_table_base_gcd must be > 0".into())
-        } else {
-            Ok(nominal * gcd_unit_seconds / base)
-        }
-    }
-}
-
-fn gcd_units(seconds: f64, gcd_unit_seconds: f64) -> f64 {
-    if gcd_unit_seconds <= 0.0 {
-        0.0
-    } else {
-        seconds / gcd_unit_seconds
     }
 }

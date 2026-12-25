@@ -14,6 +14,7 @@ from ccg_data.cache.compiled_cache import (
     CompiledShardCache,
     pack_compiled_shard,
 )
+from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import write_pt
 from ccg_runtime.data.file_inventory import FileInventory
 
@@ -68,6 +69,12 @@ def write_compiled_cache_stream(
             "job_tag": reader.job_tag,
             "fight_id": reader.fight_id,
             "num_samples": written_samples,
+            "history_only_before": reader.history_only_before,
+            # 回放使用原始场景时间线，分片中的 FP32 特征只供模型输入。
+            "timeline": {
+                "base_gcd": reader.base_gcd,
+                "scene": reader.scene_tokens(0, float_dtype=torch.float64, int_dtype=torch.int32)[0],
+            },
             "num_actions": reader.num_actions,
             "skill_feature_names": reader.skill_feature_names,
             "action_keys": tuple(reader.action_keys),

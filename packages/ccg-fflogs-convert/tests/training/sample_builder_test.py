@@ -119,7 +119,7 @@ def _batch_source():
     }
 
 
-def _batch_components(int_dtype_name="int32", float_dtype_name="float32"):
+def _batch_components(int_dtype_name="int32"):
     from ccg_contracts.skill_vocab import SkillVocab
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
@@ -127,13 +127,13 @@ def _batch_components(int_dtype_name="int32", float_dtype_name="float32"):
 
     payload = _batch_source()
     reader = TrainingSourceReader(payload)
-    int_dtype, float_dtype = getattr(torch, int_dtype_name), getattr(torch, float_dtype_name)
+    int_dtype = getattr(torch, int_dtype_name)
     bank = build_history_bank(
         reader, normalizer=None, skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names, int_dtype=int_dtype, float_dtype=float_dtype,
+        skill_feature_names=reader.skill_feature_names, int_dtype=int_dtype,
     )
     builder = TrainingSampleBuilder(
-        int_dtype=int_dtype, float_dtype=float_dtype, num_actions=reader.num_actions,
+        int_dtype=int_dtype, num_actions=reader.num_actions,
         history_bank=bank, ranking=reader.ranking,
     )
     return payload, reader, bank, builder
@@ -249,7 +249,7 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
     """列式分片保留逐行场景长度，拒绝旧式分片和损坏列。"""
     from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
 
-    _, source, bank, builder = _batch_components("int64", "bfloat16")
+    _, source, bank, builder = _batch_components("int64")
     rows = builder.build_batch(source, 0, source.num_samples)
     for key in ("scene_vectors", "scene_types"):
         rows[1][key] = rows[1][key][:0]
@@ -373,12 +373,11 @@ def _assert_compiled_equal(left, right):
         assert left == right
 
 
-@pytest.mark.parametrize("float_dtype_name", ["float32", "bfloat16", "float16"])
 @pytest.mark.parametrize("normalize", [False, True])
 def test_history_skill_features_keep_fp32_through_collation_and_context_encoding(
-    float_dtype_name, normalize,
+    normalize,
 ):
-    """低精度缓存也必须保留技能数值差异，并能直接进入正式上下文编码。"""
+    """缓存必须保留技能数值差异，并能直接进入正式上下文编码。"""
     from ccg_contracts.context_fields import ENCODING_BANK_FIELDS
     from ccg_contracts.skill_vocab import SkillVocab
     from ccg_data.collator import TrainingCollator
@@ -398,19 +397,18 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
             if index < len(potencies):
                 row["potency"] = potencies[index]
     reader = TrainingSourceReader(payload)
-    float_dtype = getattr(torch, float_dtype_name)
     normalizer_config = NormalizerConfig()
     normalizer = Normalizer(normalizer_config)
     normalizer.ensure_job_resources(reader.job_tag)
     bank = build_history_bank(
         reader, normalizer=normalizer if normalize else None,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names, int_dtype=torch.int32, float_dtype=float_dtype,
+        skill_feature_names=reader.skill_feature_names, int_dtype=torch.int32,
     )
     assert bank["skill_features"].dtype == torch.float32
-    assert bank["skill_potencies"].dtype == bank["cumulative_dot_potencies"].dtype == float_dtype
+    assert bank["skill_potencies"].dtype == bank["cumulative_dot_potencies"].dtype == torch.float32
     builder = TrainingSampleBuilder(
-        int_dtype=torch.int32, float_dtype=float_dtype, num_actions=reader.num_actions,
+        int_dtype=torch.int32, num_actions=reader.num_actions,
         history_bank=bank, ranking=reader.ranking,
     )
     samples = builder.build_batch(reader, 0, 4)
@@ -438,13 +436,12 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
 
 
 @pytest.mark.parametrize("int_dtype_name", ["int32", "int64"])
-@pytest.mark.parametrize("float_dtype_name", ["float32", "bfloat16"])
 @pytest.mark.parametrize("shard_size", [1, 3, 7])
 def test_batch_compile_matches_each_sample_bitwise_across_shards_and_dtypes(
-    int_dtype_name, float_dtype_name, shard_size,
+    int_dtype_name, shard_size,
 ):
     """逐样本构建为基准，跨 shard 的批量向量化不能改变任何字段或 dtype。"""
-    _payload, reader, _bank, builder = _batch_components(int_dtype_name, float_dtype_name)
+    _payload, reader, _bank, builder = _batch_components(int_dtype_name)
     expected = [builder.build(reader, index) for index in range(reader.num_samples)]
     actual = []
     for start in range(0, reader.num_samples, shard_size):
@@ -460,17 +457,16 @@ def test_batch_compile_matches_each_sample_bitwise_across_shards_and_dtypes(
     assert actual[0]["scene_vectors"].dtype == torch.float32
     assert actual[0]["scene_vectors"][0, :3].tolist() == [1800.0, 2400.0, 600.0]
     assert actual[0]["scene_types"].unique().numel() == 3
-    assert actual[0]["action_values"].dtype == getattr(torch, float_dtype_name)
+    assert actual[0]["action_values"].dtype == torch.float32
     assert actual[0]["scene_types"].dtype == getattr(torch, int_dtype_name)
 
 
 @pytest.mark.parametrize("int_dtype_name", ["int32", "int64"])
-@pytest.mark.parametrize("float_dtype_name", ["float32", "bfloat16"])
 def test_batch_compiled_tensor_mutation_keeps_other_samples_reader_source_and_bank_isolated(
-    int_dtype_name, float_dtype_name,
+    int_dtype_name,
 ):
     """行视图允许共享 storage，但不能重叠；场景与监督 tensor 也不得串改样本。"""
-    payload, reader, bank, builder = _batch_components(int_dtype_name, float_dtype_name)
+    payload, reader, bank, builder = _batch_components(int_dtype_name)
     samples = builder.build_batch(reader, 0, 3) + builder.build_batch(reader, 3, reader.num_samples)
     unchanged_samples = deepcopy(samples)
     unchanged_payload, unchanged_bank = deepcopy(payload), deepcopy(bank)
@@ -582,7 +578,7 @@ def test_execution_metrics_are_independent_of_model_state_and_not_model_features
     bank = build_history_bank(reader, normalizer=None,
                               skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
                               skill_feature_names=reader.skill_feature_names,
-                              int_dtype=torch.int32, float_dtype=torch.float32)
+                              int_dtype=torch.int32)
     assert bank["cumulative_dot_potencies"].tolist() == [0.0, 123.0]
     assert bank["state_abs_values"][1, -2:].tolist() == [1.0, 2.0]
     assert sample["history_end"] == 2

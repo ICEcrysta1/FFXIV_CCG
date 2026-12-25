@@ -421,7 +421,7 @@ def _live_builder_fixture(*, max_history=None, reorder_state_fields=False):
     class Backend:
         history_markers = ()
 
-        def observe_at(self, timestamp, *, format, next_observation_timestamp):
+        def observe_at(self, timestamp, *, format):
             assert format == "vector"
             return SimpleNamespace(context=deepcopy(canonical))
 
@@ -807,7 +807,7 @@ def test_pps_delta_matches_full_context_across_resets_and_unchanged_cursors():
             torch.tensor([[0.0, 3.0, 3.0]]), torch.zeros(1, dtype=torch.int32),
         )
 
-    def observe(timestamp, *, next_observation_timestamp, after_sequence):
+    def observe(timestamp, *, after_sequence):
         history = canonical["state_history_context"]
         return SimpleNamespace(context={
             **canonical, "history_start": after_sequence,
@@ -999,6 +999,7 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
     from ccg_fixtures.replay_baseline import capture_cases
     from ccg_fixtures.scene import require_inprocess_backend
     from ccg_kernels.pytorch.backend import torch
+    from ccg_runtime.engine.backend import decision_clock
 
     require_inprocess_backend()
     baseline_path = Path(__file__).with_name("state_refactor_non_state_baseline.json.br")
@@ -1008,7 +1009,13 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
     actual = capture_cases()
     expected = deepcopy(baseline["cases"])
 
-    def check_scaled_values(current, saved, *, scene_types=None):
+    # 旧基线在生效时立即等待。保留原窗口，只按新的决策时间平移相对端点。
+    wait_offsets = {
+        step: decision_clock("bc").after_action(at, cast, 2.5, True) - effect
+        for step, at, cast, effect in [(3, 6.0, 0.0, 6.0), (5, 12.0, 1.75, 13.25), (7, 18.0, 1.75, 19.25)]
+    }
+
+    def check_scaled_values(current, saved, *, scene_types=None, step=None):
         assert current["dtype"] == saved["dtype"]
         values = torch.tensor(saved["values"], dtype=torch.float32).reshape(saved["shape"])
         if scene_types is None:
@@ -1020,6 +1027,13 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
         else:
             # 三个时间列从 /120 改为 /270；target_count 类型的第四列从 /3 改为 /5。
             values[..., :3] *= 120 / 270
+            if step in wait_offsets and values.shape[1]:
+                shift = wait_offsets[step] / 270
+                starts = values[..., 0].cumsum(1)
+                shifted = (starts - shift).clamp_min(0)
+                values[..., 0] = shifted.diff(dim=1, prepend=torch.zeros_like(shifted[:, :1]))
+                values[:, 0, 1] -= shift
+                values[..., 2] += starts - shifted - shift
             types = torch.tensor(scene_types["values"], dtype=torch.long).reshape(scene_types["shape"])
             values[..., 3] = torch.where(types == 3, values[..., 3] * (3 / 5), values[..., 3])
         assert current["shape"] == saved["shape"]
@@ -1030,6 +1044,12 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
 
     for name, saved_case in expected.items():
         current_case = actual[name]
+        for frame, old in zip(current_case["canonical"], saved_case["canonical"], strict=True):
+            for key, window in frame["scene_context"].items():
+                if isinstance(window, dict) and "tokens" in window:
+                    for row, original in zip(window["tokens"], old["scene_context"][key]["tokens"], strict=True):
+                        assert row == pytest.approx(original, abs=1e-12)
+                        original[:] = row
         check_scaled_values(current_case["raw"]["skill_features"], saved_case["raw"]["skill_features"])
         assert len(current_case["model"]) == len(saved_case["model"])
         for current_batch, saved_batch in zip(current_case["model"], saved_case["model"], strict=True):
@@ -1043,5 +1063,6 @@ def test_non_state_tokens_match_frozen_pre_refactor_baseline():
                 field["shape"], field["values"] = list(values.shape), values.tolist()
             check_scaled_values(current_inputs["history_skill_features"], saved_inputs["history_skill_features"])
             check_scaled_values(current_inputs["scene_vectors"], saved_inputs["scene_vectors"],
-                                scene_types=saved_inputs["scene_types"])
+                                scene_types=saved_inputs["scene_types"],
+                                step=current_batch["step"] - sum(saved_inputs["history_mask"]["values"][0]))
     assert actual == expected

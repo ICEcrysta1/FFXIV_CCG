@@ -703,16 +703,17 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
         forced_movement_tokens=[forced_movement_window_token(600.004, 603.007)],
     )
     original_scene = deepcopy(scene)
+    cs_backend.init(initial_timestamp=0.0, max_history=None, actual_base_gcd=2.435125)
     actions = [(0.0, "lucid_dreaming"), (600.004, "potion"), (606.0, "lucid_dreaming")]
     payload = build_training_samples(cs_backend, cs_skill_book, {
-        "fight_id": "scene_fp32_roundtrip", "job_tag": "black_mage", "duration": 610.0,
+        "fight_id": "scene_fp64_roundtrip", "job_tag": "black_mage", "duration": 610.0, "gcd_time": 2.435125,
         "scene_context": scene,
         "actions": [{"time_offset": timestamp, "request_time_offset": timestamp,
                      "action_key": key, "time_gap": 0.0} for timestamp, key in actions],
     })
     assert payload["fight_scene_context"] == original_scene
     source = tmp_path / "raw" / "scene.json.br"
-    write_json_br(source, {"fixture": "scene_fp32_roundtrip"})
+    write_json_br(source, {"fixture": "scene_fp64_roundtrip"})
     monkeypatch.setattr(compiler, "convert_raw_file", lambda *_args, **_kwargs: (payload, {}))
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
@@ -725,8 +726,12 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     assert precompile_raw_training_caches([source], job_tag="black_mage", max_workers=1, **cache_args) == [source]
     reader = load_compiled_cache_for_source(source, **cache_args)
     assert reader is not None
-    cs_backend.init(initial_timestamp=0.0, max_history=None)
-    restored = SceneTemplateProvider.from_reader(reader).facts
+    cs_backend.init(initial_timestamp=0.0, max_history=None, actual_base_gcd=reader.base_gcd)
+    assert reader.base_gcd == 2.435125
+    assert reader.step_metadata(1)["time_offset"] == 600.004
+    provider = SceneTemplateProvider.from_reader(reader)
+    assert provider.tokens[0].dtype == torch.float32
+    restored = provider.facts
     expected = SceneStateLookup(original_scene)
     start, end = expected.movement_windows[0]
     for timestamp in (600.004, math.nextafter(start, -math.inf), start,
@@ -735,7 +740,7 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     assert restored.lookup.facts() == expected.facts()
     for index, (timestamp, key) in enumerate(actions):
         restored.sync_through(cs_backend, timestamp)
-        current = cs_backend.observe_at(timestamp, format="vector", next_observation_timestamp=timestamp).context
+        current = cs_backend.observe_at(timestamp, format="vector").context
         current = rewrite_scene_player_state(current, scene_state_at=restored.state_at)
         baseline = payload["samples"][index]["context"]
         assert current["current_state_context"] == baseline["current_state_context"]

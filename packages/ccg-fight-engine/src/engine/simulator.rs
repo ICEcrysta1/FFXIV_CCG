@@ -7,19 +7,19 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ccg_gcd_ogcd::{ActionKind, ActionTimingPlan};
 use serde::{Deserialize, Serialize};
 
 use crate::config::SkillDefinition;
 use crate::state::{
-    CombatState, ExternalCombatEvent, ExternalEventKind, ModelStateFrame, ModelStateSnapshot,
-    ValidationResult,
+    CombatState, ExternalCombatEvent, ExternalEventKind, ModelStateSnapshot, ValidationResult,
 };
 use crate::system::timeline::{
-    SimulationSnapshot, TIME_EPSILON, Timeline, TimelineEvent, TimelineEventKind as Kind,
+    SimulationSnapshot, Timeline, TimelineEvent, TimelineEventKind as Kind,
     TimelineEventPriority as Priority, TimelineEventScope as Scope, TimelineMutation,
 };
 
-use super::{ActionHistoryMetadata, ActionRequest, ActionTimingPlan, EngineRules};
+use super::{ActionHistoryMetadata, ActionRequest, EngineRules};
 
 static NEXT_DECISION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -53,6 +53,7 @@ pub enum EnginePayload {
 pub struct ActionSubmissionResult {
     pub accepted: bool,
     pub queued: bool,
+    pub kind: ActionKind,
     pub reason: String,
     pub action_instance_id: Option<u64>,
     pub request_timestamp: f64,
@@ -137,10 +138,6 @@ impl Simulator {
         self.timeline.state().clone_without_history()
     }
 
-    pub fn has_queued_action(&self) -> bool {
-        has_queued_action(&self.timeline)
-    }
-
     pub fn next_scheduled_event_time(&self) -> Option<f64> {
         self.timeline.next_scheduled_event_time()
     }
@@ -159,20 +156,23 @@ impl Simulator {
         &mut self,
         request: ActionRequest,
         actual_cast_seconds: Option<f64>,
+        decision: Option<ModelStateSnapshot>,
     ) -> Result<ActionSubmissionResult, String> {
+        if actual_cast_seconds.is_some_and(|duration| !duration.is_finite() || duration < 0.0) {
+            return Err("actual cast duration must be finite and non-negative".into());
+        }
         let skill = self.rules.resolve_skill(&request.skill_key)?.clone();
         self.advance_clock_to(request.timestamp)?;
         let request_state = self.get_state_without_history();
-        let submission = self.rules.evaluate_action_submission(
-            &request_state,
-            &skill,
-            self.has_queued_action(),
-            actual_cast_seconds,
-        )?;
+        let submission =
+            self.rules
+                .evaluate_action_submission(&request_state, &skill, actual_cast_seconds)?;
+        let kind = skill.kind;
         if !submission.accepted {
             return Ok(ActionSubmissionResult {
                 accepted: false,
                 queued: false,
+                kind,
                 reason: submission.reason,
                 action_instance_id: None,
                 request_timestamp: request.timestamp,
@@ -186,9 +186,15 @@ impl Simulator {
         let timing =
             self.rules
                 .build_action_timing_plan(&request_state, &skill, actual_cast_seconds)?;
-        let effect_timestamp = submission.accepted_timestamp + timing.effect_delay_seconds;
-        let (model_state, _) =
-            self.record_model_decision(action_instance_id, &request_state, false)?;
+        let effect_timestamp = timing.effect_at(submission.accepted_timestamp);
+        let model_state = match decision {
+            Some(state) => state,
+            None => self.capture_model_state()?,
+        };
+        let mut next = self.get_state();
+        next.last_decision_id = Some(action_instance_id);
+        next.last_decision_after = None;
+        next.window.reserve(action_instance_id, &submission);
         let request_timestamp = request.timestamp;
         let payload = ActionLifecycle {
             action_instance_id,
@@ -199,7 +205,7 @@ impl Simulator {
             accepted_timestamp: submission.accepted_timestamp,
             model_state,
         };
-        self.timeline.schedule(TimelineEvent {
+        let event = TimelineEvent {
             owner_key: Some(payload.skill.key.clone()),
             action_instance_id: Some(action_instance_id),
             payload: Some(EnginePayload::Action(Box::new(payload))),
@@ -208,13 +214,22 @@ impl Simulator {
                 Priority::ActionAccepted,
                 Kind::ActionAccepted,
             )
-        })?;
+        };
+        self.timeline.apply_mutation(
+            TimelineMutation {
+                state: Some(next),
+                schedule: vec![event],
+                cancel: Vec::new(),
+            },
+            &mut |state| self.rules.describe_events(state),
+        )?;
         if !submission.queued {
             self.advance_clock_to(request_timestamp)?;
         }
         Ok(ActionSubmissionResult {
             accepted: true,
             queued: submission.queued,
+            kind,
             reason: String::new(),
             action_instance_id: Some(action_instance_id),
             request_timestamp,
@@ -239,10 +254,6 @@ impl Simulator {
         Ok(self.get_state())
     }
 
-    pub fn observe_at(&mut self, timestamp: f64) -> Result<CombatState, String> {
-        self.advance_to(timestamp)
-    }
-
     pub fn validate_action_at(
         &mut self,
         timestamp: f64,
@@ -250,12 +261,9 @@ impl Simulator {
     ) -> Result<ValidationResult, String> {
         let skill = self.rules.resolve_skill(skill_key)?.clone();
         self.advance_clock_to(timestamp)?;
-        let submission = self.rules.evaluate_action_submission(
-            self.timeline.state(),
-            &skill,
-            self.has_queued_action(),
-            None,
-        )?;
+        let submission =
+            self.rules
+                .evaluate_action_submission(self.timeline.state(), &skill, None)?;
         Ok(ValidationResult {
             ok: submission.accepted,
             reason: submission.reason,
@@ -264,16 +272,7 @@ impl Simulator {
 
     pub fn available_action_keys_at(&mut self, timestamp: f64) -> Result<Vec<String>, String> {
         self.advance_clock_to(timestamp)?;
-        let available = self
-            .rules
-            .skill_availability(self.timeline.state(), self.has_queued_action())?;
-        Ok(self
-            .rules
-            .action_keys()
-            .iter()
-            .filter(|key| available[key.as_str()])
-            .cloned()
-            .collect())
+        self.rules.available_action_keys(self.timeline.state())
     }
 
     /// 整批校验后再排程，失败的批次不改变时钟、状态或队列。
@@ -348,32 +347,20 @@ impl Simulator {
         })
     }
 
-    pub fn capture_model_frame(&self, state: &CombatState) -> Result<Arc<ModelStateFrame>, String> {
-        self.rules
-            .capture_model_frame(state, self.has_queued_action())
+    pub fn capture_model_state(&self) -> Result<ModelStateSnapshot, String> {
+        self.rules.capture_model_state(self.timeline.state())
     }
 
-    pub fn capture_model_state(&self, state: &CombatState) -> Result<ModelStateSnapshot, String> {
-        self.rules
-            .capture_model_state(state, self.has_queued_action())
-    }
-
-    pub(crate) fn record_model_decision(
+    pub(crate) fn record_policy_decision(
         &mut self,
         decision_id: u64,
-        request_state: &CombatState,
-        completed: bool,
-    ) -> Result<(ModelStateSnapshot, u64), String> {
-        let model_state = self.capture_model_state(request_state)?;
+        model_state: &ModelStateSnapshot,
+    ) -> Result<u64, String> {
         let mut next = self.get_state();
         next.last_decision_id = Some(decision_id);
-        next.last_decision_after = completed.then(|| model_state.request_state.clone());
-        let history_sequence = if completed {
-            next.last_completed_decision_after = Some(model_state.request_state.clone());
-            next.reserve_history_sequence()?
-        } else {
-            0
-        };
+        next.last_decision_after = Some(model_state.request_state.clone());
+        next.last_completed_decision_after = next.last_decision_after.clone();
+        let history_sequence = next.reserve_history_sequence()?;
         self.timeline.apply_mutation(
             TimelineMutation {
                 state: Some(next),
@@ -381,7 +368,7 @@ impl Simulator {
             },
             &mut |state| self.rules.describe_events(state),
         )?;
-        Ok((model_state, history_sequence))
+        Ok(history_sequence)
     }
 
     pub fn create_snapshot(&self) -> SimulationSnapshot<EnginePayload> {
@@ -402,14 +389,6 @@ impl Simulator {
             history_limit: self.history_limit,
         }
     }
-}
-
-fn has_queued_action(timeline: &Timeline<EnginePayload>) -> bool {
-    timeline.iter_pending_events().any(|event| {
-        event.kind == Kind::ActionAccepted
-            && matches!(&event.payload, Some(EnginePayload::Action(payload))
-                if payload.accepted_timestamp > payload.request.timestamp + TIME_EPSILON)
-    })
 }
 
 fn handle_event(
@@ -441,25 +420,29 @@ fn handle_event(
     match event.kind {
         Kind::ActionAccepted => {
             let payload = action_payload(event)?;
-            rules.apply_action_timing(
-                &mut next,
-                &payload.skill,
-                payload.timing.effective_gcd_seconds,
-                payload.timing.actual_cast_seconds,
-                Some(payload.request.timestamp),
-            )?;
+            next.window.accept(
+                payload.action_instance_id,
+                next.time(),
+                payload.skill.kind,
+                &payload.timing,
+                payload.request.timestamp,
+            );
+            rules.system.consume_cooldown(&mut next, &payload.skill);
+            if payload.skill.kind == ActionKind::Gcd {
+                rules
+                    .job
+                    .consume_timing_resources(&mut next, &payload.skill)?;
+            }
             schedule.push(action_event(
                 payload,
-                event.timestamp + payload.timing.effect_delay_seconds,
+                payload.timing.effect_at(event.timestamp),
                 Kind::ActionEffect,
                 Priority::ConfirmedActionEffect,
             ));
-            if payload.timing.actual_cast_seconds
-                > payload.timing.effect_delay_seconds + TIME_EPSILON
-            {
+            if payload.timing.has_separate_cast_completion() {
                 schedule.push(action_event(
                     payload,
-                    event.timestamp + payload.timing.actual_cast_seconds,
+                    payload.timing.cast_ends_at(event.timestamp),
                     Kind::CastCompleted,
                     Priority::DecisionBoundary,
                 ));
@@ -468,7 +451,7 @@ fn handle_event(
         Kind::ActionEffect => {
             let payload = action_payload(event)?;
             rules.apply_action_effect(&payload.request_state, &mut next, &payload.skill)?;
-            let completed = rules.capture_model_frame(&next, has_queued_action(timeline))?;
+            let completed = rules.capture_model_frame(&next)?;
             next.last_completed_decision_after = Some(completed.clone());
             if next.last_decision_id == Some(payload.action_instance_id) {
                 next.last_decision_after = Some(completed);
@@ -481,8 +464,9 @@ fn handle_event(
                 ActionHistoryMetadata {
                     action_instance_id: payload.action_instance_id,
                     request_timestamp: payload.request.timestamp,
-                    cast_completed_timestamp: payload.accepted_timestamp
-                        + payload.timing.actual_cast_seconds,
+                    cast_completed_timestamp: payload
+                        .timing
+                        .cast_ends_at(payload.accepted_timestamp),
                     effect_timestamp: event.timestamp,
                     model_state: payload.model_state.clone(),
                 },
@@ -494,33 +478,25 @@ fn handle_event(
                 }
             }
         }
-        Kind::PlayerDeath => {
-            cancel.extend(
-                timeline
-                    .iter_pending_events()
-                    .filter(|pending| {
-                        matches!(
-                            pending.kind,
-                            Kind::ActionAccepted | Kind::ActionEffect | Kind::CastCompleted
-                        )
-                    })
-                    .map(|pending| pending.sequence),
-            );
-            rules.apply_death(&mut next)?;
-            next.cast_ends_at = next.time();
-            next.weave_ends_at = next.time();
-            next.ogcds_weaved = 0;
-            next.last_decision_id = None;
-            next.last_decision_after = next.last_completed_decision_after.clone();
-        }
-        Kind::SceneChanged | Kind::PlayerRevived => {
+        Kind::SceneChanged | Kind::PlayerRevived | Kind::PlayerDeath => {
             if let Some(EnginePayload::External(external)) = &event.payload {
                 rules.system.apply_external_event(&mut next, external)?;
             } else if event.kind == Kind::SceneChanged {
                 rules.system.apply_scene_deadline(&mut next, event);
             }
+            if event.kind == Kind::PlayerDeath {
+                rules.job.on_death(&mut next)?;
+                cancel.extend(
+                    timeline
+                        .iter_pending_events()
+                        .filter(|pending| matches!(pending.payload, Some(EnginePayload::Action(_))))
+                        .map(|pending| pending.sequence),
+                );
+                next.last_decision_id = None;
+                next.last_decision_after = next.last_completed_decision_after.clone();
+            }
         }
-        Kind::GcdReady => rules.system.settle_gcd_ready(&mut next, event),
+        Kind::GcdReady => next.window.settle(event.timestamp),
         Kind::CooldownChargeReady => {
             let skill = rules.resolve_skill(
                 event

@@ -325,7 +325,7 @@ def test_real_incremental_replay_matches_full_context_and_transfers_each_history
     assert [sample["source_step"] for sample in incremental["samples"]] == [1, 2, 3, 3, 4, 4]
     contexts = [sample["context"] for sample in incremental["samples"]]
     # 末次请求尚未生效，此刻完整观测的历史恰好覆盖全部样本。
-    observation = cs_backend.observe_at(9.5, format="vector", next_observation_timestamp=12.0)
+    observation = cs_backend.observe_at(9.5, format="vector")
     full = rewrite_scene_player_state(
         observation.context, scene_state_at=SceneFactScheduler(fight["scene_context"]).state_at,
     )
@@ -414,7 +414,7 @@ def test_replay_history_is_independent_of_later_bridge_observations(cs_backend, 
     baseline = deepcopy(payload)
 
     def observe():
-        return cs_backend.observe_at(10.0, format="vector", next_observation_timestamp=10.0).context
+        return cs_backend.observe_at(10.0, format="vector").context
 
     first, second = observe(), observe()
     original = deepcopy(second)
@@ -434,7 +434,7 @@ def test_compile_builds_full_history_bank_without_read_window():
     vocab = SkillVocab.build_from_job_tag(reader.job_tag)
     bank = build_history_bank(reader, normalizer=None, skill_vocab=vocab,
                               skill_feature_names=reader.skill_feature_names,
-                              int_dtype=torch.int32, float_dtype=torch.float32)
+                              int_dtype=torch.int32)
     assert bank["skill_ids"].shape[0] == 6
     sample = make_sample_builder(reader, history_bank=bank).build(reader, 5)
     assert sample["history_length"] == 5
@@ -448,7 +448,7 @@ def _bank_for_payload(payload):
         reader, normalizer=None,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
         skill_feature_names=reader.skill_feature_names,
-        int_dtype=torch.int32, float_dtype=torch.float32,
+        int_dtype=torch.int32,
     )
 
 
@@ -511,7 +511,7 @@ def test_raw_state_bank_preserves_signed_mp_bool_and_damage_deltas_without_norma
         reader, normalizer=normalizer,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
         skill_feature_names=reader.skill_feature_names,
-        int_dtype=torch.int32, float_dtype=torch.bfloat16,
+        int_dtype=torch.int32,
     )
     assert bank["state_abs_values"].dtype == bank["state_delta_values"].dtype == torch.float32
     assert bank["state_abs_values"][1].tolist() == [1.0, 10000.0, 0.0, 50000.0, 50020.0]
@@ -561,6 +561,6 @@ def test_raw_scene_cache_keeps_windows_beyond_old_normalization_time_limit():
         targetable_tokens=[targetable_window_token(1800.0, 2400.0, targetable=True, segment_kind="combat")],
     )
     reader = TrainingSourceReader(payload)
-    sample = make_sample_builder(reader, float_dtype=torch.bfloat16).build(reader, 0)
+    sample = make_sample_builder(reader).build(reader, 0)
     assert sample["scene_vectors"].dtype == torch.float32
     assert sample["scene_vectors"][0, :3].tolist() == [1800.0, 2400.0, 600.0]

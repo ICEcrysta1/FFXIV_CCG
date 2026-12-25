@@ -268,7 +268,7 @@ pub(crate) fn initial_state(rules: &EngineRules, input: &Value) -> CombatState {
 }
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("engine.json")).unwrap()
+    crate::lib_test::window_fixture(include_str!("engine.json"))
 }
 
 fn context_projection(context: &StateContext) -> Value {
@@ -308,9 +308,9 @@ fn state_projection(simulator: &Simulator, previous_cursor: u64) -> Value {
         "model_request":frame(entry.model_state.as_ref().map(|model| model.request_state.as_ref())),
     })).collect::<Vec<_>>();
     json!({
-        "time": state.time(), "mp": state.mp, "gcd_index": state.gcd_index,
-        "cast_ends_at": state.cast_ends_at, "gcd_ready_at": state.gcd_ready_at,
-        "weave_ends_at": state.weave_ends_at, "ogcds_weaved": state.ogcds_weaved,
+        "time": state.time(), "mp": state.mp, "gcd_index": state.window.gcd_index(),
+        "cast_ends_at": state.window.cast_ends_at(), "gcd_ready_at": state.window.gcd_ready_at(),
+        "ogcds_weaved": state.window.ogcds_weaved(),
         "is_dead": state.is_dead, "boss_targetable": state.boss_targetable(),
         "is_moving": state.is_moving, "target_count": state.target_count,
         "cumulative_potency": state.cumulative_potency, "current_potency": state.current_potency,
@@ -321,7 +321,7 @@ fn state_projection(simulator: &Simulator, previous_cursor: u64) -> Value {
         "dots": state.dots.iter().map(|(key,dot)| (key,json!({
             "expires_at": dot.expires_at,"next_tick_at": dot.next_tick_at,"potency_per_tick": dot.potency_per_tick,
         }))).collect::<BTreeMap<_,_>>(),
-        "history_cursor": simulator.history_cursor(), "has_queued_action": simulator.has_queued_action(),
+        "history_cursor": simulator.history_cursor(), "has_queued_action": state.window.has_queued_action(),
         "next_scheduled_event_time": simulator.next_scheduled_event_time(),
         "pending": simulator.create_snapshot().pending_events.iter().map(|event| json!({
             "time":event.timestamp,"kind":format!("{:?}",event.kind),"owner":event.owner_key,
@@ -351,8 +351,11 @@ fn execute(
                     skill_key: skill().into(),
                 },
                 input["cast_override"].as_f64(),
+                None,
             )?;
+            assert_eq!(result.kind, simulator.rules().resolve_skill(skill())?.kind);
             let mut projection = serde_json::to_value(&result).unwrap();
+            projection.as_object_mut().unwrap().remove("kind");
             projection
                 .as_object_mut()
                 .unwrap()
@@ -448,9 +451,11 @@ fn context_boundaries_preserve_order_and_at_least_csharp_precision() {
             .unwrap();
         state.mp = input["mp"].as_i64().unwrap() as i32;
         state.base_gcd = input["base_gcd"].as_f64();
-        state.gcd_ready_at = input["gcd_ready_at"].as_f64().unwrap();
-        state.cast_ends_at = input["cast_ends_at"].as_f64().unwrap();
-        state.weave_ends_at = input["weave_ends_at"].as_f64().unwrap();
+        state.window = serde_json::from_value(json!({
+            "gcd_index": 0, "weaves": 0,
+            "cast_ends_at": input["cast_ends_at"], "gcd_ready_at": input["gcd_ready_at"],
+        }))
+        .unwrap();
         state.next_downtime_starts_at = input["next_downtime"].as_f64();
         state.set_downtime_remaining(input["downtime_remaining"].as_f64().unwrap());
         state.cumulative_potency = input["target"]["cumulative_potency"].as_f64().unwrap();
@@ -514,6 +519,14 @@ fn context_boundaries_preserve_order_and_at_least_csharp_precision() {
                 }
             }
         }
-        assert_equivalent(&case["result"], &actual, input["name"].as_str().unwrap());
+        let mut expected = case["result"].clone();
+        // 读条到 100.5 秒，GCD 在 101.25 秒就绪。
+        expected["player"]["weave_window_seconds"] = json!(0.75);
+        expected["player"]["weave_window_gcds"] = json!(if state.base_gcd.unwrap_or(0.0) > 0.0 {
+            0.3
+        } else {
+            0.0
+        });
+        assert_equivalent(&expected, &actual, input["name"].as_str().unwrap());
     }
 }

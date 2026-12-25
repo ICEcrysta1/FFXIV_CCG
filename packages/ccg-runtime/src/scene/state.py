@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import struct
 from bisect import bisect_right
 from dataclasses import asdict, dataclass
 from functools import lru_cache
@@ -51,7 +50,7 @@ class SceneFact:
 
 
 class SceneStateLookup:
-    """只读执行视图：端点按已有 raw FP32 表达投影，绝不回写 scene token。"""
+    """只读执行视图：时间端点与状态机共用原始双精度值。"""
 
     def __init__(self, scene_context: dict[str, object] | None):
         self.targetable_windows = _windows(scene_context, TARGETABLE_WINDOW_CONTEXT_KEY, "targetable")
@@ -79,8 +78,8 @@ class SceneStateLookup:
             count = _active_window(counts, timestamp)
             return SceneState(
                 is_moving=_active_end(movements, timestamp) is not None,
-                next_downtime_eta=round(eta, 4),
-                downtime_remaining=round(downtime_remaining, 4),
+                next_downtime_eta=eta,
+                downtime_remaining=downtime_remaining,
                 boss_targetable=boss_targetable,
                 target_count=1 if count is None else int(count[2]),
                 raid_buff_end=_active_end(raid_buffs, timestamp),
@@ -247,17 +246,6 @@ def _finite_number(value, label: str) -> float:
     return float(value)
 
 
-def _fp32(value, label: str) -> float:
-    number = _finite_number(value, label)
-    try:
-        projected = struct.unpack("f", struct.pack("f", number))[0]
-    except OverflowError as exc:
-        raise ValueError(f"{label} must be finite FP32") from exc
-    if not math.isfinite(projected):
-        raise ValueError(f"{label} must be finite FP32")
-    return projected
-
-
 def _windows(scene_context, context_key: str, value_key: str | None = None) -> tuple:
     window = scene_context.get(context_key) if isinstance(scene_context, dict) else None
     if window is None:
@@ -277,9 +265,9 @@ def _windows(scene_context, context_key: str, value_key: str | None = None) -> t
     for token in tokens:
         if not isinstance(token, (list, tuple)) or len(token) != len(keys):
             raise ValueError(f"{context_key} token width mismatch")
-        values = [_fp32(value, f"{context_key}.{key}") for key, value in zip(keys, token, strict=True)]
+        values = [_finite_number(value, f"{context_key}.{key}") for key, value in zip(keys, token, strict=True)]
         start, end = (values[positions[key]] for key in ("start_offset_seconds", "end_offset_seconds"))
-        if float(token[positions["start_offset_seconds"]]) > float(token[positions["end_offset_seconds"]]):
+        if start > end:
             raise ValueError(f"{context_key} requires start <= end")
         value = None if value_key is None else values[positions[value_key]]
         if value_key == "targetable" and value not in (0.0, 1.0):

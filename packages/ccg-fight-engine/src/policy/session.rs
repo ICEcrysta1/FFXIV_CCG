@@ -97,7 +97,6 @@ impl PolicySession {
         simulator: &mut Simulator,
         timestamp: f64,
         action_key: &str,
-        next_observation_timestamp: f64,
     ) -> Result<PolicyDecision, String> {
         let action = self.registry.get(action_key)?.clone();
         if !timestamp.is_finite() || (simulator.time() - timestamp).abs() > TIME_EPSILON {
@@ -106,18 +105,14 @@ impl PolicySession {
                 simulator.time()
             ));
         }
-        if !next_observation_timestamp.is_finite() || next_observation_timestamp < timestamp {
-            return Err(
-                "next observation timestamp must be finite and at or after the decision".into(),
-            );
-        }
         let before = simulator.get_state_without_history();
-        let (model_state, history_sequence) =
-            simulator.record_model_decision(reserve_decision_id()?, &before, true)?;
+        let model_state = simulator.capture_model_state()?;
+        let history_sequence =
+            simulator.record_policy_decision(reserve_decision_id()?, &model_state)?;
         let decision = PolicyDecision {
             action,
             timestamp,
-            gcd_index: before.gcd_index,
+            gcd_index: before.window.gcd_index(),
             state_after: before.clone_without_history(),
             state_before: before,
             model_state,
@@ -149,39 +144,26 @@ impl PolicySession {
         fork
     }
 
-    pub fn build_vector_context(
-        &mut self,
-        simulator: &Simulator,
-        next_observation_timestamp: f64,
-    ) -> Result<Value, String> {
-        self.build_context(simulator, next_observation_timestamp, HistoryWindow::Full)
+    pub fn build_vector_context(&mut self, simulator: &Simulator) -> Result<Value, String> {
+        self.build_context(simulator, HistoryWindow::Full)
+            .map(|(context, _)| context)
     }
 
     pub fn build_vector_delta_context(
         &mut self,
         simulator: &Simulator,
-        next_observation_timestamp: f64,
         after_sequence: u64,
     ) -> Result<Value, String> {
-        self.build_context(
-            simulator,
-            next_observation_timestamp,
-            HistoryWindow::Delta(after_sequence, None),
-        )
+        self.build_context(simulator, HistoryWindow::Delta(after_sequence, None))
+            .map(|(context, _)| context)
     }
 
     pub(crate) fn build_context(
         &mut self,
         simulator: &Simulator,
-        next_observation_timestamp: f64,
         history: HistoryWindow<'_>,
-    ) -> Result<Value, String> {
+    ) -> Result<(Value, ModelStateSnapshot), String> {
         let state = simulator.get_state();
-        if !next_observation_timestamp.is_finite() || next_observation_timestamp < state.time() {
-            return Err(
-                "next observation timestamp must be finite and at or after current time".into(),
-            );
-        }
         let (after_sequence, first_action, first_wait) = match &history {
             HistoryWindow::Full => (None, 0, 0),
             HistoryWindow::Delta(after, Some(cursor)) if *after >= cursor.sequence() => {
@@ -246,7 +228,8 @@ impl PolicySession {
                 .iter()
                 .map(|action| (action.key.clone(), action.value)),
         );
-        let current = compose(&simulator.capture_model_state(&state)?, &self.registry)?;
+        let snapshot = simulator.capture_model_state()?;
+        let current = compose(&snapshot, &self.registry)?;
         let actions = &state.history[first_action..];
         let waits = &self.entries[first_wait..];
         let mut merged = Vec::with_capacity(actions.len() + waits.len());
@@ -363,7 +346,7 @@ impl PolicySession {
             cursor.actions = state.history.len();
             cursor.waits = self.entries.len();
         }
-        Ok(output)
+        Ok((output, snapshot))
     }
 }
 

@@ -12,7 +12,7 @@ class _FakeBackend:
 
     def __init__(self, *, job_tag: str):
         self.job_tag = job_tag
-        self.timestamp = 0.0
+        self.ready = 0.0
         self.calls: list[tuple[str, object]] = []
         self.__class__.instances.append(self)
 
@@ -27,9 +27,8 @@ class _FakeBackend:
         timestamp: float,
         *,
         format: str = "seconds",
-        next_observation_timestamp: float | None = None,
     ) -> SimpleNamespace:
-        self.calls.append(("observe_at", (timestamp, format, next_observation_timestamp)))
+        self.calls.append(("observe_at", (timestamp, format)))
         if format == "vector":
             return SimpleNamespace(
                 context={
@@ -39,10 +38,12 @@ class _FakeBackend:
                 }
             )
         return SimpleNamespace(
+            timestamp=timestamp,
+            next_scheduled_event_time=None,
             context={
-                "time_seconds": self.timestamp,
-                "cast_remaining_seconds": 2.5,
-                "gcd_remaining_seconds": 2.5,
+                "time_seconds": timestamp,
+                "cast_remaining_seconds": 0.0,
+                "gcd_remaining_seconds": max(0, self.ready - timestamp),
                 "mp": 0,
                 "astral_fire": 3,
                 "umbral_ice": 0,
@@ -52,18 +53,11 @@ class _FakeBackend:
             }
         )
 
-    def submit_action(self, timestamp: float, action: str) -> SimpleNamespace:
+    def submit_action(self, timestamp: float, action: str, **kwargs) -> SimpleNamespace:
         self.calls.append(("submit_action", (timestamp, action)))
-        return SimpleNamespace(
-            accepted=True,
-            accepted_timestamp=timestamp,
-            reason="",
-        )
-
-    def advance_to(self, timestamp: float) -> SimpleNamespace:
-        self.calls.append(("advance_to", timestamp))
-        self.timestamp = timestamp
-        return SimpleNamespace(timestamp=timestamp)
+        accepted = max(self.ready, timestamp)
+        self.ready = accepted + 2.5
+        return SimpleNamespace(accepted=True, accepted_timestamp=accepted, is_gcd=True)
 
 
 class _FakeEngine:
@@ -90,7 +84,7 @@ def test_list_actions_uses_vector_observation(monkeypatch, capsys):
 
     assert capsys.readouterr().out.splitlines() == ["fire_iii"]
     calls = _FakeBackend.instances[0].calls
-    assert calls == [("observe_at", (0.0, "vector", 0.0))]
+    assert calls == [("observe_at", (0.0, "vector"))]
 
 
 def test_smoke_uses_absolute_time_protocol(monkeypatch, capsys):
@@ -101,7 +95,7 @@ def test_smoke_uses_absolute_time_protocol(monkeypatch, capsys):
     main.main()
 
     output = json.loads(capsys.readouterr().out)
-    assert output["time"] == 15.0
+    assert output["time"] == 14.95
     calls = _FakeBackend.instances[0].calls
     assert sum(call[0] == "submit_action" for call in calls) == 6
     assert not any(call[0] in {"step", "advance", "format_vector_state"} for call in calls)

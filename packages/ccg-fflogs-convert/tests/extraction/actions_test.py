@@ -178,7 +178,7 @@ def test_detect_gcd_from_logs_unscales_black_mage_haste_window():
             gcd_detection=gcd_detection,
             haste_multiplier=0.85,
         )
-        == 2.42
+        == 2.055 / 0.85
     )
 
 

@@ -70,7 +70,7 @@ FFXIV_CCG/
 │   │   ├── training/
 │   │   │   ├── history_bank_test.py                  增量前缀与完整观测逐行对照、历史行共享与后续引擎观测隔离
 │   │   │   ├── sample_builder_test.py                死亡标记、变长场景、跨分片批量编码与列损坏校验
-│   │   │   └── replay_samples_test.py                动作排队、策略等待、死亡重置、场景同步、停手边界和标签泄漏检测
+│   │   │   └── replay_samples_test.py                动作排队、真实插入与等待的在线时钟一致性、死亡重置、场景同步、停手边界和标签泄漏检测
 │   │   ├── config_test.py                            职业配置、GCD 探针与移动阈值
 │   │   └── pipeline_test.py                          转换时保留完整战斗与长停手区间，依据真实施法时长标注移动
 │   ├── ccg-fflogs-download/tests/                    FFLogs 下载测试，目录和 *_test.py 文件名对应包内 src/
@@ -89,6 +89,8 @@ FFXIV_CCG/
 │   │   └── io/
 │   │       ├── filenames_test.py                    下载文件名构造及路径字符隔离
 │   │       └── urls_test.py                         FFLogs 报告 URL 解析
+│   ├── ccg-gcd-ogcd/tests/timing_test.rs            固定种子、插入余量和读条结束边界
+│   ├── ccg-gcd-ogcd/tests/window_test.rs            动作队列、插入上限、读条和死亡重置
 │   ├── ccg-fight-engine/tests/                      核心集成测试，目录与 src/ 对应，JSON 基线与读取它的测试同目录
 │   │   ├── mod.rs                                   Cargo 的 lib_test 入口，只声明模块和重导出
 │   │   ├── lib_test.rs                              从包清单目录定位仓库根目录，逐字段比较基线
@@ -247,14 +249,14 @@ FFXIV_CCG/
 │   │   ├── parity_test.py                            PT/ORT 逐决策验收、失败轨迹审计、容差校验和多场景报告登记
 │   │   ├── pps_test.py                               模拟时长、逐场 PPS、直接与 DoT 威力累计、当前状态 GCD 恢复和固定动作顺序校验
 │   │   ├── replay_test.py                            解码、KV cache、历史消融、事件推进和共享会话生命周期
-│   │   ├── scheduler_test.py                         绝对时间推进、场景边界同步、读条及 GCD 与 oGCD 调度
 │   │   └── state_refactor_non_state_baseline.json.br 重构前的引擎输出、历史数据和模型非状态输入及对应源码哈希
 │   ├── ccg-runtime/tests/                            共享运行工具测试
 │   │   ├── data/                                     数据文件与目录测试
 │   │   │   ├── file_inventory_test.py                持久校验复用、依赖变化、索引损坏回退和增量校验
 │   │   │   └── layout_test.py                        数据阶段路径映射、文件发现和百分位区间校验
 │   │   ├── engine/                                   进程内引擎接口测试
-│   │   │   └── backend_test.py                       动作校验、读条覆盖、全量与增量观测一致性、批量回放包隔离、多线程共享引擎和队列生命周期
+│   │   │   ├── backend_test.py                       动作校验、读条覆盖、全量与增量观测一致性、批量回放包隔离、多线程共享引擎和队列生命周期
+│   │   │   └── scheduler_test.py                     绝对时间推进、场景边界同步、读条及 GCD 与 oGCD 调度
 │   │   ├── onnx/                                     ONNX Runtime 推理接口测试
 │   │   │   └── session_test.py                       执行提供程序选择、回退限制、TF32 配置及会话启动错误
 │   │   └── scene/                                    场景事实与状态调度测试

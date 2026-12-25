@@ -17,7 +17,7 @@ class TimelinePoint:
 class ActionSubmissionResult:
     """一次动作提交的轻量结果。
 
-    不含技能类型与实际占用时长：调用方按需从自己的 skill_book 判定 gcd/ogcd。
+    is_gcd 由引擎按实际技能定义返回。
     `queued=True` 时 `accepted_timestamp > request_timestamp`，动作在 `effect_timestamp`
     才生效，调用方推进时不能用 `accepted + 读条` 自行推算。
     """
@@ -30,6 +30,7 @@ class ActionSubmissionResult:
     accepted_timestamp: float | None
     effect_timestamp: float | None
     next_scheduled_event_time: float | None
+    is_gcd: bool
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,6 @@ class ExternalEventResult:
 class PolicyDecisionResult:
     action: str
     timestamp: float
-    next_observation_timestamp: float
     gcd_index: int
 
 

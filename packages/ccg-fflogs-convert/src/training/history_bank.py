@@ -58,7 +58,6 @@ def build_history_bank(
     skill_vocab,
     skill_feature_names: tuple[str, ...],
     int_dtype,
-    float_dtype,
 ) -> dict[str, object]:
     """一次性编码一个 source 的历史行，供样本通过 end/length 引用。
 
@@ -191,10 +190,10 @@ def build_history_bank(
         "state_delta_reset_mask": state_delta_reset_mask,
         "state_skill_state": torch.cat((torch.zeros((1, state_matrix.skill_state.shape[-1]), dtype=torch.float32), state_matrix.skill_state), dim=0),
         "action_keys": tuple(action_keys),
-        "skill_potencies": torch.tensor(skill_potencies, dtype=float_dtype),
+        "skill_potencies": torch.tensor(skill_potencies, dtype=torch.float32),
         "cumulative_dot_potencies": torch.tensor(
             cumulative_dot_potencies,
-            dtype=float_dtype,
+            dtype=torch.float32,
         ),
     }
 

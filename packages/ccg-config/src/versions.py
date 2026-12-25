@@ -11,7 +11,7 @@ FIGHT_DATA_SCHEMA_VERSION = 5
 FILE_INVENTORY_VERSION = 1
 
 TRAINING_SOURCE_FORMAT = "raw_training_source_v1"
-TRAINING_SAMPLE_SCHEMA_VERSION = 12
+TRAINING_SAMPLE_SCHEMA_VERSION = 13
 # 布局决定分片如何解码，转换语义决定是否需要从日志重建缓存。
 CACHE_FORMAT = "raw_json_compiled_samples_v27"
 COLUMN_SHARD_LAYOUT = "columns_v2"

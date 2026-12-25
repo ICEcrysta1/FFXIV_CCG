@@ -53,6 +53,7 @@ fn operation(
                     skill_key: input["skill"].as_str().unwrap().into(),
                 },
                 input["cast_override"].as_f64(),
+                None,
             )?;
             json!({"accepted":r.accepted,"queued":r.queued,"reason":r.reason,"accepted_timestamp":r.accepted_timestamp,"effect_timestamp":r.effect_timestamp})
         }
@@ -65,16 +66,15 @@ fn operation(
                 sim,
                 input["timestamp"].as_f64().unwrap(),
                 input["key"].as_str().unwrap(),
-                input["next"].as_f64().unwrap(),
             )?;
             json!({"history_sequence":r.history_sequence,"timestamp":r.timestamp,"gcd_index":r.gcd_index,"before_mp":r.state_before.mp,"after_mp":r.state_after.mp,
                 "before_time":r.state_before.time(),"after_time":r.state_after.time(),"before_history":r.state_before.history.len(),"after_history":r.state_after.history.len()})
         }
         "capture" => {
             if let Some(after) = input["after"].as_u64() {
-                policy.build_vector_delta_context(sim, input["next"].as_f64().unwrap(), after)?
+                policy.build_vector_delta_context(sim, after)?
             } else {
-                policy.build_vector_context(sim, input["next"].as_f64().unwrap())?
+                policy.build_vector_context(sim)?
             }
         }
         "snapshot" => {
@@ -97,19 +97,19 @@ fn operation(
             let mut fork_sim = sim.fork();
             let mut fork_policy = policy.fork();
             let time = fork_sim.time();
-            fork_policy.record(&mut fork_sim, time, "ogcd_wait", 6.0)?;
-            json!({"original":policy.build_vector_context(sim,6.0)?,"fork":fork_policy.build_vector_context(&fork_sim,6.0)?,"fork_state":policy_summary(&fork_sim,&fork_policy)})
+            fork_policy.record(&mut fork_sim, time, "ogcd_wait")?;
+            json!({"original":policy.build_vector_context(sim)?,"fork":fork_policy.build_vector_context(&fork_sim)?,"fork_state":policy_summary(&fork_sim,&fork_policy)})
         }
         "pair_restore_record" => {
             let paired_sim = sim.create_snapshot();
             let paired_policy = policy.create_snapshot();
             let time = sim.time();
-            policy.record(sim, time, "ogcd_wait", 6.0)?;
-            let first = policy.build_vector_context(sim, 6.0)?;
+            policy.record(sim, time, "ogcd_wait")?;
+            let first = policy.build_vector_context(sim)?;
             sim.restore_snapshot(&paired_sim)?;
             policy.restore_snapshot(&paired_policy);
-            policy.record(sim, time, "ogcd_wait", 6.0)?;
-            json!({"first":first,"restored":policy.build_vector_context(sim,6.0)?})
+            policy.record(sim, time, "ogcd_wait")?;
+            json!({"first":first,"restored":policy.build_vector_context(sim)?})
         }
         "corrupt" => {
             let original = policy.create_snapshot();
@@ -127,7 +127,7 @@ fn operation(
                 }
             };
             policy.restore_snapshot(&bad);
-            let rejected = policy.build_vector_delta_context(sim, 100.0, 0).is_err();
+            let rejected = policy.build_vector_delta_context(sim, 0).is_err();
             policy.restore_snapshot(&original);
             json!({"error":rejected})
         }
@@ -171,29 +171,18 @@ fn policy_record_rejects_invalid_times_without_mutation() {
         let rules = rules(&baseline, limit);
         let mut sim = Simulator::new(rules, -2.0, None).unwrap();
         let mut policy = PolicySession::new(policy_registry(&baseline, true), limit);
-        let first = policy.record(&mut sim, -2.0, "ogcd_wait", -1.0).unwrap();
+        let first = policy.record(&mut sim, -2.0, "ogcd_wait").unwrap();
         let simulator_before = sim.create_snapshot();
         let policy_before = policy.create_snapshot();
-        for (timestamp, next) in [
-            (f64::NAN, -1.0),
-            (f64::INFINITY, -1.0),
-            (f64::NEG_INFINITY, -1.0),
-            (-2.0, f64::NAN),
-            (-2.0, f64::INFINITY),
-            (-2.0, f64::NEG_INFINITY),
-            (-3.0, -1.0),
-            (-2.0, -3.0),
-        ] {
+        for timestamp in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -3.0] {
             assert!(
-                policy
-                    .record(&mut sim, timestamp, "ogcd_wait", next)
-                    .is_err(),
-                "timestamp={timestamp}, next={next}, limit={limit:?}"
+                policy.record(&mut sim, timestamp, "ogcd_wait").is_err(),
+                "timestamp={timestamp}, limit={limit:?}"
             );
             assert_eq!(simulator_before, sim.create_snapshot());
             assert_eq!(policy_before, policy.create_snapshot());
         }
-        let second = policy.record(&mut sim, -2.0, "ogcd_wait", -2.0).unwrap();
+        let second = policy.record(&mut sim, -2.0, "ogcd_wait").unwrap();
         assert_eq!(first.history_sequence + 1, second.history_sequence);
     }
 }
@@ -210,14 +199,15 @@ fn policy_composition_preserves_frozen_skill_charges_and_adds_wait_state() {
                 timestamp: 0.0,
                 skill_key: "charge".into(),
             },
+            None,
             None
         )
         .unwrap()
         .accepted
     );
-    policy.record(&mut sim, 0.0, "ogcd_wait", 1.0).unwrap();
+    policy.record(&mut sim, 0.0, "ogcd_wait").unwrap();
     sim.advance_to(3.0).unwrap();
-    let output = policy.build_vector_context(&sim, 3.0).unwrap();
+    let output = policy.build_vector_context(&sim).unwrap();
     let keys = output["state_history_context"]["skill_state_feature_keys"]
         .as_array()
         .unwrap();

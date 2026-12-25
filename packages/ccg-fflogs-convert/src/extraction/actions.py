@@ -10,8 +10,6 @@ from ccg_contracts.game import ActionKind
 from ccg_contracts.scene import SCENE_EPSILON, SLIDECAST_WINDOW_SECONDS
 from ccg_fflogs_convert.config import GcdDetectionConfig
 
-from ..timing import round_time
-
 MOVE_DIST_THRESHOLD = 3.0
 
 POTION_BUFF_ID = 1000049
@@ -279,8 +277,8 @@ def _resolve_request_timing(
             )
             request_timestamp = effect_timestamp - request_lead
 
-        action["actual_cast_seconds"] = round_time(cast_seconds)
-        action["request_timestamp"] = round_time(request_timestamp)
+        action["actual_cast_seconds"] = cast_seconds
+        action["request_timestamp"] = request_timestamp
         action["cast_timing_source"] = source
 
 
@@ -345,8 +343,8 @@ def _stabilize_request_order(
                     f"delta={adjustment:.4f}, window={action_queue_window_seconds:.4f}"
                 )
             request = previous_request
-            action["request_timestamp"] = round_time(request)
-        action["request_order_adjustment_seconds"] = round_time(adjustment)
+            action["request_timestamp"] = request
+        action["request_order_adjustment_seconds"] = adjustment
         previous_request = request
 
 
@@ -463,9 +461,9 @@ def detect_gcd_from_logs(
             if not any(start <= timestamp <= end for start, end in ley_lines_periods)
         ]
         if len(normal_duration_candidates) > gcd_detection.min_gap_samples:
-            return round(statistics.median(normal_duration_candidates), 3)
+            return statistics.median(normal_duration_candidates)
     if normal_mode_ms is not None and len(normal_gaps) > gcd_detection.min_gap_samples:
-        return round(normal_mode_ms / 1000.0, 2)
+        return normal_mode_ms / 1000.0
 
     if haste_multiplier is not None:
         if haste_multiplier <= 0.0:
@@ -477,7 +475,7 @@ def detect_gcd_from_logs(
         )
         haste_mode_ms = _estimate_gcd_mode_ms(haste_gaps, gcd_detection)
         if haste_mode_ms is not None:
-            return round(haste_mode_ms / 1000.0 / haste_multiplier, 2)
+            return haste_mode_ms / 1000.0 / haste_multiplier
 
     gaps = _collect_gcd_gaps(
         fire_iv_timestamps,
@@ -487,7 +485,7 @@ def detect_gcd_from_logs(
     mode_ms = _estimate_gcd_mode_ms(gaps, gcd_detection)
     if mode_ms is None:
         return gcd_detection.fallback_seconds
-    return round(mode_ms / 1000.0, 2)
+    return mode_ms / 1000.0
 
 
 def _collect_gcd_gaps(

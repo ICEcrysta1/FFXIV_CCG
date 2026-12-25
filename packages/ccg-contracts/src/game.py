@@ -6,7 +6,7 @@ import math
 from collections.abc import Collection
 from dataclasses import dataclass
 from enum import Enum
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 from ccg_config.project import (
@@ -270,24 +270,41 @@ def resolve_registered_job_tags() -> tuple[str, ...]:
 @dataclass(frozen=True)
 class DecisionTiming:
     post_gcd_delay_seconds: float
+    instant_gcd_delay_seconds: float
     gcd_request_lead_seconds: float
     ogcd_interval_seconds: float
+    weave_reserve_seconds: float
+    max_jitter_seconds: float
+    jitter_seed: int
 
 
-@lru_cache(maxsize=1)
-def decision_timing() -> DecisionTiming:
-    """调用方从 YAML 读取决策时序，状态机不模拟动画锁。"""
-    config = read_yaml(DEFAULT_CONFIG_PATH)
-    values = config["decision_timing"]
+@cache
+def decision_timing(stage: str) -> DecisionTiming:
+    """按用途解析共用决策时钟，只把当前阶段的生效值交给引擎和缓存。"""
+    ogcd = read_yaml(DEFAULT_CONFIG_PATH.with_name("gcd-ogcd.yaml"))
+    values = ogcd["decision_timing"]
+    jitter = ogcd["ogcd_jitter"]
+    enabled = parse_strict_bool(jitter["enabled"][stage], field_name=f"ogcd_jitter.enabled.{stage}")
+    seed = jitter["seed"]
+    if type(seed) is not int or not 0 <= seed < 2**64:
+        raise ValueError("ogcd_jitter.seed must be an unsigned 64-bit integer")
     timing = DecisionTiming(
-        **{key: float(values[key]) for key in DecisionTiming.__dataclass_fields__}
+        post_gcd_delay_seconds=float(values["post_gcd_delay_seconds"]),
+        instant_gcd_delay_seconds=float(values["instant_gcd_delay_seconds"]),
+        gcd_request_lead_seconds=float(values["gcd_request_lead_seconds"]),
+        ogcd_interval_seconds=float(values["ogcd_interval_seconds"]),
+        weave_reserve_seconds=float(values["weave_reserve_seconds"]),
+        max_jitter_seconds=float(jitter["max_seconds"]) if enabled else 0.0,
+        jitter_seed=seed if enabled else 0,
     )
     if any(not math.isfinite(value) or value < 0 for value in vars(timing).values()):
         raise ValueError("decision_timing values must be finite and nonnegative")
-    if timing.ogcd_interval_seconds <= 0:
-        raise ValueError("ogcd_interval_seconds must be positive")
+    if timing.max_jitter_seconds >= min(
+        timing.post_gcd_delay_seconds, timing.instant_gcd_delay_seconds, timing.ogcd_interval_seconds,
+    ):
+        raise ValueError("ogcd_jitter.max_seconds must be smaller than every decision interval")
     if timing.gcd_request_lead_seconds > float(
-        config["engine_timing"]["action_queue_window_seconds"]
+        ogcd["engine_timing"]["action_queue_window_seconds"]
     ):
         raise ValueError("gcd_request_lead_seconds exceeds action queue window")
     return timing
@@ -297,7 +314,9 @@ def load_project_config(
     path: Path | None = None, *, job_tag: str | None = None
 ) -> ProjectConfig:
     """按总配置的注册路径加载系统和职业数据。"""
-    payload = read_yaml(path or DEFAULT_CONFIG_PATH)
+    path = path or DEFAULT_CONFIG_PATH
+    payload = read_yaml(path)
+    windows = read_yaml(path.with_name("gcd-ogcd.yaml"))
     runtime = payload["runtime"]
     tag = resolve_project_job_tag(explicit=job_tag)
     paths = _job_paths(runtime)
@@ -319,7 +338,7 @@ def load_project_config(
         runtime=settings,
         engine_timing=EngineTimingConfig(
             action_queue_window_seconds=float(
-                payload["engine_timing"]["action_queue_window_seconds"]
+                windows["engine_timing"]["action_queue_window_seconds"]
             ),
         ),
         engine_resources=EngineResourceConfig(

@@ -236,6 +236,7 @@ fn snapshots_vectors_tensors_and_cache_restoration_match_baseline() {
                             skill_key: input["skill"].as_str().unwrap().into(),
                         },
                         None,
+                        None,
                     )
                     .unwrap();
                 json!({"accepted":result.accepted,"queued":result.queued,"reason":result.reason})
@@ -268,7 +269,7 @@ fn snapshots_vectors_tensors_and_cache_restoration_match_baseline() {
             "capture" => {
                 let before = simulator.create_snapshot();
                 let state = simulator.get_state();
-                let current = simulator.capture_model_state(&state).unwrap();
+                let current = simulator.capture_model_state().unwrap();
                 let keys = rules.action_keys();
                 let values = rules.action_values(&state).unwrap();
                 let vector = output

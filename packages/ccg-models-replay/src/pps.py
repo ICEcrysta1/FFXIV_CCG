@@ -11,17 +11,15 @@ from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.engine.backend import InProcessBackend
+from ccg_runtime.engine.scheduler import (
+    DECISION_TIME_EPSILON,
+    DecisionScheduler,
+)
 from ccg_runtime.scene.state import SceneFactScheduler
 
 from .context import LiveBatchBuilder, SceneTemplateProvider
 from .parallel import ParallelRollouts, TrainingPolicyBackend
 from .replay import replay_potency_per_second
-from .scheduler import (
-    DECISION_TIME_EPSILON,
-    OGCD_WAIT_ACTION_KEY,
-    DecisionScheduler,
-    is_gcd_decision,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +122,7 @@ def evaluate_validation_pps(
     vocab,
     config,
     device: torch.device,
+    stage: str = "pps",
 ) -> dict[str, float]:
     """按验证副本执行模型自回归回放，并平均每个副本的最终 PPS。"""
     pps_config = config.pps
@@ -148,7 +147,7 @@ def evaluate_validation_pps(
             )
         with engine.create_backend(
             max_history=None,
-            actual_base_gcd=_infer_initial_base_gcd(reader, job_tag=data_spec.job_tag),
+            actual_base_gcd=reader.base_gcd,
             fight_remaining=fight_end_time - initial_time,
             initial_timestamp=initial_time,
         ) as backend:
@@ -169,6 +168,7 @@ def evaluate_validation_pps(
                 backend,
                 batcher,
                 scene=scene_provider.facts,
+                stage=stage,
                 initial_time=initial_time,
                 end_time=fight_end_time,
                 normalization=pps_config.normalization,
@@ -201,47 +201,6 @@ def evaluate_validation_pps(
     }
 
 
-def _infer_initial_base_gcd(reader, *, job_tag: str) -> float:
-    """从缓存的原始绝对请求状态读取基础 GCD，不从模型差分反推。"""
-    sample = reader.sample(0)
-    vector = sample.get("current_state_abs_values")
-    null_mask = sample.get("current_state_null_mask")
-    if vector is None or null_mask is None:
-        raise ValueError("validation PPS cache is missing initial current state")
-    schema = reader.schema
-    layout = schema.state_layout(reader.action_keys)
-    if tuple(vector.shape) != (layout.base_state_dim,):
-        raise ValueError("validation PPS current state width differs from schema")
-    slices = layout.group_slices
-    groups = {group.group_key: group.feature_keys for group in layout.base_groups}
-
-    def initial_value(group: str, feature: str) -> float:
-        keys = groups[group]
-        try:
-            index = slices[group].start + keys.index(feature)
-        except ValueError as exc:
-            raise ValueError(f"validation PPS initial state is missing {feature}") from exc
-        if bool(null_mask[index]):
-            raise ValueError(f"validation PPS initial state has null {feature}")
-        return float(vector[index])
-
-    base_gcd = initial_value("player_state", "request_state.current_gcd_seconds")
-    if job_tag == "black_mage":
-        status_feature = "request_state.job.ley_lines.active"
-        if status_feature not in groups.get("buff_state", ()):
-            raise ValueError("validation PPS initial state is missing Ley Lines status")
-        if initial_value("buff_state", status_feature) >= 0.5:
-            from ccg_contracts.game import load_project_config
-
-            multiplier = float(load_project_config(job_tag=job_tag).job.timing["ley_lines_haste_multiplier"])
-            if not math.isfinite(multiplier) or multiplier <= 0.0:
-                raise ValueError("invalid Ley Lines haste multiplier")
-            base_gcd /= multiplier
-    if not math.isfinite(base_gcd) or base_gcd <= DECISION_TIME_EPSILON:
-        raise ValueError(f"invalid initial base GCD recovered from cache: {base_gcd!r}")
-    return base_gcd
-
-
 def _training_policy(model, device, config, normalizer, schema, data_spec):
     encoder = ContextEncoder(normalizer, schema, layout=schema.state_layout(data_spec.action_keys)).to(device)
     return TrainingPolicyBackend(model, device=device, precision=config.precision, context_encoder=encoder)
@@ -268,6 +227,7 @@ def _run_rollout(
     scene: SceneFactScheduler | None = None,
     initial_time: float = 0.0,
     source_label: str = "none",
+    stage: str = "pps",
 ) -> PpsResult:
     """木桩和副本都按模拟时间推进，GCD 数仅用于诊断。"""
     if not math.isfinite(normalization) or normalization <= 0.0:
@@ -277,9 +237,9 @@ def _run_rollout(
         raise ValueError(f"PPS requires a positive replay window for {source_label}")
     max_actions = max(1024, int(duration * 32.0))
 
-    scheduler = DecisionScheduler(backend, scene)
+    scheduler = DecisionScheduler(backend, scene, stage=stage)
     state = scheduler.observe_at(initial_time)
-    output_gcds = 0
+    initial_gcd = state.context["gcd_index"]
     action_count = 0
     expected_action_keys = tuple(expected_action_keys)
 
@@ -295,30 +255,14 @@ def _run_rollout(
                 f"live={action_keys!r} cache={expected_action_keys!r}"
             )
         selected_index = _select_legal_action(policy, batch, action_keys)
-        if selected_index is None:
-            advanced = scheduler.advance_to_next_decision(state, end_time=end_time)
-            if advanced is None:
-                raise RuntimeError("PPS live state has no legal action")
-            state = advanced
-            continue
-        action_key = action_keys[selected_index]
-        if action_key == OGCD_WAIT_ACTION_KEY:
-            state = scheduler.advance_wait(state, end_time=end_time)
-            continue
-        action_kind = "gcd" if is_gcd_decision(state.context["gcd_remaining_seconds"]) else "ogcd"
-        previous_gcd_index = state.context["gcd_index"]
-        submission = backend.submit_action(state.timestamp, action_key)
-        if not submission.accepted:
-            raise RuntimeError(f"PPS action rejected: {action_key} ({submission.reason})")
-        state = scheduler.advance_submitted_action(state, submission, action_kind=action_kind, end_time=end_time)
-        if state.context["gcd_index"] > previous_gcd_index:
-            output_gcds += 1
+        action = None if selected_index is None else action_keys[selected_index]
+        state = scheduler.step(state, action, end_time=end_time)
 
     cumulative_potency, cumulative_dot_potency, elapsed, pps = replay_potency_per_second(state, initial_time)
     if pps is None:
         raise RuntimeError(f"PPS rollout made no time progress for {source_label}")
     return PpsResult(
-        output_gcds=output_gcds,
+        output_gcds=state.context["gcd_index"] - initial_gcd,
         cumulative_potency=cumulative_potency,
         cumulative_dot_potency=cumulative_dot_potency,
         duration_seconds=elapsed,

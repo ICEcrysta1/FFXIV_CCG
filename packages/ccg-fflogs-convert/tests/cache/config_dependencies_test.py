@@ -20,7 +20,7 @@ def config_root(tmp_path, monkeypatch):
     root = tmp_path / "project"
     paths = (
         "default.yaml", "system.yaml", "skills/black_mage.yaml", "schema.yaml",
-        "policy_actions.yaml", "convert_fflogs/default.yaml",
+        "gcd-ogcd.yaml", "convert_fflogs/default.yaml",
         "convert_fflogs/jobs/black_mage.yaml",
         "convert_fflogs/jobs/machinist.yaml",
         "skills/machinist.yaml", "precision.yaml", "policy/normalizer.yaml",
@@ -61,12 +61,12 @@ def rewrite(path: Path, keys: tuple[str, ...], value: object):
     ("convert_fflogs/default.yaml", ("convert_fflogs", "movement_detection", "speed_threshold"), 0.5, "convert_fflogs.movement_detection"),
     ("convert_fflogs/default.yaml", ("convert_fflogs", "gcd_detection_defaults", "min_probe_casts"), 5, "convert_fflogs.gcd_detection"),
     ("convert_fflogs/jobs/black_mage.yaml", ("gcd_detection", "probe_skill_cast_time_seconds"), 2.2, "convert_fflogs.gcd_detection"),
-    ("default.yaml", ("engine_timing", "action_queue_window_seconds"), 0.7, "engine"),
+    ("gcd-ogcd.yaml", ("engine_timing", "action_queue_window_seconds"), 0.7, "engine"),
     ("system.yaml", ("potency", "burst_potion_multiplier"), 1.09, "system"),
     ("system.yaml", ("mp_recovery", "revival_ratio"), 0.3, "system"),
     ("skills/black_mage.yaml", ("skills", "fire_iv", "potency"), 301, "job.black_mage"),
     ("schema.yaml", ("contracts", "slidecast_window_seconds"), 0.4, "schema"),
-    ("policy_actions.yaml", ("policy_actions", "ogcd_wait", "value"), 1.1, "policy_actions"),
+    ("gcd-ogcd.yaml", ("policy_actions", "ogcd_wait", "value"), 1.1, "policy_actions"),
     ("skills/black_mage.yaml", ("skills", "fire_iv", "value"), 1.2, "job.black_mage"),
 ])
 def test_semantic_yaml_changes_require_rebuild(config_root, filename, keys, value, dependency):
@@ -122,7 +122,6 @@ def test_read_side_training_settings_and_other_job_routing_are_excluded(config_r
     saved = dependencies()
     path = config_root / "config/default.yaml"
     rewrite(path, ("project", "version"), "9.9.9")
-    rewrite(path, ("decision_timing", "post_gcd_delay_seconds"), 0.9)
     rewrite(path, ("runtime", "job_configs", "machinist"), "missing-other-job.yaml")
     model_path = config_root / "config/models/black_mage/artzip/model.yaml"
     rewrite(model_path, ("model", "context_capacity"), 17)
@@ -153,7 +152,7 @@ def test_unrelated_yaml_is_not_loaded(config_root, filename):
     ("system.yaml", ("skills", "potion", "name")),
     ("skills/black_mage.yaml", ("job", "name")),
     ("skills/black_mage.yaml", ("skills", "fire_iv", "name")),
-    ("policy_actions.yaml", ("policy_actions", "ogcd_wait", "name")),
+    ("gcd-ogcd.yaml", ("policy_actions", "ogcd_wait", "name")),
     ("schema.yaml", ("description",)),
     ("system.yaml", ("description",)),
     ("skills/black_mage.yaml", ("description",)),
@@ -189,7 +188,7 @@ def test_schema_state_group_order_requires_rebuild(config_root):
 
 
 def test_policy_action_order_requires_rebuild(config_root):
-    path = config_root / "config/policy_actions.yaml"
+    path = config_root / "config/gcd-ogcd.yaml"
     payload = read_yaml(path)
     actions = payload["policy_actions"]
     actions["other_wait"] = {**actions["ogcd_wait"], "raw_id": -1}
@@ -224,7 +223,27 @@ def test_normalizer_and_precision_are_checked_by_existing_cache_signature(config
     normalized = signature()
     assert normalized != initial
     rewrite(precision_path, ("precision", "float_dtype"), "float16")
+    with pytest.raises(ValueError, match="must be float32"):
+        signature()
+    rewrite(precision_path, ("precision", "float_dtype"), "float32")
+    rewrite(precision_path, ("precision", "int_dtype"), "int64")
     assert signature() != normalized
+    rewrite(precision_path, ("precision", "int_dtype"), "int32")
+    clocks = config_root / "config/gcd-ogcd.yaml"
+    try:
+        rewrite(clocks, ("ogcd_jitter", "enabled", "inference"), True)
+        project_config.decision_timing.cache_clear()
+        assert project_config.decision_timing("inference") == project_config.decision_timing("bc")
+        assert signature() == normalized
+        rewrite(clocks, ("ogcd_jitter", "seed"), 87)
+        project_config.decision_timing.cache_clear()
+        assert changed_config_dependencies(normalized, signature()) == ("decision_timing",)
+        rewrite(clocks, ("ogcd_jitter", "enabled", "bc"), False)
+        project_config.decision_timing.cache_clear()
+        assert project_config.decision_timing("bc") == project_config.decision_timing("pps")
+        assert signature() != normalized
+    finally:
+        project_config.decision_timing.cache_clear()
     assert dependencies() == saved
 
 

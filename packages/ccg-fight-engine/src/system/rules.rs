@@ -6,9 +6,7 @@ use std::collections::BTreeSet;
 
 use indexmap::IndexMap;
 
-use crate::config::{
-    ActionKind, EngineTimingConfig, SkillDefinition, StatusDefinition, SystemConfig,
-};
+use crate::config::{SkillDefinition, StatusDefinition, SystemConfig};
 use crate::state::status::StatusRules;
 use crate::state::{
     CombatState, CooldownState, DotState, ExternalCombatEvent, ExternalEventKind, ValidationResult,
@@ -19,33 +17,28 @@ use super::timeline::{
     TimelineEventScope as Scope,
 };
 
-pub const ZERO_EPSILON: f64 = 0.0001;
+use ccg_gcd_ogcd::ActionWindow;
+pub use ccg_gcd_ogcd::ZERO_EPSILON;
 
 /// 装配完成后只读共享；每条队列的可变值均保存在 CombatState。
 #[derive(Clone, Debug)]
 pub struct SystemRules {
-    timing: EngineTimingConfig,
     config: SystemConfig,
     statuses: StatusRules,
     target_dot_keys: BTreeSet<String>,
 }
 
 impl SystemRules {
-    pub fn new(timing: EngineTimingConfig, config: SystemConfig) -> Result<Self, String> {
+    pub fn new(config: SystemConfig) -> Result<Self, String> {
         let interval = config.mp_recovery.tick_interval_seconds;
         if !interval.is_finite() || interval <= 0.0 {
             return Err("MP tick interval must be finite and positive".into());
         }
         Ok(Self {
-            timing,
             statuses: StatusRules::new(config.statuses.clone()),
             config,
             target_dot_keys: BTreeSet::new(),
         })
-    }
-
-    pub fn timing(&self) -> &EngineTimingConfig {
-        &self.timing
     }
 
     pub fn config(&self) -> &SystemConfig {
@@ -89,9 +82,7 @@ impl SystemRules {
         state.fight_ends_at = start_time + fight_remaining;
         state.mp = max_mp;
         state.max_mp = max_mp;
-        state.cast_ends_at = start_time;
-        state.gcd_ready_at = start_time;
-        state.weave_ends_at = start_time;
+        state.window = ActionWindow::new(start_time);
         state.natural_mp_last_tick_at = start_time;
         state.downtime_ends_at = start_time;
         Ok(state)
@@ -106,29 +97,13 @@ impl SystemRules {
         state: &CombatState,
         skill: &SkillDefinition,
         is_instant: bool,
-        has_available_charge: bool,
-        include_temporal_locks: bool,
     ) -> ValidationResult {
         let reason = if state.is_dead {
             Some("player_dead")
         } else if !state.boss_targetable() && skill.requires_target {
             Some("boss_untargetable")
-        } else if include_temporal_locks && state.cast_remaining() > ZERO_EPSILON {
-            Some("cast_locked")
-        } else if include_temporal_locks
-            && skill.kind == ActionKind::Gcd
-            && state.gcd_remaining() > ZERO_EPSILON
-        {
-            Some("gcd_locked")
-        } else if skill.kind == ActionKind::Ogcd
-            && state.gcd_remaining() > ZERO_EPSILON
-            && state.ogcds_weaved >= state.max_ogcd_per_window
-        {
-            Some("ogcd_limit")
         } else if state.is_moving && !is_instant {
             Some("movement_locked")
-        } else if include_temporal_locks && !has_available_charge {
-            Some("cooldown_locked")
         } else {
             None
         };
@@ -145,27 +120,6 @@ impl SystemRules {
 
     pub fn restore_mp(&self, state: &mut CombatState) {
         state.mp = state.max_mp;
-    }
-
-    pub fn apply_action_timing(
-        &self,
-        state: &mut CombatState,
-        skill: &SkillDefinition,
-        effective_gcd: f64,
-        actual_cast_seconds: f64,
-        gcd_start_timestamp: Option<f64>,
-    ) {
-        if skill.kind == ActionKind::Gcd {
-            state.gcd_index += 1;
-            state.cast_ends_at = state.time() + actual_cast_seconds;
-            state.gcd_ready_at = state
-                .time()
-                .max(gcd_start_timestamp.unwrap_or(state.time()) + effective_gcd);
-            state.weave_ends_at = state.time() + (effective_gcd - actual_cast_seconds).max(0.0);
-            state.ogcds_weaved = 0;
-        } else {
-            state.ogcds_weaved += 1;
-        }
     }
 
     pub fn validate_status(
@@ -316,12 +270,9 @@ impl SystemRules {
     pub fn describe_player_events<P>(&self, state: &CombatState) -> Vec<TimelineEvent<P>> {
         let now = state.time();
         let mut events = Vec::new();
-        if state.gcd_ready_at > now
-            || state.ogcds_weaved > 0
-            || state.weave_window_remaining() > 0.0
-        {
+        if let Some(ready_at) = state.window.ready_event(now) {
             events.push(TimelineEvent::new(
-                now.max(state.gcd_ready_at),
+                ready_at,
                 Priority::DecisionBoundary,
                 Kind::GcdReady,
             ));
@@ -404,13 +355,6 @@ impl SystemRules {
         )
     }
 
-    pub fn settle_gcd_ready<P>(&self, state: &mut CombatState, event: &TimelineEvent<P>) {
-        if state.gcd_ready_at <= event.timestamp + ZERO_EPSILON {
-            state.ogcds_weaved = 0;
-            state.weave_ends_at = state.time();
-        }
-    }
-
     pub fn apply_scene_deadline<P>(&self, state: &mut CombatState, event: &TimelineEvent<P>) {
         match event.owner_key.as_deref() {
             Some("downtime_start") => state.set_boss_targetable(false),
@@ -491,6 +435,7 @@ impl SystemRules {
     }
 
     pub fn apply_death(&self, state: &mut CombatState) {
+        state.window.interrupt(state.time());
         state.is_dead = true;
         state.mp = 0;
         state.statuses.clear();

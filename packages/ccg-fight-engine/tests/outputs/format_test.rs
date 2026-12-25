@@ -57,7 +57,7 @@ fn tensor_precision_is_applied_without_changing_canonical_or_layout() {
     let simulator =
         Simulator::from_state(rules.clone(), initial_state(&rules, &baseline["initial"])).unwrap();
     let state = simulator.get_state();
-    let current = simulator.capture_model_state(&state).unwrap();
+    let current = simulator.capture_model_state().unwrap();
     let keys = rules.action_keys();
     let values = vec![0.4; keys.len()];
     let canonical = output

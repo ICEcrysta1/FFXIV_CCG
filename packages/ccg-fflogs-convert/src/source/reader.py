@@ -44,9 +44,29 @@ class TrainingSourceReader:
     def __init__(self, payload: dict[str, object]):
         require_version(payload.get("sample_schema_version"), TRAINING_SAMPLE_SCHEMA_VERSION, "training sample schema")
         self._payload = payload
+        self.base_gcd = payload.get("base_gcd")
         samples = payload.get("samples")
         if not isinstance(samples, list) or not samples:
             raise ValueError("training payload must contain at least one sample")
+        markers = read_history_markers(payload.get("history_markers", ()), num_samples=len(samples))
+        # 过早、窗口不足或决策时尚不合法的插入仍在引擎执行，不能用实际出手时刻补监督。
+        self.history_only_before = []
+        if any(row.get("history_only") for row in samples):
+            steps = []
+            decisions = []
+            for sample in samples:
+                steps.append(len(decisions) + 1)
+                if sample.get("history_only"):
+                    self.history_only_before.append(len(decisions))
+                else:
+                    decisions.append({**sample, "step": len(decisions) + 1})
+            if not decisions:
+                raise ValueError("training payload has no supervised decisions")
+            samples = decisions
+            markers = tuple(
+                {**marker, "step": steps[marker["step"] - 1]} for marker in markers
+                if steps[marker["step"] - 1] <= len(decisions)
+            )
         self._samples = samples
         self._schema = _build_training_source_schema(payload)
         self._job_tag = str(payload["job_tag"])
@@ -90,9 +110,7 @@ class TrainingSourceReader:
         # 当前状态逐行验证元数据、一次转换数值，供编译分片批量读取；公开单样本入口仍独立读取。
         self._current_states = self.state_matrix_from_tokens(current_tokens, dtype=torch.float32)
         self._skill_feature_names = derive_skill_feature_names(self)
-        self._history_markers = read_history_markers(
-            payload.get("history_markers", ()), num_samples=self._num_samples,
-        )
+        self._history_markers = markers
         for marker in self._history_markers:
             sample_idx = marker["step"] - 1
             if (self._sample(sample_idx).get("step") != marker["step"]
@@ -147,6 +165,7 @@ class TrainingSourceReader:
             "step": int(sample.get("step", 0)),
             "source_step": int(sample.get("source_step", sample.get("step", 0))),
             "time_offset": float(sample.get("time_offset", 0.0)),
+            "request_time_offset": float(sample.get("request_time_offset", sample.get("time_offset", 0.0))),
         }
 
     def label(self, sample_idx: int) -> dict[str, object]:

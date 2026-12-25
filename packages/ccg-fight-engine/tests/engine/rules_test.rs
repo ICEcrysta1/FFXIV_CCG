@@ -41,11 +41,12 @@ fn initial_state(rules: &EngineRules, input: &Value) -> CombatState {
     let mut state = rules.initial_state(None, None, now).unwrap();
     state.mp = input["mp"].as_i64().unwrap() as i32;
     state.base_gcd = input["base_gcd"].as_f64();
-    state.gcd_ready_at = input["gcd_ready_at"].as_f64().unwrap_or(state.gcd_ready_at);
-    state.cast_ends_at = input["cast_ends_at"].as_f64().unwrap_or(state.cast_ends_at);
-    state.weave_ends_at = input["weave_ends_at"]
-        .as_f64()
-        .unwrap_or(state.weave_ends_at);
+    state.window = serde_json::from_value(json!({
+        "gcd_index": 0,
+        "cast_ends_at": input["cast_ends_at"].as_f64().unwrap_or(now),
+        "gcd_ready_at": input["gcd_ready_at"].as_f64().unwrap_or(now),
+    }))
+    .unwrap();
     state.is_moving = input["is_moving"].as_bool().unwrap();
     state.set_boss_targetable(input["boss_targetable"].as_bool().unwrap());
     state.target_count = input["target_count"].as_i64().unwrap() as i32;
@@ -148,9 +149,9 @@ fn state_projection(simulator: &Simulator, previous_cursor: u64) -> Value {
             "model_previous":entry.model_state.as_ref().map(|model| frame(&model.previous_action_after)),
         })).collect::<Vec<_>>();
     json!({
-        "time":state.time(),"mp":state.mp,"gcd_index":state.gcd_index,
-        "cast_ends_at":state.cast_ends_at,"gcd_ready_at":state.gcd_ready_at,
-        "weave_ends_at":state.weave_ends_at,"ogcds_weaved":state.ogcds_weaved,
+        "time":state.time(),"mp":state.mp,"gcd_index":state.window.gcd_index(),
+        "cast_ends_at":state.window.cast_ends_at(),"gcd_ready_at":state.window.gcd_ready_at(),
+        "ogcds_weaved":state.window.ogcds_weaved(),
         "is_dead":state.is_dead,"is_moving":state.is_moving,"boss_targetable":state.boss_targetable(),
         "target_count":state.target_count,"cumulative_potency":state.cumulative_potency,
         "cumulative_dot_potency":state.cumulative_dot_potency,"current_potency":state.current_potency,
@@ -161,7 +162,7 @@ fn state_projection(simulator: &Simulator, previous_cursor: u64) -> Value {
             "expires_at":dot.expires_at,"next_tick_at":dot.next_tick_at,"tick_interval":dot.tick_interval,
             "potency_per_tick":dot.potency_per_tick,
         }))).collect::<BTreeMap<_,_>>(),
-        "history_cursor":simulator.history_cursor(),"has_queued_action":simulator.has_queued_action(),
+        "history_cursor":simulator.history_cursor(),"has_queued_action":state.window.has_queued_action(),
         "next_scheduled_event_time":simulator.next_scheduled_event_time(),"history_delta":history_delta,
     })
 }
@@ -184,9 +185,11 @@ fn execute(simulator: &mut Simulator, input: &Value) -> Value {
                         skill_key: input["skill"].as_str().unwrap().into(),
                     },
                     input["cast_override"].as_f64(),
+                    None,
                 )
                 .unwrap();
             let mut result = serde_json::to_value(result).unwrap();
+            result.as_object_mut().unwrap().remove("kind");
             let id = result
                 .as_object_mut()
                 .unwrap()
@@ -214,7 +217,7 @@ fn execute(simulator: &mut Simulator, input: &Value) -> Value {
 }
 
 pub(crate) fn run_fixture<T: JobFactory>(fixture: &str) {
-    let baseline: Value = serde_json::from_str(fixture).unwrap();
+    let baseline = lib_test::window_fixture(fixture);
     let mut registry = JobRegistry::default();
     registry.register::<T>().unwrap();
     let schema = Arc::new(SchemaConfig::load(project_root()).unwrap());

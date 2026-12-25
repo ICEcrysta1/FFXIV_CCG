@@ -96,8 +96,7 @@ impl<const ID: u8> JobFactory for Probe<ID> {
 fn registration_is_lazy_idempotent_and_returns_independent_instances() {
     let root = project_root();
     let project = Arc::new(ProjectConfig::load(root, "black_mage").unwrap());
-    let system =
-        Arc::new(SystemRules::new(project.engine_timing.clone(), project.system.clone()).unwrap());
+    let system = Arc::new(SystemRules::new(project.system.clone()).unwrap());
     let mut registry = JobRegistry::default();
     registry.register::<Probe<0>>().unwrap();
     registry.register::<Probe<0>>().unwrap();
@@ -503,9 +502,7 @@ fn system_and_job_expiry_hooks_preserve_grant_order_and_residual_stacks() {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
-    use fight_engine::config::{
-        EngineTimingConfig, JobStateRegistration, StatusDefinition, SystemConfig,
-    };
+    use fight_engine::config::{JobStateRegistration, StatusDefinition, SystemConfig};
     use fight_engine::contracts::JobRuntime;
     use fight_engine::state::CombatState;
     use fight_engine::system::SystemRules;
@@ -536,13 +533,7 @@ fn system_and_job_expiry_hooks_preserve_grant_order_and_residual_stacks() {
             .collect();
         let mut config = SystemConfig::load(root.join("config/system.yaml")).unwrap();
         config.statuses = definitions.clone();
-        let mut system = SystemRules::new(
-            EngineTimingConfig {
-                action_queue_window_seconds: 0.6,
-            },
-            config,
-        )
-        .unwrap();
+        let mut system = SystemRules::new(config).unwrap();
         let mut job = JobRuntime::new(
             &JobStateRegistration {
                 job_tag: "probe".to_owned(),

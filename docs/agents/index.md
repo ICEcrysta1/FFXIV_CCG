@@ -4,7 +4,7 @@
 
 | 分类 | 文档 | 范围 |
 | --- | --- | --- |
-| 状态机 | [状态机](./fight-engine.md) | `packages/ccg-fight-engine*/` 下的核心、两个职业库与 Python 原生扩展，引擎与队列生命周期、死亡复活、历史保留 |
+| 状态机 | [状态机](./fight-engine.md) | `packages/ccg-gcd-ogcd/` 动作窗口与决策时钟、`packages/ccg-fight-engine*/` 下的核心、两个职业库与 Python 原生扩展，引擎与队列生命周期、死亡复活、历史保留 |
 | 训练 | [训练](./training.md) | `packages/ccg-training/`，共享优化器与指标、BC 训练和续训、GRPO 后训练 |
 | GRPO | [GRPO](./grpo.md) | `packages/ccg-training/src/grpo/`，轨迹采样与存储、策略更新、贪心保护与回滚 |
 | 工具 | [命令行与工具](./tools.md) | `ffxiv_ccg.sh` 与 `packages/ccg-cli/` 统一入口、`packages/ccg-fflogs-download/` 下载包、`packages/ccg-fflogs-convert/` 转换包、`packages/ccg-models-analysis/` 模型分析包、`packages/ccg-models-export/` ONNX 导出包、`packages/ccg-models-replay/` 自回归回放包、`packages/ccg-runtime/` 共享的数据文件、引擎、ONNX Runtime 与场景工具、`packages/ccg-tensorboard/` 事件写入与监控服务，以及 `main.py`、`setup.sh` |

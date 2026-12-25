@@ -19,8 +19,6 @@ from ccg_contracts.scene import (
     raid_buff_window_feature_keys,
 )
 
-from ..timing import round_time
-
 # 多目标标记：双目标事件超过该间隔未刷新则开始新的标记区间，
 # 最后一次双目标事件后保留一个短暂窗口，覆盖动作生效时刻的回放误差。
 MULTI_TARGET_OBSERVATION_TIMEOUT_SECONDS = 2.0
@@ -192,7 +190,7 @@ def _collect_target_count_observations(
             continue
         if timestamp < 0.0 or timestamp > float(fight_end) - float(fight_start):
             continue
-        grouped_targets.setdefault((round(timestamp, 4), ability_id), set()).add(target_id)
+        grouped_targets.setdefault((timestamp, ability_id), set()).add(target_id)
 
     return sorted(
         (timestamp, len(target_ids))
@@ -392,7 +390,4 @@ def build_window_vector(
     end_offset: float,
     extras: list[float] | tuple[float, ...] = (),
 ) -> list[float]:
-    start_value = round_time(start_offset)
-    end_value = round_time(end_offset)
-    duration_value = round_time(max(0.0, end_offset - start_offset))
-    return [start_value, end_value, duration_value, *[float(value) for value in extras]]
+    return [float(start_offset), float(end_offset), max(0.0, end_offset - start_offset), *map(float, extras)]

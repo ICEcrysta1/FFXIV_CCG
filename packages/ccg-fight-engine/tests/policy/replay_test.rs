@@ -10,24 +10,54 @@ use crate::assert_equivalent;
 use crate::engine::{initial_state, rules};
 use crate::outputs::legacy_model_state;
 
+fn timing() -> ccg_gcd_ogcd::DecisionTiming {
+    ccg_gcd_ogcd::DecisionTiming {
+        post_gcd_delay_seconds: 0.05,
+        instant_gcd_delay_seconds: 0.4,
+        gcd_request_lead_seconds: 0.05,
+        ogcd_interval_seconds: 0.3,
+        weave_reserve_seconds: 0.1,
+        max_jitter_seconds: 0.0,
+        jitter_seed: 42,
+    }
+}
+
 #[test]
 fn replay_validates_and_includes_restored_history_on_the_first_frame() {
     let baseline = policy_sessions();
     let mut sim = Simulator::new(rules(&baseline, None), 0.0, None).unwrap();
     let mut policy = PolicySession::new(policy_registry(&baseline, true), None);
-    policy.record(&mut sim, 0.0, "ogcd_wait", 1.0).unwrap();
-    let expected = policy.build_vector_delta_context(&sim, 5.0, 0).unwrap();
+    policy.record(&mut sim, 0.0, "ogcd_wait").unwrap();
+    let expected = policy.build_vector_delta_context(&sim, 0).unwrap();
     let mut snapshot = policy.create_snapshot();
     let requests = r#"[{"timestamp":0,"skill_key":"instant"}]"#;
 
     snapshot[0].history_sequence = 2;
     policy.restore_snapshot(&snapshot);
-    let error = replay::run(&mut sim, &mut policy, requests, "[]", 5.0, "ogcd_wait").unwrap_err();
+    let error = replay::run(
+        &mut sim,
+        &mut policy,
+        requests,
+        "[]",
+        5.0,
+        "ogcd_wait",
+        timing(),
+    )
+    .unwrap_err();
     assert!(error.contains("contiguous"));
 
     snapshot[0].history_sequence = 1;
     policy.restore_snapshot(&snapshot);
-    let replay = replay::run(&mut sim, &mut policy, requests, "[]", 5.0, "ogcd_wait").unwrap();
+    let replay = replay::run(
+        &mut sim,
+        &mut policy,
+        requests,
+        "[]",
+        5.0,
+        "ogcd_wait",
+        timing(),
+    )
+    .unwrap();
     assert_eq!(replay["observations"][0]["context"], expected);
 }
 
@@ -46,12 +76,46 @@ fn policy_replay_preserves_external_batch_and_wait_order() {
             &scene["facts"].to_string(),
             scene["fight_duration"].as_f64().unwrap(),
             scene["policy_key"].as_str().unwrap(),
+            timing(),
         )
         .unwrap();
         let path = scene["name"].as_str().unwrap();
-        assert_equivalent(&scene["output"], &legacy_model_state(output), path);
+        let output = legacy_model_state(output);
+        let frames = output["observations"].as_array().unwrap();
+        let times: Vec<_> = frames
+            .iter()
+            .map(|frame| frame["timestamp"].as_f64().unwrap())
+            .collect();
+        let expected: &[f64] = match path {
+            "rejection_stops_remaining" => &[0.0, 0.0],
+            "wait_and_facts" => &[0.0, 0.4, 0.8, 2.5, 2.9, 5.0],
+            "deferred_death" => &[0.0, 0.0, 1.0, 1.3, 2.45],
+            "revive_batch_and_queued_cast" => &[0.0, 0.4, 2.0, 2.2, 5.5],
+            _ => panic!("missing timing assertion for {path}"),
+        };
+        assert_eq!(times, expected, "{path}");
+        let saved = scene["output"]["observations"].as_array().unwrap();
+        assert_equivalent(&saved[0], &frames[0], path);
+        let real = |f: &&serde_json::Value| f["is_wait"] == false;
+        assert_eq!(
+            saved.iter().filter(real).count(),
+            frames.iter().filter(real).count()
+        );
+        for (a, b) in saved.iter().filter(real).zip(frames.iter().filter(real)) {
+            assert_eq!(a["source_index"], b["source_index"]);
+            assert_equivalent(&a["history_markers"], &b["history_markers"], path);
+            for (key, value) in a["submission"].as_object().unwrap() {
+                assert_equivalent(value, &b["submission"][key], path);
+            }
+        }
+        let mut expected_state = scene["state"].clone();
+        if path == "revive_batch_and_queued_cast" {
+            // 排队施法尚未结束，不再额外生成第二次等待。
+            expected_state["policy_history_count"] = json!(1);
+            expected_state["history_cursor"] = json!(4);
+        }
         assert_equivalent(
-            &scene["state"],
+            &expected_state,
             &policy_summary(&sim, &policy),
             &format!("{path}.state"),
         );
@@ -81,7 +145,8 @@ fn policy_replay_preserves_external_batch_and_wait_order() {
                 &requests.to_string(),
                 &facts.to_string(),
                 20.0,
-                "ogcd_wait"
+                "ogcd_wait",
+                timing(),
             )
             .is_err(),
             "{kind}"

@@ -561,3 +561,48 @@ def current_state_vector_value(context_payload, group_key: str, feature_key: str
     state = context_payload["current_state_context"]
     index = state[f"{group_key}_feature_keys"].index(feature_key)
     return state["tokens"][0][group_key][index]
+
+
+def test_jitter_is_shared_for_weave_and_wait_and_optional_for_replay(cs_backend, cs_skill_book):
+    from ccg_fflogs_convert.source.reader import TrainingSourceReader
+    from ccg_runtime.engine.scheduler import DecisionScheduler
+
+    cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
+    scheduler = DecisionScheduler(cs_backend)
+    initial = scheduler.observe_at(0.0)
+    live = scheduler.step(initial, "fire_iii", actual_cast_seconds=0.0)
+    assert live.timestamp == 0.60
+    live_gcd = scheduler.step(live, "ogcd_wait")
+
+    def convert(at):
+        cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
+        actions = [{"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0}]
+        if at is not None:
+            actions.append({"request_time_offset": at, "action_key": "amplifier"})
+        actions.append({"request_time_offset": 2.5, "action_key": "blizzard_iii"})
+        return build_training_samples(cs_backend, cs_skill_book, _payload(actions))
+
+    wait, gcd = convert(None)["samples"][1:]
+    assert gcd["time_offset"] == pytest.approx(live_gcd.timestamp, abs=1e-12)
+    assert gcd["request_time_offset"] == 2.5
+    real, following = convert(0.8754321)["samples"][1:3]
+    assert wait["label"]["action_key"] == "ogcd_wait"
+    assert real["label"]["action_key"] == "amplifier"
+    assert real["request_time_offset"] == 0.8754321
+    assert real["time_offset"] == wait["time_offset"]
+    assert 0.0 < abs(real["time_offset"] - live.timestamp) <= 0.03
+    assert real["context"] == wait["context"]
+    for stage, expected in (("pps", live.timestamp), ("robustness", real["time_offset"])):
+        cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
+        scheduler = DecisionScheduler(cs_backend, stage=stage)
+        initial = scheduler.observe_at(0.0)
+        assert scheduler.step(initial, "fire_iii", actual_cast_seconds=0.0).timestamp == expected
+    token = real["context"]["current_state_context"]
+    assert history_vector_value(token, "player_state", "request_state.time_seconds") == real["time_offset"]
+    assert following["context"]["state_history_context"]["tokens"][-1] == token["tokens"][0]
+
+    early = convert(0.25)
+    assert early["samples"][1]["history_only"]
+    reader = TrainingSourceReader(early)
+    assert reader.num_samples == len(early["samples"]) - 1
+    assert reader.history_length(1) == 2

@@ -22,9 +22,8 @@ from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import move_batch
 from ccg_runtime.data.numeric import flatten_numeric_mapping
+from ccg_runtime.engine.scheduler import is_gcd_decision
 from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
-
-from .scheduler import gcd_request_delay, is_gcd_decision
 
 REPLAY_SKILL_IGNORED_FIELDS = frozenset(
     {"skill_key", "skill_name", "invalid_reason", "skill_id"}
@@ -48,14 +47,14 @@ class SceneTemplateProvider:
         if not enabled:
             return cls.empty(reader.schema.scene_feature_dim())
         values, types = reader.scene_tokens(
-            initial_sample_index, float_dtype=torch.float32, int_dtype=torch.int32,
+            initial_sample_index, float_dtype=torch.float64, int_dtype=torch.int32,
         )
         if values.shape[0] == 0:
             raise ValueError("scene cache has no usable scene tokens")
-        if values.dtype != torch.float32:
-            raise ValueError("raw scene cache must use float32")
+        if values.dtype != torch.float64:
+            raise ValueError("scene timeline must use float64")
         facts = SceneFactScheduler(_scene_context_from_tensors(reader.schema, values, types))
-        return cls((values, types), facts)
+        return cls((values.float(), types), facts)
 
     @classmethod
     def empty(cls, scene_dim: int):
@@ -95,14 +94,6 @@ class _CachedHistoryFeatureRow:
     state_null_mask: torch.Tensor
     state_skill_state: torch.Tensor
     action_key: str
-
-
-def observe_live_context(backend, state):
-    """按当前决策和下次 GCD 请求时刻读取一次完整上下文。"""
-    timestamp = state.timestamp
-    return backend.observe_at(
-        timestamp, format="vector", next_observation_timestamp=timestamp + gcd_request_delay(state),
-    ).context
 
 
 class LiveBatchBuilder:
@@ -174,10 +165,10 @@ class LiveBatchBuilder:
         return {"history_cursor": self._history_cursor}
 
     def build(self, state, *, max_history: int | None = None):
-        canonical = observe_live_context(self._backend, state)
+        canonical = self._backend.observe_at(state.timestamp, format="vector").context
         return self.build_from_canonical(
             canonical,
-            gcd_phase=is_gcd_decision(state.context["gcd_remaining_seconds"]),
+            gcd_phase=is_gcd_decision(state),
             max_history=self._max_history if max_history is None else max_history,
             history_markers=self._backend.history_markers,
         )
@@ -189,13 +180,12 @@ class LiveBatchBuilder:
     def build_raw(self, state):
         """PPS 单向推进，工作线程只准备 CPU 原料，合批后统一编码。"""
         canonical = self._backend.observe_vector_delta_at(
-            state.timestamp, next_observation_timestamp=state.timestamp + gcd_request_delay(state),
-            after_sequence=len(self._request_times),
+            state.timestamp, after_sequence=len(self._request_times),
         ).context
         # Rust 观测并行；CPU 小张量操作频繁释放和重取 GIL，多线程交错会拖慢整批。
         with _PPS_INPUT_LOCK:
             return self._raw_batch(
-                canonical, gcd_phase=is_gcd_decision(state.context["gcd_remaining_seconds"]),
+                canonical, gcd_phase=is_gcd_decision(state),
                 max_history=self._max_history, history_markers=self._backend.history_markers,
                 history_start=canonical["history_start"],
             )

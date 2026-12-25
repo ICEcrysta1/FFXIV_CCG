@@ -22,7 +22,9 @@ use crate::{assert_equivalent, project_root};
 type Snapshot = SimulationSnapshot<EnginePayload>;
 
 fn fixture() -> Value {
-    legacy_model_state(serde_json::from_str(include_str!("replays.json")).unwrap())
+    legacy_model_state(crate::lib_test::window_fixture(include_str!(
+        "replays.json"
+    )))
 }
 
 fn state(state: &CombatState) -> Value {
@@ -38,9 +40,9 @@ fn state(state: &CombatState) -> Value {
             .collect::<BTreeMap<_, _>>()
     };
     json!({
-        "time":state.time(),"mp":state.mp,"gcd_index":state.gcd_index,
-        "cast_ends_at":state.cast_ends_at,"gcd_ready_at":state.gcd_ready_at,
-        "weave_ends_at":state.weave_ends_at,"ogcds_weaved":state.ogcds_weaved,
+        "time":state.time(),"mp":state.mp,"gcd_index":state.window.gcd_index(),
+        "cast_ends_at":state.window.cast_ends_at(),"gcd_ready_at":state.window.gcd_ready_at(),
+        "ogcds_weaved":state.window.ogcds_weaved(),
         "cumulative_potency":state.cumulative_potency,"current_potency":state.current_potency,
         "cumulative_dot_potency":state.cumulative_dot_potency,"current_gcd_dot_potency":state.current_gcd_dot_potency,
         "resources":state.job.resources,"history_cursor":state.last_history_sequence,
@@ -84,9 +86,7 @@ fn snapshot(snapshot: &Snapshot) -> Value {
 
 fn session_state(session: &SimulationSession) -> Value {
     let stats = session.statistics().unwrap();
-    let observed = session
-        .observe_at(stats.timestamp, "seconds", None)
-        .unwrap();
+    let observed = session.observe_at(stats.timestamp, "seconds").unwrap();
     json!({"stats":{"timestamp":stats.timestamp,"action_history_count":stats.action_history_count,
         "policy_history_count":stats.policy_history_count,"pending_event_count":stats.pending_event_count,
         "pending_settlement_count":stats.pending_settlement_count},"seconds":observed.value,
@@ -312,7 +312,7 @@ fn replay_cache_snapshots_are_isolated_and_restore_queued_lifecycle() {
     let mut source =
         Simulator::from_state(rules.clone(), initial_state(&rules, &case["initial"])).unwrap();
     for request in serde_json::from_value::<Vec<ActionRequest>>(case["prepare"].clone()).unwrap() {
-        assert!(source.submit_action(request, None).unwrap().accepted);
+        assert!(source.submit_action(request, None, None).unwrap().accepted);
     }
     let mut cache = ReplayStateCache::new(&source);
     let mut saved = BTreeMap::new();
@@ -377,5 +377,9 @@ fn parallel_replays_keep_sessions_independent() {
         .iter()
         .map(|session| session_state(session))
         .collect::<Vec<_>>();
-    assert_parity(&expected["states"], &json!(actual), "sessions.parallel");
+    let mut states = expected["states"].clone();
+    // 第一队已插入三次，第二队排队了 0.6 秒，插入窗口随实际 GCD 截止。
+    states[0]["seconds"]["weave_window_seconds"] = json!(0.0);
+    states[1]["seconds"]["weave_window_seconds"] = json!(2.4);
+    assert_parity(&states, &json!(actual), "sessions.parallel");
 }

@@ -10,6 +10,8 @@ from ccg_config.project import PROJECT_ROOT
 from ccg_config.yaml import read_yaml
 from ccg_contracts.game import SkillBook, load_project_config
 
+OGCD_WAIT_ACTION_KEY = "ogcd_wait"
+
 
 @dataclass(frozen=True)
 class PolicyActionDefinition:
@@ -25,8 +27,8 @@ class PolicyActionDefinition:
 
 
 def load_policy_actions(path: Path | None = None) -> tuple[PolicyActionDefinition, ...]:
-    """读取并严格校验 policy_actions.yaml。"""
-    config_path = path or PROJECT_ROOT / "config" / "policy_actions.yaml"
+    """读取并严格校验 gcd-ogcd.yaml。"""
+    config_path = path or PROJECT_ROOT / "config" / "gcd-ogcd.yaml"
     payload = read_yaml(config_path, description="policy action config")
     raw_actions = payload.get("policy_actions")
     if not isinstance(raw_actions, Mapping):

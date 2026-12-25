@@ -7,6 +7,7 @@ from collections import deque
 from dataclasses import asdict
 
 from ccg_config.versions import TRAINING_SAMPLE_SCHEMA_VERSION
+from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
 from ccg_contracts.scene import SCENE_EPSILON
 from ccg_runtime.engine.backend import replay_policy_sequence
 from ccg_runtime.scene.state import (
@@ -16,18 +17,13 @@ from ccg_runtime.scene.state import (
 
 from ..scene.builders import normalize_scene_context
 from ..scene.queries import resolve_anchor
-from ..timing import round_time
 from .history_bank import HistoryPrefixInterner
-
-OGCD_WAIT_ACTION_KEY = "ogcd_wait"
 
 
 def build_training_samples(
     backend,
     skill_book,
     fight_payload: dict[str, object],
-    *,
-    policy_action_key: str = OGCD_WAIT_ACTION_KEY,
 ) -> dict[str, object]:
     """把一场战斗展开成逐决策样本，场景和已冻结的历史行在样本间只读共享。"""
     actions = fight_payload.get("actions", [])
@@ -52,7 +48,7 @@ def build_training_samples(
 
     facts = _replay_facts(scheduler, fight_payload.get("external_events", []))
     frames = replay_policy_sequence(
-        backend, requests, facts, fight_duration=fight_duration, policy_action_key=policy_action_key,
+        backend, requests, facts, fight_duration=fight_duration, policy_action_key=OGCD_WAIT_ACTION_KEY,
     )
     history = HistoryPrefixInterner()
     pending_actions: deque[str] = deque()
@@ -69,13 +65,13 @@ def build_training_samples(
         history.append_delta(context)
         context["scene_context"] = scheduler.scene_context
         step_index = len(samples) + 1
-        action_key = policy_action_key if frame["is_wait"] else str(raw_action["action_key"])
+        action_key = OGCD_WAIT_ACTION_KEY if frame["is_wait"] else str(raw_action["action_key"])
         _validate_history_delta(
             context, pending_actions, history_start, markers, step=step_index, action_key=action_key,
         )
         history_markers.extend(markers)
         if frame["is_wait"]:
-            sample = _wait_sample(context, timestamp, fight_duration, policy_action_key)
+            sample = _wait_sample(context, timestamp, fight_duration)
         else:
             submission = frame["submission"]
             if not submission["accepted"]:
@@ -88,6 +84,8 @@ def build_training_samples(
             sample = _real_action_sample(
                 raw_action, skill_book.get(action_key), context, timestamp, submission, fight_duration,
             )
+            if submission.get("history_only"):
+                sample["history_only"] = True
         sample["step"] = step_index
         sample["source_step"] = source_index + 1
         samples.append(sample)
@@ -99,6 +97,7 @@ def build_training_samples(
         "player": fight_payload.get("player"),
         "encounter": fight_payload.get("encounter"),
         "ranking": fight_payload.get("ranking"),
+        "base_gcd": fight_payload.get("gcd_time"),
         "fight_scene_context": scheduler.scene_context,
         "num_samples": len(samples),
         "resolved_sequence": resolved_sequence,
@@ -127,11 +126,13 @@ def _replay_facts(scheduler: SceneFactScheduler, external_events: object) -> lis
     return sorted(facts, key=lambda fact: fact["timestamp"])
 
 
-def _real_action_sample(raw_action, skill, context, request_time, submission, fight_duration):
+def _real_action_sample(raw_action, skill, context, decision_time, submission, fight_duration):
+    request_time = float(raw_action.get("request_time_offset", raw_action.get("time_offset", 0.0)))
     action_key = str(raw_action["action_key"])
     observed_cast_seconds = raw_action.get("actual_cast_seconds")
     return {
-        "time_offset": round_time(request_time),
+        "time_offset": decision_time,
+        "request_time_offset": request_time,
         "label": {
             "action_key": action_key,
             "skill_id": skill.game_id,
@@ -141,15 +142,13 @@ def _real_action_sample(raw_action, skill, context, request_time, submission, fi
             "cast_time_seconds": None if observed_cast_seconds is None else float(observed_cast_seconds),
             "is_legal": True,
             "invalid_reason": "",
-            "time_gap": round(float(raw_action.get("time_gap", 0.0)), 4),
+            "time_gap": float(raw_action.get("time_gap", 0.0)),
             "anchor": str(raw_action.get("anchor", "combat")),
-            "fight_remaining": round_time(max(0.0, fight_duration - request_time)),
+            "fight_remaining": max(0.0, fight_duration - decision_time),
             "timing_retry_count": 0,
             "request_time_clamped": 0.0,
             "cast_timing_source": str(raw_action.get("cast_timing_source", "")),
-            "request_order_adjustment_seconds": round_time(
-                float(raw_action.get("request_order_adjustment_seconds", 0.0))
-            ),
+            "request_order_adjustment_seconds": float(raw_action.get("request_order_adjustment_seconds", 0.0)),
             # 状态机与日志的时序偏差证据：接受时刻/生效时刻都来自状态机。
             "queued": submission["queued"],
             "accepted_offset": _offset_or_zero(submission["accepted_timestamp"], request_time),
@@ -159,20 +158,20 @@ def _real_action_sample(raw_action, skill, context, request_time, submission, fi
     }
 
 
-def _wait_sample(context, decision_time, fight_duration, policy_action_key):
+def _wait_sample(context, decision_time, fight_duration):
     return {
-        "time_offset": round_time(decision_time),
+        "time_offset": decision_time,
         "label": {
-            "action_key": policy_action_key,
+            "action_key": OGCD_WAIT_ACTION_KEY,
             "skill_id": 0,
             "skill_name": "",
-            "action_index": _find_action_index(context["action_keys"], policy_action_key),
+            "action_index": _find_action_index(context["action_keys"], OGCD_WAIT_ACTION_KEY),
             "cast_time_seconds": 0.0,
             "is_legal": True,
             "invalid_reason": "",
             "time_gap": 0.0,
             "anchor": resolve_anchor(decision_time, context["scene_context"]),
-            "fight_remaining": round_time(max(0.0, fight_duration - decision_time)),
+            "fight_remaining": max(0.0, fight_duration - decision_time),
             "timing_retry_count": 0,
             "request_time_clamped": 0.0,
             "cast_timing_source": "",
@@ -183,7 +182,7 @@ def _wait_sample(context, decision_time, fight_duration, policy_action_key):
 
 def _offset_or_zero(timestamp: float | None, base: float) -> float:
     """状态机给出的时刻相对请求时刻的偏移；缺失时记 0。"""
-    return 0.0 if timestamp is None else round_time(float(timestamp) - base)
+    return 0.0 if timestamp is None else float(timestamp) - base
 
 
 def _find_action_index(action_keys: list[str], action_key: str) -> int:

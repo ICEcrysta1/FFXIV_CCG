@@ -36,8 +36,8 @@ FFXIV_CCG/
 │   │   ├── black_mage.yaml                           黑魔职业配置，定义 timing、量谱上限与时间单位、statuses、统一字段的 skills；绝望/核爆最低 MP 均为 800
 │   │   └── machinist.yaml                            机工职业配置，定义机工资源、状态、技能决策 `value`、野火延迟威力和冷却/连击规则所需的静态参数
 │   ├── default.yaml                                  项目总配置入口，只注册 `runtime.job_configs` 职业配置映射和系统配置路径；当前职业严格由根目录 `.env` 的 `FFXIV_JOB_TAG` 选择，不再声明 `active_job` 或单一 `job_config`
-│   ├── policy_actions.yaml                           独立 policy 控制动作配置；`ogcd_wait` 保留 raw id 0，但不进入 FightEngine SkillBook
-│   ├── precision.yaml                                tensor 精度配置入口；`int_dtype` 用于技能 ID，`index_dtype` 用于交叉熵标签和 gather 索引，`float_dtype` 用于执行统计、监督值和权重；模型数值输入与归一化固定 FP32，mask 固定为 bool
+│   ├── gcd-ogcd.yaml                                 动作排队、插入窗口、决策延迟、训练抖动与控制动作。`ogcd_wait` 保留 raw id 0，但不进入 FightEngine SkillBook
+│   ├── precision.yaml                                tensor 精度配置入口；`int_dtype` 用于技能 ID，`index_dtype` 用于交叉熵标签和 gather 索引，浮点特征、监督值和执行统计统一 FP32，掩码使用 bool，独立的回放时间线保留 FP64
 │   ├── schema.yaml                                   共享 schema 定义（Rust 与 Python 单一事实来源）：共享常量（滑步窗口/绝对时间模式/scene context keys）、scene context 窗口字段模板与 segment kinds、canonical 输出顶层 keys 与状态向量分组、状态向量字段模板；动态部分（职业量谱/Buff/DoT 列表）仍由运行时推导
 │   └── system.yaml                                   系统级共享配置，定义基础 GCD、技能表基准、战斗内自然回蓝 tick、目标威力倍率、爆发药及统一团辅窗口（含 `raid_buff_window.marker_skills` 与权威的 `duration_seconds`）
 ├── data/                                             原始训练数据目录，大文件不进版本控制
@@ -105,7 +105,7 @@ FFXIV_CCG/
 │   │   ├── src/
 │   │   │   ├── cache/                                转换、训练和回放共享的数据来源与缓存格式
 │   │   │   │   ├── __init__.py                       轻量包入口
-│   │   │   │   ├── compiled_cache.py                 校验缓存签名、清单和 FP32 历史数据，按列核对历史与决策是否对齐，按需读取输入和监督字段，跨片提取后续动作时在死亡或战斗结束处截断
+│   │   │   │   ├── compiled_cache.py                 校验缓存签名与 FP32 特征，读取独立的 FP64 时间线，跨片提取后续动作时在死亡、无监督插入或战斗结束处截断
 │   │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
 │   │   │   │   ├── scene_source.py                   为模型分析与回放选择可读的高百分位参考场景，逐片验证样本
 │   │   │   │   └── source_selection.py               按副本均分训练和验证配额，按百分位区间分配训练文件并确定补位顺序
@@ -123,6 +123,7 @@ FFXIV_CCG/
 │   │   └── tests/                                    选择、缓存、编码、数据集、合批与采样测试
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
 │   ├── ccg-fflogs-download/                          uv 工作区成员，负责 FFLogs API 查询、报告解析和单场及批量下载
+│   ├── ccg-gcd-ogcd/                                 状态机、日志标注和在线回放共用的动作窗口与决策时钟
 │   ├── ccg-fight-engine/                             Rust 状态机核心和共享基线测试工具
 │   ├── ccg-fight-engine-black-mage/                  黑魔职业库与黑魔回放基线
 │   ├── ccg-fight-engine-machinist/                   机工职业库与机工回放基线
@@ -250,7 +251,7 @@ FFXIV_CCG/
 
 ## 上下文与缓存契约
 
-内部推进与公开 `AdvanceTo` 共用同一个事件内核。阶段 3 的历史和最新状态统一为上一动作后与当前请求快照，按请求身份关联并冻结；wait 的动作后状态来自决策落实时，历史裁剪不丢失已知前序快照。真实动作前后统计与模型状态独立保存。阶段 4 已删除技能绝对时间 `time_seconds`，技能数值特征为 16 维，两段基础状态继续保留时间，移除两段累计威力及冗余 mp_ratio 后共 80 维；独立技能状态注册表按两段快照、固定动作顺序、可用性／当前层数／恢复时间展开，使当前黑魔 25 个动作的状态值为 80 + 25 × 2 × 3 = 230 维，null/reset 为 80 维；在线历史身份从当前请求状态获取时间，并逐字段确认复用。阶段 5 编码顺序为场景、状态、技能交错、最新状态，所有有效场景、历史状态/动作、死亡事件及最新状态共用 model.context_capacity token 总预算，默认 1024；每条死亡标记占一个 token，各样本有效前缀压紧后统一补齐，物理序列也不超过预算。窗口重置和额外裁剪保留所选动作窗口首尾边界的死亡标记，同边界多次死亡保持原顺序，零动作历史也可包含死亡 token；历史游标仍只统计动作。当前 canonical 17、桥接 21、checkpoint 输入 27、样本 schema 12、cache v27/转换 v30、部署 30/manifest 18、GRPO rollout 8；字段归一化契约为 4。
+内部推进与公开 `AdvanceTo` 共用同一个事件内核。阶段 3 的历史和最新状态统一为上一动作后与当前请求快照，按请求身份关联并冻结；wait 的动作后状态来自决策落实时，历史裁剪不丢失已知前序快照。真实动作前后统计与模型状态独立保存。阶段 4 已删除技能绝对时间 `time_seconds`，技能数值特征为 16 维，两段基础状态继续保留时间，移除两段累计威力及冗余 mp_ratio 后共 80 维；独立技能状态注册表按两段快照、固定动作顺序、可用性／当前层数／恢复时间展开，使当前黑魔 25 个动作的状态值为 80 + 25 × 2 × 3 = 230 维，null/reset 为 80 维；在线历史身份从当前请求状态获取时间，并逐字段确认复用。阶段 5 编码顺序为场景、状态、技能交错、最新状态，所有有效场景、历史状态/动作、死亡事件及最新状态共用 model.context_capacity token 总预算，默认 1024；每条死亡标记占一个 token，各样本有效前缀压紧后统一补齐，物理序列也不超过预算。窗口重置和额外裁剪保留所选动作窗口首尾边界的死亡标记，同边界多次死亡保持原顺序，零动作历史也可包含死亡 token；历史游标仍只统计动作。当前 canonical 17、桥接 22、checkpoint 输入 27、样本 schema 13、cache v27/转换 v30、部署 30/manifest 18、GRPO rollout 8；字段归一化契约为 4。
 
 完整历史 bank 保存原始 FP32 ABS、相邻 DELTA、null 和 reset；当前状态也保存 raw ABS/DELTA，场景保存完整绝对时间。ContextEncoder 在模型外统一进行窗口 gather、ABS 重锚、场景裁剪排序及有符号归一化，数值输入保持 FP32。基础状态只有 time_seconds 以首个可见 request_state.time_seconds 为原点，首条使用偏移、后续使用 DELTA，缺失恢复和重锚仅为时间列设置 ABS reset；MP、布尔、层数、量谱和有上限的剩余时长逐步使用归一化绝对值，技能三元组也保持绝对值。战斗时间和场景起止坐标使用保存的 normalizer 契约 time_scale，GCD、冷却、Buff/DoT 剩余时间、明确声明秒单位的量谱及场景持续时长使用 duration_scale，两者默认均为 270 秒；时间坐标和场景持续时长不 clipping。MP/耗蓝除以 10000，计数资源和已注册 Buff 层数除以各自上限；场景目标数截断到 0～5 后除以 5，单次威力截断到 0～2000 后除以 2000。状态中的当前层数除以保存的技能注册上限，可用性保持 0/1，下一层恢复秒数除以 duration_scale；历史技能移除充能与恢复时间两列，保留的 max_charges 仍除以冻结记录中的自身原值，累计威力不进入模型，只在真实执行 metadata 中用于 PPS。模型新增零初始化的 state_reset_proj；超过共享 token 预算时保留 K=8 条完整状态/动作记录并重新累积；每次重置按新历史锚点重新计算有效场景，离线随机读取和实时回放共用确定性的分块窗口规则，真实引擎时间、伤害与 PPS 分母不重置。ONNX 宿主执行同一编码，图接收已编码的 14 个输入，包含独立的 `history_dead_positions`／`history_dead_mask`；重锚后 KV prefix 必须重建。
 

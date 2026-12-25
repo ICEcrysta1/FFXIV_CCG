@@ -6,12 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from ccg_config.versions import (
-    CACHE_FORMAT,
-    CACHE_VALIDATOR_VERSION,
-    CONVERSION_VERSION,
-)
+from ccg_config.versions import CACHE_FORMAT, CACHE_VALIDATOR_VERSION
 from ccg_data.cache.compiled_cache import (
+    build_cache_signature,
     cache_path_for_source,
     load_compiled_cache_for_source,
 )
@@ -27,12 +24,13 @@ class ConversionCacheInventory:
         self.load_options = load_options
         actions = load_options["expected_action_space"]
         vocab = load_options.get("expected_skill_vocab")
-        # 技能 bank 新增 FP32 校验，旧预检结论必须重新通过正式读取器。
         context = {
-            "validator": CACHE_VALIDATOR_VERSION, "format": CACHE_FORMAT, "conversion": CONVERSION_VERSION,
-            "job": job_tag, "normalizer": load_options["normalizer"].cache_signature,
-            "int_dtype": str(load_options["int_dtype"]), "float_dtype": str(load_options["float_dtype"]),
-            "shard_size": load_options["shard_size"], "config": load_options.get("expected_config"),
+            **build_cache_signature(
+                int_dtype=load_options["int_dtype"], float_dtype=load_options["float_dtype"],
+                normalizer=load_options["normalizer"], shard_size=load_options["shard_size"],
+            ),
+            "validator": CACHE_VALIDATOR_VERSION, "format": CACHE_FORMAT,
+            "job": job_tag, "config": load_options.get("expected_config"),
             "actions": [actions.action_keys, actions.action_to_vocab_id, actions.action_is_gcd],
             "vocab": None if vocab is None else tuple(vocab),
         }

@@ -238,15 +238,13 @@ impl SimulationSession {
         actual_cast_seconds: Option<f64>,
     ) -> Result<SessionResult<ActionSubmissionResult>, String> {
         self.execute(|runtime| {
-            if actual_cast_seconds.is_some_and(|duration| !duration.is_finite() || duration < 0.0) {
-                return Err("actual cast duration must be finite and non-negative".into());
-            }
             runtime.simulator.submit_action(
                 ActionRequest {
                     timestamp,
                     skill_key: skill_key.into(),
                 },
                 actual_cast_seconds,
+                None,
             )
         })
     }
@@ -270,39 +268,22 @@ impl SimulationSession {
         &self,
         timestamp: f64,
         action_key: &str,
-        next_observation_timestamp: f64,
     ) -> Result<SessionResult<PolicyDecision>, String> {
         self.execute(|runtime| {
-            runtime.policy.record(
-                &mut runtime.simulator,
-                timestamp,
-                action_key,
-                next_observation_timestamp,
-            )
+            runtime
+                .policy
+                .record(&mut runtime.simulator, timestamp, action_key)
         })
     }
 
-    pub fn observe_at(
-        &self,
-        timestamp: f64,
-        format: &str,
-        next_observation_timestamp: Option<f64>,
-    ) -> Result<SessionResult<Value>, String> {
+    pub fn observe_at(&self, timestamp: f64, format: &str) -> Result<SessionResult<Value>, String> {
         self.execute(|runtime| {
             if !matches!(format, "seconds" | "gcd" | "vector") {
                 return Err(format!("unsupported observe format: {format}"));
             }
-            if format == "vector"
-                && next_observation_timestamp
-                    .is_none_or(|next| !next.is_finite() || next < timestamp)
-            {
-                return Err("vector observation requires a finite, non-past next timestamp".into());
-            }
             runtime.simulator.advance_clock_to(timestamp)?;
             if format == "vector" {
-                runtime
-                    .policy
-                    .build_vector_context(&runtime.simulator, next_observation_timestamp.unwrap())
+                runtime.policy.build_vector_context(&runtime.simulator)
             } else {
                 runtime
                     .formatter
@@ -314,7 +295,6 @@ impl SimulationSession {
     pub fn observe_vector_delta_at(
         &self,
         timestamp: f64,
-        next_observation_timestamp: f64,
         after_sequence: u64,
     ) -> Result<SessionResult<Value>, String> {
         self.execute(|runtime| {
@@ -326,15 +306,14 @@ impl SimulationSession {
             if after_sequence > runtime.simulator.history_cursor() {
                 return Err("history cursor is outside the current history".into());
             }
-            if !next_observation_timestamp.is_finite() || next_observation_timestamp < timestamp {
-                return Err("next observation timestamp must be finite and non-past".into());
-            }
             runtime.simulator.advance_clock_to(timestamp)?;
-            runtime.policy.build_context(
-                &runtime.simulator,
-                next_observation_timestamp,
-                HistoryWindow::Delta(after_sequence, Some(&mut runtime.history_cursor)),
-            )
+            runtime
+                .policy
+                .build_context(
+                    &runtime.simulator,
+                    HistoryWindow::Delta(after_sequence, Some(&mut runtime.history_cursor)),
+                )
+                .map(|(context, _)| context)
         })
     }
 
@@ -344,6 +323,7 @@ impl SimulationSession {
         facts_json: &str,
         fight_duration: f64,
         policy_action_key: &str,
+        timing: ccg_gcd_ogcd::DecisionTiming,
     ) -> Result<SessionResult<Value>, String> {
         self.execute(|runtime| {
             crate::policy::replay::run(
@@ -353,6 +333,7 @@ impl SimulationSession {
                 facts_json,
                 fight_duration,
                 policy_action_key,
+                timing,
             )
         })
     }

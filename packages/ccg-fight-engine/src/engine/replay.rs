@@ -26,44 +26,35 @@ pub fn run_action_sequence(
         .execute(|runtime| {
             let simulator = &mut runtime.simulator;
             let mut applied_actions = Vec::with_capacity(sequence.len());
-            let mut final_effect_timestamp: Option<f64> = None;
+            let mut end = simulator.time();
             for (index, request) in sequence.iter().enumerate() {
-                let result = simulator.submit_action(request.clone(), None)?;
+                let result = simulator.submit_action(request.clone(), None, None)?;
                 if !result.accepted {
                     return Err(format!(
                         "{} at {} was rejected: {}",
                         request.skill_key, request.timestamp, result.reason
                     ));
                 }
-                let effect = result
-                    .effect_timestamp
-                    .or(result.accepted_timestamp)
-                    .unwrap_or(request.timestamp);
-                final_effect_timestamp = Some(
-                    final_effect_timestamp
-                        .unwrap_or(f64::NEG_INFINITY)
-                        .max(effect),
-                );
+                let effect = result.effect_timestamp.ok_or("已接受动作缺少生效时刻")?;
+                end = end.max(effect);
                 applied_actions.push(json!({
                     "index": index + 1,
                     "action": request.skill_key,
                     "request_time_seconds": request.timestamp,
-                    "accepted_time_seconds": result.accepted_timestamp.expect("已接受动作必须有接受时刻"),
-                    "effect_time_seconds": result.effect_timestamp.expect("已接受动作必须有效果时刻"),
+                    "accepted_time_seconds": result.accepted_timestamp,
+                    "effect_time_seconds": effect,
                     "queued": result.queued,
-                    "action_instance_id": result.action_instance_id.expect("已接受动作必须有实例标识"),
+                    "action_instance_id": result.action_instance_id,
                 }));
             }
-            if let Some(timestamp) = final_effect_timestamp
-                && timestamp > simulator.time()
-            {
-                simulator.advance_clock_to(timestamp)?;
+            if end > simulator.time() {
+                simulator.advance_clock_to(end)?;
             }
             let final_output = if sequence.is_empty() {
                 Value::Null
             } else {
                 let state = simulator.get_state();
-                let current = simulator.capture_model_state(&state)?;
+                let current = simulator.capture_model_state()?;
                 let action_values = simulator.rules().action_values(&state)?;
                 runtime.formatter.format_vectors(
                     &state,
@@ -137,13 +128,15 @@ pub fn run_random_sequence(
                     });
                     continue;
                 }
-                let chosen_index = (next_u64(&mut rng_state) % legal_keys.len() as u64) as usize;
+                let chosen_index =
+                    (ccg_gcd_ogcd::next_u64(&mut rng_state) % legal_keys.len() as u64) as usize;
                 let action = legal_keys[chosen_index].clone();
                 let result = simulator.submit_action(
                     ActionRequest {
                         timestamp: simulator.time(),
                         skill_key: action.clone(),
                     },
+                    None,
                     None,
                 )?;
                 if !result.accepted {
@@ -166,14 +159,6 @@ pub fn run_random_sequence(
             Ok(steps)
         })
         .map(|receipt| receipt.value)
-}
-
-fn next_u64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut value = *state;
-    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    value ^ (value >> 31)
 }
 
 /// 缓存从独立 fork 起步，保存与返回的快照分别克隆以隔离调用方修改。
@@ -220,7 +205,7 @@ impl ReplayStateCache {
         request: ActionRequest,
         snapshot: bool,
     ) -> Result<ActionSubmissionResult, String> {
-        let result = self.simulator.submit_action(request, None)?;
+        let result = self.simulator.submit_action(request, None, None)?;
         if snapshot {
             self.push_snapshot();
         }

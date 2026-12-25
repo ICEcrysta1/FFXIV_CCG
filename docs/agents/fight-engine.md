@@ -2,15 +2,25 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件记录 `packages/` 下四个 Rust 状态机包的目录和运行边界。Python 适配器见[命令行与工具](./tools.md)，测试工程见[tests](./tests.md)，模型输入与缓存契约见[公共](./common.md)。
+本文件记录 `packages/` 下Rust 决策时钟和四个状态机包的目录和运行边界。Python 适配器见[命令行与工具](./tools.md)，测试工程见[tests](./tests.md)，模型输入与缓存契约见[公共](./common.md)。
 
 ## 目录与职责
 
 ### Rust 状态机
 
-仓库根目录的 `Cargo.toml` 将核心、两个职业库和 PyO3 扩展列为同一工作区的四个平级成员，共用根目录的 `Cargo.lock` 和 `target/`。核心包名为 `fight-engine`，Rust 导入名为 `fight_engine`，使用 Rust 2024 edition。两个职业库分别依赖核心，核心不依赖职业库。Python 通过 `ccg-fight-engine-python` 的 PyO3 扩展接入 Rust。旧 C# 工程已移除，冻结 JSON 基线保留来源记录。核心、黑魔和机工库源码及其编译代码部分适用根目录 `LICENSE-FightEngine-Linking-Exception` 的 `1.1` 版附加许可，Python 绑定不自动适用，具体边界以许可正文为准。
+仓库根目录的 `Cargo.toml` 将决策时钟、核心、两个职业库和 PyO3 扩展列为同一工作区的五个平级成员，共用根目录的 `Cargo.lock` 和 `target/`。核心包名为 `fight-engine`，Rust 导入名为 `fight_engine`，使用 Rust 2024 edition。两个职业库分别依赖核心，核心不依赖职业库。Python 通过 `ccg-fight-engine-python` 的 PyO3 扩展接入 Rust。旧 C# 工程已移除，冻结 JSON 基线保留来源记录。核心、黑魔和机工库源码及其编译代码部分适用根目录 `LICENSE-FightEngine-Linking-Exception` 的 `1.1` 版附加许可，Python 绑定不自动适用，具体边界以许可正文为准。
 
 ```text
+packages/ccg-gcd-ogcd/
+├── Cargo.toml                                       GCD 和 oGCD 窗口与调度库，使用工作区 serde 保存快照
+├── src/
+│   ├── lib.rs                                       导出动作窗口、时序计划和决策时钟
+│   ├── timing.rs                                    决策时刻、插入余量、训练抖动和空闲推进
+│   └── window.rs                                    ActionWindow 独占读条、GCD、插入计数和排队状态，负责动作计时、结算与死亡中断
+└── tests/
+    ├── timing_test.rs                               时间抖动复现、窗口边界与读条锁回归
+    └── window_test.rs                               队列占用、插入上限、读条和死亡重置
+
 packages/ccg-fight-engine/
 ├── Cargo.toml                                       核心库 fight-engine 的包元数据、依赖和 lib_test 集成测试目标
 ├── LICENSE                                          指向根目录 GPL 正文的相对符号链接
@@ -23,9 +33,9 @@ packages/ccg-fight-engine/
 │   │   └── yaml.rs                                  保留标量样式、别名和多文档校验的 YAML 读取
 │   ├── contracts.rs                                 职业接口、惰性注册、职业状态装配、计时回调与资源投影
 │   ├── engine/
-│   │   ├── mod.rs                                   声明引擎子模块，导出规则和动作计划类型
-│   │   ├── rules.rs                                 从注册表装配规则，动作校验、排队判定、时序计划、效果与历史
-│   │   ├── simulator.rs                             单队列时钟、动作生命周期、外部批次、死亡取消及 snapshot/fork
+│   │   ├── mod.rs                                   声明引擎子模块，导出规则和动作请求
+│   │   ├── rules.rs                                 装配职业和资源规则，向共用窗口提供充能、速度和技能数据，结算效果与历史
+│   │   ├── simulator.rs                             统一提交日志和在线动作，派发窗口事件，管理外部事实与快照
 │   │   ├── sessions.rs                              共享引擎、容量、独立队列锁、重置关闭、队列增量游标和原子观测回执
 │   │   └── replay.rs                                绝对动作序列、SplitMix64 固定种子随机回放与完整快照缓存
 │   ├── outputs/
@@ -36,16 +46,16 @@ packages/ccg-fight-engine/
 │   ├── policy/
 │   │   ├── mod.rs                                   声明策略子模块，导出决策和会话类型
 │   │   ├── session.rs                               策略等待、冻结决策和向量观测，队列与批量回放按动作和等待游标合并新增历史，回读旧游标时重新校验完整历史
-│   │   └── replay.rs                                绝对时间批量请求与同刻事实、等待及死亡标记回放，首帧校验已有历史
+│   │   └── replay.rs                                根据共享时钟冻结决策观测，按原始请求时间提交技能，处理同刻事实、等待和死亡标记
 │   ├── state/
 │   │   ├── mod.rs                                   声明状态子模块，导出状态、事件和快照类型
-│   │   ├── combat.rs                                公共状态、职业状态容器、绝对截止时刻与不可变历史快照
+│   │   ├── combat.rs                                公共与职业状态，每条轨迹持有一个 ActionWindow 和不可变历史快照
 │   │   ├── resources.rs                             职业资源注册、初始化、限值、归一化及前后转换
 │   │   ├── skills.rs                                独立技能状态注册，复用合法性与冷却查询冻结可用性、当前充能及恢复时间
 │   │   └── status.rs                                系统和职业各自复用的 Buff 定义、层数与删除前到期钩子
 │   └── system/
 │       ├── mod.rs                                   声明系统子模块，导出系统规则和零值容差
-│       ├── rules.rs                                 公共校验、动作时序、冷却、MP、DoT、外部事实及威力规则
+│       ├── rules.rs                                 目标与移动校验、充能、MP、DoT、外部事实及威力规则
 │       └── timeline.rs                              唯一时钟、稳定事件排序、到期待结算事实和 snapshot/fork
 └── tests/                                           纯 Rust 行为测试；不编译或执行 C#
     ├── mod.rs                                       核心 lib_test 集成测试入口，声明模块并按需重导出
@@ -79,7 +89,7 @@ packages/ccg-fight-engine-python/
 ├── Cargo.toml                                       fight-engine-python 的 PyO3、核心库与职业库依赖
 ├── pyproject.toml                                   Maturin 构建入口，默认以 release 模式构建 fight-engine-native
 └── src/
-    ├── lib.rs                                       原生引擎与队列句柄、职业注册、完整观测、契约 21 新增的 observe_vector_delta_at 增量观测和批量回放帧列表的编码
+    ├── lib.rs                                       原生引擎与队列句柄、职业注册、完整观测、增量观测、契约 22 的决策时钟绑定与批量回放帧编码
     └── packet.rs                                    私有 pickle 2 基础值编码，不复用可变容器
 ```
 
@@ -122,7 +132,7 @@ with InProcessEngine("black_mage", capacity=16) as engine:
     # 转换与回放保留完整记录；模型读取时按 context_capacity 选择输入窗口。
     with engine.create_backend(max_history=None, actual_base_gcd=2.46) as queue:
         queue.submit_action(0.0, "fire_iii")
-        observation = queue.observe_at(4.0, format="vector", next_observation_timestamp=4.0)
+        observation = queue.observe_at(4.0, format="vector")
         counts = queue.statistics()
 ```
 

@@ -11,6 +11,7 @@ name = "fight_engine_native"
 crate-type = ["cdylib"]
 
 [dependencies]
+ccg-gcd-ogcd = { workspace = true }
 fight-engine = { workspace = true }
 fight-engine-black-mage = { workspace = true }
 fight-engine-machinist = { workspace = true }

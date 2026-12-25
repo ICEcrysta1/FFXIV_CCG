@@ -10,8 +10,6 @@ from ccg_contracts.scene import (
     feature_index_map,
 )
 
-from ..timing import round_time
-
 
 def resolve_anchor(time_offset: float, scene_context: dict[str, object]) -> str:
     """为动作挑一个便于人工排查的锚点。"""
@@ -53,7 +51,7 @@ def compute_downtime_total(targetable_window_context: dict[str, object]) -> floa
     for token in targetable_window_context["tokens"]:
         if not _token_flag(targetable_window_context, token, "targetable"):
             total += _token_value(targetable_window_context, token, "duration_seconds")
-    return round_time(total)
+    return total
 
 
 def _matching_token_index(window_context: dict[str, object], time_offset: float) -> int | None:

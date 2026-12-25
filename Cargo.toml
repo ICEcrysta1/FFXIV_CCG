@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "packages/ccg-gcd-ogcd",
     "packages/ccg-fight-engine",
     "packages/ccg-fight-engine-black-mage",
     "packages/ccg-fight-engine-machinist",
@@ -15,6 +16,7 @@ license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+ccg-gcd-ogcd = { path = "packages/ccg-gcd-ogcd" }
 fight-engine = { path = "packages/ccg-fight-engine" }
 fight-engine-black-mage = { path = "packages/ccg-fight-engine-black-mage" }
 fight-engine-machinist = { path = "packages/ccg-fight-engine-machinist" }

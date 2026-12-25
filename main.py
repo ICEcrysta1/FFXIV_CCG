@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ccg_config.project import resolve_project_job_tag
 from ccg_contracts.game import SkillBook, load_project_config
 from ccg_runtime.engine.backend import InProcessEngine
+from ccg_runtime.engine.scheduler import DecisionScheduler, is_gcd_decision
 
 
 def cmd_validate(job_tag: str | None) -> None:
@@ -44,7 +45,7 @@ def cmd_list_skills(job_tag: str | None) -> None:
 
 
 def _check_actions(backend):
-    context = backend.observe_at(0.0, format="vector", next_observation_timestamp=0.0).context
+    context = backend.observe_at(0.0, format="vector").context
     if not isinstance(context, dict):
         raise TypeError("Rust vector observation must return a mapping context")
     return [
@@ -57,25 +58,14 @@ def _check_actions(backend):
 
 
 def _check_smoke(backend):
-    timestamp = 0.0
+    scheduler = DecisionScheduler(backend)
+    observation = scheduler.observe_at(0.0)
     for action in ("fire_iii", "fire_iv", "fire_iv", "fire_iv", "fire_iv", "despair"):
-        result = backend.submit_action(timestamp, action)
-        if not result.accepted or result.accepted_timestamp is None:
-            raise RuntimeError(f"smoke action {action!r} was rejected: {result.reason}")
-        timestamp = max(timestamp, float(result.accepted_timestamp))
-        backend.advance_to(timestamp)
-        state = backend.observe_at(timestamp, format="seconds").context
-        if not isinstance(state, dict):
-            raise TypeError("Rust seconds observation must return a mapping context")
-        wait_seconds = max(float(state.get("cast_remaining_seconds", 0) or 0),
-                           float(state.get("gcd_remaining_seconds", 0) or 0))
-        if wait_seconds > 0:
-            timestamp += wait_seconds
-            backend.advance_to(timestamp)
-    state = backend.observe_at(timestamp, format="seconds").context
-    if not isinstance(state, dict):
-        raise TypeError("Rust seconds observation must return a mapping context")
-    return {"time": round(float(state.get("time_seconds", timestamp)), 2),
+        observation = scheduler.step(observation, action)
+        if not is_gcd_decision(observation):
+            observation = scheduler.step(observation, None)
+    state = observation.context
+    return {"time": observation.timestamp,
             **{key: int(state.get(key, 0)) for key in
                ("mp", "astral_fire", "umbral_ice", "umbral_hearts", "astral_soul", "polyglot")}}
 

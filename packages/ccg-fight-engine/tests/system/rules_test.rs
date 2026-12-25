@@ -3,8 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use ccg_gcd_ogcd::{
+    ActionKind::{Gcd, Ogcd},
+    ActionTimingPlan,
+};
+
 use fight_engine::config::{
-    ActionKind, EngineTimingConfig, ResourceValue, SkillDefinition, StatusDefinition, SystemConfig,
+    ActionKind, ResourceValue, SkillDefinition, StatusDefinition, SystemConfig,
     SystemMpRecoveryConfig, SystemPotencyConfig,
 };
 use fight_engine::state::{CombatState, ExternalCombatEvent, ExternalEventKind, StatusState};
@@ -18,49 +23,44 @@ use serde_json::{Value, json};
 use crate::assert_equivalent;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("shared_system.json")).unwrap()
+    crate::lib_test::window_fixture(include_str!("shared_system.json"))
 }
 
 fn rules() -> SystemRules {
-    SystemRules::new(
-        EngineTimingConfig {
-            action_queue_window_seconds: 0.6,
+    SystemRules::new(SystemConfig {
+        base_gcd: 2.5,
+        skill_table_base_gcd: 2.5,
+        mp_recovery: SystemMpRecoveryConfig {
+            tick_interval_seconds: 3.0,
+            in_combat_amount: 200,
+            revival_ratio: 0.2,
         },
-        SystemConfig {
-            base_gcd: 2.5,
-            skill_table_base_gcd: 2.5,
-            mp_recovery: SystemMpRecoveryConfig {
-                tick_interval_seconds: 3.0,
-                in_combat_amount: 200,
-                revival_ratio: 0.2,
-            },
-            potency: SystemPotencyConfig {
-                burst_potion_multiplier: 1.08,
-                raid_buff_window_multiplier: 1.1,
-            },
-            raid_buff_window_marker_skills: Vec::new(),
-            raid_buff_window_duration: 15.0,
-            statuses: [
-                ("probe", 10.0, 3),
-                ("burst_potion", 30.0, 1),
-                ("raid_buff_window", 15.0, 1),
-            ]
-            .into_iter()
-            .map(|(key, duration, max_stacks)| {
-                (
-                    key.into(),
-                    StatusDefinition {
-                        key: key.into(),
-                        game_id: 0,
-                        duration,
-                        max_stacks,
-                    },
-                )
-            })
-            .collect(),
-            skills: Vec::new(),
+        potency: SystemPotencyConfig {
+            burst_potion_multiplier: 1.08,
+            raid_buff_window_multiplier: 1.1,
         },
-    )
+        raid_buff_window_marker_skills: Vec::new(),
+        raid_buff_window_duration: 15.0,
+        statuses: [
+            ("probe", 10.0, 3),
+            ("burst_potion", 30.0, 1),
+            ("raid_buff_window", 15.0, 1),
+        ]
+        .into_iter()
+        .map(|(key, duration, max_stacks)| {
+            (
+                key.into(),
+                StatusDefinition {
+                    key: key.into(),
+                    game_id: 0,
+                    duration,
+                    max_stacks,
+                },
+            )
+        })
+        .collect(),
+        skills: Vec::new(),
+    })
     .unwrap()
 }
 
@@ -83,6 +83,15 @@ fn event(state: &CombatState, kind: Kind, key: Option<&str>) -> TimelineEvent {
     TimelineEvent {
         owner_key: key.map(str::to_owned),
         ..TimelineEvent::new(state.time(), Priority::ExpirationAndCooldown, kind)
+    }
+}
+
+fn timing(recast: f64, cast: f64) -> ActionTimingPlan {
+    ActionTimingPlan {
+        gcd_unit_seconds: 2.5,
+        actual_cast_seconds: cast,
+        effect_delay_seconds: cast,
+        gcd_window_seconds: recast,
     }
 }
 
@@ -110,7 +119,7 @@ fn common_validation_preserves_lock_order_and_queue_exceptions() {
         action.requires_target = true;
         let mut instant = false;
         let mut charge = true;
-        let mut temporal = true;
+        let mut queue = 0.0;
         match name {
             "dead" => {
                 state.is_dead = true;
@@ -118,50 +127,66 @@ fn common_validation_preserves_lock_order_and_queue_exceptions() {
             }
             "boss" => {
                 state.set_boss_targetable(false);
-                state.cast_ends_at = 1.0;
+                state.window.accept(0, 0.0, Gcd, &timing(0.0, 1.0), 0.0);
             }
             "cast" => {
-                state.cast_ends_at = 1.0;
-                state.gcd_ready_at = 1.0;
+                state.window.accept(0, 0.0, Gcd, &timing(1.0, 1.0), 0.0);
             }
-            "gcd" => state.gcd_ready_at = 1.0,
+            "gcd" => state.window.accept(0, 0.0, Gcd, &timing(1.0, 0.0), 0.0),
             "ogcd_limit" | "non_temporal_ogcd" => {
                 action.kind = ActionKind::Ogcd;
-                state.gcd_ready_at = 1.0;
-                state.ogcds_weaved = 3;
-                temporal = name != "non_temporal_ogcd";
+                state.window.accept(0, 0.0, Gcd, &timing(1.0, 0.0), 0.0);
+                for id in 1..=3 {
+                    state.window.accept(
+                        id,
+                        state.time(),
+                        ActionKind::Ogcd,
+                        &timing(0.0, 0.0),
+                        state.time(),
+                    );
+                }
+                queue = 1.0;
             }
             "movement" => state.is_moving = true,
             "cooldown" => charge = false,
             "non_temporal" => {
-                state.cast_ends_at = 1.0;
-                state.gcd_ready_at = 1.0;
+                state.window.accept(0, 0.0, Gcd, &timing(1.0, 1.0), 0.0);
                 charge = false;
-                temporal = false;
+                queue = 1.0;
             }
             "instant_moving" => {
                 state.is_moving = true;
                 instant = true;
             }
-            "threshold" => state.cast_ends_at = 0.0001,
+            "threshold" => state.window.accept(0, 0.0, Gcd, &timing(0.0, 0.0001), 0.0),
             "targetless" => {
                 state.set_boss_targetable(false);
                 action.requires_target = false;
             }
             _ => {}
         }
-        cases.push(json!({"name": name, "result": rules.validate_common_action(&state, &action, instant, charge, temporal)}));
+        let mut result = rules.validate_common_action(&state, &action, instant);
+        if result.ok {
+            let plan = state.window.submission(
+                state.time(),
+                action.kind,
+                Some(if charge { 0.0 } else { 1.0 }),
+                queue,
+            );
+            result.ok = plan.accepted;
+            result.reason = plan.reason;
+        }
+        cases.push(json!({"name": name, "result": result}));
     }
     assert_equivalent(&fixture()["validation"], &json!(cases), "root");
 }
 
 fn timing_projection(state: &CombatState) -> Value {
     json!({
-        "time": state.time(), "gcd_index": state.gcd_index,
-        "cast_remaining": state.cast_remaining(), "cast_ends_at": state.cast_ends_at,
-        "gcd_remaining": state.gcd_remaining(), "gcd_ready_at": state.gcd_ready_at,
-        "weave_window_remaining": state.weave_window_remaining(), "weave_ends_at": state.weave_ends_at,
-        "ogcds_weaved": state.ogcds_weaved, "fight_remaining": state.fight_remaining(),
+        "time": state.time(), "gcd_index": state.window.gcd_index(),
+        "cast_remaining": state.window.cast_remaining(state.time()), "cast_ends_at": state.window.cast_ends_at(),
+        "gcd_remaining": state.window.gcd_remaining(state.time()), "gcd_ready_at": state.window.gcd_ready_at(),
+        "weave_window_remaining": state.window.weave_window_remaining(state.time()), "ogcds_weaved": state.window.ogcds_weaved(), "fight_remaining": state.fight_remaining(),
         "fight_ends_at": state.fight_ends_at, "natural_mp_last_tick_at": state.natural_mp_last_tick_at,
         "downtime_ends_at": state.downtime_ends_at, "mp": state.mp, "max_mp": state.max_mp,
     })
@@ -171,20 +196,26 @@ fn timing_projection(state: &CombatState) -> Value {
 fn timing_preserves_request_based_recast_and_gcd_boundaries() {
     let rules = rules();
     let mut state = rules.initial_state(600.0, 15_000, 100.0).unwrap();
-    let gcd = skill("gcd", ActionKind::Gcd);
-    let ogcd = skill("ogcd", ActionKind::Ogcd);
     let mut actual = vec![json!({"name":"initial", "state":timing_projection(&state)})];
-    rules.apply_action_timing(&mut state, &gcd, 2.5, 3.0, Some(99.8));
+    state
+        .window
+        .accept(1, state.time(), Gcd, &timing(2.5, 3.0), 99.8);
     actual.push(json!({"name":"cast", "state":timing_projection(&state)}));
-    rules.apply_action_timing(&mut state, &ogcd, 0.0, 0.0, None);
+    state
+        .window
+        .accept(1, state.time(), Ogcd, &timing(0.0, 0.0), state.time());
     actual.push(json!({"name":"ogcd", "state":timing_projection(&state)}));
     state = clock_to(state, 103.0);
-    rules.apply_action_timing(&mut state, &gcd, 2.5, 0.0, None);
+    state
+        .window
+        .accept(1, state.time(), Gcd, &timing(2.5, 0.0), state.time());
     actual.push(json!({"name":"instant", "state":timing_projection(&state)}));
-    rules.apply_action_timing(&mut state, &ogcd, 0.0, 0.0, None);
+    state
+        .window
+        .accept(1, state.time(), Ogcd, &timing(0.0, 0.0), state.time());
     state = clock_to(state, 105.5);
     let ready = event(&state, Kind::GcdReady, None);
-    rules.settle_gcd_ready(&mut state, &ready);
+    state.window.settle(ready.timestamp);
     actual.push(json!({"name":"gcd_ready", "state":timing_projection(&state)}));
     assert_equivalent(&fixture()["timing"], &json!(actual), "root");
 }
@@ -353,7 +384,7 @@ fn advance(rules: &SystemRules, timeline: &mut Timeline, time: f64) {
                     Kind::DotTick => rules.settle_dot_tick(&mut state, event),
                     Kind::CooldownChargeReady => rules.settle_cooldown_ready(&mut state, event, 2),
                     Kind::StatusExpired => rules.settle_status_expired(&mut state, event)?,
-                    Kind::GcdReady => rules.settle_gcd_ready(&mut state, event),
+                    Kind::GcdReady => state.window.settle(event.timestamp),
                     Kind::SceneChanged => rules.apply_scene_deadline(&mut state, event),
                     _ => return Err("共享规则测试收到了非系统事件".into()),
                 }

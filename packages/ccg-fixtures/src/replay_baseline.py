@@ -73,7 +73,7 @@ def capture_cases():
                 bank = build_history_bank(
                     reader, normalizer=normalizer, skill_vocab=vocabulary,
                     skill_feature_names=reader.skill_feature_names,
-                    int_dtype=torch.int32, float_dtype=torch.float32,
+                    int_dtype=torch.int32,
                 )
                 scene_values, scene_types = reader.scene_tokens(0, float_dtype=torch.float32, int_dtype=torch.int32)
                 provider = SceneTemplateProvider.from_reader(reader, enabled=bool(len(scene_values)))

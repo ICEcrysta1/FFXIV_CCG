@@ -83,7 +83,7 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
             )
             assert stats["action_history_count"] == 1
             canonical = session.state_machine.observe_at(
-                stats["timestamp"], format="vector", next_observation_timestamp=stats["timestamp"],
+                stats["timestamp"], format="vector",
             ).context
             history = canonical["state_history_context"]
             request_time = history["player_state_feature_keys"].index("request_state.time_seconds")
@@ -103,7 +103,7 @@ class _FakeBackend:
     def apply_external_events(self, events):
         return SimpleNamespace(accepted=True)
 
-    def observe_at(self, timestamp, *, format="seconds", next_observation_timestamp=None):
+    def observe_at(self, timestamp, *, format="seconds"):
         self.state.gcd_remaining = max(0.0, self.state.gcd_remaining - (timestamp - self.state.time))
         self.state.time = timestamp
         if format == "vector":
@@ -129,12 +129,12 @@ class _FakeBackend:
             accepted=True,
             queued=False,
             reason="",
+            is_gcd=action == "fire",
             accepted_timestamp=float(timestamp),
             effect_timestamp=float(timestamp),
         )
 
-    def record_policy_action(self, timestamp, action, next_observation_timestamp):
-        del next_observation_timestamp
+    def record_policy_action(self, timestamp, action):
         self.state.time = float(timestamp)
         self.history.append({"skill_key": action})
 
@@ -484,7 +484,7 @@ def test_replay_no_legal_candidate_waits_until_next_event_and_continues(scripted
     rows, _snapshots, _start, final_state = replay._generate_full_trajectory()
 
     assert [row.action_key for row in rows] == ["fire"]
-    assert final_state.timestamp == pytest.approx(0.55)
+    assert final_state.timestamp == pytest.approx(1.1)
 
 
 def test_replay_no_legal_candidate_reports_finished_fight(scripted_replay):

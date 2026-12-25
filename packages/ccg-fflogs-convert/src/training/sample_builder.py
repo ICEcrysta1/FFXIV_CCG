@@ -15,13 +15,11 @@ class TrainingSampleBuilder:
         self,
         *,
         int_dtype,
-        float_dtype,
         num_actions: int,
         history_bank: dict[str, object],
         ranking: dict[str, object] | None = None,
     ):
         self._int_dtype = int_dtype
-        self._float_dtype = float_dtype
         self._num_actions = num_actions
         self._history_bank = history_bank
         self._ranking = ranking or {"percentile": None, "percentile_bucket": None}
@@ -52,7 +50,7 @@ class TrainingSampleBuilder:
                 "current_state_delta_reset_mask": current_reset,
                 "current_state_skill_state": current_state.skill_state[0],
             },
-            action_values=reader.action_values(sample_idx, dtype=self._float_dtype),
+            action_values=reader.action_values(sample_idx, dtype=torch.float32),
             action_legal_mask=reader.action_legal_mask(sample_idx),
             scene_vectors=scene_vectors, scene_types=scene_types,
         )
@@ -74,7 +72,7 @@ class TrainingSampleBuilder:
         current_delta, current_reset = raw_state_delta(
             current_state.base_values, current_state.base_null_mask, previous_abs, previous_null,
         )
-        action_values = reader.action_values_batch(start, end, dtype=self._float_dtype)
+        action_values = reader.action_values_batch(start, end, dtype=torch.float32)
         legal_masks = reader.action_legal_mask_batch(start, end)
         scene_vectors, scene_types = reader.scene_tokens(
             start, float_dtype=torch.float32, int_dtype=self._int_dtype,

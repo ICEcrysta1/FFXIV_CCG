@@ -9,12 +9,17 @@ from typing import Self
 
 from ccg_config.json_br import read_json_br
 from ccg_contracts.action_space import ActionSpace
-from ccg_contracts.game import SkillBook, decision_timing, load_project_config
+from ccg_contracts.game import ActionKind, SkillBook, load_project_config
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.sampling.logits import sample_action
 from ccg_models.repetition import apply_repetition_penalty
 from ccg_models_replay.config import AutoregressiveReplayConfig
-from ccg_runtime.engine.backend import InProcessEngine
+from ccg_runtime.engine.backend import InProcessEngine, decision_clock
+from ccg_runtime.engine.scheduler import (
+    DECISION_TIME_EPSILON,
+    DecisionScheduler,
+    is_gcd_decision,
+)
 from ccg_runtime.engine.types import ObservationResult
 
 from .backends import (
@@ -24,15 +29,8 @@ from .backends import (
     validate_backend_vocab,
 )
 from .cache import ReplayCacheStore
-from .context import LiveBatchBuilder, SceneTemplateProvider, observe_live_context
-from .scheduler import (
-    DECISION_TIME_EPSILON,
-    OGCD_WAIT_ACTION_KEY,
-    DecisionScheduler,
-    is_gcd_decision,
-)
+from .context import LiveBatchBuilder, SceneTemplateProvider
 
-GCD_ACTION_KIND = "gcd"
 EVENT_SAFETY_MULTIPLIER = 32
 EVENT_SAFETY_LIMIT_WITHOUT_ACTION_CAP = 1_000_000
 
@@ -389,13 +387,12 @@ class AutoregressiveReplay:
         initial_timestamp = 0.0
         if self.config.initial_action:
             initial_skill = self.skill_book.get(self.config.initial_action)
-            initial_kind = initial_skill.kind.value
             if self.config.initial_time_seconds is not None:
                 initial_timestamp = self.config.initial_time_seconds
-            elif initial_kind == GCD_ACTION_KIND:
+            elif initial_skill.kind is ActionKind.GCD:
                 initial_timestamp = -float(initial_skill.cast_time)
             else:
-                initial_timestamp = -decision_timing().ogcd_interval_seconds
+                initial_timestamp = decision_clock().initial_timestamp()
         self._scene.reset()
         self._session.reset(self.config, initial_timestamp=initial_timestamp)
         scheduler = DecisionScheduler(self._state_machine, self._scene)
@@ -405,23 +402,13 @@ class AutoregressiveReplay:
         end_time = _trajectory_end_time(self.config, initial_timestamp)
         if end_time is None and action_limit is None and max_gcds is None:
             end_time = state.timestamp + max(0.0, state.context["fight_remaining_seconds"])
-        gcd_step = 0
         rows = []
 
         if self.config.initial_action:
-            forced_result = self._state_machine.submit_action(initial_timestamp, self.config.initial_action)
-            if not forced_result.accepted:
-                raise RuntimeError(
-                    f"initial action rejected: {self.config.initial_action} ({forced_result.reason})"
-                )
-            state = scheduler.advance_submitted_action(
-                state, forced_result, action_kind=initial_kind, end_time=end_time,
-            )
-            if initial_kind == GCD_ACTION_KIND:
-                gcd_step += 1
+            state = scheduler.step(state, self.config.initial_action, end_time=end_time)
             rows.append(
                 ReplayRow(
-                    gcd_step=gcd_step,
+                    gcd_step=state.context["gcd_index"],
                     action_key=self.config.initial_action,
                     probability=1.0,
                     top_actions=(
@@ -447,7 +434,7 @@ class AutoregressiveReplay:
                 break
             if action_limit is not None and len(rows) >= action_limit:
                 break
-            if max_gcds is not None and gcd_step >= max_gcds:
+            if max_gcds is not None and state.context["gcd_index"] >= max_gcds:
                 break
             event_count += 1
             if event_count > max_event_count:
@@ -455,43 +442,31 @@ class AutoregressiveReplay:
                     "autoregressive replay exceeded its event safety limit "
                     f"({max_event_count}) before reaching the requested target"
                 )
-            decision_canonical = observe_live_context(self._state_machine, state)
+            decision_canonical = self._state_machine.observe_at(state.timestamp, format="vector").context
             decision_markers = self._state_machine.history_markers
-            gcd_phase = is_gcd_decision(state.context["gcd_remaining_seconds"])
+            gcd_phase = is_gcd_decision(state)
             try:
                 row = self._predict_from_canonical(
                     decision_canonical,
                     gcd_phase=gcd_phase,
-                    gcd_step=gcd_step,
+                    gcd_step=state.context["gcd_index"],
                     max_history=self.config.max_history,
                     history_markers=decision_markers,
                 )
             except NoLegalActionError:
-                advanced = scheduler.advance_to_next_decision(state, end_time=end_time)
-                if advanced is None:
-                    raise RuntimeError("live state has no legal action and no future time event") from None
-                state = advanced
+                state = scheduler.step(state, None, end_time=end_time)
                 continue
-            if row.action_key == OGCD_WAIT_ACTION_KEY:
-                state = scheduler.advance_wait(state, end_time=end_time)
-            else:
-                kind = self.skill_book.get(row.action_key).kind.value
-                result = self._state_machine.submit_action(state.timestamp, row.action_key)
-                if not result.accepted:
-                    raise RuntimeError(f"selected action rejected: {row.action_key} ({result.reason})")
-                state = scheduler.advance_submitted_action(state, result, action_kind=kind, end_time=end_time)
-                if kind == GCD_ACTION_KIND:
-                    gcd_step += 1
-                    row = replace(row, gcd_step=gcd_step)
+            state = scheduler.step(state, row.action_key, end_time=end_time)
+            row = replace(row, gcd_step=state.context["gcd_index"])
             if capture_snapshots:
                 snapshots.append(
                     ReplaySnapshot(decision_canonical, row, gcd_phase, decision_markers)
                 )
             rows.append(row)
-        if max_gcds is not None and gcd_step < max_gcds:
+        if max_gcds is not None and state.context["gcd_index"] < max_gcds:
             raise RuntimeError(
                 "autoregressive replay did not reach requested GCD target: "
-                f"{gcd_step} < {max_gcds} within "
+                f"{state.context['gcd_index']} < {max_gcds} within "
                 f"max_steps={action_limit}"
             )
 

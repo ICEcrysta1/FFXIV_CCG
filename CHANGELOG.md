@@ -14,6 +14,10 @@
 
 ### Breaking Changes
 
+- `CombatState.window` 是唯一的 GCD 和 oGCD 窗口。Rust 包 `ccg-gcd-ogcd` 负责动作排队、读条、插入上限、窗口推进和死亡中断。日志回放与自主推理共用 `Simulator::submit_action`，回执提供技能类型。
+- 动作队列窗口、决策时序、训练抖动和原 `policy_actions.yaml` 的控制动作统一迁到 `config/gcd-ogcd.yaml`。训练中的真实插入和等待共用采样时刻，日志技能按原请求执行。抖动按阶段开关，标准 PPS 和推理默认关闭，鲁棒性验证复用训练种子。
+- 原生桥接契约升至 `22`，训练样本升至 `13`。观测和记录等待时不再传入 `next_observation_timestamp`。日志与回放时间保留 FP64，PT 单独保存基础 GCD 和场景时间线，模型浮点特征与监督值统一为 FP32。请重建原生扩展，再用本地原始日志重新转换缓存。
+
 - 移除离线动作质量标注、XIVanalysis 依赖和 BC 标注降权。黑魔 Artzip 默认从 raw 编译，训练日志上限为 `4400` 份。compiled cache 升至 v27，列式分片升至 `columns_v2`，旧缓存须从 raw 重建。可选的技能价值偏好继续使用状态机提供的价值，默认关闭。
 - 主干固定使用 mHC，BC 每轮只采样每个决策一次。checkpoint 输入契约升至 `27`，ONNX 部署契约升至 `30`，manifest 升至 `18`。旧 mHC 检查点需更新契约后加载，部署包与 GRPO 轨迹需重新生成。现有训练缓存可复用。
 - BC 验证、回放报告、GRPO 奖励与贪心保护统一采用每秒威力 PPS。训练配置改为 `training.pps`，木桩按 `duration_seconds` 运行。验证回放的 KV 开关改为 `TRAINING_VAL_PPS_USE_KV_CACHE`。GRPO 轨迹格式升级为 8，旧轨迹需要重新采样。BC 缓存可复用，旧评分不参与 PPS 最佳模型比较。

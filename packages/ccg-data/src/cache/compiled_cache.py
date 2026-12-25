@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -25,6 +26,7 @@ from ccg_contracts.context_fields import (
     tensor_dimensions,
 )
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.game import decision_timing
 from ccg_contracts.schema import (
     TrainingSchema,
     read_history_markers,
@@ -240,7 +242,11 @@ class CompiledCacheReader:
         if not all(isinstance(action_key, str) for action_key in action_keys):
             raise ValueError("compiled cache history_bank action_keys must contain strings")
         bank_size = len(action_keys)
-        max_bank_size = max(1, self._num_samples)
+        self._history_only_before = tuple(payload["history_only_before"])
+        if any(type(i) is not int or not 0 <= i <= self._num_samples for i in self._history_only_before):
+            raise ValueError("invalid history-only action position")
+        max_bank_size = max(1, self._num_samples + len(self._history_only_before))
+        self._timeline = payload["timeline"]
         if not 1 <= bank_size <= max_bank_size:
             raise ValueError(
                 "compiled cache history_bank size exceeds the sample history bound: "
@@ -260,6 +266,8 @@ class CompiledCacheReader:
                 )
             if field.shape[spec.sequence_axis] != bank_size:
                 raise ValueError(f"compiled cache history_bank field length mismatch: {key}")
+            if key in ("skill_potencies", "cumulative_dot_potencies") and field.dtype != torch.float32:
+                raise ValueError(f"compiled cache history_bank {key} must use FP32")
             if key == "skill_features":
                 # 旧低精度技能 bank 交给上层重编译，不能在读取时转型掩盖精度损失。
                 validate_tensor(spec, field, dimensions, stage="cache")
@@ -346,15 +354,14 @@ class CompiledCacheReader:
 
     def step_metadata(self, sample_idx: int) -> dict[str, object]:
         sample = self.sample(sample_idx)
-        metadata = sample.get("metadata", {})
-        if not isinstance(metadata, dict):
-            metadata = {}
+        metadata = sample["metadata"]
         return {
             "fight_id": self.fight_id,
             "job_tag": self.job_tag,
-            "step": int(metadata.get("step", 0)),
-            "source_step": int(metadata.get("source_step", metadata.get("step", 0))),
-            "time_offset": float(metadata.get("time_offset", 0.0)),
+            "step": metadata["step"],
+            "source_step": metadata["source_step"],
+            "time_offset": metadata["time_offset"],
+            "request_time_offset": metadata["request_time_offset"],
             "percentile": metadata.get("percentile"),
             "percentile_bucket": metadata.get("percentile_bucket"),
         }
@@ -371,14 +378,25 @@ class CompiledCacheReader:
             raise ValueError("history marker must reference the sample history prefix")
         return markers
 
+    @property
+    def base_gcd(self) -> float:
+        value = self._timeline.get("base_gcd")
+        if type(value) is not float or not math.isfinite(value) or value <= 0.0:
+            raise ValueError("validation PPS requires a positive FP64 base GCD in the cache timeline")
+        return value
+
     def scene_tokens(self, sample_idx: int, *, float_dtype, int_dtype):
         from ccg_kernels.pytorch.backend import torch
 
         sample = self.sample(sample_idx)
-        return (
-            torch.as_tensor(sample["scene_vectors"], dtype=float_dtype),
-            torch.as_tensor(sample["scene_types"], dtype=int_dtype),
-        )
+        values = sample["scene_vectors"]
+        if float_dtype == torch.float64:
+            timeline = self._timeline.get("scene")
+            if (not isinstance(timeline, torch.Tensor) or timeline.dtype != torch.float64
+                    or timeline.shape != values.shape or not timeline.float().equal(values)):
+                raise ValueError("invalid FP64 scene timeline, recompile raw source")
+            values = timeline
+        return values.to(dtype=float_dtype), sample["scene_types"].to(dtype=int_dtype)
 
     def sample(self, sample_idx: int) -> dict[str, object]:
         if not 0 <= sample_idx < self._num_samples:
@@ -394,6 +412,10 @@ class CompiledCacheReader:
             if marker["step"] > start:
                 stop = min(stop, marker["step"] - 1)
                 break
+        # 跳过的真实插入仍在历史中，不能把其后的决策提前作为 MTP 目标。
+        for boundary in self._history_only_before:
+            if start <= boundary < stop:
+                stop = boundary
         labels = [self.sample(i)["label_index"] for i in range(start, stop)]
         return labels + [-100] * (depth - len(labels))
 
@@ -500,6 +522,8 @@ class CompiledCacheReader:
             value = columns.get(key)
             if not isinstance(value, torch.Tensor) or value.shape != shape:
                 raise ValueError(f"compiled sample {key} shape mismatch")
+        if columns["action_values"].dtype != torch.float32 or columns["action_legal_mask"].dtype != torch.bool:
+            raise ValueError("compiled actions require FP32 values and boolean masks")
 
     def _decode_columns(self, payload, count):
         if tuple(payload.get("action_keys", ())) != self.action_keys:
@@ -594,24 +618,27 @@ def changed_config_dependencies(
 
 
 def build_cache_signature(
-    source_path: Path,
+    source_path: Path | None = None,
     *,
     int_dtype,
     float_dtype,
     normalizer,
     shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
 ) -> dict[str, object]:
-    stat = Path(source_path).stat()
-    return {
-        "source_size": int(stat.st_size),
-        "source_mtime_ns": int(stat.st_mtime_ns),
+    """预检和正式读取使用同一份转换参数，逐文件校验时再包含源文件信息。"""
+    signature = {
         "int_dtype": str(int_dtype),
         "float_dtype": str(float_dtype),
         "normalizer": normalizer.cache_signature,
         "shard_size": int(shard_size),
         "source_format": "json_brotli",
         "conversion_version": CONVERSION_VERSION,
+        "decision_timing": vars(decision_timing("bc")).copy(),
     }
+    if source_path is not None:
+        stat = Path(source_path).stat()
+        signature.update(source_size=stat.st_size, source_mtime_ns=stat.st_mtime_ns)
+    return signature
 
 
 def load_compiled_cache(

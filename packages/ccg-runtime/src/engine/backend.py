@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import pickle
 import threading
+from functools import cache
 from typing import Any, Self
 
 from ccg_config.project import PROJECT_ROOT
 from ccg_config.versions import SIDECAR_CONTRACT_VERSION
+from ccg_contracts.game import decision_timing
 
 from .types import (
     ActionSubmissionResult,
@@ -51,6 +53,12 @@ def _load_native_module() -> Any:
             )
         _NATIVE_MODULE = fight_engine_native
         return _NATIVE_MODULE
+
+
+@cache
+def decision_clock(stage: str = "inference"):
+    """按阶段复用只读的原生时钟。"""
+    return _load_native_module().DecisionTiming(**vars(decision_timing(stage)))
 
 
 def _decode_observation(format: str, receipt: tuple[float, float | None, bytes]) -> ObservationResult:
@@ -218,12 +226,9 @@ class InProcessBackend:
         self,
         timestamp: float,
         action: str,
-        next_observation_timestamp: float,
     ) -> PolicyDecisionResult:
         return PolicyDecisionResult(
-            *self._require_session().record_policy_action(
-                float(timestamp), action, float(next_observation_timestamp),
-            ),
+            *self._require_session().record_policy_action(float(timestamp), action),
         )
 
     def apply_external_events(self, events) -> ExternalEventResult:
@@ -260,34 +265,20 @@ class InProcessBackend:
         timestamp: float,
         *,
         format: str = "seconds",
-        next_observation_timestamp: float | None = None,
     ) -> ObservationResult:
         if format not in ("vector", "seconds", "gcd"):
             raise ValueError(f"unsupported observe format: {format}; supported=gcd, seconds, vector")
-        if format == "vector":
-            if next_observation_timestamp is None:
-                raise ValueError("observe_at(format='vector') 需要 next_observation_timestamp")
-            if next_observation_timestamp < timestamp:
-                raise ValueError(
-                    "next_observation_timestamp must not precede observation timestamp"
-                )
-
-        receipt = self._require_session().observe_at(
-            float(timestamp), format, next_observation_timestamp,
-        )
+        receipt = self._require_session().observe_at(float(timestamp), format)
         return _decode_observation(format, receipt)
 
     def observe_vector_delta_at(
         self,
         timestamp: float,
         *,
-        next_observation_timestamp: float,
         after_sequence: int,
     ) -> ObservationResult:
         """完整保留历史时，只返回游标后的新增行。首次传 0，之后传上次的 history_cursor。"""
-        receipt = self._require_session().observe_vector_delta_at(
-            float(timestamp), next_observation_timestamp, after_sequence,
-        )
+        receipt = self._require_session().observe_vector_delta_at(float(timestamp), after_sequence)
         return _decode_observation("vector", receipt)
 
     def replay_policy_sequence_packet(
@@ -300,7 +291,7 @@ class InProcessBackend:
     ) -> bytes:
         """返回原生基础值数据包，供进程间转发；不在当前 Python 进程展开观测对象。"""
         return self._require_session().replay_policy_sequence(
-            requests_json, facts_json, fight_duration, policy_action_key,
+            requests_json, facts_json, fight_duration, policy_action_key, decision_clock("bc"),
         )
 
     def close(self) -> None:

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::CombatState;
 
-pub const TIME_EPSILON: f64 = 0.000_000_1;
+pub use ccg_gcd_ogcd::TIME_EPSILON;
 const MAX_REPEATED_DISPATCH: usize = 5;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]

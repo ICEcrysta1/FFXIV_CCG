@@ -417,11 +417,9 @@ def _compile_raw_source_worker(
         skill_vocab=skill_vocab,
         skill_feature_names=reader.skill_feature_names,
         int_dtype=int_dtype,
-        float_dtype=float_dtype,
     )
     sample_builder = TrainingSampleBuilder(
         int_dtype=int_dtype,
-        float_dtype=float_dtype,
         num_actions=reader.num_actions,
         history_bank=history_bank,
         ranking=ranking,

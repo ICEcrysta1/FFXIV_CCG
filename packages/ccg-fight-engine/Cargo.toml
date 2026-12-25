@@ -12,6 +12,7 @@ name = "lib_test"
 path = "tests/mod.rs"
 
 [dependencies]
+ccg-gcd-ogcd = { workspace = true }
 indexmap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

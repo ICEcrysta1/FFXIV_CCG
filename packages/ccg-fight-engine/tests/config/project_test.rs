@@ -31,7 +31,7 @@ fn configuration_and_skill_lookup_match_csharp() {
         "independent_system_config",
     );
     let mut schema = serde_json::to_value(SchemaConfig::load(root).unwrap()).unwrap();
-    assert_eq!(schema["sidecar_contract_version"], 21);
+    assert_eq!(schema["sidecar_contract_version"], 22);
     assert_eq!(schema["canonical_schema_version"], 17);
     assert_eq!(
         schema["state_vector_fields"]["skill_state"],
