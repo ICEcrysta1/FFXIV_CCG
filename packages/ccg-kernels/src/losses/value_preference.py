@@ -14,8 +14,6 @@ def compute_value_preference_loss(
     batch: Mapping[str, object],
     config: ValuePreferenceConfig,
 ) -> torch.Tensor:
-    if not config.enabled or config.loss_weight <= 0.0:
-        return logits.new_zeros(())
     total, count = value_preference_totals(logits, batch, config)
     return (total / count.clamp_min(1)).to(dtype=logits.dtype)
 
