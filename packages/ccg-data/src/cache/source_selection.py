@@ -156,14 +156,15 @@ def select_validation_raw_path_groups(
     if stage is None:
         raise ValueError(f"validation source must be under raw: {source}")
     validation_root = stage / "VAL"
-    encounter_names = {path.name for path in validation_root.iterdir() if path.is_dir()} if validation_root.is_dir() else set()
-    if not encounter_names:
-        raise FileNotFoundError(f"没有验证副本目录：{validation_root}")
-    quotas = equal_quotas(sorted(encounter_names), max_files)
+    by_encounter: dict[str, list[Path]] = {}
+    for path in _group_files(sorted(validation_root.glob(f"*/*{JSON_BROTLI_SUFFIX}"))):
+        by_encounter.setdefault(path.parent.name, []).append(path)
+    if not by_encounter:
+        raise FileNotFoundError(f"没有验证副本日志：{validation_root}")
+    if max_files < len(by_encounter):
+        raise ValueError(f"validation_files={max_files} 小于验证副本数 {len(by_encounter)}")
+    quotas = equal_quotas(sorted(by_encounter), max_files)
     return tuple(
-        RawTrainingPathGroup(
-            f"VAL/{encounter}", target,
-            tuple(sorted(_group_files((validation_root / encounter).glob(f"*{JSON_BROTLI_SUFFIX}")))),
-        )
-        for encounter, target in quotas.items() if target
+        RawTrainingPathGroup(f"VAL/{encounter}", target, tuple(by_encounter[encounter]))
+        for encounter, target in quotas.items()
     )

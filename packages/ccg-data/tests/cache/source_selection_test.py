@@ -68,14 +68,20 @@ def test_validation_groups_are_fixed_per_encounter_without_cross_fill(tmp_path):
 
 
 def test_validation_hundred_files_uses_fixed_remainder_order(tmp_path):
+    root = tmp_path / "raw"
+    validation = root / "VAL"
     for encounter in ("FRU", "M5S", "P12S"):
-        (tmp_path / "raw" / "VAL" / encounter).mkdir(parents=True)
-    groups = select_validation_raw_path_groups(tmp_path / "raw", 100)
+        directory = validation / encounter
+        directory.mkdir(parents=True)
+        (directory / "fight.json.br").touch()
+    (validation / "AAA-empty").mkdir()
+    (validation / "AAA-link").symlink_to(validation / "FRU", target_is_directory=True)
+    groups = select_validation_raw_path_groups(root, 100)
     assert [(group.directory_name, group.target_count) for group in groups] == [
         ("VAL/FRU", 34), ("VAL/M5S", 33), ("VAL/P12S", 33),
     ]
-    small = select_validation_raw_path_groups(tmp_path / "raw", 2)
-    assert [(group.directory_name, group.target_count) for group in small] == [("VAL/FRU", 1), ("VAL/M5S", 1)]
+    with pytest.raises(ValueError, match="validation_files=2 小于验证副本数 3"):
+        select_validation_raw_path_groups(root, 2)
 
 
 def test_conversion_groups_by_encounter_and_bucket(tmp_path):
@@ -124,7 +130,9 @@ def test_quota_excludes_links_between_training_and_validation(tmp_path):
     assert select_training_raw_paths(root, max_files=1) == [train]
     assert [group.directory_name for group in select_training_raw_path_groups(root)] == ["FRU/90-100"]
     groups = select_validation_raw_path_groups(root, 2)
-    assert [group.candidates for group in groups] == [(val,), ()]
+    assert [(group.directory_name, group.target_count, group.candidates) for group in groups] == [
+        ("VAL/FRU", 2, (val,)),
+    ]
 
 
 def test_max_files_balances_buckets_and_keeps_fallback_within_bucket(tmp_path):

@@ -146,27 +146,20 @@ def _collect_actions(
         if event.get("sourceID") != source_id:
             continue
 
-        event_type = event.get("type")
-        skill = None
-
-        if raw_event_index in potion_indices:
-            if POTION_SKILL_ID in skill_book:
-                skill = skill_book.get(POTION_SKILL_ID)
-        elif event_type == "cast":
-            ability = event.get("ability")
-            raw_name = str(ability.get("name", "?")) if isinstance(ability, dict) else "?"
-            if raw_name in {"攻击", "Attack"} or event.get("melee"):
-                continue
-            ability_id = get_ability_id(event)
-            if ability_id in skill_book:
-                skill = skill_book.get(ability_id)
-            else:
-                ignored_skill_counts[(ability_id, raw_name)] += 1
-                continue
-        else:
+        is_potion = raw_event_index in potion_indices
+        if not is_potion and event.get("type") != "cast":
             continue
-
-        if skill is None or not skill.enabled:
+        ability = event.get("ability")
+        raw_name = str(ability.get("name", "?")) if isinstance(ability, dict) else "?"
+        if not is_potion and (raw_name in {"攻击", "Attack"} or event.get("melee")):
+            continue
+        ability_id = POTION_SKILL_ID if is_potion else get_ability_id(event)
+        if ability_id not in skill_book:
+            if not is_potion:
+                ignored_skill_counts[(ability_id, raw_name)] += 1
+            continue
+        skill = skill_book.get(ability_id)
+        if not skill.enabled:
             continue
 
         actions.append(

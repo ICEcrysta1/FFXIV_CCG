@@ -148,8 +148,15 @@ def _plan_requests(backend, requests, facts, actions, duration, fight_id):
         # 同刻预排的效果也可能先于队列接受。只在日志已确认上一动作生效时对齐。
         if (current["accepted"] and at < effect and current["effect_timestamp"] <= effect
                 and earlier is not None and later is not None and earlier <= at and earlier <= later):
-            requests[index - 1]["confirmed_by"] = at
-            windows = replay_policy_sequence(backend, requests, facts, windows_only=True)
+            original = requests[index - 1]
+            requests[index - 1] = dict(original, confirmed_by=at)
+            aligned = replay_policy_sequence(backend, requests, facts, windows_only=True)
+            if aligned[-1]["submission"]["accepted"] or (
+                not windows[-1]["submission"]["accepted"] and len(aligned) >= len(windows)
+            ):
+                windows = aligned
+            else:
+                requests[index - 1] = original
 
     last_weave = {}
     delays = []

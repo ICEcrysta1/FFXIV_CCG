@@ -207,11 +207,11 @@ impl Simulator {
         let timing =
             self.rules
                 .build_action_timing_plan(&request_state, &skill, actual_cast_seconds)?;
-        // 已确认的瞬发动作可以先于模拟的排队截止时刻结算，充能仍按原时间扣除。
+        // 日志已确认零效果延迟的动作生效时，可提前结算，仍按原时间扣除充能。
         let mut cooldown_at = None;
         if let Some(at) = confirmed_by
             && submission.queued
-            && timing.actual_cast_seconds == 0.0
+            && timing.effect_delay_seconds == 0.0
             && (request.timestamp..submission.accepted_timestamp).contains(&at)
             && request_state.window.cast_ends_at() <= at
         {
@@ -443,11 +443,16 @@ fn handle_event(
     match event.kind {
         Kind::ActionAccepted => {
             let payload = action_payload(event)?;
+            let mut window_timing = payload.timing.clone();
+            if payload.cooldown_at.is_some() {
+                // 已确认生效的短读条保留原读条记录，但不再用模拟读条锁阻挡日志中的后续请求。
+                window_timing.actual_cast_seconds = 0.0;
+            }
             next.window.accept(
                 payload.action_instance_id,
                 next.time(),
                 payload.skill.kind,
-                &payload.timing,
+                &window_timing,
                 payload.request.timestamp,
             );
             rules.system.consume_cooldown_at(

@@ -610,6 +610,51 @@ def test_logged_gcd_preserves_queued_ogcd_effect_order(cs_backend, cast):
     ]
 
 
+def test_logged_short_cast_settles_before_both_ogcds(cs_backend):
+    sequence = [
+        ("fire_iii", 0.0, 0.0),
+        ("blizzard_iii", 2.0, 0.4),
+        ("lucid_dreaming", 2.1, 0.0),
+        ("swiftcast", 2.2, 0.0),
+        ("fire_iii", 4.4, 0.0),
+    ]
+    actions = [
+        {"action_key": key, "request_time_offset": at, "time_offset": at, "actual_cast_seconds": cast}
+        for key, at, cast in sequence
+    ]
+    cs_backend.init(actual_base_gcd=2.5, fight_remaining=12.0)
+    samples = build_training_samples(cs_backend, _payload(actions))["samples"]
+    real = [sample for sample in samples if sample["label"]["action_key"] != "ogcd_wait"]
+    assert [sample["request_time_offset"] for sample in real] == [at for _, at, _ in sequence]
+    assert [sample["label"]["cast_time_seconds"] for sample in real] == [cast for _, _, cast in sequence]
+    assert [sample["label"]["accepted_offset"] for sample in real] == pytest.approx([0, 0.1, 0, 0, 0.1])
+    assert [sample["label"]["effect_offset"] for sample in real] == pytest.approx([0, 0.1, 0, 0, 0.1])
+    assert [
+        row["skill_key"] for row in real[-1]["context"]["skill_history_context"]
+        if row["skill_key"] != "ogcd_wait"
+    ] == [key for key, _, _ in sequence[:-1]]
+
+
+def test_logged_effect_correction_does_not_reject_a_previously_accepted_action(cs_backend):
+    # 提前结算冰3会使随后依赖星极火的魔泉被拒绝，保留原本能通过的请求。
+    actions = [
+        {"action_key": key, "request_time_offset": at, "time_offset": at, "actual_cast_seconds": cast}
+        for key, at, cast in (
+            ("fire_iii", 0.0, 0.0),
+            ("blizzard_iii", 2.0, 0.4),
+            ("manafont", 2.1, 0.0),
+            ("fire_iii", 5.0, 0.0),
+        )
+    ]
+    cs_backend.init(actual_base_gcd=2.5, fight_remaining=12.0)
+    samples = build_training_samples(cs_backend, _payload(actions))["samples"]
+    real = [sample for sample in samples if sample["label"]["action_key"] != "ogcd_wait"]
+    assert [sample["label"]["action_key"] for sample in real] == [action["action_key"] for action in actions]
+    assert [sample["request_time_offset"] for sample in real] == [action["request_time_offset"] for action in actions]
+    assert real[1]["label"]["effect_offset"] == 0.5
+    assert real[2]["label"]["effect_offset"] == 0.0
+
+
 def test_queued_gcd_does_not_end_the_players_weave(cs_backend):
     actions = [
         {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
