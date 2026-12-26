@@ -129,9 +129,10 @@ def _download_report(
     local = _read_local_download(output_path, content_selection) if output_path.exists() else None
     existing = local[1] if local and local[0] == record.identity else None
     if existing and _has_contents(existing, mode):
-        existing.update(player_dps=record.amount, ranking=ranking)
-        write_json_br(output_path, existing)
-        logger.info("  -> 复用本地报告，更新排名: %s", output_path)
+        if existing.get("player_dps") != record.amount or existing["ranking"] != ranking:
+            existing.update(player_dps=record.amount, ranking=ranking)
+            write_json_br(output_path, existing)
+            logger.info("  -> 复用本地报告，更新排名: %s", output_path)
         return "existing", output_path
 
     meta = client.get_report_fights(code)

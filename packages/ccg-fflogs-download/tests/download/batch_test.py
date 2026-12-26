@@ -1,7 +1,9 @@
 """验证批量下载的分桶配额、分区、数据源和本地报告复用。"""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from decimal import Decimal
+from os import utime
 from pathlib import Path
 from threading import Barrier, Event
 from types import SimpleNamespace
@@ -411,6 +413,29 @@ def test_batch_reuses_complete_local_report_after_ranking_changes(monkeypatch, t
     assert read_json_br(path) == {
         **before, "player_dps": 456, "ranking": {**before["ranking"], "metric": "dps"},
     }
+
+
+def test_batch_reuse_preserves_mtime_with_unchanged_ranking(monkeypatch, tmp_path, analysis_meta):
+    client = FFLogsV2Client("id", "secret", server_region="CN")
+    _stub_report_download(monkeypatch, client, analysis_meta)
+    record = _record("ABC123", 95)
+    batch._stratified_batch_download(client, [record], {"90-100": 1}, tmp_path, selection=SELECTION)
+    path = next(tmp_path.rglob("*.json.br"))
+    utime(path, (1, 1))
+    mtime = path.stat().st_mtime_ns
+
+    def unexpected_metadata(*_args):
+        pytest.fail("完整战斗不应重新下载")
+
+    monkeypatch.setattr(client, "get_report_fights", unexpected_metadata)
+    with ThreadPoolExecutor(max_workers=1) as damage_pool:
+        result = batch._download_report(
+            client, record, path.parent, "default", {**SELECTION, "server_region": "CN"},
+            damage_pool=damage_pool,
+        )
+
+    assert result == ("existing", path)
+    assert path.stat().st_mtime_ns == mtime
 
 
 def test_existing_valid_inventory_fills_quota_without_querying_reports(monkeypatch, tmp_path, analysis_meta):
