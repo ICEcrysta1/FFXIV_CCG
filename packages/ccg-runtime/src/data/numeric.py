@@ -1,44 +1,32 @@
-"""转换与回放共用的嵌套数值映射辅助。"""
+"""转换与在线回放共用的技能数值输入。"""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
+
+_NON_MODEL_FIELDS = frozenset({
+    "skill_id", "skill_key", "skill_name", "invalid_reason",
+    "value", "available_charges", "next_cooldown_seconds",
+})
 
 
-def flatten_numeric_mapping(
-    value: object,
-    *,
-    ignored_keys: Collection[str] = (),
-) -> dict[str, float]:
-    """展开嵌套映射中的布尔和数值字段，并跳过调用方指定的字段。"""
-    output: dict[str, float] = {}
-    _flatten_numeric_mapping(
-        value,
-        prefix="",
-        output=output,
-        ignored_keys=frozenset(ignored_keys),
-    )
-    return output
+def skill_feature_row(token: Mapping[str, object], names: tuple[str, ...]) -> tuple[float, ...]:
+    """按模型保存的列顺序取值，缺失的数值列补零。"""
+    if "time_seconds" in token:
+        raise ValueError("skill token must not include time_seconds")
+    kind = token.get("kind")
+    if isinstance(kind, bool) or kind not in (0, 1):
+        raise ValueError(f"skill kind must be numeric 0 or 1, got {kind!r}")
+    values: dict[str, float] = {}
+    for key, value in token.items():
+        if key not in _NON_MODEL_FIELDS:
+            _flatten_numeric_mapping(value, key, values)
+    return tuple(values.get(name, 0.0) for name in names)
 
 
-def _flatten_numeric_mapping(
-    value: object,
-    *,
-    prefix: str,
-    output: dict[str, float],
-    ignored_keys: frozenset[str],
-) -> None:
+def _flatten_numeric_mapping(value: object, prefix: str, output: dict[str, float]) -> None:
     if isinstance(value, Mapping):
         for key, child in value.items():
-            if key in ignored_keys:
-                continue
-            child_prefix = f"{prefix}.{key}" if prefix else str(key)
-            _flatten_numeric_mapping(
-                child,
-                prefix=child_prefix,
-                output=output,
-                ignored_keys=ignored_keys,
-            )
-        return
-    if isinstance(value, (int, float)):
+            _flatten_numeric_mapping(child, f"{prefix}.{key}", output)
+    elif isinstance(value, (int, float)):
         output[prefix] = float(value)

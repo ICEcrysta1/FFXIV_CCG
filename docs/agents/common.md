@@ -87,11 +87,11 @@ FFXIV_CCG/
 │   │   │   ├── action_space.py                       启用技能与 policy 动作的固定输出顺序、词表行映射和 GCD 类型元数据
 │   │   │   ├── context_fields.py                     数据读取、合批、编码和 ONNX 共用的张量字段、类型、逻辑轴及填充值
 │   │   │   ├── data_spec.py                          从保存的 StateFeatureLayout 推导并核验基础/合并宽度和动作规格
-│   │   │   ├── game.py                               装配系统、职业与技能配置，校验职业资源和决策时序，构建 SkillBook 索引
+│   │   │   ├── game.py                               装配系统、职业、技能和策略控制动作配置，校验职业资源和决策时序，构建 SkillBook 索引
 │   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
 │   │   │   ├── output.py                             canonical 输出字段、状态快照和向量分组元数据
 │   │   │   ├── policy.py                             合并职业与模型变体清单，校验模型参数，解析运行设置、设备和数据与产物目录
-│   │   │   ├── policy_actions.py                     校验策略控制动作，合并职业技能和策略动作的价值定义
+│   │   │   ├── policy_actions.py                     解析并校验策略控制动作定义
 │   │   │   ├── precision.py                          解析精度别名，校验缓存类型、checkpoint 参数精度和 FP32 边界
 │   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
 │   │   │   ├── scene.py                              场景窗口键、滑步时长、字段模板、团辅来源和时间列索引校验
@@ -105,10 +105,10 @@ FFXIV_CCG/
 │   │   ├── src/
 │   │   │   ├── cache/                                转换、训练和回放共享的数据来源与缓存格式
 │   │   │   │   ├── __init__.py                       轻量包入口
-│   │   │   │   ├── compiled_cache.py                 校验含 BC 时序的缓存签名与 FP32 特征，读取 FP64 时间线，按决策顺序取后续标签并在死亡或战斗结束时截断
+│   │   │   │   ├── compiled_cache.py                 校验缓存签名、分片和 FP32 特征，读取 FP64 时间线，按决策顺序取跨片标签并在死亡或战斗结束时截断
 │   │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
 │   │   │   │   ├── scene_source.py                   为模型分析与回放选择可读的高百分位参考场景，逐片验证样本
-│   │   │   │   └── source_selection.py               按副本均分训练和验证配额，按百分位区间分配训练文件并确定补位顺序
+│   │   │   │   └── source_selection.py               隔离训练目录和 VAL，按副本均分配额，按百分位区间选择训练文件并确定补位顺序
 │   │   │   ├── encoding/                             模型外的输入编码与历史窗口
 │   │   │   │   ├── __init__.py                       轻量包入口
 │   │   │   │   ├── context_encoding.py               窗口提取、绝对状态编码、时间重锚与场景裁剪，使用共享归一化算子
@@ -265,4 +265,4 @@ SwiGLU 的 up 与 gate 投影在 FP32 中裁剪：up 限制在 `[-swiglu_limit, 
 
 CUDA 训练且启用梯度时，HC 的系数生成、读流及残差合成使用独立的 `torch.compile` 入口，将局部 checkpoint 与反向一起编译；系数与 Sinkhorn 使用延迟导入的 Triton 核，在片上迭代小矩阵，前向不保存逐轮中间量，反向临时重算后解析求导。编译入口显式关闭 autocast，保证 HC 投影及反向矩阵乘仍为 FP32。加权读流与紧随的 RMSNorm 合并编译，保留读流转回原 dtype 的舍入及 CUDA AMP 的归一化精度。残差合成融合乘加、归约与精度转换，不物化五维广播乘积。RoPE 每次编码只计算一份 FP32 cos/sin，供 Q/K、所有层及重算共用；KV-cache 只计算本次新增位置的三角函数。SwiGLU 使用融合前后向，只保存原始 up/gate，不再叠加 CUDA 门控局部 checkpoint；CPU 保留 HC 与 SwiGLU 局部 checkpoint，整 FFN 重算启用时不再嵌套 CPU 门控重算。局部重算均使用 `use_reentrant=False`、`preserve_rng_state=False`，确定性计算内部没有 dropout；dropout 保留在外层，验证、推理与 ONNX 导出直接执行原公式。编译对象不替换模型模块，参数名称、身份、state_dict、YAML 和契约版本保持不变。
 
-动作读出使用独立无 bias 输出头，初始化按 `action_to_vocab_id` 顺序复制技能 embedding 的动作行，后续独立训练；以 FP32 执行 `s*tanh(logits/s)`，s 由保存的 `model.logit_softcap` 提供，黑魔 Artzip 当前为 15.0。训练、trace、KV-cache 与 ONNX 共用动作头和 softcap；ONNX 适配层在 softcap 后将输出恢复为部署目标精度，图内不包含宿主重复惩罚和合法性过滤。checkpoint 恢复已学习的独立头与保存的两种尺度，不从本机 YAML 补默认值。黑魔 Artzip 主线为 6 层、d_model 384、6 个 Q head、1 个 KV head、ff_dim 1536。此次输入归一化与状态字段修改需一次性重建 raw 双 bank cache；后续容量、保留数及随机裁剪变化复用同一 cache；time_scale 或 duration_scale 变化进入缓存签名，需重新编译 cache。旧共享头、未归一化 Q/K、旧普通相加残差、旧 LayerNorm 主干或旧输入编码的 checkpoint 和部署包拒绝复用，需重新训练、导出；旧技能时间字段或旧状态语义产物仍须重建。
+动作读出使用独立无 bias 输出头，初始化按 `action_to_vocab_id` 顺序复制技能 embedding 的动作行，后续独立训练；以 FP32 执行 `s*tanh(logits/s)`，s 由保存的 `model.logit_softcap` 提供，黑魔 Artzip 当前为 15.0。训练、trace、KV-cache 与 ONNX 共用动作头和 softcap；ONNX 适配层在 softcap 后将输出恢复为部署目标精度，图内不包含宿主重复惩罚和合法性过滤。checkpoint 恢复已学习的独立头与保存的两种尺度，不从本机 YAML 补默认值。黑魔 Artzip 架构以 `config/models/black_mage/artzip/model.yaml` 为准。此次输入归一化与状态字段修改需一次性重建 raw 双 bank cache；后续容量、保留数及随机裁剪变化复用同一 cache；time_scale 或 duration_scale 变化进入缓存签名，需重新编译 cache。旧共享头、未归一化 Q/K、旧普通相加残差、旧 LayerNorm 主干或旧输入编码的 checkpoint 和部署包拒绝复用，需重新训练、导出；旧技能时间字段或旧状态语义产物仍须重建。

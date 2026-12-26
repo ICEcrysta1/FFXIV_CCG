@@ -115,7 +115,7 @@ impl OutputContextBuilder {
                         .model_state
                         .clone()
                         .ok_or_else(|| "history is missing its frozen model state".to_owned())?,
-                    skill: tokens::history_skill_token(entry)?,
+                    skill: tokens::history_skill_token(entry),
                     execution_metrics: BTreeMap::from([
                         (
                             "cumulative_potency".into(),

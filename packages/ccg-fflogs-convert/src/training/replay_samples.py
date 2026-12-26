@@ -23,7 +23,6 @@ from .history_bank import HistoryPrefixInterner
 
 def build_training_samples(
     backend,
-    skill_book,
     fight_payload: dict[str, object],
 ) -> dict[str, object]:
     """把一场战斗展开成逐决策样本，场景和已冻结的历史行在样本间只读共享。"""
@@ -59,7 +58,6 @@ def build_training_samples(
     samples: list[dict[str, object]] = []
     resolved_sequence: list[str] = []
     for (source_index, request), frame in zip(plan, frames, strict=True):
-        raw_action = actions[source_index]
         timestamp = float(frame["timestamp"])
         context = rewrite_scene_player_state(frame["context"], scene_state_at=scheduler.state_at)
         history.append_delta(context)
@@ -70,17 +68,40 @@ def build_training_samples(
         if history.cursor > len(samples):
             raise AssertionError(f"label leak: history exceeds prior decisions at step={step_index}")
         history_markers.extend(dict(marker, step=step_index) for marker in frame.get("history_markers", ()))
+        label = {
+            "action_key": action_key,
+            "action_index": _find_action_index(context["action_keys"], action_key),
+            "fight_remaining": max(0.0, fight_duration - timestamp),
+            "is_legal": True,
+        }
         if action_key == OGCD_WAIT_ACTION_KEY:
-            sample = _wait_sample(context, timestamp, fight_duration)
+            label.update(
+                cast_time_seconds=0.0, cast_timing_source="", time_gap=0.0,
+                anchor=resolve_anchor(timestamp, scheduler.scene_context),
+            )
         else:
             submission = frame["submission"]
             _require_accepted(submission, request, source_index)
-            sample = _real_action_sample(
-                raw_action, skill_book.get(action_key), context, timestamp, submission, fight_duration,
+            raw = actions[source_index]
+            label.update(
+                raw_event_index=raw.get("raw_event_index"),
+                cast_time_seconds=request["actual_cast_seconds"],
+                cast_timing_source=str(raw.get("cast_timing_source", "")),
+                time_gap=float(raw.get("time_gap", 0.0)),
+                anchor=str(raw.get("anchor", "combat")),
+                request_order_adjustment_seconds=float(raw.get("request_order_adjustment_seconds", 0.0)),
+                queued=submission["queued"],
+                accepted_offset=submission["accepted_timestamp"] - request["timestamp"],
+                effect_offset=submission["effect_timestamp"] - request["timestamp"],
             )
-        sample["step"] = step_index
-        sample["source_step"] = source_index + 1
-        samples.append(sample)
+        samples.append({
+            "step": step_index,
+            "source_step": source_index + 1,
+            "time_offset": timestamp,
+            "request_time_offset": request["timestamp"],
+            "label": label,
+            "context": context,
+        })
         resolved_sequence.append(action_key)
     return {
         "sample_schema_version": TRAINING_SAMPLE_SCHEMA_VERSION,
@@ -160,65 +181,6 @@ def _replay_facts(scheduler: SceneFactScheduler, external_events: object) -> lis
         raise TypeError("external_events must be a list")
     facts.extend(external_events)
     return sorted(facts, key=lambda fact: fact["timestamp"])
-
-
-def _real_action_sample(raw_action, skill, context, decision_time, submission, fight_duration):
-    request_time = float(raw_action.get("request_time_offset", raw_action.get("time_offset", 0.0)))
-    action_key = str(raw_action["action_key"])
-    observed_cast_seconds = raw_action.get("actual_cast_seconds")
-    return {
-        "time_offset": decision_time,
-        "request_time_offset": request_time,
-        "label": {
-            "action_key": action_key,
-            "skill_id": skill.game_id,
-            "skill_name": skill.name,
-            "raw_event_index": raw_action.get("raw_event_index"),
-            "action_index": _find_action_index(context["action_keys"], action_key),
-            "cast_time_seconds": None if observed_cast_seconds is None else float(observed_cast_seconds),
-            "is_legal": True,
-            "invalid_reason": "",
-            "time_gap": float(raw_action.get("time_gap", 0.0)),
-            "anchor": str(raw_action.get("anchor", "combat")),
-            "fight_remaining": max(0.0, fight_duration - decision_time),
-            "timing_retry_count": 0,
-            "request_time_clamped": 0.0,
-            "cast_timing_source": str(raw_action.get("cast_timing_source", "")),
-            "request_order_adjustment_seconds": float(raw_action.get("request_order_adjustment_seconds", 0.0)),
-            # 状态机与日志的时序偏差证据：接受时刻/生效时刻都来自状态机。
-            "queued": submission["queued"],
-            "accepted_offset": _offset_or_zero(submission["accepted_timestamp"], request_time),
-            "effect_offset": _offset_or_zero(submission["effect_timestamp"], request_time),
-        },
-        "context": context,
-    }
-
-
-def _wait_sample(context, decision_time, fight_duration):
-    return {
-        "time_offset": decision_time,
-        "label": {
-            "action_key": OGCD_WAIT_ACTION_KEY,
-            "skill_id": 0,
-            "skill_name": "",
-            "action_index": _find_action_index(context["action_keys"], OGCD_WAIT_ACTION_KEY),
-            "cast_time_seconds": 0.0,
-            "is_legal": True,
-            "invalid_reason": "",
-            "time_gap": 0.0,
-            "anchor": resolve_anchor(decision_time, context["scene_context"]),
-            "fight_remaining": max(0.0, fight_duration - decision_time),
-            "timing_retry_count": 0,
-            "request_time_clamped": 0.0,
-            "cast_timing_source": "",
-        },
-        "context": context,
-    }
-
-
-def _offset_or_zero(timestamp: float | None, base: float) -> float:
-    """状态机给出的时刻相对请求时刻的偏移；缺失时记 0。"""
-    return 0.0 if timestamp is None else float(timestamp) - base
 
 
 def _find_action_index(action_keys: list[str], action_key: str) -> int:

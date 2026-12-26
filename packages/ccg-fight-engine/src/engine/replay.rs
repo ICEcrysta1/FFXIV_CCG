@@ -95,6 +95,15 @@ pub struct RandomSequenceStep {
     pub state_after: CombatState,
 }
 
+/// SplitMix64，供固定种子的随机回放使用。
+fn next_u64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut value = *state;
+    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
+}
+
 /// 无合法动作时显式推进到下一内部事件；只在实际选择动作时推进随机数状态。
 pub fn run_random_sequence(
     session: &SimulationSession,
@@ -128,8 +137,7 @@ pub fn run_random_sequence(
                     });
                     continue;
                 }
-                let chosen_index =
-                    (ccg_gcd_ogcd::next_u64(&mut rng_state) % legal_keys.len() as u64) as usize;
+                let chosen_index = (next_u64(&mut rng_state) % legal_keys.len() as u64) as usize;
                 let action = legal_keys[chosen_index].clone();
                 let result = simulator.submit_action(
                     ActionRequest {

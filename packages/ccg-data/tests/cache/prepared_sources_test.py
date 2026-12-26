@@ -7,9 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_config.json_br import write_json_br
-from ccg_config.versions import CACHE_FORMAT
 from ccg_data.cache import prepared_sources
-from ccg_data.cache.compiled_cache import cache_path_for_source
 from ccg_data.cache.prepared_sources import (
     select_prepared_training_sources,
     select_prepared_validation_sources,
@@ -77,23 +75,15 @@ def test_validation_source_selection_requires_each_encounter_quota(tmp_path, mon
     """验证只读 VAL 的 PT；一个副本缺额时，即使另一副本富余也拒绝。"""
     cache_dir = tmp_path / ".cache"
     source_root = tmp_path / "raw"
-    manifests = {}
-    for encounter, count in (("FRU", 3), ("M5S", 3)):
-        for index in range(count):
+    (cache_dir / "VAL").mkdir(parents=True)
+    valid = set()
+    for encounter in ("FRU", "M5S"):
+        for index in range(3):
             source = source_root / "VAL" / encounter / f"{index}.json.br"
             source.parent.mkdir(parents=True, exist_ok=True)
             write_json_br(source, {})
-            manifest = cache_path_for_source(cache_dir, source)
-            manifest.parent.mkdir(parents=True, exist_ok=True)
-            manifest.touch()
-            manifests[manifest] = source
-    raw_source = tmp_path / "raw" / "VAL" / "FRU" / "raw_only.json.br"
-    write_json_br(raw_source, {})
-    monkeypatch.setattr(
-        prepared_sources, "safe_torch_load",
-        lambda path, **_kwargs: {"cache_format": CACHE_FORMAT, "source_path": str(manifests[path])},
-    )
-    valid = set(manifests.values())
+            valid.add(source)
+    write_json_br(source_root / "VAL" / "FRU" / "raw_only.json.br", {})
     monkeypatch.setattr(
         prepared_sources, "load_compiled_cache_for_source",
         lambda source, **_kwargs: (

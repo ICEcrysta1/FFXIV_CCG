@@ -21,12 +21,9 @@ from ccg_data.encoding.state_features import (
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import move_batch
-from ccg_runtime.data.numeric import flatten_numeric_mapping
+from ccg_runtime.data.numeric import skill_feature_row
 from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
 
-REPLAY_SKILL_IGNORED_FIELDS = frozenset(
-    {"skill_key", "skill_name", "invalid_reason", "skill_id"}
-)
 _PPS_INPUT_LOCK = Lock()
 
 
@@ -478,27 +475,20 @@ class LiveBatchBuilder:
         keep_snapshot: bool,
     ) -> _CachedHistoryFeatureRow:
         """把一条历史 token 转成可跨决策复用的 CPU 特征行。"""
-        if "time_seconds" in skill_token:
-            raise ValueError("live skill token must not include time_seconds; rebuild old input artifacts")
-        flattened = flatten_numeric_mapping(skill_token, ignored_keys=REPLAY_SKILL_IGNORED_FIELDS)
-        row = tuple(float(flattened.get(name, 0.0)) for name in self._skill_feature_names)
-        skill_features = self._normalized_skill_features(row)
+        skill_features = self._normalized_skill_features(skill_feature_row(skill_token, self._skill_feature_names))
         parsed = read_state_tokens({**state_context, "tokens": [state_token]}, self._layout)
         return _CachedHistoryFeatureRow(
             identity=identity,
             # 只有完整观测会比对重叠行，增量游标已保证历史只追加。
             skill_token=deepcopy(skill_token) if keep_snapshot else None,
             state_token=deepcopy(state_token) if keep_snapshot else None,
-            skill_id=self._map_skill_id(skill_token.get("skill_id")),
+            skill_id=self._vocab.require_lookup(skill_token.get("skill_id"), context="live replay"),
             skill_features=skill_features,
             state_vector=parsed.base_values[0],
             state_null_mask=parsed.base_null_mask[0],
             state_skill_state=parsed.skill_state[0],
             action_key=str(skill_token.get("skill_key", "")),
         )
-
-    def _map_skill_id(self, raw_skill_id) -> int:
-        return self._vocab.require_lookup(raw_skill_id, context="live replay")
 
 
 def _tail_history(values, length: int):

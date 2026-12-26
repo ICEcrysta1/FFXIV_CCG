@@ -8,7 +8,6 @@ from pathlib import Path
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import resolve_policy_cache_dir
-from ccg_contracts.policy_actions import load_skill_values
 from ccg_contracts.training import RunConfig
 from ccg_data.cache.prepared_sources import select_prepared_validation_sources
 from ccg_data.collator import TrainingCollator
@@ -71,17 +70,6 @@ def build_dataloaders(
         mtp_depth=mtp_depth,
     )
     DataSpec.from_dataset(train_dataset).assert_compatible_with(DataSpec.from_dataset(val_dataset))
-
-    if config.value_preference.enabled and config.value_preference.loss_weight > 0.0:
-        skill_values = load_skill_values(train_dataset.job_tag)
-        missing_values = sorted(
-            set(train_dataset.action_keys) - set(skill_values)
-        )
-        if missing_values:
-            raise ValueError(
-                "job YAML is missing value for output actions: "
-                + ", ".join(missing_values)
-            )
 
     collator_options = {
         "plan_packing": config.precision != "float32",

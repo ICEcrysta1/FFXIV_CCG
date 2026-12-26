@@ -607,7 +607,7 @@ pub struct PolicyActionDefinition {
     pub key: String,
     pub raw_id: i32,
     pub name: String,
-    pub kind: String,
+    pub kind: ActionKind,
     pub behavior: String,
     pub value: f64,
     pub tags: Vec<String>,
@@ -639,12 +639,6 @@ impl PolicyActionRegistry {
                     action.key
                 ));
             }
-            if !matches!(action.kind.as_str(), "gcd" | "ogcd") {
-                return Err(format!(
-                    "unsupported policy action kind for {}: {}",
-                    action.key, action.kind
-                ));
-            }
         }
         Ok(Self {
             ordered: actions,
@@ -665,7 +659,7 @@ impl PolicyActionRegistry {
                 key,
                 raw_id: integer(action, "raw_id", &context)?,
                 name: to_text(require(action, "name", &context)?),
-                kind: to_text(require(action, "kind", &context)?),
+                kind: ActionKind::parse(&to_text(require(action, "kind", &context)?))?,
                 behavior: to_text(require(action, "behavior", &context)?),
                 value: optional_number(Some(action), "value", 1.0, &context)?,
                 tags: optional_string_list(action, "tags")?,

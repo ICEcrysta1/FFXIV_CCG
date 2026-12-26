@@ -33,7 +33,6 @@ def _payload(actions: list[dict[str, object]], *, duration: float = 12.0) -> dic
 
 def test_build_training_samples_uses_queue_for_sub_window_network_residual(
     cs_backend,
-    cs_skill_book,
 ):
     """请求落在前一硬读条结束前 0.5 秒内时，由状态机容量一队列接住。"""
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
@@ -60,20 +59,19 @@ def test_build_training_samples_uses_queue_for_sub_window_network_residual(
         ]
     )
 
-    payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
+    payload = build_training_samples(cs_backend, fight_payload)
 
     assert payload["sample_schema_version"] == TRAINING_SAMPLE_SCHEMA_VERSION
     assert payload["resolved_sequence"] == ["fire_iii", "blizzard_iii"]
     assert payload["samples"][0]["time_offset"] == 0.0
     assert payload["samples"][1]["time_offset"] == pytest.approx(2.96)
     assert payload["samples"][1]["label"]["queued"] is True
-    assert payload["samples"][1]["label"]["timing_retry_count"] == 0
-    assert payload["samples"][1]["label"]["request_time_clamped"] == 0.0
+    assert payload["samples"][1]["request_time_offset"] == pytest.approx(2.96)
+    assert payload["samples"][1]["label"]["accepted_offset"] > 0
 
 
 def test_build_training_samples_records_ogcd_wait_as_policy_action(
     cs_backend,
-    cs_skill_book,
 ):
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
     fight_payload = _payload(
@@ -113,7 +111,7 @@ def test_build_training_samples_records_ogcd_wait_as_policy_action(
         ]
     )
 
-    payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
+    payload = build_training_samples(cs_backend, fight_payload)
 
     assert payload["resolved_sequence"][:4] == [
         "fire_iii",
@@ -126,7 +124,11 @@ def test_build_training_samples_records_ogcd_wait_as_policy_action(
         if sample["label"]["action_key"] == "ogcd_wait"
     ]
     assert wait_samples
-    assert all(sample["label"]["skill_id"] == 0 for sample in wait_samples)
+    for sample in wait_samples:
+        assert sample["context"]["action_keys"][sample["label"]["action_index"]] == "ogcd_wait"
+        assert sample["request_time_offset"] == sample["time_offset"]
+    wait_token = payload["samples"][3]["context"]["skill_history_context"][-1]
+    assert (wait_token["skill_key"], wait_token["skill_id"]) == ("ogcd_wait", 0)
     assert [sample["step"] for sample in payload["samples"]] == list(
         range(1, len(payload["samples"]) + 1)
     )
@@ -141,7 +143,6 @@ def test_build_training_samples_records_ogcd_wait_as_policy_action(
 
 def test_build_training_samples_rejects_non_normalized_request_origin(
     cs_backend,
-    cs_skill_book,
 ):
     fight_payload = _payload(
         [
@@ -154,7 +155,7 @@ def test_build_training_samples_rejects_non_normalized_request_origin(
     )
 
     with pytest.raises(ValueError, match="must start at 0"):
-        build_training_samples(cs_backend, cs_skill_book, fight_payload)
+        build_training_samples(cs_backend, fight_payload)
 
 
 @pytest.mark.parametrize(
@@ -163,7 +164,7 @@ def test_build_training_samples_rejects_non_normalized_request_origin(
 )
 @pytest.mark.parametrize("revival_kind", ["player_revived", "player_revived_lb3"])
 def test_death_markers_retain_timestamp_and_settled_history(
-    cs_backend, cs_skill_book, death_time, revival_kind,
+    cs_backend, death_time, revival_kind,
 ):
     """死亡边界保留原始时间，只记录死亡前已结算的历史。"""
     actions = []
@@ -187,7 +188,7 @@ def test_death_markers_retain_timestamp_and_settled_history(
         targetable_window_token(6.0, 20.0, targetable=True, segment_kind="combat"),
     ])
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
-    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    payload = build_training_samples(cs_backend, fight)
     assert payload["history_markers"] == [{
         "token": "<dead/>", "timestamp": death_time, "after_history_length": 2 if death_time == 6.0 else 0,
         "step": 3 if death_time == 6.0 else 2 if death_time else 1,
@@ -209,7 +210,7 @@ def test_death_markers_retain_timestamp_and_settled_history(
 ])
 @pytest.mark.parametrize("revive", [False, True])
 def test_same_timestamp_logged_actions_precede_death(
-    cs_backend, cs_skill_book, death_time, same_time_actions, settled_actions, revive,
+    cs_backend, death_time, same_time_actions, settled_actions, revive,
 ):
     """同刻旧动作全部提交后才死亡；末条死亡执行重置但不引用不存在的后继样本。"""
     actions = [{"request_time_offset": 0.0, "action_key": "lucid_dreaming"}] if death_time else []
@@ -221,7 +222,7 @@ def test_same_timestamp_logged_actions_precede_death(
         actions.append({"request_time_offset": 12.0, "action_key": "blizzard_iii"})
         fight["external_events"].append({"timestamp": 10.0, "event_kind": "player_revived"})
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
-    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    payload = build_training_samples(cs_backend, fight)
     end = 12.0 if revive else death_time
     assert cs_backend.validate_at(end, "blizzard_iii").reason == ("cast_locked" if revive else "player_dead")
     expected = [a["action_key"] for a in actions]
@@ -247,7 +248,7 @@ def test_same_timestamp_logged_actions_precede_death(
 
 
 @pytest.mark.parametrize("death_time", [0.0, 0.2])
-def test_death_cancels_wait_and_marks_next_action(cs_backend, cs_skill_book, death_time):
+def test_death_cancels_wait_and_marks_next_action(cs_backend, death_time):
     """同戳及两次请求间的死亡都关闭插入，复活后才有下一帧。"""
     fight = _payload([
         {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
@@ -259,7 +260,7 @@ def test_death_cancels_wait_and_marks_next_action(cs_backend, cs_skill_book, dea
         {"timestamp": 10.0, "event_kind": "player_revived"},
     ]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=20.0)
-    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    payload = build_training_samples(cs_backend, fight)
     assert payload["resolved_sequence"] == ["fire_iii", "ley_lines", "blizzard_iii"]
     assert payload["history_markers"] == [{
         "token": "<dead/>", "timestamp": death_time, "after_history_length": 1, "step": 2,
@@ -276,7 +277,7 @@ def test_death_cancels_wait_and_marks_next_action(cs_backend, cs_skill_book, dea
     assert history_vector_value(revived_state, "player_state", "previous_action_after.mp", token_index=-1) == 8000.0
 
 
-def test_logged_action_strictly_after_death_still_requires_revival(cs_backend, cs_skill_book):
+def test_logged_action_strictly_after_death_still_requires_revival(cs_backend):
     """同刻顺序修复不能放过死亡之后尚未复活的真实请求。"""
     fight = _payload([
         {"request_time_offset": 0.0, "action_key": "lucid_dreaming"},
@@ -285,7 +286,7 @@ def test_logged_action_strictly_after_death_still_requires_revival(cs_backend, c
     fight["external_events"] = [{"timestamp": 4.9999, "event_kind": "player_death"}]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
     with pytest.raises(ValueError, match="reason=player_dead"):
-        build_training_samples(cs_backend, cs_skill_book, fight)
+        build_training_samples(cs_backend, fight)
 
 
 @pytest.mark.parametrize("event", [
@@ -297,15 +298,15 @@ def test_logged_action_strictly_after_death_still_requires_revival(cs_backend, c
     {"timestamp": 0.0, "event_kind": "player_revived_lb3", "mp": 0},
     {"timestamp": 0.0, "event_kind": "player_revived_lb3", "mp": 2000},
 ])
-def test_player_lifecycle_facts_reject_invalid_payload(cs_backend, cs_skill_book, event):
+def test_player_lifecycle_facts_reject_invalid_payload(cs_backend, event):
     fight = _payload([{"request_time_offset": 0.0, "action_key": "lucid_dreaming"}])
     fight["external_events"] = [event]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
     with pytest.raises(ValueError, match="external scene event|invalid type|Out of range float"):
-        build_training_samples(cs_backend, cs_skill_book, fight)
+        build_training_samples(cs_backend, fight)
 
 
-def test_live_and_bc_death_boundary_after_queued_cast(cs_backend, cs_skill_book):
+def test_live_and_bc_death_boundary_after_queued_cast(cs_backend):
     from ccg_runtime.engine.scheduler import DecisionScheduler
 
     actions = [
@@ -318,7 +319,7 @@ def test_live_and_bc_death_boundary_after_queued_cast(cs_backend, cs_skill_book)
     fight = _payload(actions)
     fight["external_events"] = events
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    payload = build_training_samples(cs_backend, fight)
     assert payload["resolved_sequence"] == ["fire_iii", "ogcd_wait", "blizzard_iii", "fire_iii"]
     assert payload["samples"][2]["source_step"] == 2
     assert payload["samples"][2]["label"]["queued"]
@@ -358,14 +359,13 @@ def _label_payload(actions: list[dict[str, object]], *, duration: float = 10.0) 
 
 def test_build_training_samples_uses_pre_action_context_as_label_input(
     cs_backend,
-    cs_skill_book,
 ):
     fight_payload = _label_payload([
         {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
         {"request_time_offset": 0.9, "action_key": "amplifier"},
     ])
 
-    payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
+    payload = build_training_samples(cs_backend, fight_payload)
     first_sample = payload["samples"][0]
     second_sample = payload["samples"][1]
 
@@ -375,7 +375,7 @@ def test_build_training_samples_uses_pre_action_context_as_label_input(
     assert second_sample["context"]["state_history_context"]["tokens"]
 
 
-def test_queued_label_matches_a_legal_output_action(cs_backend, cs_skill_book):
+def test_queued_label_matches_a_legal_output_action(cs_backend):
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=10.0)
     fight_payload = _label_payload(
         [
@@ -392,7 +392,7 @@ def test_queued_label_matches_a_legal_output_action(cs_backend, cs_skill_book):
         ]
     )
 
-    payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
+    payload = build_training_samples(cs_backend, fight_payload)
     sample = payload["samples"][1]
     index = sample["context"]["action_keys"].index("blizzard_iii")
 
@@ -402,7 +402,7 @@ def test_queued_label_matches_a_legal_output_action(cs_backend, cs_skill_book):
     assert sample["label"]["action_index"] == index
 
 
-def test_build_training_samples_raises_on_explicit_label_leak(cs_backend, cs_skill_book):
+def test_build_training_samples_raises_on_explicit_label_leak(cs_backend):
     seeded = cs_backend.submit_action(0.0, "lucid_dreaming")
     assert seeded.accepted
     fight_payload = _label_payload(
@@ -416,7 +416,7 @@ def test_build_training_samples_raises_on_explicit_label_leak(cs_backend, cs_ski
     )
 
     with pytest.raises(AssertionError, match="label leak"):
-        build_training_samples(cs_backend, cs_skill_book, fight_payload)
+        build_training_samples(cs_backend, fight_payload)
 
 
 def test_find_action_index_raises_when_action_missing():
@@ -427,7 +427,7 @@ def test_find_action_index_raises_when_action_missing():
         _find_action_index(["fire_iii"], "ogcd_wait")
 
 
-def test_build_training_samples_keeps_absolute_scene_context_and_syncs_runtime_flags(cs_backend, cs_skill_book):
+def test_build_training_samples_keeps_absolute_scene_context_and_syncs_runtime_flags(cs_backend):
     fight_payload = {
         "fight_id": "scene_demo",
         "job_tag": "black_mage",
@@ -468,7 +468,7 @@ def test_build_training_samples_keeps_absolute_scene_context_and_syncs_runtime_f
         ],
     }
 
-    payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
+    payload = build_training_samples(cs_backend, fight_payload)
 
     assert payload["resolved_sequence"] == ["lucid_dreaming", "potion", "fire_iii"]
     context = payload["samples"][-1]["context"]
@@ -488,7 +488,7 @@ def test_build_training_samples_keeps_absolute_scene_context_and_syncs_runtime_f
     assert context["scene_context"] == fight_payload["scene_context"]
 
 
-def test_build_training_samples_keeps_boundary_action_before_inset_downtime(cs_backend, cs_skill_book):
+def test_build_training_samples_keeps_boundary_action_before_inset_downtime(cs_backend):
     fight_payload = {
         "fight_id": "downtime_boundary_demo",
         "job_tag": "black_mage",
@@ -524,13 +524,13 @@ def test_build_training_samples_keeps_boundary_action_before_inset_downtime(cs_b
         ],
     }
 
-    payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
+    payload = build_training_samples(cs_backend, fight_payload)
 
     assert payload["samples"][-1]["label"]["action_key"] == "fire_iii"
     assert payload["samples"][-1]["label"]["is_legal"] is True
 
 
-def test_only_synthetic_wait_uses_the_decision_delay(cs_backend, cs_skill_book):
+def test_only_synthetic_wait_uses_the_decision_delay(cs_backend):
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_runtime.engine.scheduler import DecisionScheduler
 
@@ -547,7 +547,7 @@ def test_only_synthetic_wait_uses_the_decision_delay(cs_backend, cs_skill_book):
         if at is not None:
             actions.append({"request_time_offset": at, "action_key": "amplifier"})
         actions.append({"request_time_offset": 2.5, "action_key": "blizzard_iii"})
-        return build_training_samples(cs_backend, cs_skill_book, _payload(actions))
+        return build_training_samples(cs_backend, _payload(actions))
 
     wait, gcd = convert(None)["samples"][1:]
     assert gcd["time_offset"] == pytest.approx(live_gcd.timestamp, abs=1e-12)
@@ -573,7 +573,7 @@ def test_only_synthetic_wait_uses_the_decision_delay(cs_backend, cs_skill_book):
     assert reader.history_length(1) == 1
     assert reader.history_length(2) == 2
 
-def test_queued_gcd_does_not_end_the_players_weave(cs_backend, cs_skill_book):
+def test_queued_gcd_does_not_end_the_players_weave(cs_backend):
     actions = [
         {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
         {"request_time_offset": 2.0, "action_key": "blizzard_iii", "actual_cast_seconds": 0.0},
@@ -581,7 +581,7 @@ def test_queued_gcd_does_not_end_the_players_weave(cs_backend, cs_skill_book):
         {"request_time_offset": 4.5, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
     ]
     cs_backend.init(actual_base_gcd=2.5, fight_remaining=12.0)
-    converted = build_training_samples(cs_backend, cs_skill_book, _payload(actions))
+    converted = build_training_samples(cs_backend, _payload(actions))
     assert converted["resolved_sequence"][:3] == ["fire_iii", "blizzard_iii", "lucid_dreaming"]
     samples = converted["samples"]
     real = [s for s in samples if s["label"]["action_key"] != "ogcd_wait"]
@@ -594,7 +594,7 @@ def test_queued_gcd_does_not_end_the_players_weave(cs_backend, cs_skill_book):
     ]
 
 
-def test_wait_uses_the_whole_fight_and_actual_window_opening(cs_backend, cs_skill_book):
+def test_wait_uses_the_whole_fight_and_actual_window_opening(cs_backend):
     from random import Random
 
     # 先有空窗口，之后两个瞬发窗口首插延迟分别为 0.5 和 0.75 秒。
@@ -611,7 +611,7 @@ def test_wait_uses_the_whole_fight_and_actual_window_opening(cs_backend, cs_skil
     fight = _payload(actions)
     for _ in range(2):
         cs_backend.init(actual_base_gcd=2.5, fight_remaining=12.0)
-        converted = build_training_samples(cs_backend, cs_skill_book, fight)
+        converted = build_training_samples(cs_backend, fight)
         samples = converted["samples"]
         assert samples[1]["label"]["action_key"] == "ogcd_wait"
         assert samples[1]["time_offset"] == pytest.approx(Random(fight["fight_id"]).gauss(0.625, 0.125))

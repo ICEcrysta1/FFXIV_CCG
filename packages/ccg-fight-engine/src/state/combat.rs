@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ccg_gcd_ogcd::{ActionWindow, LifeEvent};
+use ccg_gcd_ogcd::{ActionKind, ActionWindow, LifeEvent};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -47,8 +47,10 @@ pub enum ExternalEventKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExternalCombatEvent {
     pub timestamp: f64,
+    #[serde(alias = "event_kind")]
     pub kind: ExternalEventKind,
     pub value: Option<bool>,
     pub target_count: Option<i32>,
@@ -395,7 +397,7 @@ pub struct ActionHistoryEntry {
     pub skill_key: String,
     pub skill_id: i32,
     pub skill_name: String,
-    pub skill_kind: String,
+    pub skill_kind: ActionKind,
     pub potency: f64,
     pub value: f64,
     pub mp_before: i32,

@@ -11,7 +11,6 @@ from dataclasses import asdict
 from ccg_config.project import SCHEMA_CONFIG_PATH
 from ccg_config.yaml import read_yaml
 from ccg_contracts.game import SkillDefinition, load_project_config
-from ccg_contracts.policy_actions import load_policy_actions
 from ccg_fflogs_convert.config import (
     load_convert_fflogs_job_config,
 )
@@ -42,7 +41,7 @@ def build_conversion_config_dependencies(
         # 控制动作的声明顺序参与词表行号分配，必须保留为有序列表。
         "policy_actions": [
             {key: value for key, value in asdict(action).items() if key != "name"}
-            for action in load_policy_actions()
+            for action in project.policy_actions
         ],
         "conversion_options": {
             "source": source, "encounter": encounter,

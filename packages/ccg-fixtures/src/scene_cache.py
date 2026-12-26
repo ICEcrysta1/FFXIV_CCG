@@ -109,7 +109,6 @@ def scene_cache(tmp_path):
         actions = _scene_data_spec()
         payload = {
             "cache_format": CACHE_FORMAT, "cache_signature": signature,
-            "source_path": str(source.resolve()),
             "schema": asdict(_scene_schema()), "job_tag": "black_mage", "num_samples": 1,
             "num_actions": actions["num_actions"], "skill_feature_names": ["potency"],
             "action_keys": actions["action_keys"], "action_to_vocab_id": actions["action_to_vocab_id"],

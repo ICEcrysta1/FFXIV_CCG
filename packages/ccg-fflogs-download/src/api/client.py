@@ -123,17 +123,9 @@ class FFLogsV2Client:
 
     # ---- 报告查询 ----
 
-    def get_report_fights(
-        self, report_code: str, *, player_fight_id: int | None = None,
-    ) -> ReportMeta:
-        """获取报告、战斗及角色元数据，生成离线分析报告上下文。"""
+    def get_report_fights(self, report_code: str) -> ReportMeta:
+        """读取报告元数据，只有无法确定玩家时才单独查询战斗详情。"""
         report_code = _validate_report_code(report_code)
-        if player_fight_id is not None:
-            player_fight_id = validate_integer(player_fight_id, "player_fight_id", minimum=1)
-        player_details_field = (
-            f"playerDetails(fightIDs: [{player_fight_id}])"
-            if player_fight_id is not None else ""
-        )
         gql = f"""
         query {{
           reportData {{
@@ -142,7 +134,6 @@ class FFLogsV2Client:
               masterData(translate: true) {{
                 lang actors {{ id gameID name type subType petOwner }}
               }}
-              {player_details_field}
               fights {{
                 id name encounterID startTime endTime combatTime difficulty kill size
                 bossPercentage fightPercentage standardComposition gameZone {{ id name }}
@@ -160,10 +151,7 @@ class FFLogsV2Client:
         report = data.get("reportData", {}).get("report", {})
         if not report:
             raise ValueError(f"报告不存在或无权读取: {report_code}")
-        meta = _adapt_report_metadata(report_code, report)
-        if player_fight_id is not None:
-            meta.players = _extract_report_players(report.get("playerDetails"))
-        return meta
+        return _adapt_report_metadata(report_code, report)
 
     def _get_fight_players(self, report_code: str, fight_id: int) -> list[dict]:
         report_code = _validate_report_code(report_code)

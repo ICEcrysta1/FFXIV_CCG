@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from itertools import accumulate, pairwise
 from pathlib import Path
 
+from ccg_config.json_br import JSON_BROTLI_SUFFIX
 from ccg_config.versions import (
     CACHE_FORMAT,
     COLUMN_SHARD_LAYOUT,
@@ -46,9 +47,9 @@ _SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action
 
 
 def _pack_scalars(rows, names):
+    """纯数值列按 Python 原始精度保存，含 None 的列保留每行的原始类型。"""
     from ccg_kernels.pytorch.backend import torch
 
-    """纯数值列按 Python 原始精度保存，含 None 的列保留每行的原始类型。"""
     columns = {}
     for name in names:
         values = [row[name] for row in rows]
@@ -227,6 +228,8 @@ class CompiledCacheReader:
         self._state_layout.assert_matches_data_spec(self._data_spec)
         self._vocab_signature = tuple(payload.get("vocab_signature", ()))
         self._shard_size = int(payload["shard_size"])
+        if self._shard_size < 1 or len(payload["shard_files"]) != math.ceil(self._num_samples / self._shard_size):
+            raise ValueError("compiled cache shard count does not match sample count")
         self._history_bank_id = str(
             payload.get("history_bank_id", self._cache_path.resolve())
         )
@@ -409,7 +412,11 @@ class CompiledCacheReader:
             if marker["step"] > start:
                 stop = min(stop, marker["step"] - 1)
                 break
-        labels = [self.sample(i)["label_index"] for i in range(start, stop)]
+        labels = []
+        while start < stop:
+            end = min(stop, (start // self._shard_size + 1) * self._shard_size)
+            labels.extend(row["label_index"] for row in self.decision_rows(start, end))
+            start = end
         return labels + [-100] * (depth - len(labels))
 
     def samples(self, sample_indices: Sequence[int]) -> list[dict[str, object]]:
@@ -519,6 +526,8 @@ class CompiledCacheReader:
                 raise ValueError(f"compiled sample {key} shape mismatch")
         if columns["action_values"].dtype != torch.float32 or columns["action_legal_mask"].dtype != torch.bool:
             raise ValueError("compiled actions require FP32 values and boolean masks")
+        if not bool(torch.isfinite(columns["action_values"]).all()):
+            raise ValueError("compiled action_values must be finite")
 
     def _decode_columns(self, payload, count):
         if tuple(payload.get("action_keys", ())) != self.action_keys:
@@ -564,7 +573,7 @@ def _cache_filename_for_source(source_path: Path) -> str:
     """保留现有缓存文件身份，目录布局不参与编译签名。"""
     source_key = str(source_path.resolve()).lower().encode("utf-8")
     digest = hashlib.sha1(source_key).hexdigest()[:12]
-    source_name = source_path.name.removesuffix(".json.br")
+    source_name = source_path.name.removesuffix(JSON_BROTLI_SUFFIX)
     return f"{source_name}.{digest}.compiled.pt"
 
 
@@ -673,10 +682,10 @@ def load_compiled_cache(
     if not isinstance(job_tag, str) or not job_tag:
         return None
     # 新训练由调用方提供当前配置，离线恢复由调用方提供模型保存的 DataSpec。
-    if (tuple(payload.get("action_keys", ())) != expected_action_space.action_keys
-            or tuple(payload.get("action_to_vocab_id", ())) != expected_action_space.action_to_vocab_id
-            or tuple(payload.get("action_is_gcd", ())) != expected_action_space.action_is_gcd):
-        return None
+    for name in ("action_keys", "action_to_vocab_id", "action_is_gcd"):
+        values = payload.get(name)
+        if not isinstance(values, (tuple, list)) or tuple(values) != getattr(expected_action_space, name):
+            return None
     if expected_skill_vocab is not None:
         try:
             expected_skill_vocab.assert_matches(

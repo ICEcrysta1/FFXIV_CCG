@@ -598,7 +598,7 @@ def test_live_batch_rejects_same_width_state_field_drift(context_key, change):
         builder.build_from_canonical(canonical, max_history=2)
 
 
-@pytest.mark.parametrize("raw_id", [None, 900001])
+@pytest.mark.parametrize("raw_id", [None, 900001, False, 3577.0])
 def test_live_history_does_not_map_missing_or_unknown_skill_to_padding(raw_id):
     from ccg_contracts.skill_vocab import SkillVocab
 
@@ -770,7 +770,7 @@ def test_live_history_rejects_old_skill_timestamp_even_with_new_state_schema():
     builder, canonical = _live_builder_fixture()
     _append_live_history(canonical, 1)
     canonical["skill_history_context"][0]["time_seconds"] = 1.0
-    with pytest.raises(ValueError, match="live skill token must not include time_seconds"):
+    with pytest.raises(ValueError, match="skill token must not include time_seconds"):
         builder.build_from_canonical(canonical, max_history=2)
 
 

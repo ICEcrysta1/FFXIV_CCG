@@ -29,6 +29,10 @@ class ValuePreferenceConfig:
     loss_weight: float = 0.05
     margin_scale: float = 0.25
 
+    @property
+    def effective_weight(self) -> float:
+        return self.loss_weight if self.enabled else 0.0
+
 
 @dataclass(frozen=True)
 class MTPConfig:

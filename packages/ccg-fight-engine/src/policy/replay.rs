@@ -13,7 +13,7 @@ use crate::config::ActionKind;
 use crate::engine::ActionRequest;
 use crate::engine::simulator::{ActionSubmissionResult, Simulator};
 use crate::policy::PolicySession;
-use crate::state::{ExternalCombatEvent, ExternalEventKind, ModelStateSnapshot};
+use crate::state::{ExternalCombatEvent, ModelStateSnapshot};
 
 #[derive(Deserialize)]
 struct ReplayRequest {
@@ -21,17 +21,6 @@ struct ReplayRequest {
     skill_key: String,
     actual_cast_seconds: Option<f64>,
     observe_at: Option<f64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReplayFact {
-    timestamp: f64,
-    event_kind: ExternalEventKind,
-    value: Option<bool>,
-    target_count: Option<i32>,
-    remaining_seconds: Option<f64>,
-    mp: Option<i32>,
 }
 
 pub fn run(
@@ -54,31 +43,15 @@ pub fn run(
             return Err("replay requests require finite timestamps and skill keys".into());
         }
     }
-    let supplied: Vec<ReplayFact> =
+    let facts: Vec<ExternalCombatEvent> =
         serde_json::from_str(facts_json).map_err(|error| error.to_string())?;
-    let mut facts: Vec<ExternalCombatEvent> = Vec::with_capacity(supplied.len());
-    for fact in supplied {
-        if !fact.timestamp.is_finite()
-            || fact.timestamp < simulator.time()
-            || facts
-                .last()
-                .is_some_and(|previous| fact.timestamp < previous.timestamp)
-        {
+    let mut previous = simulator.time();
+    for fact in &facts {
+        if fact.timestamp < previous {
             return Err("replay facts must be ordered at or after the initial time".into());
         }
-        let external = ExternalCombatEvent {
-            timestamp: fact.timestamp,
-            kind: fact.event_kind,
-            value: fact.value,
-            target_count: fact.target_count,
-            remaining_seconds: fact.remaining_seconds,
-            mp: fact.mp,
-        };
-        simulator
-            .rules()
-            .system()
-            .validate_external_event(&external)?;
-        facts.push(external);
+        simulator.rules().system().validate_external_event(fact)?;
+        previous = fact.timestamp;
     }
     let mut branch;
     let simulator = if windows_only {

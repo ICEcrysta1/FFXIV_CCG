@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-from collections import deque
 from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import nullcontext
 from dataclasses import replace
@@ -65,13 +64,10 @@ def prepare_training_and_validation_caches(
     except FileNotFoundError:
         # 尚无 VAL 副本目录时，也要先完成训练档位的转换与缺额统计。
         validation_groups = ()
-    # 只为缺额报告加前缀；候选文件和 VAL 原有的同副本补位范围不变。
     named_validation_groups = tuple(
         replace(group, directory_name=f"VAL/{group.directory_name}")
         for group in validation_groups
-    )
-    if not validation_groups:
-        named_validation_groups = (RawTrainingPathGroup("VAL", validation_files, ()),)
+    ) or (RawTrainingPathGroup("VAL", validation_files, ()),)
     valid_paths = _compile_training_path_groups(
         training_groups + named_validation_groups,
         job_tag=job_tag,
@@ -83,14 +79,9 @@ def prepare_training_and_validation_caches(
         max_workers=max_workers,
         max_shards=max_shards,
     )
-    validation_candidates = {
-        path.resolve()
-        for group in validation_groups
-        for path in group.candidates
-    }
-    training_paths = [path for path in valid_paths if path.resolve() not in validation_candidates]
-    validation_paths = [path for path in valid_paths if path.resolve() in validation_candidates]
-    return training_paths, validation_paths
+    # 编译结果按输入分组顺序返回，任一组缺额都会先抛错。
+    split = sum(group.target_count for group in training_groups)
+    return valid_paths[:split], valid_paths[split:]
 
 
 def _compile_training_path_groups(
@@ -122,44 +113,27 @@ def _compile_training_path_groups(
         int_dtype=int_dtype, float_dtype=float_dtype, shard_size=shard_size,
         shard_cache=shard_cache, expected_config=config_dependencies,
     )
-    states = [
-        {
-            "group": group,
-            "valid": {
-                path.resolve()
-                for path in islice(filter(inventory.is_current, group.candidates), group.target_count)
-            },
-        }
+    groups = tuple(
+        replace(group, candidates=tuple(dict.fromkeys(path.resolve() for path in group.candidates)))
         for group in groups
-    ]
+    )
+    valid: set[Path] = set()
+    pending = []
+    for group in groups:
+        cached = set(islice(filter(inventory.is_current, group.candidates), group.target_count))
+        valid.update(cached)
+        if len(cached) < group.target_count:
+            pending.append((group, (path for path in group.candidates if path not in valid)))
     inventory.save()
-    for state in states:
-        state["pending"] = deque(
-            path for path in state["group"].candidates
-            if path.resolve() not in state["valid"]
-        )
     logger.info(
         "转换预检完成: 已有有效=%d 待补=%d",
-        sum(len(state["valid"]) for state in states),
-        sum(max(0, state["group"].target_count - len(state["valid"])) for state in states),
+        len(valid), sum(group.target_count for group in groups) - len(valid),
     )
-    group_by_path = {
-        path.resolve(): state
-        for state in states
-        for path in state["group"].candidates
-    }
-
     while True:
-        round_paths: list[Path] = []
-        for state in states:
-            group = state["group"]
-            needed = group.target_count - len(state["valid"])
-            while needed > 0 and state["pending"]:
-                candidate = state["pending"].popleft()
-                if candidate.resolve() not in state["valid"]:
-                    round_paths.append(candidate)
-                    needed -= 1
-
+        round_paths = []
+        for group, candidates in pending:
+            needed = group.target_count - sum(path in valid for path in group.candidates)
+            round_paths.extend(islice(candidates, needed))
         if not round_paths:
             break
 
@@ -178,20 +152,12 @@ def _compile_training_path_groups(
             max_shards=max_shards,
             config_dependencies=config_dependencies,
         )
-        for compiled_path in compiled_paths:
-            state = group_by_path.get(Path(compiled_path).resolve())
-            if state is not None:
-                state["valid"].add(Path(compiled_path).resolve())
+        valid.update(compiled_paths)
 
     valid_paths: list[Path] = []
     shortages: list[str] = []
-    for state in states:
-        group = state["group"]
-        group_valid_paths = [
-            path
-            for path in group.candidates
-            if path.resolve() in state["valid"]
-        ][: group.target_count]
+    for group in groups:
+        group_valid_paths = [path for path in group.candidates if path in valid]
         valid_paths.extend(group_valid_paths)
         if len(group_valid_paths) < group.target_count:
             shortage = group.target_count - len(group_valid_paths)
@@ -278,7 +244,7 @@ def precompile_raw_training_caches(
     logger.info("转换预检完成: 总数=%d 已有有效=%d 待转换=%d", len(valid_paths) + len(missing), len(valid_paths), len(missing))
 
     if not missing:
-        return sorted(set(valid_paths), key=lambda path: str(path).casefold())
+        return sorted(valid_paths, key=lambda path: str(path).casefold())
 
     # 已有模型兼容缓存无需读取当前动作配置；只有补编译前才核对转换器契约。
     # 不兼容时在创建目录或启动 worker 前失败，避免覆盖仍可被原模型使用的缓存。
@@ -368,7 +334,7 @@ def precompile_raw_training_caches(
             sample_count,
             shard_count,
         )
-    return sorted(set(valid_paths), key=lambda path: str(path).casefold())
+    return sorted(valid_paths, key=lambda path: str(path).casefold())
 
 
 def _compile_raw_source_worker(
@@ -415,12 +381,10 @@ def _compile_raw_source_worker(
         reader,
         normalizer=worker_normalizer,
         skill_vocab=skill_vocab,
-        skill_feature_names=reader.skill_feature_names,
         int_dtype=int_dtype,
     )
     sample_builder = TrainingSampleBuilder(
         int_dtype=int_dtype,
-        num_actions=reader.num_actions,
         history_bank=history_bank,
         ranking=ranking,
     )

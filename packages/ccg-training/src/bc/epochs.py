@@ -6,7 +6,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 
 from ccg_contracts.repetition import RepetitionConfig
-from ccg_contracts.training import ValuePreferenceConfig
+from ccg_contracts.training import RunConfig, ValuePreferenceConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_kernels.losses.primary import primary_loss
 from ccg_kernels.losses.value_preference import value_preference_totals
@@ -19,7 +19,7 @@ from ccg_tensorboard.writer import write_scalar_metrics
 
 from ..diagnostics import RuntimeDebugRecorder
 from ..metrics import MetricAccumulator
-from .loss import compose_training_loss, configured_auxiliary_losses
+from .loss import compose_training_loss
 from .progress import EpochProgress
 
 _DECISION_METRICS = ("cross_entropy_loss", "top1_accuracy", "top3_accuracy")
@@ -64,7 +64,7 @@ def train_epoch(
     device,
     precision: str = "float32",
     *,
-    value_preference: ValuePreferenceConfig | None = None,
+    value_preference: ValuePreferenceConfig = RunConfig.value_preference,
     mtp_schedule: Callable[[int], float] | None = None,
     runtime_debug: RuntimeDebugRecorder | None = None,
     epoch: int = 0,
@@ -76,10 +76,9 @@ def train_epoch(
     context_encoder: ContextEncoder | None = None,
 ) -> dict[str, float]:
     model.train()
-    auxiliary_losses = configured_auxiliary_losses(value_preference=value_preference)
     mtp_metrics = ("mtp_loss", "mtp_weight") if mtp_schedule is not None else ()
     totals = MetricAccumulator(
-        ("loss", *_DECISION_METRICS, *(term.metric_name for term in auxiliary_losses), *mtp_metrics),
+        ("loss", *_DECISION_METRICS, "value_preference_loss", *mtp_metrics),
         device=device,
     )
     if tensorboard_writer is not None and tensorboard_log_every_steps < 1:
@@ -114,7 +113,7 @@ def train_epoch(
                     losses = compose_training_loss(
                         output,
                         batch,
-                        auxiliary_losses,
+                        value_preference=value_preference,
                         mtp_weight=mtp_weight,
                     )
                 with _debug_stage(runtime_debug, "backward"):
@@ -190,7 +189,7 @@ def validate(
     device,
     precision: str = "float32",
     *,
-    value_preference: ValuePreferenceConfig | None = None,
+    value_preference: ValuePreferenceConfig = RunConfig.value_preference,
     epoch: int = 0,
     max_epochs: int | None = None,
     context_encoder: ContextEncoder | None = None,
@@ -198,8 +197,7 @@ def validate(
     global_step: int = 0,
 ) -> dict[str, float]:
     model.eval()
-    value_preference = value_preference or ValuePreferenceConfig()
-    totals = _ValidationMetrics(device, value_preference.loss_weight if value_preference.enabled else 0.0)
+    totals = _ValidationMetrics(device, value_preference.effective_weight)
     repetition = getattr(model, "repetition", RepetitionConfig())
     if tensorboard_monitor is not None:
         tensorboard_monitor.begin_validation()

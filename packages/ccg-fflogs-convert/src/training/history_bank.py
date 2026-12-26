@@ -5,11 +5,8 @@ from __future__ import annotations
 from ccg_kernels.normalization.state import raw_state_delta
 
 from ..source.skill_features import (
-    SKILL_ID_FIELD,
     build_skill_feature_matrix,
     extract_execution_metric,
-    require_numeric_skill_kind,
-    to_optional_int,
 )
 
 
@@ -56,7 +53,6 @@ def build_history_bank(
     *,
     normalizer,
     skill_vocab,
-    skill_feature_names: tuple[str, ...],
     int_dtype,
 ) -> dict[str, object]:
     """一次性编码一个 source 的历史行，供样本通过 end/length 引用。
@@ -70,6 +66,7 @@ def build_history_bank(
     skill_rows: list[dict[str, object]] = []
     state_tokens: list[dict[str, object]] = []
     execution_metrics: list[dict[str, object]] = []
+    skill_ids = [0]
     action_keys = [""]
     skill_potencies = [0.0]
     cumulative_dot_potencies = [0.0]
@@ -104,7 +101,7 @@ def build_history_bank(
                 f"history bank sample={sample_idx} delta={delta_index} "
                 f"fight={reader.fight_id}"
             )
-            require_numeric_skill_kind(skill_row, context=context)
+            skill_ids.append(skill_vocab.require_lookup(skill_row.get("skill_id"), context=context))
             skill_rows.append(skill_row)
             state_tokens.append(state_token)
             execution_metrics.append(metric)
@@ -128,21 +125,9 @@ def build_history_bank(
     if normalizer is not None:
         feature_matrix = normalizer.normalize_skill_features(
             feature_matrix,
-            skill_feature_names,
+            reader.skill_feature_names,
         )
-    skill_ids = torch.tensor(
-        [
-            0,
-            *[
-                skill_vocab.require_lookup(
-                    to_optional_int(row.get(SKILL_ID_FIELD)),
-                    context=f"history bank sample={sample_idx + 1} fight={reader.fight_id}",
-                )
-                for sample_idx, row in enumerate(skill_rows)
-            ],
-        ],
-        dtype=int_dtype,
-    )
+    skill_ids = torch.tensor(skill_ids, dtype=int_dtype)
     skill_features = torch.cat(
         (
             torch.zeros((1, feature_matrix.shape[-1]), dtype=torch.float32),

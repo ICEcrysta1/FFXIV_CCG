@@ -15,45 +15,15 @@ class TrainingSampleBuilder:
         self,
         *,
         int_dtype,
-        num_actions: int,
         history_bank: dict[str, object],
         ranking: dict[str, object] | None = None,
     ):
         self._int_dtype = int_dtype
-        self._num_actions = num_actions
         self._history_bank = history_bank
         self._ranking = ranking or {"percentile": None, "percentile_bucket": None}
 
     def build(self, reader, sample_idx: int) -> dict[str, object]:
-        history_end, history_length = history_reference(reader, sample_idx)
-        current_state = reader.current_state_matrix(
-            sample_idx,
-            dtype=torch.float32,
-        )
-        current_abs = current_state.base_values[0]
-        previous_abs = self._history_bank["state_abs_values"][history_end - 1] if history_length else None
-        previous_null = self._history_bank["state_null_mask"][history_end - 1] if history_length else None
-        current_delta, current_reset = raw_state_delta(
-            current_abs, current_state.base_null_mask[0], previous_abs, previous_null,
-        )
-        scene_vectors, scene_types = reader.scene_tokens(
-            sample_idx,
-            float_dtype=torch.float32,
-            int_dtype=self._int_dtype,
-        )
-        return self._assemble_sample(
-            reader, sample_idx, history_end=history_end, history_length=history_length,
-            state_fields={
-                "current_state_abs_values": current_abs,
-                "current_state_delta_values": current_delta,
-                "current_state_null_mask": current_state.base_null_mask[0],
-                "current_state_delta_reset_mask": current_reset,
-                "current_state_skill_state": current_state.skill_state[0],
-            },
-            action_values=reader.action_values(sample_idx, dtype=torch.float32),
-            action_legal_mask=reader.action_legal_mask(sample_idx),
-            scene_vectors=scene_vectors, scene_types=scene_types,
-        )
+        return self.build_batch(reader, sample_idx, sample_idx + 1)[0]
 
     def build_batch(self, reader, start: int, end: int) -> list[dict[str, object]]:
         """按分片批量求 raw 差分和监督张量，样本字段保持独立且只持有本片 storage。"""
@@ -103,10 +73,10 @@ class TrainingSampleBuilder:
     ) -> dict[str, object]:
         label = reader.label(sample_idx)
         label_index = int(label.get("action_index", -1))
-        if not 0 <= label_index < self._num_actions:
+        if not 0 <= label_index < reader.num_actions:
             raise ValueError(
                 f"training label action index out of range: {label_index} "
-                f"for {self._num_actions} output actions"
+                f"for {reader.num_actions} output actions"
             )
         if str(label.get("action_key", "")) != str(reader.action_keys[label_index]):
             raise ValueError(
@@ -115,7 +85,9 @@ class TrainingSampleBuilder:
                 f"action={reader.action_keys[label_index]!r}"
             )
 
-        sample = {
+        return {
+            "history_end": history_end,
+            "history_length": history_length,
             "metadata": {
                 **reader.step_metadata(sample_idx),
                 **self._ranking,
@@ -130,5 +102,3 @@ class TrainingSampleBuilder:
             "label_action_key": str(label.get("action_key", "")),
             "raw_event_index": label.get("raw_event_index"),
         }
-        sample.update({"history_end": history_end, "history_length": history_length})
-        return sample

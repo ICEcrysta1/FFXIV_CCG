@@ -4,11 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
-
-from ccg_config.project import PROJECT_ROOT
-from ccg_config.yaml import read_yaml
-from ccg_contracts.game import SkillBook, load_project_config
 
 OGCD_WAIT_ACTION_KEY = "ogcd_wait"
 
@@ -26,10 +21,8 @@ class PolicyActionDefinition:
     tags: tuple[str, ...]
 
 
-def load_policy_actions(path: Path | None = None) -> tuple[PolicyActionDefinition, ...]:
-    """读取并严格校验 gcd-ogcd.yaml。"""
-    config_path = path or PROJECT_ROOT / "config" / "gcd-ogcd.yaml"
-    payload = read_yaml(config_path, description="policy action config")
+def parse_policy_actions(payload: Mapping[str, object]) -> tuple[PolicyActionDefinition, ...]:
+    """校验项目配置中的策略控制动作，保留词表依赖的声明顺序。"""
     raw_actions = payload.get("policy_actions")
     if not isinstance(raw_actions, Mapping):
         raise TypeError("policy action config must define a policy_actions mapping")
@@ -95,20 +88,3 @@ def _require_int(
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"policy action {action_key}.{field} must be an integer")
     return value
-
-
-def load_skill_values(job_tag: str) -> dict[str, float]:
-    """读取职业与策略动作的价值定义，供动作空间完整性校验。"""
-    project_config = load_project_config(job_tag=job_tag)
-    skill_book = SkillBook.from_project_config(project_config)
-    values = {
-        skill.key: float(skill.value)
-        for skill in skill_book.enabled_skills()
-    }
-    for action in load_policy_actions():
-        if action.key in values:
-            raise ValueError(
-                f"policy action key conflicts with skill key: {action.key}"
-            )
-        values[action.key] = float(action.value)
-    return values

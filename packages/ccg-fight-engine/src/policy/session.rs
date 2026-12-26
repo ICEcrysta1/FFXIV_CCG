@@ -47,8 +47,52 @@ struct ContextCache {
     output: OutputContextBuilder,
     action_keys: Vec<String>,
     action_kinds: Vec<ActionKind>,
+    policy_values: Vec<(usize, f64)>,
     real_rows: BTreeMap<usize, (Arc<ModelHistoryRow>, Arc<ModelHistoryRow>)>,
     wait_rows: BTreeMap<usize, (Arc<PolicyDecision>, Arc<ModelHistoryRow>)>,
+}
+
+impl ContextCache {
+    fn new(rules: &Arc<EngineRules>, registry: &PolicyActionRegistry) -> Result<Self, String> {
+        let mut actions = BTreeMap::new();
+        for key in rules.action_keys() {
+            actions.insert(key.clone(), (rules.resolve_skill(key)?.kind, None));
+        }
+        for action in registry.actions() {
+            if actions
+                .insert(action.key.clone(), (action.kind, Some(action.value)))
+                .is_some()
+            {
+                return Err("policy and real action keys must be unique".into());
+            }
+        }
+        let mut action_keys = Vec::with_capacity(actions.len());
+        let mut action_kinds = Vec::with_capacity(actions.len());
+        let mut policy_values = Vec::new();
+        for (key, (kind, value)) in actions {
+            if let Some(value) = value {
+                policy_values.push((action_keys.len(), value));
+            }
+            action_keys.push(key);
+            action_kinds.push(kind);
+        }
+        Ok(Self {
+            rules: rules.clone(),
+            output: OutputContextBuilder::new(
+                rules.project().clone(),
+                rules.system().clone(),
+                rules.job().clone(),
+                rules.schema.clone(),
+                // 真实历史已由模拟器裁剪，合并控制动作后再应用策略历史上限。
+                None,
+            )?,
+            action_keys,
+            action_kinds,
+            policy_values,
+            real_rows: BTreeMap::new(),
+            wait_rows: BTreeMap::new(),
+        })
+    }
 }
 
 // 队列和批量回放独占模拟器与策略，已校验的两段历史只会追加。队列重置时一并重建。
@@ -123,7 +167,7 @@ impl PolicySession {
         phase: Option<ActionKind>,
     ) -> Result<PolicyActionDefinition, String> {
         let action = self.registry.get(action_key)?;
-        if phase != Some(ActionKind::parse(&action.kind)?) {
+        if phase != Some(action.kind) {
             return Err(format!(
                 "{action_key} is unavailable in the current action window"
             ));
@@ -175,7 +219,7 @@ impl PolicySession {
 
     pub fn fork(&self) -> Self {
         let mut fork = Self::new(self.registry.clone(), self.history_limit, self.timing);
-        fork.restore_snapshot(&self.create_snapshot());
+        fork.entries = self.entries.clone();
         fork
     }
 
@@ -230,63 +274,18 @@ impl PolicySession {
                 return Err("history start must be at or before history_cursor".into());
             }
         }
-        if self
-            .context
-            .as_ref()
-            .is_none_or(|cache| !Arc::ptr_eq(&cache.rules, simulator.rules()))
-        {
-            let rules = simulator.rules();
-            let mut action_keys = rules.action_keys().to_vec();
-            action_keys.extend(
-                self.registry
-                    .actions()
-                    .iter()
-                    .map(|action| action.key.clone()),
-            );
-            action_keys.sort();
-            if action_keys.windows(2).any(|pair| pair[0] == pair[1]) {
-                return Err("policy and real action keys must be unique".into());
-            }
-            let action_kinds = action_keys
-                .iter()
-                .map(|key| {
-                    if self.registry.contains(key) {
-                        ActionKind::parse(&self.registry.get(key)?.kind)
-                    } else {
-                        Ok(rules.resolve_skill(key)?.kind)
-                    }
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            self.context = Some(ContextCache {
-                action_kinds,
-                rules: rules.clone(),
-                output: OutputContextBuilder::new(
-                    rules.project().clone(),
-                    rules.system().clone(),
-                    rules.job().clone(),
-                    rules.schema.clone(),
-                    // 实际历史已由所属模拟器裁剪，合并后再应用策略历史上限。
-                    None,
-                )?,
-                action_keys,
-                real_rows: BTreeMap::new(),
-                wait_rows: BTreeMap::new(),
-            });
+        let rules = simulator.rules();
+        let cache = match self.context {
+            Some(ref mut cache) if Arc::ptr_eq(&cache.rules, rules) => cache,
+            _ => self
+                .context
+                .insert(ContextCache::new(rules, &self.registry)?),
+        };
+        let mut action_values = cache.rules.action_values(&state)?;
+        // 真实技能已按 key 排序，只需在合并词表中的固定位置插入控制动作。
+        for &(index, value) in &cache.policy_values {
+            action_values.insert(index, value);
         }
-        let cache = self.context.as_mut().expect("context was just constructed");
-        let mut values: BTreeMap<_, _> = simulator
-            .rules()
-            .action_keys()
-            .iter()
-            .cloned()
-            .zip(simulator.rules().action_values(&state)?)
-            .collect();
-        values.extend(
-            self.registry
-                .actions()
-                .iter()
-                .map(|action| (action.key.clone(), action.value)),
-        );
         let snapshot = simulator.capture_model_state()?;
         let current = compose(&snapshot, &self.registry)?;
         let actions = &state.history[first_action..];
@@ -330,7 +329,7 @@ impl PolicySession {
                         skill_name: &action.name,
                         potency: 0.0,
                         value: action.value,
-                        kind: &action.kind,
+                        kind: action.kind,
                         actual_mp_cost: 0,
                         cast_time_seconds: 0.0,
                         gcd_window_seconds: 0.0,
@@ -340,7 +339,7 @@ impl PolicySession {
                         available_charges: 1,
                         max_charges: 1,
                         job_resources_consumed: &consumed,
-                    })?,
+                    }),
                     execution_metrics: BTreeMap::from([
                         (
                             "cumulative_potency".into(),
@@ -383,11 +382,6 @@ impl PolicySession {
             trim(&mut merged, self.history_limit);
             &merged[..]
         };
-        let action_values = cache
-            .action_keys
-            .iter()
-            .map(|key| values[key])
-            .collect::<Vec<_>>();
         let mut output = cache.output.build_context(
             &state,
             &cache.action_keys,

@@ -113,7 +113,7 @@ def test_report_downtime_preserves_resumed_request_and_completes_training_conver
     assert sample["label"]["is_legal"] is True
     assert sample["label"]["cast_time_seconds"] == 4.0
     assert sample["label"]["accepted_offset"] == 0.0
-    assert sample["label"]["request_time_clamped"] == 0.0
+    assert sample["request_time_offset"] == 17.0
 
 
 def test_report_pipeline_does_not_treat_player_death_gap_as_boss_downtime():

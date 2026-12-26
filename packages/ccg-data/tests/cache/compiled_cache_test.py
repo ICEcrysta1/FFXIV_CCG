@@ -178,6 +178,7 @@ def test_compiled_cache_manifest_uses_mmap_for_history_bank(tmp_path, monkeypatc
         "shape_mismatch",
         "bank_size_mismatch",
         "missing_history_bank",
+        "missing_shard",
         "overflow_num_samples",
         "overflow_shard_size",
         "skill_width_mismatch",
@@ -207,6 +208,8 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
     cache_path = tmp_path / "corrupt.compiled.pt"
     cache_path.write_bytes(b"corrupt manifest")
     payload_num_samples = 2
+    shard = tmp_path / "shard.pt"
+    shard.touch()
     space = ActionSpace.from_job_tag("black_mage")
     schema = make_input_contract(make_data_spec(num_actions=len(space.action_keys), action_keys=space.action_keys,
                                                action_to_vocab_id=space.action_to_vocab_id, action_is_gcd=space.action_is_gcd)).schema
@@ -265,8 +268,8 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
         "action_keys": space.action_keys,
         "action_to_vocab_id": space.action_to_vocab_id,
         "action_is_gcd": space.action_is_gcd,
-        "shard_size": float("inf") if corruption == "overflow_shard_size" else 1,
-        "shard_files": [],
+        "shard_size": float("inf") if corruption == "overflow_shard_size" else 2,
+        "shard_files": [] if corruption == "missing_shard" else [shard.name],
         "timeline": {"base_gcd": 2.5, "scene": torch.empty(0, 0, dtype=torch.float64)},
         "history_bank": history_bank,
         "history_markers": (),

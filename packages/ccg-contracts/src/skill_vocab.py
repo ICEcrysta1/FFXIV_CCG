@@ -6,7 +6,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from ccg_contracts.game import load_project_config
-from ccg_contracts.policy_actions import load_policy_actions
 
 
 class SkillVocab:
@@ -112,7 +111,7 @@ class SkillVocab:
 
         # policy 动作不属于 SkillBook，但在模型输出和 label 中仍是正式 token。
         # 放在真实技能之后可保持既有真实技能 vocab id 稳定。
-        for action in load_policy_actions():
+        for action in project_config.policy_actions:
             if action.raw_id in vocab:
                 raise ValueError(
                     "policy action raw_id conflicts with game skill: "
@@ -134,6 +133,8 @@ class SkillVocab:
         """要求 raw_skill_id 必须对应一个已注册动作。"""
         if raw_skill_id is None:
             raise ValueError(f"{context} raw_skill_id must not be None")
+        if type(raw_skill_id) is not int:
+            raise ValueError(f"{context} raw_skill_id must be an integer")
         vocab_id = self._vocab.get(raw_skill_id)
         if vocab_id is None:
             raise ValueError(f"{context} raw_skill_id {raw_skill_id} is not registered in SkillVocab")

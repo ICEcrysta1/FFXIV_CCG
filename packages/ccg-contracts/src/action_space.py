@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ccg_contracts.game import ActionKind, load_project_config
-from ccg_contracts.policy_actions import load_policy_actions
 
 from .skill_vocab import SkillVocab
 
@@ -42,7 +41,7 @@ class ActionSpace:
                     raise ValueError(f"duplicate output action key: {skill.key}")
                 raw_ids[skill.key] = skill.game_id
                 gcd_flags[skill.key] = skill.kind == ActionKind.GCD
-        for action in load_policy_actions():
+        for action in project_config.policy_actions:
             if action.key in raw_ids:
                 raise ValueError(f"duplicate output action key: {action.key}")
             raw_ids[action.key] = action.raw_id

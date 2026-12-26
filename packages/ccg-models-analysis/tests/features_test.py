@@ -154,7 +154,7 @@ def test_analysis_token_budget_covers_late_decisions_and_keeps_metadata_aligned(
         encode_batch=lambda batch: batch, context_encoder=SimpleNamespace(layout=None),
     )
     monkeypatch.setattr(features, "load_project_config", lambda **_kwargs: SimpleNamespace(
-        system=SimpleNamespace(skills=()),
+        system=SimpleNamespace(skills=()), policy_actions=(),
         job=SimpleNamespace(skills=(SimpleNamespace(key="a", potency=100), SimpleNamespace(key="b", potency=200))),
     ))
     monkeypatch.setattr(analysis_context, "TrainingCollator", lambda: collate)

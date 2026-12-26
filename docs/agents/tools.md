@@ -47,7 +47,7 @@ FFXIV_CCG/
 │   │   │   ├── ranking.py                            compiled PT 编译时校验历史排名百分位与目录区间
 │   │   │   ├── raw_file.py                           raw JSON 只读解析入口，从批次共享引擎创建完整历史队列，成功或失败均释放队列；独立调用也使用同一转换路径，结果在内存中交给 cache 编译
 │   │   │   ├── reader.py                             按原生回放的决策顺序读取完整历史、冻结状态和场景
-│   │   │   └── skill_features.py                     raw source 的技能特征、数值 kind 校验及独立真实执行指标读取
+│   │   │   └── skill_features.py                     按职业资源构建技能特征列和矩阵，读取真实执行指标
 │   │   ├── training/                                 训练样本子包：决策回放、样本编码与历史 bank 构建
 │   │   │   ├── __init__.py                           训练样本子包入口
 │   │   │   ├── history_bank.py                       完整历史 bank：校验技能、状态和执行统计前缀及增量游标，保存稳定逐行引用且不受模型读取窗口影响
@@ -166,8 +166,8 @@ FFXIV_CCG/
 │   │   ├── data/                                     数据文件与字段处理
 │   │   │   ├── __init__.py                           数据工具包入口
 │   │   │   ├── file_inventory.py                     持久化文件校验结果，未变化文件只检查元数据，索引损坏时自动重建
-│   │   │   ├── layout.py                             定位数据阶段与副本、百分位目录，查找压缩 JSON 并映射输出路径
-│   │   │   └── numeric.py                            按调用方指定的过滤规则展开嵌套数值映射
+│   │   │   ├── layout.py                             定位数据阶段与副本、百分位目录，按组均分配额，查找压缩 JSON 并映射输出路径
+│   │   │   └── numeric.py                            转换和在线回放共用的技能类型校验与数值特征提取
 │   │   ├── engine/                                   进程内 Rust 战斗引擎接口
 │   │   │   ├── __init__.py                           引擎适配包入口
 │   │   │   ├── backend.py                            InProcessEngine 共享职业规则，InProcessBackend 持有队列句柄，observe_vector_delta_at 按游标读取新增历史，replay_policy_sequence 处理本地与跨进程的窗口预览、显式动作回放和帧包解码

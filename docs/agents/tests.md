@@ -270,9 +270,9 @@ FFXIV_CCG/
 │       ├── bc/
 │       │   ├── checkpoint_test.py                    续训监督方式校验、策略与 MTP 权重分离、优化器、数据配额、指标和随机状态恢复
 │       │   ├── config_test.py                        BC 参数、MTP 默认值和校验、技能价值偏好、优化器与 GRPO 隔离、训练精度、验证配额和 PPS 配置
-│       │   ├── dataloaders_test.py                   缓存装配、职业动作价值校验、MTP 标签及跨战斗和历史重置的密集与逐决策验证对照
+│       │   ├── dataloaders_test.py                   缓存装配、训练与验证集隔离、MTP 标签及跨战斗和历史重置的密集与逐决策验证对照
 │       │   ├── epochs_test.py                        样本加权、验证价值偏好损失跨批汇总、梯度监控、GCD、oGCD 和 MTP 各级准确率及续训时的 MTP 权重和原始损失
-│       │   ├── loss_test.py                          等权交叉熵、可选价值偏好和辅助损失
+│       │   ├── loss_test.py                          交叉熵与技能价值偏好的加权和停用行为
 │       │   └── trainer_test.py                       训练与续训编排、MTP 权重调度端点、监控清理和 PPS 评估
 │       ├── grpo/
 │       │   ├── checkpoint_test.py                    输入词表与模型变体、CPU 快照与磁盘回滚、FP32 主权重、优化器和调度器恢复

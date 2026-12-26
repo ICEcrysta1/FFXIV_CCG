@@ -177,7 +177,7 @@ def test_precompile_rejects_workers_above_engine_capacity_before_loading_convers
 
 @pytest.mark.parametrize("replace_during", [None, "convert", "write", "publish"])
 def test_raw_cache_compiler_only_writes_compiled_cache(
-    cs_backend, cs_skill_book, tmp_path, monkeypatch, replace_during,
+    cs_backend, tmp_path, monkeypatch, replace_during,
 ):
     fight_payload = {
         "fight_id": "raw_cache_demo",
@@ -200,7 +200,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
             }
         ],
     }
-    training_payload = build_training_samples(cs_backend, cs_skill_book, fight_payload)
+    training_payload = build_training_samples(cs_backend, fight_payload)
     raw_path = tmp_path / "raw" / "FRU" / "00-10" / "demo.json.br"
     raw_path.parent.mkdir(parents=True)
     write_json_br(raw_path, {})
@@ -691,7 +691,7 @@ def test_real_raw_cache_reused_across_windows_and_random_crops(tmp_path, monkeyp
     assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in cache_dir.rglob("*.pt")} == saved_bytes
 
 
-def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, monkeypatch, cs_backend, cs_skill_book):
+def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, monkeypatch, cs_backend):
     """实际转换、分片落盘和恢复后，同一动作时间读取相同状态及冻结技能表。"""
     import math
     from copy import deepcopy
@@ -708,7 +708,7 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     original_scene = deepcopy(scene)
     cs_backend.init(initial_timestamp=0.0, max_history=None, actual_base_gcd=2.435125)
     actions = [(0.0, "blizzard_iii"), (599.9, "swiftcast"), (600.004, "fire_iii")]
-    payload = build_training_samples(cs_backend, cs_skill_book, {
+    payload = build_training_samples(cs_backend, {
         "fight_id": "scene_fp64_roundtrip", "job_tag": "black_mage", "duration": 610.0, "gcd_time": 2.435125,
         "scene_context": scene,
         "actions": [{"time_offset": timestamp, "request_time_offset": timestamp,

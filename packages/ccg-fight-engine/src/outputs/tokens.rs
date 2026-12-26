@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use crate::config::SchemaConfig;
+use crate::config::{ActionKind, SchemaConfig};
 use crate::contracts::JobStateMachine;
 use crate::state::resources::ResourceSnapshot;
 use crate::state::{ActionHistoryEntry, ModelStateSnapshot, PlayerContext, StateContext};
@@ -21,7 +21,7 @@ pub struct SkillTokenInput<'a> {
     pub skill_name: &'a str,
     pub potency: f64,
     pub value: f64,
-    pub kind: &'a str,
+    pub kind: ActionKind,
     pub actual_mp_cost: i32,
     pub cast_time_seconds: f64,
     pub gcd_window_seconds: f64,
@@ -33,13 +33,9 @@ pub struct SkillTokenInput<'a> {
     pub job_resources_consumed: &'a ResourceSnapshot,
 }
 
-pub fn build_skill_token(input: SkillTokenInput<'_>) -> Result<Value, String> {
-    let kind = match input.kind {
-        "gcd" => 1_i32,
-        "ogcd" => 0_i32,
-        kind => return Err(format!("unsupported skill kind: {kind}")),
-    };
-    Ok(json!({
+pub fn build_skill_token(input: SkillTokenInput<'_>) -> Value {
+    let kind = i32::from(input.kind == ActionKind::Gcd);
+    json!({
         "skill_id":input.skill_id,"skill_key":input.skill_key,"skill_name":input.skill_name,
         "potency":input.potency,"value":input.value,"kind":kind,"actual_mp_cost":input.actual_mp_cost,
         "cast_time":{"seconds":input.cast_time_seconds},"gcd_window":{"seconds":input.gcd_window_seconds},
@@ -47,17 +43,17 @@ pub fn build_skill_token(input: SkillTokenInput<'_>) -> Result<Value, String> {
         "next_cooldown_seconds":input.next_cooldown_seconds,
         "available_charges":input.available_charges,"max_charges":input.max_charges,
         "job_resources_consumed":input.job_resources_consumed,
-    }))
+    })
 }
 
-pub(crate) fn history_skill_token(entry: &ActionHistoryEntry) -> Result<Value, String> {
+pub(crate) fn history_skill_token(entry: &ActionHistoryEntry) -> Value {
     build_skill_token(SkillTokenInput {
         skill_id: entry.skill_id,
         skill_key: &entry.skill_key,
         skill_name: &entry.skill_name,
         potency: entry.potency,
         value: entry.value,
-        kind: &entry.skill_kind,
+        kind: entry.skill_kind,
         actual_mp_cost: (entry.mp_before - entry.mp_after).max(0),
         cast_time_seconds: entry.cast_time_seconds,
         gcd_window_seconds: entry.gcd_window_seconds,

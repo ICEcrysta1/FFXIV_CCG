@@ -40,7 +40,7 @@ def test_artzip_manifest_loads_raw_training_quota():
     assert {"model", "training", "grpo"} <= config.keys()
     assert "optimizer_config" not in config
     assert config["raw_data_dir"] == "data/human/job/black_mage/raw"
-    assert config["training"]["max_files"] == 4400
+    assert config["training"]["max_files"] == 6600
     assert config["optimizers"]["bc"]["name"] == "muon"
     assert config["optimizers"]["grpo"]["name"] == "adamw"
 
@@ -102,7 +102,7 @@ def test_qk_norm_scale_defaults_and_artzip_architecture():
     assert (config.swiglu_limit, config.hc_mult, config.hc_sinkhorn_iters, config.hc_eps) == (
         10.0, 4, 20, 1e-6,
     )
-    assert (config.n_layers, config.d_model, config.n_heads, config.num_kv_heads, config.ff_dim) == (6, 384, 6, 1, 1536)
+    assert (config.n_layers, config.d_model, config.n_heads, config.num_kv_heads, config.ff_dim) == (4, 256, 4, 1, 1024)
 
 
 @pytest.mark.parametrize("value", [0.25, 1, 1.2, 2.5, "1.75"])

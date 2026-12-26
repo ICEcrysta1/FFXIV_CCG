@@ -51,8 +51,8 @@ def write_compiled_cache_stream(
     with TemporaryDirectory(dir=cache_path.parent) as temporary:
         staging = Path(temporary)
         for shard_index, shard_samples in enumerate(sample_batches):
-            if len(shard_samples) > shard_size:
-                raise ValueError("compiled cache sample batch exceeds shard_size")
+            if len(shard_samples) != min(shard_size, num_samples - written_samples):
+                raise ValueError("compiled cache sample batch does not match shard size")
             name = shard_name(shard_index)
             write_pt(staging / name, pack_compiled_shard(shard_samples, shard_index=shard_index))
             shard_files.append(name)
@@ -65,7 +65,6 @@ def write_compiled_cache_stream(
 
         payload = {
             "cache_format": CACHE_FORMAT,
-            "source_path": str(Path(source_path).resolve()),
             "cache_signature": signature,
             "config_dependencies": config_dependencies,
             "schema": asdict(reader.schema),

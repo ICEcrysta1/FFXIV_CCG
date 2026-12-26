@@ -63,11 +63,11 @@ def test_dense_windows_match_single_decisions_including_resets_and_future_labels
             assert value.equal(reference[f"current_{name}"][idx])
 
 
-def test_dense_decisions_keep_early_weave_as_label_and_mtp_target(tmp_path, cs_backend, cs_skill_book):
+def test_dense_decisions_keep_early_weave_as_label_and_mtp_target(tmp_path, cs_backend):
     from ccg_fflogs_convert.training.replay_samples import build_training_samples
     from ccg_fixtures.scene import build_test_scene_context
 
-    payload = build_training_samples(cs_backend, cs_skill_book, {
+    payload = build_training_samples(cs_backend, {
         "job_tag": "black_mage", "duration": 10.0, "scene_context": build_test_scene_context(),
         "actions": [
             {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},

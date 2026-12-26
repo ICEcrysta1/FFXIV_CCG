@@ -461,20 +461,22 @@ impl<P: Clone + PartialEq> Timeline<P> {
         D: FnMut(&CombatState) -> Vec<TimelineEvent<P>>,
     {
         self.synchronize_resources(describe)?;
-        let settlement_order = self.settlements.first_key_value().map(|(order, _)| *order);
-        let event_order = self.events.first_key_value().map(|(order, _)| *order);
-        match (settlement_order, event_order) {
-            (Some(order), other) if other.is_none_or(|event| order <= event) => {
-                if order.timestamp.0 > timestamp {
+        match (self.settlements.first_entry(), self.events.first_entry()) {
+            (Some(entry), other)
+                if other
+                    .as_ref()
+                    .is_none_or(|event| entry.key() <= event.key()) =>
+            {
+                if entry.key().timestamp.0 > timestamp {
                     return Ok(None);
                 }
-                let event = self.settlements.pop_first().expect("peeked settlement").1;
+                let event = entry.remove();
                 self.settlement_targets
                     .remove(&SettlementTarget::of(&event));
                 Ok(Some(event))
             }
-            (_, Some(order)) if order.timestamp.0 <= timestamp => {
-                let event = self.events.pop_first().expect("peeked event").1;
+            (_, Some(entry)) if entry.key().timestamp.0 <= timestamp => {
+                let event = entry.remove();
                 self.event_orders.remove(&event.sequence);
                 self.resource_sequences.remove(&event.sequence);
                 Ok(Some(event))

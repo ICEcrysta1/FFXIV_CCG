@@ -31,21 +31,20 @@ VAL_PPS_USE_KV_CACHE_ENV = "TRAINING_VAL_PPS_USE_KV_CACHE"
 
 def _parse_value_preference_config(training: dict[str, object]) -> ValuePreferenceConfig:
     """读取技能价值辅助排序项。"""
-    raw = training.get("value_preference", {}) or {}
-    if not isinstance(raw, dict):
+    raw = training.get("value_preference", {})
+    if not isinstance(raw, Mapping):
         raise TypeError("training.value_preference must be a mapping")
-    config = ValuePreferenceConfig(
+    return ValuePreferenceConfig(
         enabled=parse_strict_bool(
             raw.get("enabled", ValuePreferenceConfig.enabled), field_name="training.value_preference.enabled"
         ),
-        loss_weight=float(raw.get("loss_weight", ValuePreferenceConfig.loss_weight)),
-        margin_scale=float(raw.get("margin_scale", ValuePreferenceConfig.margin_scale)),
+        loss_weight=_positive_number(
+            raw.get("loss_weight", ValuePreferenceConfig.loss_weight), "training.value_preference.loss_weight", allow_zero=True,
+        ),
+        margin_scale=_positive_number(
+            raw.get("margin_scale", ValuePreferenceConfig.margin_scale), "training.value_preference.margin_scale",
+        ),
     )
-    if config.loss_weight < 0.0:
-        raise ValueError("training.value_preference.loss_weight must be >= 0")
-    if config.margin_scale <= 0.0:
-        raise ValueError("training.value_preference.margin_scale must be > 0")
-    return config
 
 
 def _parse_mtp_config(training: dict[str, object]) -> MTPConfig:
@@ -212,10 +211,11 @@ def load_run_config(path: Path) -> RunConfig:
     )
 
 
-def _positive_number(value: object, name: str) -> float:
+def _positive_number(value: object, name: str, *, allow_zero: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be numeric")
     number = float(value)
-    if not math.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{name} must be finite and > 0")
+    if not math.isfinite(number) or (number < 0 if allow_zero else number <= 0):
+        bound = ">= 0" if allow_zero else "> 0"
+        raise ValueError(f"{name} must be {bound} and finite")
     return number

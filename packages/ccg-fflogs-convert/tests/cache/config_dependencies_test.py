@@ -9,7 +9,6 @@ import pytest
 from ccg_config import project
 from ccg_config.yaml import read_yaml, write_yaml
 from ccg_contracts import game as project_config
-from ccg_contracts import policy_actions
 from ccg_data.cache.compiled_cache import changed_config_dependencies
 from ccg_fflogs_convert import config as convert_config
 from ccg_fflogs_convert.cache import config_dependencies
@@ -35,7 +34,6 @@ def config_root(tmp_path, monkeypatch):
         copyfile(project_config.PROJECT_ROOT / "config" / name, target)
     monkeypatch.setattr(project, "PROJECT_ROOT", root)
     monkeypatch.setattr(project_config, "DEFAULT_CONFIG_PATH", root / "config/default.yaml")
-    monkeypatch.setattr(policy_actions, "PROJECT_ROOT", root)
     monkeypatch.setattr(config_dependencies, "SCHEMA_CONFIG_PATH", root / "config/schema.yaml")
     monkeypatch.setattr(convert_config, "CONVERT_DEFAULT_CONFIG_PATH", root / "config/convert_fflogs/default.yaml")
     monkeypatch.setattr(convert_config, "CONVERT_JOB_CONFIG_DIR", root / "config/convert_fflogs/jobs")

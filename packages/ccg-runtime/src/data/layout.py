@@ -1,10 +1,19 @@
 """数据阶段共用的副本/百分位目录约定与路径映射，不负责读写数据。"""
 
 import math
+from collections.abc import Sequence
 from pathlib import Path
+
+from ccg_config.json_br import JSON_BROTLI_SUFFIX
 
 PERCENTILE_BUCKETS = tuple(f"{lower:02d}-{lower + 10}" for lower in range(90, -1, -10))
 DATASET_STAGES = frozenset({"raw", ".cache"})
+
+
+def equal_quotas(groups: Sequence[str], total: int) -> dict[str, int]:
+    """按给定顺序均分，余数从首组起各分一份。"""
+    base, remainder = divmod(total, len(groups))
+    return {name: base + (index < remainder) for index, name in enumerate(groups)}
 
 
 def percentile_bucket(percentile: float) -> str:
@@ -56,4 +65,4 @@ def map_dataset_output_path(
 
 def find_dataset_json_files(directory: str | Path) -> list[Path]:
     """递归发现副本和区间下的 Brotli JSON。"""
-    return sorted(Path(directory).rglob("*.json.br"))
+    return sorted(Path(directory).rglob(f"*{JSON_BROTLI_SUFFIX}"))

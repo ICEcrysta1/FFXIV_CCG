@@ -42,11 +42,7 @@ def _build_training_samples(fight_payload: dict[str, object]) -> dict[str, objec
 
     require_inprocess_backend()
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as backend:
-        return build_training_samples(
-            backend,
-            SkillBook.from_project_config(load_project_config(job_tag="black_mage")),
-            fight_payload,
-        )
+        return build_training_samples(backend, fight_payload)
 
 
 def make_dataset(source_paths: list[Path], **kwargs) -> TrainingDataset:
@@ -83,7 +79,7 @@ def make_demo_pt(
         fight_payload = make_demo_payload(backend, skill_book, actions, fight_id=fight_id)
         # 动作生成会推进后端 history；构建训练样本前重新初始化到空历史
         backend.init(fight_remaining=fight_duration)
-        payload = build_training_samples(backend, skill_book, fight_payload)
+        payload = build_training_samples(backend, fight_payload)
     source_path = tmp_path / "raw" / f"{fight_id}.json"
     write_json(source_path, {})
     _TEST_TRAINING_PAYLOADS[source_path.resolve()] = payload
@@ -197,12 +193,10 @@ def write_test_compiled_cache(
         reader,
         normalizer=normalizer,
         skill_vocab=vocab,
-        skill_feature_names=reader.skill_feature_names,
         int_dtype=int_dtype,
     )
     builder = TrainingSampleBuilder(
         int_dtype=int_dtype,
-        num_actions=reader.num_actions,
         history_bank=history_bank,
     )
     signature = build_cache_signature(
@@ -220,7 +214,7 @@ def write_test_compiled_cache(
         config_dependencies={},
         reader=reader,
         sample_batches=(
-            [builder.build(reader, index) for index in range(start, min(start + shard_size, reader.num_samples))]
+            builder.build_batch(reader, start, min(start + shard_size, reader.num_samples))
             for start in range(0, reader.num_samples, shard_size)
         ),
         num_samples=reader.num_samples,
@@ -296,8 +290,6 @@ def make_sample_builder(reader, **kwargs):
         kwargs["history_bank"] = build_history_bank(
             reader, normalizer=None,
             skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-            skill_feature_names=reader.skill_feature_names,
             int_dtype=torch.int32,
         )
-    return TrainingSampleBuilder(int_dtype=torch.int32,
-                                 num_actions=reader.num_actions, **kwargs)
+    return TrainingSampleBuilder(int_dtype=torch.int32, **kwargs)

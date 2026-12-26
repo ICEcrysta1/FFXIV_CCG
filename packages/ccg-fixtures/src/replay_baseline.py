@@ -10,7 +10,6 @@ from pathlib import Path
 
 def capture_cases():
     """只用两个小型固定轨迹，经过真实桥接、raw bank 和正式 live 编码器。"""
-    from ccg_contracts.game import SkillBook, load_project_config
     from ccg_contracts.policy import ModelConfig
     from ccg_contracts.skill_vocab import SkillVocab
     from ccg_data.encoding.normalizer import Normalizer
@@ -37,7 +36,6 @@ def capture_cases():
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
     vocabulary = SkillVocab.build_from_job_tag("black_mage")
-    skills = SkillBook.from_project_config(load_project_config(job_tag="black_mage"))
     scenes = {
         "empty_scene": build_test_scene_context(),
         "all_window_types": build_test_scene_context(
@@ -58,7 +56,7 @@ def capture_cases():
     with InProcessEngine("black_mage", capacity=1) as engine:
         for name, scene in scenes.items():
             with engine.create_backend(max_history=None) as backend:
-                payload = build_training_samples(backend, skills, {
+                payload = build_training_samples(backend, {
                     "fight_id": name, "job_tag": "black_mage", "duration": 100.0,
                     "scene_context": scene,
                     "actions": [
@@ -72,7 +70,6 @@ def capture_cases():
                 normalizer.register_schema(reader.schema)
                 bank = build_history_bank(
                     reader, normalizer=normalizer, skill_vocab=vocabulary,
-                    skill_feature_names=reader.skill_feature_names,
                     int_dtype=torch.int32,
                 )
                 scene_values, scene_types = reader.scene_tokens(0, float_dtype=torch.float32, int_dtype=torch.int32)

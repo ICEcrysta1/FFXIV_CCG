@@ -292,7 +292,7 @@ def _fight_payload(with_boundaries: bool):
 
 @pytest.mark.parametrize("with_boundaries", [False, True], ids=["dot_wait", "dot_wait_scene_boundaries"])
 def test_real_incremental_replay_matches_full_context_and_transfers_each_history_row_once(
-    cs_backend, cs_skill_book, monkeypatch, with_boundaries,
+    cs_backend, monkeypatch, with_boundaries,
 ):
     """每帧历史对齐引擎完整观测的前缀，每条历史只传输一次。"""
     fight = _fight_payload(with_boundaries)
@@ -316,7 +316,7 @@ def test_real_incremental_replay_matches_full_context_and_transfers_each_history
         return frames
 
     monkeypatch.setattr(replay_samples, "replay_policy_sequence", tracked_sequence)
-    incremental = build_training_samples(cs_backend, cs_skill_book, fight)
+    incremental = build_training_samples(cs_backend, fight)
 
     assert replay_calls == [
         (True, [row["action_key"] for row in fight["actions"]]),
@@ -381,7 +381,7 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
         ))
     ]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    payload = build_training_samples(cs_backend, fight)
     assert payload["ranking"] == fight["ranking"]
     real_labels = [
         sample["label"] for sample in payload["samples"]
@@ -397,7 +397,7 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
     assert [label["raw_event_index"] for label in real_labels] == list(range(100, 104))
 
 
-def test_rejected_frame_reports_step_request_time_and_reason(cs_backend, cs_skill_book):
+def test_rejected_frame_reports_step_request_time_and_reason(cs_backend):
     """拒绝时报告准确的步号、请求时刻与状态机原因。"""
     fight = _fight_payload(False)
     fight["actions"] = [
@@ -406,14 +406,14 @@ def test_rejected_frame_reports_step_request_time_and_reason(cs_backend, cs_skil
     ]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
     with pytest.raises(ValueError, match="logged action was rejected") as error:
-        build_training_samples(cs_backend, cs_skill_book, fight)
+        build_training_samples(cs_backend, fight)
     assert "step=2, action=fire_iv, request_time=0.1000, reason=requires_af" in str(error.value)
 
 
-def test_replay_history_is_independent_of_later_bridge_observations(cs_backend, cs_skill_book):
+def test_replay_history_is_independent_of_later_bridge_observations(cs_backend):
     """回放后重新获取完整观测仍返回独立容器，不会改写既有样本。"""
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    payload = build_training_samples(cs_backend, cs_skill_book, _fight_payload(False))
+    payload = build_training_samples(cs_backend, _fight_payload(False))
     baseline = deepcopy(payload)
 
     def observe():
@@ -436,7 +436,6 @@ def test_compile_builds_full_history_bank_without_read_window():
     reader = TrainingSourceReader(make_causal_source(history_length=5))
     vocab = SkillVocab.build_from_job_tag(reader.job_tag)
     bank = build_history_bank(reader, normalizer=None, skill_vocab=vocab,
-                              skill_feature_names=reader.skill_feature_names,
                               int_dtype=torch.int32)
     assert bank["skill_ids"].shape[0] == 6
     sample = make_sample_builder(reader, history_bank=bank).build(reader, 5)
@@ -450,7 +449,6 @@ def _bank_for_payload(payload):
     return build_history_bank(
         reader, normalizer=None,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names,
         int_dtype=torch.int32,
     )
 
@@ -513,7 +511,6 @@ def test_raw_state_bank_preserves_signed_mp_bool_and_damage_deltas_without_norma
     bank = build_history_bank(
         reader, normalizer=normalizer,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names,
         int_dtype=torch.int32,
     )
     assert bank["state_abs_values"].dtype == bank["state_delta_values"].dtype == torch.float32

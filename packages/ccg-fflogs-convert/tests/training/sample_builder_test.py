@@ -130,10 +130,10 @@ def _batch_components(int_dtype_name="int32"):
     int_dtype = getattr(torch, int_dtype_name)
     bank = build_history_bank(
         reader, normalizer=None, skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names, int_dtype=int_dtype,
+        int_dtype=int_dtype,
     )
     builder = TrainingSampleBuilder(
-        int_dtype=int_dtype, num_actions=reader.num_actions,
+        int_dtype=int_dtype,
         history_bank=bank, ranking=reader.ranking,
     )
     return payload, reader, bank, builder
@@ -403,12 +403,12 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
     bank = build_history_bank(
         reader, normalizer=normalizer if normalize else None,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names, int_dtype=torch.int32,
+        int_dtype=torch.int32,
     )
     assert bank["skill_features"].dtype == torch.float32
     assert bank["skill_potencies"].dtype == bank["cumulative_dot_potencies"].dtype == torch.float32
     builder = TrainingSampleBuilder(
-        int_dtype=torch.int32, num_actions=reader.num_actions,
+        int_dtype=torch.int32,
         history_bank=bank, ranking=reader.ranking,
     )
     samples = builder.build_batch(reader, 0, 4)
@@ -577,7 +577,6 @@ def test_execution_metrics_are_independent_of_model_state_and_not_model_features
     sample = make_sample_builder(reader).build(reader, 1)
     bank = build_history_bank(reader, normalizer=None,
                               skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-                              skill_feature_names=reader.skill_feature_names,
                               int_dtype=torch.int32)
     assert bank["cumulative_dot_potencies"].tolist() == [0.0, 123.0]
     assert bank["state_abs_values"][1, -2:].tolist() == [1.0, 2.0]

@@ -8,7 +8,7 @@ mod timing;
 mod window;
 
 pub use life::{DeathCursor, DeathMarker, LifeEvent};
-pub use timing::{DecisionTiming, DecisionWindow, NextDecision, gcd_request_delay, next_u64};
+pub use timing::{DecisionTiming, DecisionWindow, NextDecision, gcd_request_delay};
 pub use window::{
     ActionKind, ActionSubmissionPlan, ActionTimingPlan, ActionWindow, GcdScale, TIME_EPSILON,
     ZERO_EPSILON, gcd_units,

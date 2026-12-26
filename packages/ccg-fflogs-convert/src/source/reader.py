@@ -10,6 +10,7 @@ from ccg_config.versions import (
     require_version,
 )
 from ccg_contracts.action_space import ActionSpace
+from ccg_contracts.game import load_project_config
 from ccg_contracts.output import (
     STATE_SNAPSHOTS,
     STATE_VECTOR_GROUP_SCHEMAS,
@@ -32,9 +33,7 @@ from ccg_kernels.pytorch.backend import torch
 
 from .skill_features import (
     SKILL_HISTORY_FIELDS,
-    SKILL_ID_FIELD,
     derive_skill_feature_names,
-    to_optional_int,
 )
 
 
@@ -54,7 +53,8 @@ class TrainingSourceReader:
         self._job_tag = str(payload["job_tag"])
         self._fight_id = str(payload["fight_id"])
         self._num_samples = len(samples)
-        action_space = ActionSpace.from_job_tag(self._job_tag)
+        project = load_project_config(job_tag=self._job_tag)
+        action_space = ActionSpace.from_config(project)
         self._action_keys = action_space.action_keys
         self._state_layout = self.schema.state_layout(self._action_keys)
         self._action_to_vocab_id = action_space.action_to_vocab_id
@@ -91,7 +91,7 @@ class TrainingSourceReader:
             validate_state_feature_keys(context["state_history_context"], self._state_layout)
         # 当前状态逐行验证元数据、一次转换数值，供编译分片批量读取；公开单样本入口仍独立读取。
         self._current_states = self.state_matrix_from_tokens(current_tokens, dtype=torch.float32)
-        self._skill_feature_names = derive_skill_feature_names(self)
+        self._skill_feature_names = derive_skill_feature_names(project.job)
         self._history_markers = markers
         for marker in self._history_markers:
             sample_idx = marker["step"] - 1
@@ -208,41 +208,12 @@ class TrainingSourceReader:
             [dict(token) for token in delta_tokens],
         )
 
-    def history_action_keys(self, sample_idx: int, *, max_history: int | None = None) -> list[str]:
-        return [
-            str(row.get("skill_key", ""))
-            for row in self.history_skill_rows(sample_idx, max_history=max_history)
-        ]
-
-    def history_skill_ids(self, sample_idx: int, *, max_history: int | None = None) -> list[int | None]:
-        return [
-            to_optional_int(row.get(SKILL_ID_FIELD))
-            for row in self.history_skill_rows(sample_idx, max_history=max_history)
-        ]
-
-    def history_skill_rows(
-        self,
-        sample_idx: int,
-        *,
-        max_history: int | None = None,
-    ) -> list[dict[str, object]]:
-        rows = self._history_rows(sample_idx)
-        if max_history is not None:
-            if max_history < 0:
-                raise ValueError(f"max_history must be >= 0, got {max_history}")
-            rows = [] if max_history == 0 else rows[-max_history:]
-        return [dict(row) for row in rows]
-
-    def history_execution_metrics(self, sample_idx: int, *, max_history: int | None = None):
+    def history_execution_metrics(self, sample_idx: int):
         """真实执行统计与模型状态分离，顺序与技能历史一一对应。"""
         state_context = self._sample_context(sample_idx)["state_history_context"]
         metrics = state_context.get("execution_metrics")
         if not isinstance(metrics, list) or len(metrics) != self.history_length(sample_idx):
             raise ValueError(f"history execution metrics length mismatch: sample={sample_idx}")
-        if max_history is not None:
-            if max_history < 0:
-                raise ValueError(f"max_history must be >= 0, got {max_history}")
-            metrics = [] if max_history == 0 else metrics[-max_history:]
         return metrics
 
     def state_matrix_from_tokens(self, tokens, *, dtype):
@@ -251,15 +222,6 @@ class TrainingSourceReader:
             raise ValueError("raw state matrices require FP32 before delta encoding")
         context = {group.feature_keys_field: group.feature_keys for group in self._state_layout.groups}
         return read_state_tokens({**context, "tokens": tokens}, self._state_layout)
-
-    def action_legal_mask(self, sample_idx: int):
-        return torch.tensor(
-            self._sample_context(sample_idx)["action_legal_mask"],
-            dtype=torch.bool,
-        )
-
-    def action_values(self, sample_idx: int, *, dtype):
-        return torch.tensor(self._sample_context(sample_idx)["action_values"], dtype=dtype)
 
     def action_legal_mask_batch(self, start: int, end: int):
         indices = self._sample_range(start, end)
@@ -313,16 +275,10 @@ class TrainingSourceReader:
             if not isinstance(raw_tokens, list) or not raw_tokens:
                 continue
             token_values = torch.tensor(raw_tokens, dtype=float_dtype)
-            if token_values.shape[-1] == feature_dim:
-                scene_vectors = token_values
-            else:
-                scene_vectors = self._pad_scene_tokens(
-                    token_values,
-                    dtype=float_dtype,
-                    feature_dim=feature_dim,
-                )
-            vectors.append(scene_vectors)
-            scene_types.extend([window_schema.scene_type_id] * scene_vectors.shape[0])
+            if token_values.ndim != 2 or token_values.shape[1] != len(window_schema.feature_keys):
+                raise ValueError(f"scene token width mismatch: {window_schema.context_key}")
+            vectors.append(torch.nn.functional.pad(token_values, (0, feature_dim - token_values.shape[1])))
+            scene_types.extend([window_schema.scene_type_id] * len(raw_tokens))
 
         if not vectors:
             return (
@@ -330,20 +286,6 @@ class TrainingSourceReader:
                 torch.zeros((0,), dtype=int_dtype),
             )
         return torch.cat(vectors, dim=0), torch.tensor(scene_types, dtype=int_dtype)
-
-    def _pad_scene_tokens(
-        self,
-        tokens,
-        *,
-        dtype,
-        feature_dim: int,
-    ):
-        scene_tokens = tokens.to(dtype=dtype)
-        if scene_tokens.shape[-1] == feature_dim:
-            return scene_tokens
-        padded = torch.zeros((scene_tokens.shape[0], feature_dim), dtype=dtype)
-        padded[:, : scene_tokens.shape[-1]] = scene_tokens
-        return padded
 
     def _sample(self, sample_idx: int) -> dict[str, object]:
         if not 0 <= sample_idx < self._num_samples:

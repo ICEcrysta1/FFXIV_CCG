@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
-from ccg_runtime.data.layout import PERCENTILE_BUCKETS
+from ccg_runtime.data.layout import PERCENTILE_BUCKETS, equal_quotas
 
 from ..api.client import FFLogsV2Client
 from ..api.validation import validate_integer
@@ -24,12 +24,7 @@ CHARACTER_WORKERS = 10
 
 def _allocate_percentile_quotas(total: int) -> dict[str, int]:
     """均分总量；不能整除十时，余数按高档到低档每档加一。"""
-    total = validate_integer(total, "count", minimum=1)
-    base, remainder = divmod(total, 10)
-    return {
-        bucket: base + (index < remainder)
-        for index, bucket in enumerate(PERCENTILE_BUCKETS)
-    }
+    return equal_quotas(PERCENTILE_BUCKETS, validate_integer(total, "count", minimum=1))
 
 
 def _ranking_character_seeds(entries):
@@ -59,13 +54,13 @@ def _fetch_character_history(client, encounter_id, seed, seen_ids, *, spec_name,
         character_id = None
         if not lodestone_id:
             character_id = client.resolve_ranking_character_id(code, name, server_id)
-            if not character_id or character_id in seen_ids:
-                return name, lodestone_id, character_id, {}
-            if client._cancelled:
+            if not character_id or client._cancelled:
                 return None
+            if character_id in seen_ids:
+                return name, lodestone_id, character_id, {}
         character = client.get_character_history(
             lodestone_id or None, encounter_id, spec_name=spec_name, metric=metric,
-            partition=partition, **({"character_id": character_id} if character_id else {}),
+            partition=partition, character_id=character_id,
         )
         return name, lodestone_id, character.get("id") or character_id, character
     except Exception as error:  # noqa: BLE001 -- 一个角色失败不应阻止发现其他历史记录
@@ -107,7 +102,8 @@ def _prefetch_character_histories(pool, fetch_history, seeds, seen_ids):
         future = None
         # 重复角色等前一次结果；失败时仍可按榜单顺序尝试后续条目。
         if identity not in submitted:
-            future = pool.submit(fetch_history, seed, frozenset(seen_ids))
+            _, lodestone_id, _, _ = seed
+            future = pool.submit(fetch_history, seed, () if lodestone_id else frozenset(seen_ids))
             submitted.add(identity)
         pending.append((identity, seed, future))
         if len(pending) == CHARACTER_WORKERS:

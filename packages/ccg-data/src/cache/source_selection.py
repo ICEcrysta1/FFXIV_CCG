@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from ccg_config.json_br import JSON_BROTLI_SUFFIX
 from ccg_runtime.data.layout import (
     DATASET_STAGES,
     PERCENTILE_BUCKETS,
+    equal_quotas,
     find_dataset_json_files,
     find_source_stage,
 )
@@ -44,10 +45,9 @@ def _encounter_and_bucket(root: Path, source: Path) -> tuple[str, str | None]:
     return encounter, bucket
 
 
-def _encounter_quotas(encounters: list[str], total: int) -> dict[str, int]:
-    """按副本名顺序分配余数，新增日志不改变各副本配额。"""
-    base, remainder = divmod(total, len(encounters))
-    return {name: base + (index < remainder) for index, name in enumerate(encounters)}
+def evenly_spaced_paths(files: list[Path], count: int) -> tuple[Path, ...]:
+    """把有序候选分成等长区间，各取中点。"""
+    return tuple(files[(2 * index + 1) * len(files) // (2 * count)] for index in range(count))
 
 
 def _balanced_allocations(sizes: list[int], target: int) -> list[int]:
@@ -81,7 +81,10 @@ def select_training_raw_path_groups(
     max_files: int | None = None,
 ) -> tuple[RawTrainingPathGroup, ...]:
     """先按副本均分总额，再按已有区间均分。失败只在同区间补位。"""
-    data_dir = Path(data_dir)
+    data_dir = Path(data_dir).resolve()
+    stage = find_source_stage(data_dir)
+    if stage is not None and data_dir.is_relative_to(stage / "VAL"):
+        raise ValueError(f"训练输入不能指向验证目录：{data_dir}")
     discovered = find_dataset_json_files(data_dir)
     if data_dir.name in DATASET_STAGES:
         discovered = [
@@ -96,7 +99,7 @@ def select_training_raw_path_groups(
         by_encounter.setdefault(encounter, {}).setdefault(bucket, []).append(source)
 
     encounters = sorted(by_encounter)
-    quotas = _encounter_quotas(encounters, max_files) if max_files is not None and max_files > 0 else {}
+    quotas = equal_quotas(encounters, max_files) if max_files is not None and max_files > 0 else {}
     groups = []
     for encounter in encounters:
         buckets = by_encounter[encounter]
@@ -113,7 +116,7 @@ def select_training_raw_path_groups(
         for bucket, allocation in zip(ordered_buckets, bucket_targets, strict=True):
             name = encounter if bucket is None else f"{encounter}/{bucket}"
             files = buckets[bucket]
-            selected = tuple(files[math.floor((index + 0.5) * len(files) / allocation)] for index in range(allocation))
+            selected = evenly_spaced_paths(files, allocation)
             selected_set = set(selected)
             groups.append(RawTrainingPathGroup(
                 name, allocation, selected + tuple(path for path in files if path not in selected_set),
@@ -145,12 +148,12 @@ def select_validation_raw_path_groups(
     encounter_names = {path.name for path in validation_root.iterdir() if path.is_dir()} if validation_root.is_dir() else set()
     if not encounter_names:
         raise FileNotFoundError(f"没有验证副本目录：{validation_root}")
-    quotas = _encounter_quotas(sorted(encounter_names), max_files)
+    quotas = equal_quotas(sorted(encounter_names), max_files)
     return tuple(
         RawTrainingPathGroup(
             encounter,
             target,
-            tuple(sorted((validation_root / encounter).glob("*.json.br"))),
+            tuple(sorted((validation_root / encounter).glob(f"*{JSON_BROTLI_SUFFIX}"))),
         )
         for encounter, target in quotas.items() if target
     )

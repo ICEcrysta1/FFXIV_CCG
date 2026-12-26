@@ -39,42 +39,50 @@ impl OutputFormatter {
         let context = self.context.build_state_context(state)?;
         let player = &context.player;
         let gcd_units = |seconds| ccg_gcd_ogcd::gcd_units(seconds, player.current_gcd_seconds);
-        let mut payload = match mode {
-            "seconds" => json!({
-                "mode":mode,"time_seconds":player.time_seconds,"gcd_index":player.gcd_index,
-                "current_gcd_seconds":player.current_gcd_seconds,"fight_remaining_seconds":player.fight_remaining_seconds,
-                "gcd_remaining_seconds":player.gcd_remaining_seconds,"cast_remaining_seconds":player.cast_remaining_seconds,
-                "weave_window_seconds":player.weave_window_seconds,"next_downtime_eta_seconds":player.next_untargetable_in_seconds,
-                "downtime_remaining_seconds":player.downtime_remaining_seconds,"boss_targetable":player.boss_targetable,
-                "job_tag":context.job_tag,"job_name":context.job_name,"mp":player.mp,"max_mp":player.max_mp,
-                "mp_ratio":player.mp_ratio,"execution_metrics":{
-                    "cumulative_potency":context.target.cumulative_potency,
-                    "cumulative_dot_potency":context.target.cumulative_dot_potency,
-                },
-            }),
-            "gcd" => json!({
-                "mode":mode,"gcd_index":player.gcd_index,"current_gcd_seconds":player.current_gcd_seconds,
-                "fight_remaining_gcd":gcd_units(player.fight_remaining_seconds),
-                "gcd_remaining_gcd":player.gcd_remaining_gcds,
-                "weave_window_gcd":player.weave_window_gcds,
-                "next_downtime_eta_gcd":player.next_untargetable_in_gcds,
-                "downtime_remaining_gcd":player.downtime_remaining_gcds,
-                "boss_targetable":player.boss_targetable,"job_tag":context.job_tag,"job_name":context.job_name,
-                "mp":player.mp,"max_mp":player.max_mp,"mp_ratio":player.mp_ratio,
-            }),
+        let mut payload = json!({
+            "mode": mode,
+            "gcd_index": player.gcd_index,
+            "current_gcd_seconds": player.current_gcd_seconds,
+            "boss_targetable": player.boss_targetable,
+            "job_tag": context.job_tag,
+            "job_name": context.job_name,
+            "mp": player.mp,
+            "max_mp": player.max_mp,
+            "mp_ratio": player.mp_ratio,
+        });
+        match mode {
+            "seconds" => {
+                payload["time_seconds"] = json!(player.time_seconds);
+                payload["fight_remaining_seconds"] = json!(player.fight_remaining_seconds);
+                payload["gcd_remaining_seconds"] = json!(player.gcd_remaining_seconds);
+                payload["cast_remaining_seconds"] = json!(player.cast_remaining_seconds);
+                payload["weave_window_seconds"] = json!(player.weave_window_seconds);
+                payload["next_downtime_eta_seconds"] = json!(player.next_untargetable_in_seconds);
+                payload["downtime_remaining_seconds"] = json!(player.downtime_remaining_seconds);
+                payload["execution_metrics"] = json!({
+                    "cumulative_potency": context.target.cumulative_potency,
+                    "cumulative_dot_potency": context.target.cumulative_dot_potency,
+                });
+            }
+            "gcd" => {
+                payload["fight_remaining_gcd"] = json!(gcd_units(player.fight_remaining_seconds));
+                payload["gcd_remaining_gcd"] = json!(player.gcd_remaining_gcds);
+                payload["weave_window_gcd"] = json!(player.weave_window_gcds);
+                payload["next_downtime_eta_gcd"] = json!(player.next_untargetable_in_gcds);
+                payload["downtime_remaining_gcd"] = json!(player.downtime_remaining_gcds);
+            }
             mode => {
                 return Err(format!(
                     "unsupported output mode: {mode}; supported=gcd, seconds"
                 ));
             }
-        };
-        let fields = payload.as_object_mut().expect("状态载荷始终是对象");
+        }
         for (key, value) in context.resources {
             let definition = &self.context.job.runtime().resources.definitions()[&key];
             if mode == "gcd" && definition.display_unit == "seconds" {
-                fields.insert(format!("{key}_gcd"), json!(gcd_units(value.as_float())));
+                payload[format!("{key}_gcd")] = json!(gcd_units(value.as_float()));
             } else {
-                fields.insert(key, json!(value));
+                payload[key] = json!(value);
             }
         }
         Ok(payload)

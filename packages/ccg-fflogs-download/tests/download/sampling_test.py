@@ -183,14 +183,14 @@ def test_unlinked_public_character_is_preserved_but_anonymous_report_is_excluded
     histories = []
     def resolve(code, name, server_id):
         calls.append((code, name, server_id))
-        return 1234
+        return 1234 if code == "SEED" else None
     def history(lodestone_id, encounter_id, **kwargs):
         histories.append((lodestone_id, kwargs))
         return {"id": 1234, "name": "Public", "hidden": False, "encounterRankings": {"ranks": [_rank("CLEAR", 5)]}}
     client = SimpleNamespace(
         _cancelled=False, resolve_ranking_character_id=resolve, get_character_history=history,
         get_encounter_rankings=lambda *args, **kwargs: {"hasMorePages": False, "rankings": [
-            {"name": "Public", "lodestoneID": 0, "server": {"id": 81}, "report": {"code": "SEED"}},
+            {"name": "Public", "lodestoneID": 0, "server": {"id": 81}, "report": {"code": "MISSING"}},
             {"name": "Public", "lodestoneID": 0, "server": {"id": 81}, "report": {"code": "SEED"}},
             {"name": "Masked", "lodestoneID": 0, "server": {"id": 81}, "report": {"code": "a:DfrP27RKwgqBkQGA"}},
         ]},
@@ -199,6 +199,6 @@ def test_unlinked_public_character_is_preserved_but_anonymous_report_is_excluded
     assert [record.code for record in records] == ["CLEAR"]
     assert records[0].character_id == 1234
     assert records[0].lodestone_id == 0
-    assert calls == [("SEED", "Public", 81)]
+    assert calls == [("MISSING", "Public", 81), ("SEED", "Public", 81)]
     assert histories[0][0] is None
     assert histories[0][1]["character_id"] == 1234

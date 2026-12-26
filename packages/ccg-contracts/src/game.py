@@ -17,6 +17,8 @@ from ccg_config.project import (
 )
 from ccg_config.yaml import read_yaml
 
+from .policy_actions import PolicyActionDefinition, parse_policy_actions
+
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "default.yaml"
 
 
@@ -168,6 +170,7 @@ class ProjectConfig:
     version: str
     runtime: RuntimeConfig
     engine_timing: EngineTimingConfig
+    policy_actions: tuple[PolicyActionDefinition, ...]
     engine_resources: EngineResourceConfig
     system: SystemConfig
     job: JobConfig
@@ -325,6 +328,7 @@ def load_project_config(
         name=payload["project"]["name"],
         version=str(payload["project"]["version"]),
         runtime=settings,
+        policy_actions=parse_policy_actions(windows),
         engine_timing=EngineTimingConfig(
             action_queue_window_seconds=float(
                 windows["engine_timing"]["action_queue_window_seconds"]

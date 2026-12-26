@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ccg_gcd_ogcd::{ActionSubmissionPlan, ActionTimingPlan, GcdScale, gcd_units};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ActionKind, ProjectConfig, SchemaConfig, SkillBook, SkillDefinition};
+use crate::config::{ProjectConfig, SchemaConfig, SkillBook, SkillDefinition};
 use crate::contracts::{JobRegistry, JobStateMachine};
 use crate::outputs::StateContextBuilder;
 use crate::state::skills::SkillStateRegistry;
@@ -339,11 +339,7 @@ impl EngineRules {
             skill_key: skill.key.clone(),
             skill_id: skill.game_id,
             skill_name: skill.name.clone(),
-            skill_kind: match skill.kind {
-                ActionKind::Gcd => "gcd",
-                ActionKind::Ogcd => "ogcd",
-            }
-            .into(),
+            skill_kind: skill.kind,
             potency,
             value,
             mp_before: request.mp,

@@ -94,7 +94,7 @@ def test_conversion_groups_by_encounter_and_bucket(tmp_path):
     assert {path for group in groups for path in group.candidates} == set(discovered)
 
 
-def test_training_selection_excludes_val_from_stage_root_but_accepts_explicit_val_root(tmp_path):
+def test_training_selection_excludes_val_and_rejects_explicit_validation_paths(tmp_path):
     training = tmp_path / "raw" / "FRU/90-100/train.json.br"
     validation = tmp_path / "raw" / "VAL/FRU/val.json.br"
     for path in (training, validation):
@@ -103,8 +103,9 @@ def test_training_selection_excludes_val_from_stage_root_but_accepts_explicit_va
 
     stage_groups = select_training_raw_path_groups(tmp_path / "raw")
     assert [path for group in stage_groups for path in group.primary_paths] == [training]
-    val_groups = select_training_raw_path_groups(tmp_path / "raw" / "VAL")
-    assert [path for group in val_groups for path in group.primary_paths] == [validation]
+    for directory in (validation.parent, validation.parent.parent):
+        with pytest.raises(ValueError, match="训练输入不能指向验证目录"):
+            select_training_raw_path_groups(directory)
 
 
 def test_max_files_balances_buckets_and_keeps_fallback_within_bucket(tmp_path):

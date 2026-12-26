@@ -37,19 +37,18 @@ def convert_report_payload(
         source_id,
         gcd_detection=convert_job_config.gcd_detection,
         haste_multiplier=project_config.job.timing.get("ley_lines_haste_multiplier"),
-        skill_table_base_gcd=float(project_config.system.skill_table_base_gcd),
+        skill_table_base_gcd=project_config.system.skill_table_base_gcd,
     )
     actions, ignored_skill_counts = extract_supported_actions(
         report_payload,
         source_id,
         skill_book,
         actual_base_gcd=gcd_time,
-        skill_table_base_gcd=float(project_config.system.skill_table_base_gcd),
-        action_queue_window_seconds=float(project_config.engine_timing.action_queue_window_seconds),
+        skill_table_base_gcd=project_config.system.skill_table_base_gcd,
+        action_queue_window_seconds=project_config.engine_timing.action_queue_window_seconds,
     )
     if not actions:
         return None, ignored_skill_counts
-
 
     fight_payload = build_fight_payload(
         actions,
@@ -62,7 +61,7 @@ def convert_report_payload(
         gcd_time=gcd_time,
         generated_at=generated_at,
         downtime_gap_seconds=downtime_gap_seconds,
-        downtime_boundary_margin=float(project_config.engine_timing.action_queue_window_seconds),
+        downtime_boundary_margin=project_config.engine_timing.action_queue_window_seconds,
         raid_buff_marker_keys=project_config.system.raid_buff_window_marker_skills,
         raid_buff_window_duration=project_config.system.raid_buff_window_duration,
         movement_detection=convert_job_config.movement_detection,
@@ -108,4 +107,4 @@ def convert_report_to_training_payload(
         fight_remaining=float(fight_payload.get("duration", 0.0)),
         initial_timestamp=0.0,
     )
-    return build_training_samples(backend, skill_book, fight_payload), ignored_skill_counts
+    return build_training_samples(backend, fight_payload), ignored_skill_counts

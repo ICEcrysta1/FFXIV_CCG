@@ -406,7 +406,7 @@ def test_capacity_reset_close_and_failed_creation_are_isolated(require_engine):
     second.close()
 
 
-def test_six_conversion_workers_share_engine_and_preserve_full_history(cs_skill_book, require_engine):
+def test_six_conversion_workers_share_engine_and_preserve_full_history(require_engine):
     payload = {
         "fight_id": "shared_conversion", "job_tag": "black_mage", "duration": 30.0,
         "gcd_time": 2.46,
@@ -421,14 +421,14 @@ def test_six_conversion_workers_share_engine_and_preserve_full_history(cs_skill_
         ],
     }
     with InProcessEngine("black_mage") as engine, engine.create_backend(actual_base_gcd=2.46, max_history=None) as backend:
-        expected = build_training_samples(backend, cs_skill_book, payload)
+        expected = build_training_samples(backend, payload)
 
     barrier = Barrier(6)
     with InProcessEngine("black_mage", capacity=6) as engine:
         def convert(_):
             with engine.create_backend(max_history=None, actual_base_gcd=2.46) as backend:
                 barrier.wait(timeout=20)
-                result = build_training_samples(backend, cs_skill_book, payload)
+                result = build_training_samples(backend, payload)
                 assert result["resolved_sequence"] == expected["resolved_sequence"]
                 return result
 
