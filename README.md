@@ -72,7 +72,7 @@ Windows 的 `.venv` 无法在 Linux 中复用，需要在 Linux 重新运行 `./
 | 3 | BC 预训练 / 恢复训练 | 只读取已有有效缓存，缺失或过期时提示先转换 |
 | 4 | GRPO / ONNX 导出 / 分析 / 回放 | 使用与当前输入契约兼容的 checkpoint；ONNX 导出菜单包含正式发布门禁 |
 
-运行 `./ffxiv_ccg.sh --action convert` 按训练和验证配额准备缓存。要转换指定目录下的全部 `.json.br` 文件，可运行 `./ffxiv_ccg.sh --action convert data/human/job/black_mage/raw`。
+运行 `./ffxiv_ccg.sh --action convert` 按训练和验证配额准备缓存。缓存按相对目录和文件名定位，可[整体迁移](./docs/命令行使用说明.md#2-训练文件转换)。BC 续训按当前配置选择数据，允许调整文件数。要转换指定目录下的全部 `.json.br` 文件，可运行 `./ffxiv_ccg.sh --action convert data/human/job/black_mage/raw`。
 
 训练配额和验证配额互不借用；验证副本不足时只在同副本内补位。下载器的 `validation_ratio` 决定准备多少验证日志，训练 YAML 的 `validation_files` 决定实际消费多少份，两者独立配置。算法、数据语义和训练参数以 YAML 为准，根目录 `.env` 管理本机配置；BC 与 GRPO 的优化器分别由 `optimizer.yaml` 的 `optimizers.bc` / `optimizers.grpo` 配置。
 

@@ -13,7 +13,7 @@ from ..scene.builders import (
     build_targetable_window_context,
 )
 from ..scene.queries import compute_downtime_total, resolve_anchor
-from .actions import _get_ability_id, extract_gcd_cast_windows
+from .actions import _request_timestamp, extract_gcd_cast_windows, get_ability_id
 from .downtime import (
     DOWNTIME_BOUNDARY_MARGIN,
     _collect_party_cast_actions,
@@ -48,15 +48,15 @@ def _extract_lifecycle_events(fight_actions, raw_events, *, source_id, fight_sta
     if not deaths:
         return []
     requests = {
-        action["raw_event_index"]: float(action.get("request_timestamp", action["timestamp"]))
+        action["raw_event_index"]: _request_timestamp(action)
         for action in fight_actions if action.get("raw_event_index") is not None
     }
     protections, activities, lb3_casts = [], [], []
     for index, event in enumerate(raw_events):
         protection = (event.get("type") == "applybuff" and event.get("targetID") == source_id
-                      and _get_ability_id(event) == 1000418)
+                      and get_ability_id(event) == 1000418)
         activity = event.get("type") in {"begincast", "cast"} and event.get("sourceID") == source_id
-        lb3_cast = event.get("type") == "cast" and _get_ability_id(event) in {208, 4247, 4248, 24859}
+        lb3_cast = event.get("type") == "cast" and get_ability_id(event) in {208, 4247, 4248, 24859}
         if not protection and not activity and not lb3_cast:
             continue
         timestamp = float(event["timestamp"]) / 1000.0
@@ -99,7 +99,37 @@ def _extract_lifecycle_events(fight_actions, raw_events, *, source_id, fight_sta
             if type(observed_mp) is int and type(maximum) is int and 0 <= observed_mp <= maximum:
                 revival["mp"] = observed_mp
         result.append(revival)
-    return sorted(result, key=lambda event: event["timestamp"])
+    return result
+
+
+def _extract_target_count_observations(
+    events: list[dict[str, object]],
+    *,
+    source_id: int,
+    skill_book,
+    fight_start: float,
+    duration: float,
+) -> list[tuple[float, int]]:
+    aoe_game_ids = {
+        int(skill.game_id)
+        for skill in skill_book.enabled_skills()
+        if int(skill.max_targets) > 1
+    }
+    grouped_targets: dict[tuple[float, int], set[int]] = {}
+    for event in events:
+        if (not isinstance(event, dict) or event.get("sourceID") != source_id
+                or event.get("type") not in {"damage", "calculateddamage"}):
+            continue
+        try:
+            ability_id = get_ability_id(event)
+            target_id = int(event.get("targetID", -1))
+            offset = float(event["timestamp"]) / 1000.0 - fight_start
+        except (KeyError, TypeError, ValueError):
+            continue
+        if ability_id in aoe_game_ids and target_id >= 0 and 0.0 <= offset <= duration:
+            grouped_targets.setdefault((offset, ability_id), set()).add(target_id)
+
+    return [(offset, len(target_ids)) for (offset, _), target_ids in grouped_targets.items()]
 
 
 def build_fight_payload(
@@ -127,10 +157,7 @@ def build_fight_payload(
     """把一场完整战斗动作转成以最早请求为 0 的训练输入载荷。"""
     # 请求时刻可能因开怪预读落在首个 cast 之前。整场只做一次仿射平移，动作、
     # 场景事实和战斗终点共用同一原点；持续时间与任意两个事件的间隔保持不变。
-    fight_start = min(
-        float(action.get("request_timestamp", action["timestamp"]))
-        for action in fight_actions
-    )
+    fight_start = min(map(_request_timestamp, fight_actions))
     fight_end = float(fight_actions[-1]["timestamp"])
     duration = fight_end - fight_start
 
@@ -157,14 +184,16 @@ def build_fight_payload(
         fight_end,
         downtime_windows,
     )
-    if target_count_window_context is None and raw_events is not None and skill_book is not None:
-        target_count_window_context = build_target_count_window_context(
+    if (target_count_window_context is None and duration > 0.0
+            and raw_events is not None and skill_book is not None):
+        observations = _extract_target_count_observations(
             raw_events,
             source_id=source_id,
             skill_book=skill_book,
             fight_start=fight_start,
-            fight_end=fight_end,
+            duration=duration,
         )
+        target_count_window_context = build_target_count_window_context(observations, duration=duration)
     scene_context = build_scene_context(
         targetable_window_context=targetable_window_context,
         forced_movement_context=build_forced_movement_context(
@@ -187,26 +216,21 @@ def build_fight_payload(
         time_offset = timestamp - fight_start
         time_gap = timestamp - previous_timestamp
         previous_timestamp = timestamp
-        request_timestamp = float(action.get("request_timestamp", timestamp))
 
         normalized_actions.append(
             {
                 "time_offset": time_offset,
-                "request_time_offset": request_timestamp - fight_start,
+                "request_time_offset": _request_timestamp(action) - fight_start,
                 "action_key": action["action_key"],
                 "skill_id": int(action["skill_id"]),
                 "raw_event_index": action.get("raw_event_index"),
                 "skill_name": action["skill_name"],
                 "actual_cast_seconds": float(action.get("actual_cast_seconds", 0.0)),
-                "actual_is_instant": bool(action.get("actual_is_instant", False)),
                 "cast_timing_source": str(action.get("cast_timing_source", "")),
                 "request_order_adjustment_seconds": float(action.get("request_order_adjustment_seconds", 0.0)),
                 "time_gap": max(0.0, time_gap),
                 "anchor": resolve_anchor(time_offset, scene_context),
                 "fight_remaining": max(0.0, fight_end - timestamp),
-                "forced_move": bool(action.get("forced_move", False)),
-                "instant_move": bool(action.get("instant_move", False)),
-                "moved": bool(action.get("moved", False)),
             }
         )
 

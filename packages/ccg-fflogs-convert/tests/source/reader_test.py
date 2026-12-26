@@ -1,4 +1,4 @@
-"""训练数据源读取历史行时的复制和借用语义。"""
+"""训练数据源的历史前缀、数值和动作契约。"""
 
 from __future__ import annotations
 
@@ -21,27 +21,17 @@ def _reader(context):
     return reader
 
 
-def test_history_delta_copies_rows_by_default_and_borrows_only_on_request():
-    context = build_test_history_context(3)
-    original = deepcopy(context)
-    reader = _reader(context)
-    copied_skills, copied_states = reader.history_delta(0, 1)
-    borrowed_skills, borrowed_states = reader.history_delta(0, 1, copy_rows=False)
-
-    for source, copied, borrowed in (
-        (context["skill_history_context"], copied_skills, borrowed_skills),
-        (context["state_history_context"]["tokens"], copied_states, borrowed_states),
-    ):
-        assert type(copied) is list and type(borrowed) is list
-        assert copied is not source and borrowed is not source
-        assert copied == borrowed == source[1:]
-        assert all(row is not source[index + 1] for index, row in enumerate(copied))
-        assert all(row is source[index + 1] for index, row in enumerate(borrowed))
-        copied[0]["caller_only"] = True
-        borrowed.pop()
-    assert context == original
-    # 默认契约维持浅复制，嵌套向量仍属于源状态行。
-    assert copied_states[0]["player_state"] is context["state_history_context"]["tokens"][1]["player_state"]
+def test_history_rows_borrow_final_prefix_without_mutating_samples():
+    payload = make_causal_source(history_length=3)
+    original = deepcopy(payload)
+    reader = TrainingSourceReader(payload)
+    skills, states, metrics = reader.history_rows()
+    final = payload["samples"][-1]["context"]
+    assert skills is final["skill_history_context"]
+    assert metrics is final["state_history_context"]["execution_metrics"]
+    assert states.base_values.dtype == torch.float32
+    assert states.base_values.shape[0] == len(metrics) == len(skills) == 3
+    assert payload == original
 
 
 def test_history_length_reads_length_without_iterating_or_copying_rows():
@@ -63,9 +53,7 @@ def test_raw_reader_rejects_precision_changes_before_state_difference(dtype):
     payload = make_causal_source(history_length=1)
     reader = TrainingSourceReader(payload)
     with pytest.raises(ValueError, match="require FP32"):
-        reader.current_state_matrix(1, dtype=dtype)
-    with pytest.raises(ValueError, match="require FP32"):
-        reader.state_matrix_from_tokens(payload["samples"][1]["context"]["state_history_context"]["tokens"], dtype=dtype)
+        reader.current_state_batch(0, 1, dtype=dtype)
 
 
 @pytest.mark.parametrize("change,error", [

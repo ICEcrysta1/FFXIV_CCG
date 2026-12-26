@@ -192,10 +192,18 @@ impl SystemRules {
     }
 
     pub fn consume_cooldown(&self, state: &mut CombatState, skill: &SkillDefinition) {
+        self.consume_cooldown_at(state, skill, state.time());
+    }
+
+    pub(crate) fn consume_cooldown_at(
+        &self,
+        state: &mut CombatState,
+        skill: &SkillDefinition,
+        now: f64,
+    ) {
         if skill.cooldown <= 0.0 && skill.charges <= 1 {
             return;
         }
-        let now = state.time();
         let bucket = state
             .cooldowns
             .entry(skill.key.clone())
@@ -433,48 +441,7 @@ impl SystemRules {
     }
 
     pub fn validate_external_event(&self, external: &ExternalCombatEvent) -> Result<(), String> {
-        use ExternalEventKind as External;
-        let no_scene_fields = external.value.is_none()
-            && external.target_count.is_none()
-            && external.remaining_seconds.is_none();
-        let supported = match external.kind {
-            External::BossTargetableChanged | External::MovementChanged => {
-                external.value.is_some()
-                    && external.target_count.is_none()
-                    && external.remaining_seconds.is_none()
-            }
-            External::RaidBuffWindowChanged => {
-                self.config.statuses.contains_key("raid_buff_window")
-                    && external.target_count.is_none()
-                    && match external.value {
-                        Some(true) => external
-                            .remaining_seconds
-                            .is_none_or(|remaining| remaining > 0.0),
-                        Some(false) => external.remaining_seconds.is_none(),
-                        None => false,
-                    }
-            }
-            External::TargetCountChanged => {
-                external.value.is_none()
-                    && external.target_count.is_some_and(|count| count >= 0)
-                    && external.remaining_seconds.is_none()
-            }
-            External::PlayerDeath | External::PlayerRevivedLb3 => no_scene_fields,
-            External::PlayerRevived => no_scene_fields && external.mp.is_none_or(|mp| mp >= 0),
-        };
-        if !supported
-            || !external.timestamp.is_finite()
-            || external
-                .remaining_seconds
-                .is_some_and(|remaining| !remaining.is_finite())
-            || external.mp.is_some() && external.kind != External::PlayerRevived
-        {
-            return Err(format!(
-                "unsupported external scene event: {:?}",
-                external.kind
-            ));
-        }
-        Ok(())
+        self.process_external_event(external, None)
     }
 
     pub fn apply_external_event(
@@ -482,33 +449,77 @@ impl SystemRules {
         state: &mut CombatState,
         external: &ExternalCombatEvent,
     ) -> Result<(), String> {
+        self.process_external_event(external, Some(state))
+    }
+
+    // 整批预检与时间线结算使用同一套字段约束，预检不写入战斗状态。
+    fn process_external_event(
+        &self,
+        external: &ExternalCombatEvent,
+        state: Option<&mut CombatState>,
+    ) -> Result<(), String> {
         use ExternalEventKind as External;
-        self.validate_external_event(external)?;
-        if let Some(event) = external.life_event() {
-            state
-                .window
-                .apply_life_event(state.time(), event, state.last_history_sequence)?;
+        let invalid = || format!("unsupported external scene event: {:?}", external.kind);
+        if !external.timestamp.is_finite() {
+            return Err(invalid());
         }
-        match external.kind {
-            External::BossTargetableChanged => state.set_boss_targetable(external.value.unwrap()),
-            External::MovementChanged => state.is_moving = external.value.unwrap(),
-            External::RaidBuffWindowChanged => {
-                if external.value == Some(true) {
-                    self.grant_status(state, "raid_buff_window", external.remaining_seconds, None)?;
-                } else {
-                    self.clear_status(state, "raid_buff_window");
+        match (
+            external.kind,
+            external.value,
+            external.target_count,
+            external.remaining_seconds,
+            external.mp,
+        ) {
+            (External::BossTargetableChanged, Some(value), None, None, None) => {
+                if let Some(state) = state {
+                    state.set_boss_targetable(value);
                 }
             }
-            External::TargetCountChanged => state.target_count = external.target_count.unwrap(),
-            External::PlayerDeath => {
-                state.mp = 0;
-                state.statuses.clear();
+            (External::MovementChanged, Some(value), None, None, None) => {
+                if let Some(state) = state {
+                    state.is_moving = value;
+                }
             }
-            External::PlayerRevived => {
-                let default_mp = f64::from(state.max_mp) * self.config.mp_recovery.revival_ratio;
-                state.mp = state.max_mp.min(external.mp.unwrap_or(default_mp as i32));
+            (External::TargetCountChanged, None, Some(count), None, None) if count >= 0 => {
+                if let Some(state) = state {
+                    state.target_count = count;
+                }
             }
-            External::PlayerRevivedLb3 => state.mp = state.max_mp,
+            (External::RaidBuffWindowChanged, Some(active), None, duration, None)
+                if self.config.statuses.contains_key("raid_buff_window")
+                    && duration.is_none_or(|t| active && t.is_finite() && t > 0.0) =>
+            {
+                if let Some(state) = state {
+                    if active {
+                        self.grant_status(state, "raid_buff_window", duration, None)?;
+                    } else {
+                        self.clear_status(state, "raid_buff_window");
+                    }
+                }
+            }
+            (kind, None, None, None, mp)
+                if mp.is_none_or(|value| kind == External::PlayerRevived && value >= 0) =>
+            {
+                let event = external.life_event().ok_or_else(invalid)?;
+                if let Some(state) = state {
+                    state.window.apply_life_event(
+                        state.time(),
+                        event,
+                        state.last_history_sequence,
+                    )?;
+                    if state.window.is_dead() {
+                        state.mp = 0;
+                        state.statuses.clear();
+                    } else if kind == External::PlayerRevivedLb3 {
+                        state.mp = state.max_mp;
+                    } else {
+                        let default_mp =
+                            f64::from(state.max_mp) * self.config.mp_recovery.revival_ratio;
+                        state.mp = state.max_mp.min(mp.unwrap_or(default_mp as i32));
+                    }
+                }
+            }
+            _ => return Err(invalid()),
         }
         Ok(())
     }

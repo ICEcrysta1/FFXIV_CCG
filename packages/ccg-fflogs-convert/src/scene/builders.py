@@ -127,75 +127,18 @@ def build_forced_movement_context(
 
 
 def build_target_count_window_context(
-    events: list[dict[str, object]],
+    observations: list[tuple[float, int]],
     *,
-    source_id: int,
-    skill_book,
-    fight_start: float,
-    fight_end: float,
+    duration: float,
 ) -> dict[str, object]:
-    """从 FFLogs AoE 命中事件构造多目标辅助标记。
-
-    这里只观察支持多目标的技能实际命中了多少个不同 targetID；只有确认过
-    ``target_count >= 2`` 才生成标记。不把实体 ID 写进 scene token，避免模型记忆
-    每场战斗的临时对象编号。标记只描述回放中出现过的多目标区间，不直接承担
-    CombatState 的目标数量或伤害倍率逻辑。
-    """
-    duration = max(0.0, float(fight_end) - float(fight_start))
+    """按相对时刻和命中数量构造多目标窗口。"""
     if duration <= 0.0:
         return _build_window_context(TARGET_COUNT_WINDOW_FEATURE_KEYS)
-
-    aoe_game_ids = {
-        int(skill.game_id)
-        for skill in skill_book.enabled_skills()
-        if int(skill.max_targets) > 1
-    }
-    observed_counts = _collect_target_count_observations(
-        events,
-        source_id=source_id,
-        aoe_game_ids=aoe_game_ids,
-        fight_start=fight_start,
-        fight_end=fight_end,
-    )
     tokens = [
         build_target_count_window_token(start, end, count)
-        for start, end, count in _build_multi_target_segments(duration, observed_counts)
+        for start, end, count in _build_multi_target_segments(duration, observations)
     ]
     return _build_window_context(TARGET_COUNT_WINDOW_FEATURE_KEYS, tokens)
-
-
-def _collect_target_count_observations(
-    events: list[dict[str, object]],
-    *,
-    source_id: int,
-    aoe_game_ids: set[int],
-    fight_start: float,
-    fight_end: float,
-) -> list[tuple[float, int]]:
-    grouped_targets: dict[tuple[float, int], set[int]] = {}
-    for event in events:
-        if not isinstance(event, dict):
-            continue
-        if event.get("sourceID") != source_id:
-            continue
-        if event.get("type") not in {"damage", "calculateddamage"}:
-            continue
-        try:
-            ability_id = int(event.get("abilityGameID", 0))
-            target_id = int(event.get("targetID", -1))
-            timestamp = float(event["timestamp"]) / 1000.0 - float(fight_start)
-        except (KeyError, TypeError, ValueError):
-            continue
-        if ability_id not in aoe_game_ids or target_id < 0:
-            continue
-        if timestamp < 0.0 or timestamp > float(fight_end) - float(fight_start):
-            continue
-        grouped_targets.setdefault((timestamp, ability_id), set()).add(target_id)
-
-    return sorted(
-        (timestamp, len(target_ids))
-        for (timestamp, _ability_id), target_ids in grouped_targets.items()
-    )
 
 
 def _build_multi_target_segments(
@@ -203,11 +146,11 @@ def _build_multi_target_segments(
     observations: list[tuple[float, int]],
 ) -> list[tuple[float, float, int]]:
     """按双目标事件和超时窗口构造仅包含多目标的区间。"""
-    multi_target_observations = [
-        (min(max(float(timestamp), 0.0), duration), max(2, int(count)))
+    multi_target_observations = sorted(
+        (timestamp, count)
         for timestamp, count in observations
-        if int(count) >= 2
-    ]
+        if count >= 2
+    )
     if not multi_target_observations:
         return [(0.0, duration, 1)]
 
@@ -229,7 +172,7 @@ def _build_multi_target_segments(
             Counter(count for _timestamp, count in cluster).most_common(1)[0][0],
         )
         for cluster in clusters
-        if cluster[-1][0] < duration
+        if cluster[0][0] < duration
     ]
 
 

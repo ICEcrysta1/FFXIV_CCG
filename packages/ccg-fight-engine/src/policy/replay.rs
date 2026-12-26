@@ -21,6 +21,7 @@ struct ReplayRequest {
     skill_key: String,
     actual_cast_seconds: Option<f64>,
     observe_at: Option<f64>,
+    confirmed_by: Option<f64>,
 }
 
 pub fn run(
@@ -99,13 +100,14 @@ impl ReplayRequest {
         simulator: &mut Simulator,
         snapshot: Option<ModelStateSnapshot>,
     ) -> Result<ActionSubmissionResult, String> {
-        simulator.submit_action(
+        simulator.submit_action_by(
             ActionRequest {
                 timestamp: self.timestamp,
                 skill_key: self.skill_key.clone(),
             },
             self.actual_cast_seconds,
             snapshot,
+            self.confirmed_by,
         )
     }
 }
@@ -176,30 +178,23 @@ impl Replay<'_> {
                 .validate_action_at(at, &request.skill_key)?
                 .ok
             {
-                observed = Some(self.observe(self.simulator.decision_kind(self.policy.timing))?);
+                observed = Some(self.observe()?);
             }
         }
         self.sync_and_advance(request.timestamp, true)?;
-        let phase = self.simulator.decision_kind(self.policy.timing);
-        let (timestamp, context, snapshot) = match observed {
+        let (mut frame, snapshot) = match observed {
             Some(frame) => frame,
-            None => self.observe(phase)?,
+            None => self.observe()?,
         };
         let (submission, accepted) = if self.policy.registry.contains(&request.skill_key) {
-            let action = self.policy.available_action(&request.skill_key, phase)?;
             self.policy
-                .record_observed(self.simulator, action, snapshot)?;
+                .record_observed(self.simulator, &request.skill_key, snapshot)?;
             (Value::Null, true)
         } else {
             let result = request.submit(self.simulator, Some(snapshot))?;
             (submission_value(&result), result.accepted)
         };
-        let mut frame =
-            json!({"timestamp": timestamp, "context": context, "submission": submission});
-        let markers = self.deaths.observe(self.simulator.window().deaths());
-        if !markers.is_empty() {
-            frame["history_markers"] = json!(markers);
-        }
+        frame["submission"] = submission;
         Ok((frame, accepted))
     }
 
@@ -235,19 +230,21 @@ impl Replay<'_> {
         self.simulator.advance_clock_to(timestamp)
     }
 
-    fn observe(
-        &mut self,
-        phase: Option<ActionKind>,
-    ) -> Result<(f64, Value, ModelStateSnapshot), String> {
+    fn observe(&mut self) -> Result<(Value, ModelStateSnapshot), String> {
         let (context, snapshot) = self.policy.build_context(
             self.simulator,
-            phase,
             HistoryWindow::Delta(
                 self.history_cursor.sequence(),
                 Some(&mut self.history_cursor),
             ),
         )?;
-        Ok((self.simulator.time(), context, snapshot))
+        let mut frame = json!({"timestamp": self.simulator.time()});
+        frame["context"] = context;
+        let markers = self.deaths.observe(self.simulator.window().deaths());
+        if !markers.is_empty() {
+            frame["history_markers"] = json!(markers);
+        }
+        Ok((frame, snapshot))
     }
 }
 

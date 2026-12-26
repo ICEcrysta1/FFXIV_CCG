@@ -56,12 +56,12 @@ class SceneStateLookup:
         self.targetable_windows = _windows(scene_context, TARGETABLE_WINDOW_CONTEXT_KEY, "targetable")
         self.target_count_windows = _windows(scene_context, TARGET_COUNT_WINDOW_CONTEXT_KEY, "target_count")
         movement = _windows(scene_context, FORCED_MOVEMENT_CONTEXT_KEY)
-        self.movement_windows = _merge_intervals(
+        self.movement_windows = merge_intervals(
             (start, end - SLIDECAST_WINDOW_SECONDS)
             for start, end, _ in movement
             if end - start > SLIDECAST_WINDOW_SECONDS + SCENE_EPSILON
         )
-        self.raid_buff_windows = _merge_intervals(
+        self.raid_buff_windows = merge_intervals(
             (start, end) for start, end, _ in _windows(scene_context, RAID_BUFF_WINDOW_CONTEXT_KEY)
         )
         targetable, counts = self.targetable_windows, self.target_count_windows
@@ -132,13 +132,6 @@ class SceneFactScheduler:
     def next_event_after(self, timestamp: float) -> float | None:
         index = bisect_right(self._fact_times, timestamp)
         return self._fact_times[index] if index < len(self._fact_times) else None
-
-    def pop_facts_through(self, timestamp: float) -> list[SceneFact]:
-        """取出到期事实；比较严格，不能提前把未来边界合并进当前时刻。"""
-        end = bisect_right(self._fact_times, timestamp)
-        due = list(self._facts[self._cursor:end])
-        self._cursor = max(self._cursor, end)
-        return due
 
     def _initial_facts(self, timestamp: float) -> tuple[list[SceneFact], int]:
         initial = _state_facts(timestamp, self.state_at(timestamp), None)
@@ -279,10 +272,10 @@ def _windows(scene_context, context_key: str, value_key: str | None = None) -> t
     return tuple(sorted(windows, key=lambda item: (item[0], item[1])))
 
 
-def _merge_intervals(intervals) -> tuple[tuple[float, float], ...]:
+def merge_intervals(intervals, *, gap: float = 0.0) -> tuple[tuple[float, float], ...]:
     merged = []
     for start, end in sorted(intervals):
-        if merged and start <= merged[-1][1]:
+        if merged and start - merged[-1][1] <= gap:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
             merged.append((start, end))

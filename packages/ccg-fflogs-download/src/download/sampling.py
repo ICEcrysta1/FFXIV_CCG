@@ -173,10 +173,9 @@ def _iter_historical_reports(
                     )
                     if record is None:
                         continue
-                    key = (record.code, record.fight_id, record.player_name)
-                    if key in seen_reports:
+                    if record.identity in seen_reports:
                         continue
-                    seen_reports.add(key)
+                    seen_reports.add(record.identity)
                     if record.bucket in used_buckets:
                         deferred_records.append(record)
                     else:

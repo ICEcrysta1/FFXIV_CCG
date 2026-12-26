@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 from ccg_config.json_br import JSON_BROTLI_SUFFIX
@@ -32,6 +33,10 @@ class RawTrainingPathGroup:
         """返回首轮文件，剩余候选用于失败补位。"""
         return self.candidates[: self.target_count]
 
+    def select(self, valid: Callable[[Path], bool]) -> list[Path]:
+        """只校验到本组配额满足为止。"""
+        return list(islice(filter(valid, self.candidates), self.target_count))
+
 
 def _encounter_and_bucket(root: Path, source: Path) -> tuple[str, str | None]:
     relative = source.relative_to(root).parts
@@ -48,7 +53,7 @@ def _encounter_and_bucket(root: Path, source: Path) -> tuple[str, str | None]:
 
 def _group_files(paths: Iterable[Path]) -> list[Path]:
     """根目录已解析，只计入本组的真实文件，避免软链接跨组或重复占用配额。"""
-    return [path for path in paths if path.resolve() == path]
+    return [path for path in paths if path.is_file() and path.resolve() == path]
 
 
 def evenly_spaced_paths(files: list[Path], count: int) -> tuple[Path, ...]:
@@ -97,18 +102,18 @@ def select_training_raw_path_groups(
             source for source in discovered
             if source.relative_to(data_dir).parts[0] != "VAL"
         ]
-    if not discovered:
-        return ()
     by_encounter: dict[str, dict[str | None, list[Path]]] = {}
-    for source in discovered:
+    for source in _group_files(discovered):
         encounter, bucket = _encounter_and_bucket(data_dir, source)
         by_encounter.setdefault(encounter, {}).setdefault(bucket, []).append(source)
 
+    if not by_encounter:
+        return ()
     encounters = sorted(by_encounter)
     quotas = equal_quotas(encounters, max_files) if max_files is not None and max_files > 0 else {}
     groups = []
     for encounter in encounters:
-        buckets = {bucket: _group_files(files) for bucket, files in by_encounter[encounter].items()}
+        buckets = by_encounter[encounter]
         ordered_buckets = sorted(
             buckets,
             key=lambda bucket: (bucket is None, PERCENTILE_BUCKETS.index(bucket) if bucket is not None else 0),
@@ -122,11 +127,8 @@ def select_training_raw_path_groups(
         for bucket, allocation in zip(ordered_buckets, bucket_targets, strict=True):
             name = encounter if bucket is None else f"{encounter}/{bucket}"
             files = buckets[bucket]
-            selected = evenly_spaced_paths(files, allocation)
-            selected_set = set(selected)
-            groups.append(RawTrainingPathGroup(
-                name, allocation, selected + tuple(path for path in files if path not in selected_set),
-            ))
+            primary = evenly_spaced_paths(files, allocation)
+            groups.append(RawTrainingPathGroup(name, allocation, tuple(dict.fromkeys((*primary, *files)))))
     logger.info(
         "按副本/区间选择 JSON: %s",
         ", ".join(f"{group.directory_name}={group.target_count}" for group in groups),
@@ -149,26 +151,19 @@ def select_validation_raw_path_groups(
     """按验证副本固定均分配额；只从各自 VAL 目录补位，不跨副本。"""
     if isinstance(max_files, bool) or not isinstance(max_files, int) or max_files < 1:
         raise ValueError("validation max_files must be a positive integer")
-    data_dir = validation_stage_root(data_dir)
-    validation_root = data_dir / "VAL"
+    source = Path(data_dir).resolve()
+    stage = find_source_stage(source)
+    if stage is None:
+        raise ValueError(f"validation source must be under raw: {source}")
+    validation_root = stage / "VAL"
     encounter_names = {path.name for path in validation_root.iterdir() if path.is_dir()} if validation_root.is_dir() else set()
     if not encounter_names:
         raise FileNotFoundError(f"没有验证副本目录：{validation_root}")
     quotas = equal_quotas(sorted(encounter_names), max_files)
     return tuple(
         RawTrainingPathGroup(
-            encounter,
-            target,
+            f"VAL/{encounter}", target,
             tuple(sorted(_group_files((validation_root / encounter).glob(f"*{JSON_BROTLI_SUFFIX}")))),
         )
         for encounter, target in quotas.items() if target
     )
-
-
-def validation_stage_root(data_dir: Path) -> Path:
-    """从阶段根或其副本/区间子目录定位独立 VAL 的同级阶段根。"""
-    source = Path(data_dir).resolve()
-    stage = find_source_stage(source)
-    if stage is None:
-        raise ValueError(f"validation source must be under raw: {source}")
-    return stage

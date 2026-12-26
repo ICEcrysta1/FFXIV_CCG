@@ -11,14 +11,16 @@ from threading import Lock
 from ccg_config.versions import CANONICAL_CONTEXT_SCHEMA_VERSION, require_version
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_data.encoding.history_window import (
+    history_dead_positions,
     history_window_length,
     scene_window_end_times,
 )
 from ccg_data.encoding.state_features import (
     read_state_tokens,
+    state_token_tensors,
     validate_state_feature_keys,
 )
-from ccg_kernels.normalization.state import raw_state_delta
+from ccg_kernels.normalization.state import raw_history_delta, raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import move_batch
 from ccg_runtime.data.numeric import skill_feature_row
@@ -77,9 +79,9 @@ def _scene_context_from_tensors(schema, values, types):
     }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _CachedHistoryFeatureRow:
-    """单条不可变历史事件对应的模型特征。"""
+    """不可变的历史行按对象身份复用，避免逐元素比较张量。"""
 
     identity: tuple[object, ...]
     skill_token: dict[str, object] | None
@@ -231,11 +233,7 @@ class LiveBatchBuilder:
             max_history=max_history,
             history_markers=history_markers,
         )
-        window_start = cursor - visible_length
-        dead_positions = [
-            marker["after_history_length"] - window_start for marker in history_markers
-            if window_start <= marker["after_history_length"] <= cursor
-        ]
+        dead_positions = history_dead_positions(history_markers, cursor, visible_length)
         if history_start is None:
             skills = _tail_history(skills, visible_length)
             states = _tail_history(states, visible_length)
@@ -245,7 +243,7 @@ class LiveBatchBuilder:
             rows, overlap = self._cached_history_rows if history_start else [], 0
         for index in range(overlap, len(skills)):
             rows.append(self._build_cached_history_row(
-                skills[index], states[index], identities[index], state_context=history_context,
+                skills[index], states[index], identities[index],
                 keep_snapshot=history_start is None,
             ))
         # 保留可能重新进入窗口的行；完整的 FP32 请求时间负责重建所有分块边界。
@@ -262,11 +260,7 @@ class LiveBatchBuilder:
         current_state_vectors, current_state_null_mask = current_state.base_values, current_state.base_null_mask
         current_state_vectors = current_state_vectors.to(self._device)
         current_state_null_mask = current_state_null_mask.to(self._device)
-        previous_values = torch.cat((torch.zeros_like(history_state_vectors[:1]), history_state_vectors[:-1]), dim=0)
-        previous_nulls = torch.cat((torch.ones_like(history_state_null_mask[:1]), history_state_null_mask[:-1]), dim=0)
-        state_deltas, state_resets = raw_state_delta(
-            history_state_vectors, history_state_null_mask, previous_values, previous_nulls,
-        )
+        state_deltas, state_resets = raw_history_delta(history_state_vectors, history_state_null_mask)
         current_deltas, current_resets = raw_state_delta(
             current_state_vectors,
             current_state_null_mask,
@@ -336,51 +330,25 @@ class LiveBatchBuilder:
 
         if previous_rows is None or previous_tensors is None:
             tensors = self._tensorize_history_rows(current_rows)
-        elif self._same_history_rows(current_rows, previous_rows):
-            tensors = previous_tensors
-        elif len(current_rows) < len(previous_rows) and self._same_history_rows(
-            current_rows,
-            previous_rows[: len(current_rows)],
-        ):
-            tensors = tuple(tensor[: len(current_rows)] for tensor in previous_tensors)
-        elif len(current_rows) > len(previous_rows) and self._same_history_rows(
-            previous_rows,
-            current_rows[: len(previous_rows)],
-        ):
-            new_tensors = self._tensorize_history_rows(current_rows[len(previous_rows) :])
-            tensors = self._append_history_tensors(previous_tensors, new_tensors)
+        elif current_rows == previous_rows:
+            return previous_tensors
+        elif current_rows == previous_rows[:len(current_rows)]:
+            tensors = tuple(tensor[:len(current_rows)] for tensor in previous_tensors)
         else:
-            overlap = 0
-            for candidate_overlap in range(min(len(previous_rows), len(current_rows)), 0, -1):
-                if self._same_history_rows(
-                    previous_rows[-candidate_overlap:],
-                    current_rows[:candidate_overlap],
-                ):
-                    overlap = candidate_overlap
-                    break
-            if overlap == 0:
+            overlap = min(len(previous_rows), len(current_rows))
+            while overlap and previous_rows[-overlap:] != current_rows[:overlap]:
+                overlap -= 1
+            if not overlap:
                 tensors = self._tensorize_history_rows(current_rows)
             else:
-                dropped_rows = len(previous_rows) - overlap
-                base_tensors = tuple(
-                    tensor[dropped_rows:] for tensor in previous_tensors
-                )
-                new_rows = current_rows[overlap:]
-                if new_rows:
-                    new_tensors = self._tensorize_history_rows(new_rows)
-                    tensors = self._append_history_tensors(base_tensors, new_tensors)
-                else:
-                    tensors = base_tensors
+                tensors = tuple(tensor[-overlap:] for tensor in previous_tensors)
+                if overlap < len(current_rows):
+                    added = self._tensorize_history_rows(current_rows[overlap:])
+                    tensors = tuple(torch.cat(pair) for pair in zip(tensors, added, strict=True))
 
         self._cached_history_device_rows = current_rows
         self._cached_history_device_tensors = tensors
         return tensors
-
-    @staticmethod
-    def _same_history_rows(left, right) -> bool:
-        return len(left) == len(right) and all(
-            left_row is right_row for left_row, right_row in zip(left, right)
-        )
 
     def _tensorize_history_rows(
         self,
@@ -410,13 +378,6 @@ class LiveBatchBuilder:
             torch.stack([row.state_skill_state for row in rows]).to(self._device),
         )
 
-    @staticmethod
-    def _append_history_tensors(base_tensors, new_tensors):
-        return tuple(
-            torch.cat((base, new), dim=0)
-            for base, new in zip(base_tensors, new_tensors)
-        )
-
     def _history_row_identity(self, skill_token, state_token) -> tuple[object, ...]:
         """按技能身份和冻结请求时间定位；同刻重复行仍校验完整技能、状态。"""
         player_state = state_token.get("player_state")
@@ -438,31 +399,21 @@ class LiveBatchBuilder:
         identities: list[tuple[object, ...]],
     ) -> tuple[list[_CachedHistoryFeatureRow], int]:
         """识别追加或滑动窗口的重合区，并拒绝复用已变化的历史行。"""
-        prefix_length = 0
-        for index, row in enumerate(self._cached_history_rows):
-            if index >= len(skill_tokens):
-                break
-            if (
-                row.identity != identities[index]
-                or row.skill_token != skill_tokens[index]
-                or row.state_token != state_tokens[index]
-            ):
-                break
-            prefix_length += 1
-        if prefix_length:
-            return self._cached_history_rows[:prefix_length], prefix_length
+        def matches(index, row):
+            return (row.identity == identities[index]
+                    and row.skill_token == skill_tokens[index]
+                    and row.state_token == state_tokens[index])
 
-        max_overlap = min(len(self._cached_history_rows), len(skill_tokens))
-        for overlap in range(max_overlap, 0, -1):
-            cached_rows = self._cached_history_rows[-overlap:]
-            if any(
-                row.identity != identities[index]
-                or row.skill_token != skill_tokens[index]
-                or row.state_token != state_tokens[index]
-                for index, row in enumerate(cached_rows)
-            ):
-                continue
-            return cached_rows, overlap
+        cached = self._cached_history_rows
+        limit = min(len(cached), len(skill_tokens))
+        prefix = 0
+        while prefix < limit and matches(prefix, cached[prefix]):
+            prefix += 1
+        if prefix:
+            return cached[:prefix], prefix
+        for overlap in range(limit, 0, -1):
+            if all(matches(index, cached[index - overlap]) for index in range(overlap)):
+                return cached[-overlap:], overlap
         return [], 0
 
     def _build_cached_history_row(
@@ -471,12 +422,11 @@ class LiveBatchBuilder:
         state_token,
         identity: tuple[object, ...],
         *,
-        state_context,
         keep_snapshot: bool,
     ) -> _CachedHistoryFeatureRow:
         """把一条历史 token 转成可跨决策复用的 CPU 特征行。"""
         skill_features = self._normalized_skill_features(skill_feature_row(skill_token, self._skill_feature_names))
-        parsed = read_state_tokens({**state_context, "tokens": [state_token]}, self._layout)
+        parsed = state_token_tensors([state_token], self._layout)
         return _CachedHistoryFeatureRow(
             identity=identity,
             # 只有完整观测会比对重叠行，增量游标已保证历史只追加。

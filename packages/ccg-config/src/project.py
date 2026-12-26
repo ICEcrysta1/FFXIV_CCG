@@ -49,6 +49,19 @@ def parse_strict_bool(value: object, *, field_name: str) -> bool:
     )
 
 
+def parse_positive_number(value: object, name: str, *, allow_zero: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be numeric")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be finite") from exc
+    if not math.isfinite(number) or (number < 0 if allow_zero else number <= 0):
+        bound = ">= 0" if allow_zero else "> 0"
+        raise ValueError(f"{name} must be {bound} and finite")
+    return number
+
+
 def optional_text(value: object) -> str | None:
     if value is None:
         return None

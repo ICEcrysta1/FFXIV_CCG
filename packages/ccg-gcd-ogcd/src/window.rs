@@ -133,7 +133,6 @@ impl ActionWindow {
         queue_seconds: f64,
         resource_error: Option<String>,
     ) -> ActionSubmissionPlan {
-        let gcd_locked = self.gcd_remaining(now) > ZERO_EPSILON;
         if self.dead {
             return ActionSubmissionPlan::rejected(now, "player_dead".into());
         }
@@ -144,7 +143,7 @@ impl ActionWindow {
             return ActionSubmissionPlan::rejected(now, "cooldown_locked".into());
         };
         let casting = self.cast_remaining(now) > ZERO_EPSILON;
-        let waiting_gcd = kind == ActionKind::Gcd && gcd_locked;
+        let waiting_gcd = kind == ActionKind::Gcd && self.gcd_remaining(now) > ZERO_EPSILON;
         let mut ready = now.max(charge_at);
         if casting {
             ready = ready.max(self.cast_ends_at);
@@ -152,13 +151,13 @@ impl ActionWindow {
         if waiting_gcd {
             ready = ready.max(self.gcd_ready_at);
         }
-        if kind == ActionKind::Ogcd && gcd_locked && self.at_weave_limit() {
+        if kind == ActionKind::Ogcd && ready < self.gcd_ready_at && self.at_weave_limit() {
             return ActionSubmissionPlan::rejected(now, "ogcd_limit".into());
         }
-        if ready == now {
-            return ActionSubmissionPlan::accepted(now, false);
-        }
-        if self.has_queued_action() {
+        // 已排队的 GCD 可能仍在等技能充能，此时不能再启动另一轮 GCD。
+        if let Some((_, queued, _)) = self.queued_action
+            && (ready > now || (queued == ActionKind::Gcd && kind == ActionKind::Gcd))
+        {
             return ActionSubmissionPlan::rejected(now, "action_queue_occupied".into());
         }
         if ready - now > queue_seconds + ZERO_EPSILON {
@@ -171,7 +170,7 @@ impl ActionWindow {
             };
             return ActionSubmissionPlan::rejected(ready, reason.into());
         }
-        ActionSubmissionPlan::accepted(ready, true)
+        ActionSubmissionPlan::accepted(ready, ready > now)
     }
 
     pub fn reserve(&mut self, id: u64, kind: ActionKind, plan: &ActionSubmissionPlan) {

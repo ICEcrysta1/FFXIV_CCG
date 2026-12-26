@@ -68,7 +68,7 @@ class TrainingDataset(Dataset):
         self._max_history = max_history
         self._context_capacity = context_capacity
         self._history_reset_keep = history_reset_keep
-        self._context_request_times: dict[str, tuple[float, ...]] = {}
+        self._context_request_times: dict[object, tuple[float, ...]] = {}
         if type(context_capacity) is not int or context_capacity < 1:
             raise ValueError("context_capacity must be a positive integer")
         if compiled_cache_shard_size < 1:
@@ -186,33 +186,45 @@ class TrainingDataset(Dataset):
         """按 source 返回只读 compiled cache reader，供整场验证回放使用。"""
         return iter(tuple(self._readers))
 
-    def supervision_windows(self, shard: range) -> tuple[range, ...]:
-        """将同源分片划分为不重叠的决策范围，跨窗口保留的历史只作前缀。"""
-        reader_index, first = self._resolve_sample_ref(shard.start)
-        reader = self._readers[reader_index]
-        windows = []
-        start = shard.start
-        if reader.has_aligned_history(first // reader.shard_size) and self._max_history is None:
-            while start < shard.stop:
-                local = start - self._sample_offsets[reader_index]
-                sample = self._prepare_sample(reader.sample(local), reader, local, targets=False)
-                length = sample["history_length"]
-                visible = visible_scene_count(sample["_history_budget"], length)
-                capacity = (self._context_capacity - visible - 1) // 2
-                # 到下一次重置前，锚点和可见场景不变，新增决策只占用一对状态/动作。
-                stop = min(shard.stop, start + capacity - length + 1)
-                windows.append(range(start, stop))
-                start = stop
-            return tuple(windows)
-        previous = None
-        for index, raw in enumerate(reader.samples(range(first, first + len(shard))), shard.start):
-            sample = self._prepare_sample(raw, reader, first + index - shard.start, previous, targets=False)
-            if previous is not None and not _shares_prefix(previous, sample):
-                windows.append(range(start, index))
-                start = index
-            previous = sample
-        windows.append(range(start, shard.stop))
-        return tuple(windows)
+    def supervision_windows(self) -> tuple[tuple[range, ...], ...]:
+        """每场独立规划监督窗口，存储分片不改变历史前缀和窗口边界。"""
+        groups = []
+        for shard in self.compiled_shard_indices():
+            reader_index, first = self._resolve_sample_ref(shard.start)
+            reader = self._readers[reader_index]
+            if first == 0:
+                groups.append([])
+            windows = groups[-1]
+            start = shard.start
+            if first:
+                previous = self._prepare_sample(reader.sample(first - 1), reader, first - 1, targets=False)
+                current = self._prepare_sample(reader.sample(first), reader, first, previous, targets=False)
+                if _shares_prefix(previous, current):
+                    start = windows.pop().start
+
+            if self._max_history is None and reader.has_aligned_history(first // reader.shard_size):
+                index = shard.start
+                while index < shard.stop:
+                    local = first + index - shard.start
+                    sample = self._prepare_sample(reader.sample(local), reader, local, targets=False)
+                    length = sample["history_length"]
+                    visible = visible_scene_count(sample["_history_budget"], length)
+                    capacity = (self._context_capacity - visible - 1) // 2
+                    # 到下一次重置前，新增决策只占用一对状态和动作。
+                    index = min(shard.stop, index + capacity - length + 1)
+                    windows.append(range(start, index))
+                    start = index
+                continue
+
+            previous = None
+            for index, raw in enumerate(reader.samples(range(first, first + len(shard))), shard.start):
+                sample = self._prepare_sample(raw, reader, first + index - shard.start, previous, targets=False)
+                if previous is not None and not _shares_prefix(previous, sample):
+                    windows.append(range(start, index))
+                    start = index
+                previous = sample
+            windows.append(range(start, shard.stop))
+        return tuple(map(tuple, groups))
 
     def __getstate__(self):
         """Windows worker 只传递 raw source 路径，避免 pickle 整份 cache payload。"""

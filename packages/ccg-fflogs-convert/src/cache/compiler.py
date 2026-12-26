@@ -6,7 +6,6 @@ import logging
 import os
 from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import nullcontext
-from dataclasses import replace
 from functools import partial
 from itertools import islice
 from pathlib import Path
@@ -63,97 +62,18 @@ def prepare_training_and_validation_caches(
         validation_groups = select_validation_raw_path_groups(data_dir, validation_files)
     except FileNotFoundError:
         # 尚无 VAL 副本目录时，也要先完成训练档位的转换与缺额统计。
-        validation_groups = ()
-    named_validation_groups = tuple(
-        replace(group, directory_name=f"VAL/{group.directory_name}")
-        for group in validation_groups
-    ) or (RawTrainingPathGroup("VAL", validation_files, ()),)
-    valid_paths = _compile_training_path_groups(
-        training_groups + named_validation_groups,
-        job_tag=job_tag,
+        validation_groups = (RawTrainingPathGroup("VAL", validation_files, ()),)
+    groups = training_groups + validation_groups
+    valid = _compile_groups(
+        groups, job_tag=job_tag, normalizer=Normalizer(),
         downtime_gap_seconds=downtime_gap_seconds,
-        int_dtype=int_dtype,
-        float_dtype=float_dtype,
-        cache_dir=cache_dir,
-        shard_size=shard_size,
-        max_workers=max_workers,
-        max_shards=max_shards,
+        int_dtype=int_dtype, float_dtype=float_dtype, cache_dir=cache_dir,
+        shard_size=shard_size, max_workers=max_workers, max_shards=max_shards,
     )
-    # 编译结果按输入分组顺序返回，任一组缺额都会先抛错。
-    split = sum(group.target_count for group in training_groups)
-    return valid_paths[:split], valid_paths[split:]
-
-
-def _compile_training_path_groups(
-    groups: tuple[RawTrainingPathGroup, ...],
-    *,
-    job_tag: str,
-    downtime_gap_seconds: float,
-    int_dtype,
-    float_dtype,
-    cache_dir: Path | None,
-    shard_size: int,
-    max_workers: int,
-    max_shards: int,
-) -> list[Path]:
-    """先复用整组已有缓存，再逐轮编译缺额并从同副本候选补位。"""
-    if cache_dir is None:
-        raise ValueError("compiled cache directory is required for training selection")
-    normalizer = Normalizer()
-    normalizer.ensure_job_resources(job_tag)
-    action_space = ActionSpace.from_job_tag(job_tag)
-    skill_vocab = SkillVocab.build_from_job_tag(job_tag)
-    config_dependencies = build_conversion_config_dependencies(
-        job_tag, downtime_gap_seconds=downtime_gap_seconds,
-    )
-    shard_cache = CompiledShardCache(max_shards)
-    inventory = ConversionCacheInventory(
-        job_tag=job_tag, cache_dir=cache_dir, normalizer=normalizer,
-        expected_action_space=action_space, expected_skill_vocab=skill_vocab,
-        int_dtype=int_dtype, float_dtype=float_dtype, shard_size=shard_size,
-        shard_cache=shard_cache, expected_config=config_dependencies,
-    )
-    valid: set[Path] = set()
-    pending = []
-    for group in groups:
-        cached = set(islice(filter(inventory.is_current, group.candidates), group.target_count))
-        valid.update(cached)
-        if len(cached) < group.target_count:
-            pending.append((group, (path for path in group.candidates if path not in valid)))
-    inventory.save()
-    logger.info(
-        "转换预检完成: 已有有效=%d 待补=%d",
-        len(valid), sum(group.target_count for group in groups) - len(valid),
-    )
-    while True:
-        round_paths = []
-        for group, candidates in pending:
-            needed = group.target_count - sum(path in valid for path in group.candidates)
-            round_paths.extend(islice(candidates, needed))
-        if not round_paths:
-            break
-
-        compiled_paths = precompile_raw_training_caches(
-            round_paths,
-            job_tag=job_tag,
-            downtime_gap_seconds=downtime_gap_seconds,
-            normalizer=normalizer,
-            expected_action_space=action_space,
-            expected_skill_vocab=skill_vocab,
-            int_dtype=int_dtype,
-            float_dtype=float_dtype,
-            cache_dir=cache_dir,
-            shard_size=shard_size,
-            max_workers=max_workers,
-            max_shards=max_shards,
-            config_dependencies=config_dependencies,
-        )
-        valid.update(compiled_paths)
-
     valid_paths: list[Path] = []
     shortages: list[str] = []
     for group in groups:
-        group_valid_paths = [path for path in group.candidates if path in valid]
+        group_valid_paths = group.select(valid.__contains__)
         valid_paths.extend(group_valid_paths)
         if len(group_valid_paths) < group.target_count:
             shortage = group.target_count - len(group_valid_paths)
@@ -161,17 +81,14 @@ def _compile_training_path_groups(
                 f"{group.directory_name}: required={group.target_count} "
                 f"valid={len(group_valid_paths)} missing={shortage}"
             )
-            logger.error(
-                "有效转换文件不足，无法补齐配额: %s",
-                shortages[-1],
-            )
 
     if shortages:
         raise ValueError(
             "JSON compiled cache quotas could not be filled: "
             + "; ".join(shortages)
         )
-    return valid_paths
+    split = sum(group.target_count for group in training_groups)
+    return valid_paths[:split], valid_paths[split:]
 
 
 def precompile_raw_training_caches(
@@ -191,11 +108,43 @@ def precompile_raw_training_caches(
     max_workers: int = 1,
     max_shards: int = DEFAULT_CACHE_MAX_SHARDS,
     engine: InProcessEngine | None = None,
-    config_dependencies: dict[str, object] | None = None,
 ) -> list[Path]:
     """转换检查当前配置；完整模型契约读取沿用原缓存，缺失时才加载转换配置。"""
     if cache_dir is None or not raw_paths:
         return []
+    paths = tuple(dict.fromkeys(Path(path).resolve() for path in raw_paths))
+    valid = _compile_groups(
+        (RawTrainingPathGroup("raw", len(paths), paths),),
+        job_tag=job_tag, source=source, encounter=encounter,
+        downtime_gap_seconds=downtime_gap_seconds, normalizer=normalizer,
+        expected_action_space=expected_action_space, expected_skill_vocab=expected_skill_vocab,
+        int_dtype=int_dtype, float_dtype=float_dtype, cache_dir=cache_dir,
+        shard_size=shard_size, max_workers=max_workers, max_shards=max_shards, engine=engine,
+    )
+    return sorted((path for path in paths if path in valid), key=lambda path: str(path).casefold())
+
+
+def _compile_groups(
+    groups: tuple[RawTrainingPathGroup, ...],
+    *,
+    job_tag: str,
+    normalizer: Normalizer,
+    downtime_gap_seconds: float,
+    int_dtype,
+    float_dtype,
+    cache_dir: Path | None,
+    shard_size: int,
+    max_workers: int,
+    max_shards: int,
+    source: int | None = None,
+    encounter: str | None = None,
+    expected_action_space: ActionSpace | None = None,
+    expected_skill_vocab: SkillVocab | None = None,
+    engine: InProcessEngine | None = None,
+) -> set[Path]:
+    """一次预检所有组，缺额仅从同组未尝试的候选补编译。"""
+    if cache_dir is None:
+        raise ValueError("compiled cache directory is required for training selection")
     if (
         isinstance(max_workers, bool) or not isinstance(max_workers, int)
         or not 1 <= max_workers <= MAX_QUEUE_CAPACITY
@@ -204,22 +153,17 @@ def precompile_raw_training_caches(
     if engine is not None and engine.job_tag != job_tag:
         raise ValueError("cache compilation job must match the shared engine")
 
-    if config_dependencies is None and (
-        expected_action_space is None or expected_skill_vocab is None
-    ):
-        config_dependencies = build_conversion_config_dependencies(
-            job_tag, source=source, encounter=encounter,
-            downtime_gap_seconds=downtime_gap_seconds,
-        )
-
-    conversion_action_space = None
-    if expected_action_space is None:
-        conversion_action_space = ActionSpace.from_job_tag(job_tag)
-        expected_action_space = conversion_action_space
-    conversion_vocab = None
-    if expected_skill_vocab is None:
-        conversion_vocab = SkillVocab.build_from_job_tag(job_tag)
-        expected_skill_vocab = conversion_vocab
+    load_dependencies = partial(
+        build_conversion_config_dependencies, job_tag, source=source, encounter=encounter,
+        downtime_gap_seconds=downtime_gap_seconds,
+    )
+    current = None
+    config_dependencies = None
+    if expected_action_space is None or expected_skill_vocab is None:
+        current = ActionSpace.from_job_tag_with_vocab(job_tag)
+        expected_action_space = expected_action_space or current[0]
+        expected_skill_vocab = expected_skill_vocab or current[1]
+        config_dependencies = load_dependencies()
     normalizer.ensure_job_resources(job_tag)
     cache_dir = Path(cache_dir).resolve()
     shard_cache = CompiledShardCache(max_shards)
@@ -229,42 +173,32 @@ def precompile_raw_training_caches(
         int_dtype=int_dtype, float_dtype=float_dtype, shard_size=shard_size,
         shard_cache=shard_cache, expected_config=config_dependencies,
     )
-    valid_paths: list[Path] = []
-    missing: list[Path] = []
-    for source_path in dict.fromkeys(Path(path).resolve() for path in raw_paths):
-        if inventory.is_current(source_path):
-            valid_paths.append(source_path)
-        else:
-            missing.append(source_path)
+    valid: set[Path] = set()
+    pending = []
+    for group in groups:
+        cached = group.select(inventory.is_current)
+        valid.update(cached)
+        if len(cached) < group.target_count:
+            pending.append((group, (path for path in group.candidates if path not in valid)))
     inventory.save()
-    logger.info("转换预检完成: 总数=%d 已有有效=%d 待转换=%d", len(valid_paths) + len(missing), len(valid_paths), len(missing))
+    logger.info(
+        "转换预检完成: 已有有效=%d 待补=%d",
+        len(valid), sum(group.target_count for group in groups) - len(valid),
+    )
+    if not pending:
+        return valid
 
-    if not missing:
-        return sorted(valid_paths, key=lambda path: str(path).casefold())
-
-    # 已有模型兼容缓存无需读取当前动作配置；只有补编译前才核对转换器契约。
-    # 不兼容时在创建目录或启动 worker 前失败，避免覆盖仍可被原模型使用的缓存。
-    if conversion_action_space is None:
-        conversion_action_space = ActionSpace.from_job_tag(job_tag)
+    # 已有模型兼容缓存不依赖当前 YAML，只有补编译前才核对转换器契约。
+    conversion_action_space, conversion_vocab = current or ActionSpace.from_job_tag_with_vocab(job_tag)
     if conversion_action_space != expected_action_space:
         raise ValueError(
             "cache compilation action space mismatch: current YAML differs from the expected "
             "model action contract; restore the matching configuration before recompiling"
         )
-    if conversion_vocab is None:
-        conversion_vocab = SkillVocab.build_from_job_tag(job_tag)
     expected_skill_vocab.assert_matches(tuple(conversion_vocab), context="cache compilation")
-
     if config_dependencies is None:
-        config_dependencies = build_conversion_config_dependencies(
-            job_tag, source=source, encounter=encounter,
-            downtime_gap_seconds=downtime_gap_seconds,
-        )
+        config_dependencies = load_dependencies()
 
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    worker_count = min(int(max_workers), len(missing))
-    if engine is not None:
-        worker_count = min(worker_count, engine.capacity)
     compile_source = partial(
         _compile_raw_source_worker,
         job_tag=job_tag, source=source, encounter=encounter,
@@ -273,19 +207,49 @@ def precompile_raw_training_caches(
         normalizer_contract=normalizer.normalization_contract,
         skill_vocab=expected_skill_vocab, config_dependencies=config_dependencies,
     )
-    results: list[tuple[Path, int, int]] = []
+    while True:
+        round_paths = []
+        for group, candidates in pending:
+            needed = group.target_count - sum(path in valid for path in group.candidates)
+            round_paths.extend(islice(candidates, needed))
+        if not round_paths:
+            return valid
+        valid.update(_compile_missing_sources(
+            round_paths, compile_source=compile_source, inventory=inventory,
+            max_workers=max_workers, engine=engine,
+        ))
+
+
+def _compile_missing_sources(
+    missing: list[Path],
+    *,
+    compile_source,
+    inventory: ConversionCacheInventory,
+    max_workers: int,
+    engine: InProcessEngine | None,
+) -> list[Path]:
+    job_tag = inventory.job_tag
+    worker_count = min(max_workers, len(missing))
+    if engine is not None:
+        worker_count = min(worker_count, engine.capacity)
+    valid_paths: list[Path] = []
     failed_count = 0
 
     def collect(path, get_result):
         nonlocal failed_count
         try:
             samples, shards = get_result()
-            if samples > 0 and not inventory.is_current(path):
+            if samples <= 0:
+                logger.info("raw JSON 无可识别动作，跳过 %s", path.name)
+                return
+            if not inventory.is_current(path):
                 raise ValueError("编译后的缓存未通过复核")
-            results.append((path, samples, shards))
         except Exception as exc:  # noqa: BLE001 -- 单份日志失败时保留其余任务的结果
             failed_count += 1
             _log_compile_failure(path, exc)
+            return
+        valid_paths.append(path)
+        logger.info("训练缓存已编译: source=%s samples=%d shards=%d", path.name, samples, shards)
 
     owner = InProcessEngine(job_tag, capacity=worker_count) if engine is None else nullcontext(engine)
     with owner as shared_engine:
@@ -318,19 +282,7 @@ def precompile_raw_training_caches(
         )
 
     inventory.save()
-
-    for path, sample_count, shard_count in sorted(results):
-        if sample_count <= 0:
-            logger.info("raw JSON 无可识别动作，跳过 %s", path.name)
-            continue
-        valid_paths.append(path)
-        logger.info(
-            "训练缓存已编译: source=%s samples=%d shards=%d",
-            path.name,
-            sample_count,
-            shard_count,
-        )
-    return sorted(valid_paths, key=lambda path: str(path).casefold())
+    return valid_paths
 
 
 def _compile_raw_source_worker(

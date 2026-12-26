@@ -34,20 +34,10 @@ def test_raid_buff_markers_average_same_window():
     ]
 
 
-def test_target_count_window_context_marks_only_replayed_multi_target_windows(cs_backend, cs_skill_book):
+def test_target_count_window_context_marks_only_replayed_multi_target_windows():
     context = build_target_count_window_context(
-        [
-            {"type": "damage", "sourceID": 10, "timestamp": 1000, "abilityGameID": 25794, "targetID": 201},
-            {"type": "damage", "sourceID": 10, "timestamp": 5000, "abilityGameID": 25794, "targetID": 201},
-            {"type": "damage", "sourceID": 10, "timestamp": 5000, "abilityGameID": 25794, "targetID": 202},
-            {"type": "damage", "sourceID": 10, "timestamp": 9000, "abilityGameID": 25794, "targetID": 201},
-            {"type": "damage", "sourceID": 10, "timestamp": 9000, "abilityGameID": 25794, "targetID": 202},
-            {"type": "damage", "sourceID": 10, "timestamp": 19000, "abilityGameID": 25794, "targetID": 201},
-        ],
-        source_id=10,
-        skill_book=cs_skill_book,
-        fight_start=0.0,
-        fight_end=20.0,
+        [(19.0, 2), (1.0, 1), (5.0, 2), (9.0, 2), (20.0, 2)],
+        duration=20.0,
     )
 
     assert context["feature_keys"] == [
@@ -59,4 +49,5 @@ def test_target_count_window_context_marks_only_replayed_multi_target_windows(cs
     assert context["tokens"] == [
         build_target_count_window_token(5.0, 6.5, 2),
         build_target_count_window_token(9.0, 10.5, 2),
+        build_target_count_window_token(19.0, 20.0, 2),
     ]

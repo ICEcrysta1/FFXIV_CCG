@@ -7,11 +7,14 @@ import logging
 from pathlib import Path
 
 from ccg_config.json_br import is_brotli_json
-from ccg_config.project import resolve_env_int
+from ccg_config.project import load_root_dotenv, resolve_env_int
 from ccg_contracts.policy import (
+    load_policy_config,
+    parse_policy_data_settings,
     resolve_policy_cache_dir,
     resolve_policy_model,
 )
+from ccg_contracts.training import parse_validation_files
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache.compiler import (
     precompile_raw_training_caches,
@@ -21,7 +24,6 @@ from ccg_fflogs_convert.config import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_runtime.data.layout import find_dataset_json_files
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY
-from ccg_training.bc.config import load_run_config
 
 logger = logging.getLogger(__name__)
 
@@ -36,25 +38,22 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             parser.error("--max-files 仅适用于按训练配额转换")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     downtime_gap = DEFAULT_DOWNTIME_GAP_SECONDS if args.downtime_gap is None else args.downtime_gap
+    load_root_dotenv()
     model_config_path, configured_job_tag, _ = resolve_policy_model()
-    run_config = load_run_config(model_config_path)
+    training, data = parse_policy_data_settings(load_policy_config(model_config_path))
     resolved_job_tag = configured_job_tag if args.job_tag is None else args.job_tag.strip()
     if configured_job_tag != resolved_job_tag:
         raise ValueError(
             f"job_tag {resolved_job_tag!r} does not match training model job {configured_job_tag!r}"
         )
 
-    raw_root = run_config.raw_data_dir
+    raw_root = data["raw_data_dir"]
     cache_dir = (
         args.cache_root.resolve()
         if args.cache_root is not None
         else resolve_policy_cache_dir(resolved_job_tag)
     )
-    shard_size = (
-        run_config.compiled_cache_shard_size
-        if args.shard_size is None
-        else int(args.shard_size)
-    )
+    shard_size = data["compiled_cache_shard_size"] if args.shard_size is None else int(args.shard_size)
     workers = (
         resolve_env_int("CONVERT_FFLOGS_WORKERS", default=1)
         if args.workers is None else int(args.workers)
@@ -63,19 +62,22 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         parameter = "CONVERT_FFLOGS_WORKERS" if args.workers is None else "--workers"
         parser.error(f"{parameter} must be between 1 and {MAX_QUEUE_CAPACITY}")
     precision = load_tensor_dtypes()
+    options = {
+        "job_tag": resolved_job_tag,
+        "int_dtype": precision.int_dtype,
+        "float_dtype": precision.float_dtype,
+        "cache_dir": cache_dir,
+        "shard_size": shard_size,
+        "max_workers": workers,
+        "max_shards": data["compiled_cache_max_shards"],
+        "downtime_gap_seconds": downtime_gap,
+    }
     if by_quota:
         valid_paths, validation_paths = prepare_training_and_validation_caches(
             raw_root,
-            max_files=run_config.max_files if args.max_files is None else args.max_files,
-            validation_files=run_config.validation_files,
-            job_tag=resolved_job_tag,
-            int_dtype=precision.int_dtype,
-            float_dtype=precision.float_dtype,
-            cache_dir=cache_dir,
-            shard_size=shard_size,
-            max_workers=workers,
-            max_shards=run_config.compiled_cache_max_shards,
-            downtime_gap_seconds=downtime_gap,
+            max_files=data["max_files"] if args.max_files is None else args.max_files,
+            validation_files=parse_validation_files(training),
+            **options,
         )
         if not valid_paths:
             raise FileNotFoundError(f"没有找到可编译的训练 JSON：{raw_root}")
@@ -88,17 +90,10 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         raise FileNotFoundError(f"没有找到 FFLogs JSON 输入文件: {raw_root}")
     valid_paths = precompile_raw_training_caches(
         input_paths,
-        job_tag=resolved_job_tag,
         source=args.source,
         encounter=args.encounter,
-        downtime_gap_seconds=downtime_gap,
         normalizer=Normalizer(),
-        int_dtype=precision.int_dtype,
-        float_dtype=precision.float_dtype,
-        cache_dir=cache_dir,
-        shard_size=shard_size,
-        max_workers=workers,
-        max_shards=run_config.compiled_cache_max_shards,
+        **options,
     )
     if not valid_paths:
         raise RuntimeError(f"{len(input_paths)} 份 FFLogs JSON 均未编译成功")

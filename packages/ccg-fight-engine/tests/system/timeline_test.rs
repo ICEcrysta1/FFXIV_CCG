@@ -259,6 +259,10 @@ fn pending_facts_keep_scope_and_survive_snapshot_and_fork() {
     timeline
         .advance_to(5.0, scoped_status_resources, no_effect)
         .unwrap();
+    assert_eq!(
+        timeline.next_scheduled_event_time(),
+        Some(5.0 + TIME_EPSILON / 2.0)
+    );
     let snapshot = timeline.create_snapshot();
     let mut fork = timeline.fork();
     let mut restored = Timeline::new(CombatState::default()).unwrap();

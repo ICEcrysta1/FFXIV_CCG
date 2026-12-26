@@ -61,7 +61,7 @@ def test_validation_groups_are_fixed_per_encounter_without_cross_fill(tmp_path):
             write_json_br(source, {})
     groups = select_validation_raw_path_groups(tmp_path / "raw", 10)
     assert [(group.directory_name, group.target_count) for group in groups] == [
-        ("FRU", 5), ("M5S", 5),
+        ("VAL/FRU", 5), ("VAL/M5S", 5),
     ]
     assert [len(group.candidates) for group in groups] == [3, 8]
     assert select_validation_raw_path_groups(tmp_path / "raw" / "FRU", 10) == groups
@@ -72,10 +72,10 @@ def test_validation_hundred_files_uses_fixed_remainder_order(tmp_path):
         (tmp_path / "raw" / "VAL" / encounter).mkdir(parents=True)
     groups = select_validation_raw_path_groups(tmp_path / "raw", 100)
     assert [(group.directory_name, group.target_count) for group in groups] == [
-        ("FRU", 34), ("M5S", 33), ("P12S", 33),
+        ("VAL/FRU", 34), ("VAL/M5S", 33), ("VAL/P12S", 33),
     ]
     small = select_validation_raw_path_groups(tmp_path / "raw", 2)
-    assert [(group.directory_name, group.target_count) for group in small] == [("FRU", 1), ("M5S", 1)]
+    assert [(group.directory_name, group.target_count) for group in small] == [("VAL/FRU", 1), ("VAL/M5S", 1)]
 
 
 def test_conversion_groups_by_encounter_and_bucket(tmp_path):
@@ -116,10 +116,13 @@ def test_quota_excludes_links_between_training_and_validation(tmp_path):
         source.parent.mkdir(parents=True)
         source.touch()
     (train.parent / val.name).symlink_to(val)
+    (root / "links").mkdir()
+    (root / "links" / val.name).symlink_to(val)
     (val.parent / train.name).symlink_to(train)
     (root / "VAL" / "M5S").symlink_to(train.parent, target_is_directory=True)
 
-    assert select_training_raw_paths(root) == [train]
+    assert select_training_raw_paths(root, max_files=1) == [train]
+    assert [group.directory_name for group in select_training_raw_path_groups(root)] == ["FRU/90-100"]
     groups = select_validation_raw_path_groups(root, 2)
     assert [group.candidates for group in groups] == [(val,), ()]
 

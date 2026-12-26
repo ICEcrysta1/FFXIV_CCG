@@ -1,10 +1,9 @@
-"""原始 JSON 读取和队列释放测试。"""
+"""原始 JSON 读取和报告参数解析测试。"""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
 from ccg_config.json_br import write_json_br
 from ccg_fflogs_convert.source import raw_file
 
@@ -15,8 +14,7 @@ def test_convert_raw_file_reads_brotli_json(tmp_path, monkeypatch):
         "source_id": 2, "fight_id": 5, "report_code": "REPORT",
         "fights": [{"id": 5, "name": "FRU"}], "player_name": "Tester",
     })
-    backend = SimpleNamespace(close=lambda: None)
-    engine = SimpleNamespace(job_tag="black_mage", create_backend=lambda **_kwargs: backend)
+    engine = SimpleNamespace(job_tag="black_mage")
     seen = {}
 
     def convert(payload, **kwargs):
@@ -26,32 +24,5 @@ def test_convert_raw_file_reads_brotli_json(tmp_path, monkeypatch):
     monkeypatch.setattr(raw_file, "convert_report_to_training_payload", convert)
     assert raw_file.convert_raw_file(source, job_tag="black_mage", engine=engine) == ({"converted": True}, {})
     assert seen["payload"]["fight_id"] == 5
+    assert seen["kwargs"]["engine"] is engine
     assert seen["kwargs"]["encounter_name"] == "FRU"
-
-
-@pytest.mark.parametrize("fails", [False, True])
-def test_raw_source_releases_only_its_queue_and_keeps_full_history(tmp_path, monkeypatch, fails):
-    source = tmp_path / "fight.json.br"
-    write_json_br(source, {"source_id": 2})
-    engine = SimpleNamespace(job_tag="black_mage")
-    closed = []
-    backend = SimpleNamespace(close=lambda: closed.append(True))
-
-    def create_backend(**kwargs):
-        assert kwargs == {"max_history": None}
-        return backend
-
-    def convert(_payload, **kwargs):
-        assert kwargs["backend"] is backend
-        if fails:
-            raise ValueError("conversion failed")
-        return {"converted": True}, {}
-
-    engine.create_backend = create_backend
-    monkeypatch.setattr(raw_file, "convert_report_to_training_payload", convert)
-    if fails:
-        with pytest.raises(ValueError, match="conversion failed"):
-            raw_file.convert_raw_file(source, job_tag="black_mage", engine=engine)
-    else:
-        assert raw_file.convert_raw_file(source, job_tag="black_mage", engine=engine) == ({"converted": True}, {})
-    assert closed == [True]

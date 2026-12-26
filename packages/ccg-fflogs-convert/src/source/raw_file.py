@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ccg_config.json_br import JSON_BROTLI_SUFFIX, read_json_br
-from ccg_contracts.game import SkillBook, load_project_config
 from ccg_fflogs_convert.config import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_runtime.engine.backend import InProcessEngine
 
@@ -39,23 +38,13 @@ def convert_raw_file(
         if isinstance(first_fight, dict):
             encounter_name = first_fight.get("name")
 
-    report_code = str(payload.get("report_code", input_path.name.removesuffix(JSON_BROTLI_SUFFIX)))
-    player_name = str(payload.get("player_name", "?"))
-    project_config = load_project_config(job_tag=job_tag)
-    # 转换始终保留完整历史；只释放本文件的队列，共享引擎由批次持有。
-    backend = engine.create_backend(max_history=None)
-    try:
-        return convert_report_to_training_payload(
-            payload,
-            backend=backend,
-            project_config=project_config,
-            skill_book=SkillBook.from_project_config(project_config),
-            source_id=source_id,
-            encounter_name=encounter_name,
-            report_code=report_code,
-            player_name=player_name,
-            generated_at=datetime.now(UTC).isoformat(),
-            downtime_gap_seconds=float(downtime_gap),
-        )
-    finally:
-        backend.close()
+    return convert_report_to_training_payload(
+        payload,
+        engine=engine,
+        source_id=source_id,
+        encounter_name=encounter_name,
+        report_code=str(payload.get("report_code", input_path.name.removesuffix(JSON_BROTLI_SUFFIX))),
+        player_name=str(payload.get("player_name", "?")),
+        generated_at=datetime.now(UTC).isoformat(),
+        downtime_gap_seconds=downtime_gap,
+    )

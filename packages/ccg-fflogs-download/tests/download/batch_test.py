@@ -356,12 +356,38 @@ def test_named_batch_resolves_encounter_and_output_directory(monkeypatch, tmp_pa
 def test_download_quota_rejects_reports_from_other_queries(monkeypatch, tmp_path, analysis_meta, change):
     client = FFLogsV2Client("id", "secret", server_region="CN")
     _stub_report_download(monkeypatch, client, analysis_meta)
-    monkeypatch.setattr(client, "_get_fight_players", lambda *_args: [{"id": 1, "name": "Player"}])
     for code, selection in (("OLD", SELECTION), ("NEW", {**SELECTION, **change})):
+        analysis_meta.report["friendlies"][0]["type"] = selection["spec_name"]
+        analysis_meta.report["fights"][0]["boss"] = selection["encounter_id"]
         result = batch._stratified_batch_download(
             client, [_record(code, 95)], {"90-100": 1}, tmp_path, selection=selection,
         )
         assert result["existing"] == 0 and result["success"] == 1
+
+
+def test_player_details_cannot_select_another_job(monkeypatch, tmp_path, analysis_meta):
+    client = FFLogsV2Client("id", "secret", server_region="CN")
+    _stub_report_download(monkeypatch, client, analysis_meta)
+    actor = analysis_meta.report["friendlies"][0]
+    actor["name"] = "Other"
+    analysis_meta.report["friendlies"].append({**actor, "id": 4, "name": "Player", "type": "Machinist"})
+    monkeypatch.setattr(client, "_get_fight_players", lambda *_: [{"id": 4, "name": "Player"}])
+    result = batch._stratified_batch_download(
+        client, [_record("MISMATCH", 95)], {"90-100": 1}, tmp_path, selection=SELECTION,
+    )
+    assert result["failed"] == 1 and not list(tmp_path.rglob("*.json.br"))
+
+
+@pytest.mark.parametrize("first, second", [("events-only", "damage-only"), ("damage-only", "default")])
+def test_batch_preserves_existing_contents_when_switching_modes(monkeypatch, tmp_path, analysis_meta, first, second):
+    client = FFLogsV2Client("id", "secret", server_region="CN")
+    _stub_report_download(monkeypatch, client, analysis_meta)
+    records = [_record("SAME", 95)]
+    for mode in (first, second, first):
+        result = batch._stratified_batch_download(client, records, {"90-100": 1}, tmp_path, mode, selection=SELECTION)
+    assert result["existing"] == 1
+    payload = read_json_br(next(tmp_path.rglob("*.json.br")))
+    assert payload["events_complete"] and payload["damage_table"] == {"entries": []}
 
 
 def test_batch_reuses_complete_local_report_after_ranking_changes(monkeypatch, tmp_path, analysis_meta):

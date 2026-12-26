@@ -23,10 +23,11 @@ from ccg_contracts.schema import (
     StateFeatureGroup,
     TrainingSchema,
     read_history_markers,
+    visible_history_markers,
 )
 from ccg_data.encoding.state_features import (
     StateTokenTensors,
-    read_state_tokens,
+    state_token_tensors,
     validate_state_feature_keys,
 )
 from ccg_kernels.pytorch.backend import torch
@@ -47,12 +48,12 @@ class TrainingSourceReader:
         samples = payload.get("samples")
         if not isinstance(samples, list) or not samples:
             raise ValueError("training payload must contain at least one sample")
-        markers = read_history_markers(payload.get("history_markers", ()), num_samples=len(samples))
         self._samples = samples
-        self._schema = _build_training_source_schema(payload)
+        self._num_samples = len(samples)
+        self._history_markers = read_history_markers(payload.get("history_markers", ()), num_samples=len(samples))
+        self._schema = _build_training_source_schema(self._sample_context(0), payload.get("fight_scene_context"))
         self._job_tag = str(payload["job_tag"])
         self._fight_id = str(payload["fight_id"])
-        self._num_samples = len(samples)
         project = load_project_config(job_tag=self._job_tag)
         action_space = ActionSpace.from_config(project)
         self._action_keys = action_space.action_keys
@@ -60,14 +61,12 @@ class TrainingSourceReader:
         self._action_to_vocab_id = action_space.action_to_vocab_id
         self._action_is_gcd = action_space.action_is_gcd
         current_tokens = []
+        history = ([], [], [])
         for sample_index in range(self._num_samples):
             context = self._sample_context(sample_index)
             require_version(context.get("schema_version"), CANONICAL_CONTEXT_SCHEMA_VERSION, "canonical context schema")
-            for row in self._history_rows(sample_index):
-                if not isinstance(row, dict):
-                    raise TypeError("skill history rows must contain mappings")
-                if "time_seconds" in row:
-                    raise ValueError("removed skill time_seconds field; recompile raw source")
+            validate_state_feature_keys(context["state_history_context"], self._state_layout)
+            history = _checked_history(context, history, sample_index)
             if tuple(context.get("action_keys", ())) != self._action_keys:
                 raise ValueError("training output action space must match enabled configured actions")
             for key in ("action_legal_mask", "action_values"):
@@ -80,24 +79,16 @@ class TrainingSourceReader:
             if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) for value in values):
                 raise ValueError("action_values must contain numeric request-time values")
             current = context.get("current_state_context")
-            if not isinstance(current, dict) or len(current.get("tokens", ())) != 1:
-                raise ValueError("current_state_context must contain exactly one request state token")
             validate_state_feature_keys(current, self._state_layout)
             tokens = current.get("tokens")
-            if not isinstance(tokens, (list, tuple)):
-                raise TypeError("state context tokens must be a list")
+            if not isinstance(tokens, (list, tuple)) or len(tokens) != 1:
+                raise ValueError("current_state_context must contain exactly one request state token")
             current_tokens.append(tokens[0])
-            # 完整历史行只在 bank 构建时解析一次，这里只校验每步的字段元数据。
-            validate_state_feature_keys(context["state_history_context"], self._state_layout)
-        # 当前状态逐行验证元数据、一次转换数值，供编译分片批量读取；公开单样本入口仍独立读取。
-        self._current_states = self.state_matrix_from_tokens(current_tokens, dtype=torch.float32)
+        self._history = history
+        self._current_states = state_token_tensors(current_tokens, self._state_layout)
         self._skill_feature_names = derive_skill_feature_names(project.job)
-        self._history_markers = markers
         for marker in self._history_markers:
-            sample_idx = marker["step"] - 1
-            if (self._sample(sample_idx).get("step") != marker["step"]
-                    or self.history_length(sample_idx) < marker["after_history_length"]):
-                raise ValueError("history marker must reference an existing sample history prefix")
+            self.history_markers(marker["step"] - 1)
 
     @property
     def schema(self) -> TrainingSchema:
@@ -155,7 +146,12 @@ class TrainingSourceReader:
         return dict(label) if isinstance(label, dict) else {}
 
     def history_length(self, sample_idx: int) -> int:
-        return len(self._history_rows(sample_idx))
+        return len(self._sample_context(sample_idx)["skill_history_context"])
+
+    def history_rows(self):
+        """借用已校验的技能与执行统计，只将最终前缀中的状态向量化一次。"""
+        skills, states, metrics = self._history
+        return skills, state_token_tensors(states, self._state_layout), metrics
 
     @property
     def history_marker_bank(self) -> tuple[dict[str, object], ...]:
@@ -164,64 +160,10 @@ class TrainingSourceReader:
 
     def history_markers(self, sample_idx: int) -> tuple[dict[str, object], ...]:
         """返回当前样本已发生的独立标记，保留同长度历史之间的事件边界。"""
-        sample = self._sample(sample_idx)
-        markers = tuple(dict(marker) for marker in self._history_markers if marker["step"] <= sample_idx + 1)
-        if markers and (sample.get("step") != sample_idx + 1
-                        or markers[-1]["after_history_length"] > self.history_length(sample_idx)):
-            raise ValueError("history marker must reference the sample history prefix")
-        return markers
-
-    def history_delta(
-        self,
-        sample_idx: int,
-        start: int,
-        *,
-        copy_rows: bool = True,
-    ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-        """返回该样本从 ``start`` 开始新增的技能与状态历史。
-
-        绝对时间队列下，相邻决策可能共享同一段已生效历史，也可能在两个决策间
-        一次结算多条事件；compiled bank 因此按实际新增行构建，不能再按样本号取尾。
-        """
-        rows = self._history_rows(sample_idx)
-        context = self._sample_context(sample_idx)
-        state_context = context.get("state_history_context", {})
-        tokens = state_context.get("tokens", []) if isinstance(state_context, dict) else []
-        if len(rows) != len(tokens):
-            raise ValueError(
-                "skill/state history length mismatch: "
-                f"sample={sample_idx} skills={len(rows)} states={len(tokens)}"
-            )
-        if not 0 <= start <= len(rows):
-            raise ValueError(
-                f"history delta start out of range: sample={sample_idx} "
-                f"start={start} length={len(rows)}"
-            )
-        delta_tokens = tokens[start:]
-        if not all(isinstance(token, dict) for token in delta_tokens):
-            raise ValueError(f"history state delta must contain mappings: sample={sample_idx}")
-        # bank 构建只读冻结行，直接借用引用，避免每步复制整个历史前缀。
-        if not copy_rows:
-            return rows[start:], delta_tokens
-        return (
-            [dict(row) for row in rows[start:]],
-            [dict(token) for token in delta_tokens],
+        return visible_history_markers(
+            self._history_markers, sample_idx,
+            step=self._sample(sample_idx).get("step"), history_length=self.history_length(sample_idx),
         )
-
-    def history_execution_metrics(self, sample_idx: int):
-        """真实执行统计与模型状态分离，顺序与技能历史一一对应。"""
-        state_context = self._sample_context(sample_idx)["state_history_context"]
-        metrics = state_context.get("execution_metrics")
-        if not isinstance(metrics, list) or len(metrics) != self.history_length(sample_idx):
-            raise ValueError(f"history execution metrics length mismatch: sample={sample_idx}")
-        return metrics
-
-    def state_matrix_from_tokens(self, tokens, *, dtype):
-        """把已经选好的状态 token 批量转为向量；供增量历史 bank 一次性构建。"""
-        if dtype != torch.float32:
-            raise ValueError("raw state matrices require FP32 before delta encoding")
-        context = {group.feature_keys_field: group.feature_keys for group in self._state_layout.groups}
-        return read_state_tokens({**context, "tokens": tokens}, self._state_layout)
 
     def action_legal_mask_batch(self, start: int, end: int):
         indices = self._sample_range(start, end)
@@ -235,11 +177,6 @@ class TrainingSourceReader:
         return torch.tensor(
             [self._sample_context(index)["action_values"] for index in indices], dtype=dtype,
         ).reshape(end - start, self.num_actions)
-
-    def current_state_matrix(self, sample_idx: int, *, dtype):
-        if dtype != torch.float32:
-            raise ValueError("raw state matrices require FP32 before delta encoding")
-        return read_state_tokens(self._sample_context(sample_idx)["current_state_context"], self._state_layout)
 
     def current_state_batch(self, start: int, end: int, *, dtype):
         if dtype != torch.float32:
@@ -306,31 +243,36 @@ class TrainingSourceReader:
             raise TypeError(f"training sample {sample_idx} context must be a mapping")
         return context
 
-    def _history_rows(self, sample_idx: int) -> list[dict[str, object]]:
-        rows = self._sample_context(sample_idx).get("skill_history_context", [])
-        if not isinstance(rows, list):
-            raise TypeError("skill_history_context must be a list")
-        return rows
+
+def _checked_history(context, previous, sample_idx):
+    """校验只追加的三组历史，末次观测即完整 bank 的原料。"""
+    state = context["state_history_context"]
+    current = (context.get("skill_history_context"), state.get("tokens"), state.get("execution_metrics"))
+    start = len(previous[0])
+    if not isinstance(current[0], list):
+        raise TypeError("skill_history_context must be a list")
+    length = len(current[0])
+    if length < start:
+        raise ValueError(f"training history length moved backwards: sample={sample_idx}")
+    for field, old, rows in zip(("skill", "state", "execution_metrics"), previous, current, strict=True):
+        if not isinstance(rows, list) or len(rows) != length:
+            raise ValueError(f"training history length mismatch: sample={sample_idx} field={field}")
+        # 原生增量复用行引用。正常路径用列表比较，仅在报错时定位首条变动。
+        if rows[:start] != old:
+            index = next(i for i, row in enumerate(old) if row != rows[i])
+            raise ValueError(f"training history prefix changed: sample={sample_idx} row={index} field={field}")
+        if not all(isinstance(row, dict) for row in rows[start:]):
+            raise TypeError(f"{field} history rows must contain mappings")
+    return current
 
 
-def _build_training_source_schema(payload: dict[str, object]) -> TrainingSchema:
-    samples = payload["samples"]
-    assert isinstance(samples, list) and samples
-    first_sample = samples[0]
-    if not isinstance(first_sample, dict):
-        raise TypeError("first training sample must be a mapping")
-    first_context = first_sample.get("context")
-    if not isinstance(first_context, dict):
-        raise TypeError("first training sample context must be a mapping")
-    require_version(first_context.get("schema_version"), CANONICAL_CONTEXT_SCHEMA_VERSION, "canonical context schema")
-
+def _build_training_source_schema(first_context, fight_scene_context) -> TrainingSchema:
     context_schema = build_output_context_schema_metadata(first_context)
     history_state_keys = context_schema["state_history_feature_keys"]
     current_state_keys = context_schema["current_state_feature_keys"]
     if history_state_keys != current_state_keys:
         raise ValueError("state history and current state feature keys must match")
 
-    fight_scene_context = payload.get("fight_scene_context", {})
     if not isinstance(fight_scene_context, dict):
         fight_scene_context = {}
     scene_windows = []

@@ -246,9 +246,11 @@ impl<P: Clone + PartialEq> Timeline<P> {
     }
 
     pub fn next_scheduled_event_time(&self) -> Option<f64> {
-        self.events
-            .first_key_value()
-            .map(|(order, _)| order.timestamp.0)
+        [self.events.keys().next(), self.settlements.keys().next()]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|order| order.timestamp.0)
     }
 
     pub fn schedule(&mut self, mut event: TimelineEvent<P>) -> Result<TimelineEvent<P>, String> {

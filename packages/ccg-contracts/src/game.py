@@ -324,6 +324,9 @@ def load_project_config(
         system_config_path=resolve_project_path(runtime["system_config"]),
         job_config_path=resolve_project_path(paths[tag]),
     )
+    job = _build_job_config(read_yaml(settings.job_config_path))
+    if job.key != tag:
+        raise ValueError(f"loaded config job {job.key!r} != requested {tag!r}")
     return ProjectConfig(
         name=payload["project"]["name"],
         version=str(payload["project"]["version"]),
@@ -338,7 +341,7 @@ def load_project_config(
             max_mp=int(payload["engine_resources"]["max_mp"])
         ),
         system=_build_system_config(read_yaml(settings.system_config_path)),
-        job=_build_job_config(read_yaml(settings.job_config_path)),
+        job=job,
     )
 
 

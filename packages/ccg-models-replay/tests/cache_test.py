@@ -195,7 +195,7 @@ def test_default_replay_uses_saved_contract_without_recompiling(
     )
     if action_drift is not None:
         changed = _changed_actions(saved_actions, action_drift)
-        monkeypatch.setattr(ActionSpace, "from_job_tag", lambda _job: changed)
+        monkeypatch.setattr(ActionSpace, "from_job_tag_with_vocab", lambda job: (changed, SkillVocab.build_from_job_tag(job)))
     config = config_module.load_replay_config(
         checkpoint=checkpoint, backend=backend, onnx_package=package,
         scene_mode="cache", device="cpu", use_kv_cache=False,
@@ -219,10 +219,11 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
     )
     from ccg_data.dataset import TrainingDataset
     from ccg_fflogs_convert.cache import compiler
-    from ccg_training.bc.dataloaders import _build_dataset
+    from ccg_training.bc.dataloaders import build_dataloaders
 
     root, cache_dir, create = scene_cache
     source = create("FRU/90-100/saved.json.br")
+    validation = create("VAL/FRU/val.json.br")
     saved_actions = ActionSpace.from_job_tag("black_mage")
     normalizer = Normalizer()
     normalizer.ensure_job_resources("black_mage")
@@ -233,11 +234,15 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
         cache_shard_size=768, cache_max_shards=2,
         compiled_cache_shard_size=768, compiled_cache_max_shards=2,
         model=SimpleNamespace(context_capacity=17, history_reset_keep=2),
+        mtp=SimpleNamespace(enabled=False),
     )
     before = {path: path.read_bytes() for path in cache_dir.rglob("*.pt")}
-    monkeypatch.setattr(ActionSpace, "from_job_tag", lambda _job: changed)
+    monkeypatch.setattr(ActionSpace, "from_job_tag_with_vocab", lambda job: (changed, SkillVocab.build_from_job_tag(job)))
     with pytest.raises(FileNotFoundError, match="cache not found or stale"):
-        _build_dataset([source], config, normalizer, torch.int32, torch.float32, cache_dir)
+        build_dataloaders(
+            [source], config, validation_paths=[validation], cache_dir=cache_dir,
+            int_dtype=torch.int32, float_dtype=torch.float32,
+        )
     with pytest.raises(FileNotFoundError, match="训练缓存缺失或已过期"):
         select_prepared_training_sources(
             root, job_tag="black_mage", max_files=1, cache_dir=cache_dir,
@@ -256,7 +261,7 @@ def test_model_cache_prepare_reuses_saved_actions_and_training_rejects_drift(sce
     assert compiled == [source]
 
     # checkpoint caller 提供保存的契约后，不应重新读取当前动作配置或启动转换器。
-    monkeypatch.setattr(ActionSpace, "from_job_tag", lambda _job: pytest.fail("已有模型兼容缓存不应重建动作空间"))
+    monkeypatch.setattr(ActionSpace, "from_job_tag_with_vocab", lambda _job: pytest.fail("已有模型兼容缓存不应重建动作空间"))
     monkeypatch.setattr(compiler, "_compile_raw_source_worker", lambda *_a, **_kw: pytest.fail("不应补编译"))
     store = ReplayCacheStore(max_shards=2)
     kwargs = {"job_tag": "black_mage", "normalizer": normalizer, "expected_action_space": saved_actions,
@@ -319,7 +324,7 @@ def test_model_cache_recompile_rejects_current_actions_before_writing(scene_cach
                        action_is_gcd=changed.action_is_gcd, num_actions=len(changed.action_keys))
         write_pt(manifest, payload)
     before = {path: path.read_bytes() for path in cache_dir.rglob("*.pt")}
-    monkeypatch.setattr(ActionSpace, "from_job_tag", lambda _job: changed)
+    monkeypatch.setattr(ActionSpace, "from_job_tag_with_vocab", lambda job: (changed, SkillVocab.build_from_job_tag(job)))
     monkeypatch.setattr(compiler, "InProcessEngine", lambda *_a, **_kw: pytest.fail("应在启动引擎前拒绝"))
     monkeypatch.setattr(compiler, "_compile_raw_source_worker", lambda *_a, **_kw: pytest.fail("应在写 cache 前拒绝"))
     config = SimpleNamespace(scene_json_path=source, cache_dir=cache_dir, cache_shard_size=768, cache_max_shards=2)
@@ -346,7 +351,7 @@ def test_model_cache_reuses_complete_vocab_without_current_yaml(scene_cache, mon
     engine = SimpleNamespace(job_tag="black_mage", capacity=2)
     before = {path: path.read_bytes() for path in cache_dir.rglob("*.pt")}
     monkeypatch.setattr(SkillVocab, "build_from_job_tag", lambda *_a, **_kw: pytest.fail("兼容缓存不读取当前词表 YAML"))
-    monkeypatch.setattr(ActionSpace, "from_job_tag", lambda *_a, **_kw: pytest.fail("兼容缓存不重建动作空间"))
+    monkeypatch.setattr(ActionSpace, "from_job_tag_with_vocab", lambda *_a, **_kw: pytest.fail("兼容缓存不重建动作空间"))
     store = ReplayCacheStore(max_shards=2)
     kwargs = {"job_tag": "black_mage", "normalizer": normalizer, "expected_action_space": saved_actions,
                   "expected_skill_vocab": saved_vocab, "engine": engine}

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use fight_engine::config::{PolicyActionRegistry, ResourceValue, SkillBook};
+use fight_engine::config::{PolicyActionRegistry, ResourceValue};
 use fight_engine::engine::ActionRequest;
 use fight_engine::engine::replay::{ReplayStateCache, run_action_sequence, run_random_sequence};
 use fight_engine::engine::sessions::{SimulationEngine, SimulationSession};
@@ -95,9 +95,8 @@ fn session_state(session: &SimulationSession) -> Value {
 
 fn create_engine(baseline: &Value, capacity: usize) -> Arc<SimulationEngine> {
     let rules = rules(baseline, None);
-    let book = SkillBook::from_project_config(rules.project()).unwrap();
-    let root = project_root();
-    let registry = Arc::new(PolicyActionRegistry::load(root, &book).unwrap());
+    let registry =
+        Arc::new(PolicyActionRegistry::load(project_root(), rules.skill_book()).unwrap());
     SimulationEngine::new(rules, registry, crate::policy::timing(), capacity).unwrap()
 }
 

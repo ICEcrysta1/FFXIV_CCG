@@ -211,12 +211,12 @@ def test_dense_planning_splits_on_changed_scene_state_and_death(tmp_path):
     dataset = make_dataset([path], mtp_depth=2)
     reader, = dataset.iter_source_readers()
     shard, = dataset.compiled_shard_indices()
-    assert dataset.supervision_windows(shard) == (range(6),)
+    assert dataset.supervision_windows()[0] == (range(6),)
     reader.sample(1)["scene_vectors"].zero_()
     reader.sample(3)["current_state_skill_state"][0] += 1
-    assert dataset.supervision_windows(shard) == (range(1), range(1, 2), range(2, 4), range(4, 6))
+    assert dataset.supervision_windows()[0] == (range(1), range(1, 2), range(2, 4), range(4, 6))
     reader._history_markers = ({"token": "<dead/>", "timestamp": 3.0, "step": 4, "after_history_length": 3},)
-    windows = dataset.supervision_windows(shard)
+    windows = dataset.supervision_windows()[0]
     assert windows == (range(1), range(1, 2), range(2, 3), range(3, 4), range(4, 6))
     batch = TrainingCollator()(dataset.__getitems__(list(windows)))
     assert batch["mtp_targets"].tolist() == [dataset[i]["mtp_targets"] for i in shard]

@@ -10,10 +10,8 @@ from dataclasses import asdict
 
 from ccg_config.project import SCHEMA_CONFIG_PATH
 from ccg_config.yaml import read_yaml
-from ccg_contracts.game import SkillDefinition, load_project_config
-from ccg_fflogs_convert.config import (
-    load_convert_fflogs_job_config,
-)
+from ccg_contracts.game import JobConfig, SystemConfig, load_project_config
+from ccg_fflogs_convert.config import load_convert_fflogs_job_config
 
 
 def build_conversion_config_dependencies(
@@ -23,11 +21,6 @@ def build_conversion_config_dependencies(
     """集中收集当前职业的转换依赖；不遍历配置目录或记录 YAML 文本。"""
     project = load_project_config(job_tag=job_tag)
     convert = load_convert_fflogs_job_config(job_tag)
-    system = asdict(project.system)
-    system["skills"] = _skill_dependencies(project.system.skills)
-    job = asdict(project.job)
-    job.pop("name")
-    job["skills"] = _skill_dependencies(project.job.skills)
     return {
         "convert_fflogs.movement_detection": asdict(convert.movement_detection),
         "convert_fflogs.gcd_detection": asdict(convert.gcd_detection),
@@ -35,8 +28,8 @@ def build_conversion_config_dependencies(
             "timing": asdict(project.engine_timing),
             "resources": asdict(project.engine_resources),
         },
-        "system": system,
-        f"job.{job_tag}": job,
+        "system": _skill_dependencies(project.system),
+        f"job.{job_tag}": _skill_dependencies(project.job),
         "schema": _schema_dependencies(),
         # 控制动作的声明顺序参与词表行号分配，必须保留为有序列表。
         "policy_actions": [
@@ -50,15 +43,18 @@ def build_conversion_config_dependencies(
     }
 
 
-def _skill_dependencies(skills: tuple[SkillDefinition, ...]) -> dict[str, object]:
-    """技能名称只用于展示；value 会写入动作监督，仍须参与检测。"""
-    return {
-        skill.key: {
-            **{key: value for key, value in asdict(skill).items() if key not in {"key", "name", "kind"}},
-            "kind": skill.kind.value,
+def _skill_dependencies(config: SystemConfig | JobConfig) -> dict[str, object]:
+    """职业和技能名称只用于展示，技能以稳定的 key 参与比较。"""
+    values = asdict(config)
+    values.pop("name", None)
+    values["skills"] = {
+        skill["key"]: {
+            key: value.value if key == "kind" else value
+            for key, value in skill.items() if key not in {"key", "name"}
         }
-        for skill in skills
+        for skill in values["skills"]
     }
+    return values
 
 
 def _schema_dependencies() -> dict[str, object]:

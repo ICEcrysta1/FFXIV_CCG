@@ -26,14 +26,11 @@ def run(args: argparse.Namespace) -> None:
     max_files = args.max_files if args.max_files is not None else config.max_files
     if max_files is not None and max_files < 1:
         raise ValueError("--max-files must be >= 1")
-    # 把最终生效的上限写回 RunConfig，checkpoint 里的 run_config 才能记录真实训练语料规模。
     config = replace(
         config, job_tag=job_tag, model_variant=model_variant,
         raw_data_dir=args.raw_data_dir if args.raw_data_dir is not None else config.raw_data_dir,
         max_files=max_files,
     )
-    if args.force_resume_data_mismatch and args.resume is None:
-        raise ValueError("--force-resume-data-mismatch requires --action resume")
     if config.pps.enabled:
         decision_clock()
     logger.info(
@@ -51,7 +48,6 @@ def run(args: argparse.Namespace) -> None:
         learning_rate=args.learning_rate,
         device_name=resolve_policy_device(args.device),
         resume_path=args.resume,
-        force_resume_data_mismatch=args.force_resume_data_mismatch,
     )
     spec = result["data_spec"]
     logger.info(

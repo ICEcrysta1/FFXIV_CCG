@@ -51,7 +51,7 @@ FFXIV_CCG/
 ├── docs/                                             项目文档目录；agents/ 面向智能体，其他文件保留使用说明与时间戳分析记录
 │   ├── agents/                                       智能体按任务查阅的项目目录与职责说明
 │   │   ├── grpo.md                                   GRPO 后训练目录与职责
-│   │   ├── tests.md                                  Rust、Python 与 Node 测试目录及覆盖职责
+│   │   ├── tests.md                                  Rust 和 Python 测试目录及覆盖职责
 │   │   ├── common.md                                 共享组件、配置、数据目录及仓库公共文件
 │   │   ├── fight-engine.md                           Rust 核心、职业和原生绑定及状态机运行边界
 │   │   ├── tools.md                                  统一命令行、数据下载、转换、回放、模型分析、导出、TensorBoard 服务及共享运行工具
@@ -75,7 +75,7 @@ FFXIV_CCG/
 │   │   │   ├── json.py                               读写 UTF-8 JSON 和 JSONL 记录，按落盘字节计算部署证据哈希
 │   │   │   ├── json_br.py                            识别、读取和原子写入 Brotli 压缩的 JSON 数据集
 │   │   │   ├── onnx.py                               按路径加载 ONNX 图或会话，原子保存导出的模型和图
-│   │   │   ├── project.py                            解析项目路径和根目录 .env，读取职业、模型变体、并发与端口设置，缓存共享 schema
+│   │   │   ├── project.py                            解析项目路径和根目录 .env，读取职业、模型变体、并发与端口设置，提供共享数值解析和 schema 缓存
 │   │   │   ├── pt.py                                 按路径读取 PT 文件以支持 mmap，通过临时文件流原子写入权重、缓存与训练状态
 │   │   │   ├── versions.py                           集中定义文件格式、引擎、数据、模型和部署契约版本，校验版本与缓存格式
 │   │   │   └── yaml.py                               安全读写 UTF-8 YAML，校验根节点为映射并将空文档转为空字典
@@ -84,41 +84,41 @@ FFXIV_CCG/
 │   │   ├── pyproject.toml                            将 ccg_contracts 映射到 src/，依赖 ccg-config 读取配置文件和共享 schema
 │   │   ├── src/
 │   │   │   ├── __init__.py                           轻量契约包入口
-│   │   │   ├── action_space.py                       启用技能与 policy 动作的固定输出顺序、词表行映射和 GCD 类型元数据
+│   │   │   ├── action_space.py                       用同一份职业配置构建动作空间和技能词表，确定输出顺序、词表行映射与 GCD 类型
 │   │   │   ├── context_fields.py                     数据读取、合批、编码和 ONNX 共用的张量字段、类型、逻辑轴及填充值
 │   │   │   ├── data_spec.py                          从保存的 StateFeatureLayout 推导并核验基础/合并宽度和动作规格
 │   │   │   ├── game.py                               装配系统、职业、技能和策略控制动作配置，校验职业资源和决策时序，构建 SkillBook 索引
 │   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
 │   │   │   ├── output.py                             canonical 输出字段、状态快照和向量分组元数据
-│   │   │   ├── policy.py                             合并职业与模型变体清单，校验模型参数，解析运行设置、设备和数据与产物目录
+│   │   │   ├── policy.py                             合并模型清单，独立解析数据目录、训练配额和分片参数，提供模型、设备与产物目录配置
 │   │   │   ├── policy_actions.py                     解析并校验策略控制动作定义
 │   │   │   ├── precision.py                          解析精度别名，校验缓存类型、checkpoint 参数精度和 FP32 边界
 │   │   │   ├── repetition.py                         解析训练与 checkpoint 的连续重复动作惩罚配置
 │   │   │   ├── scene.py                              场景窗口键、滑步时长、字段模板、团辅来源和时间列索引校验
-│   │   │   ├── schema.py                             训练样本、场景窗口、状态字段、快照顺序与死亡标记校验，恢复缓存和 checkpoint 中的训练结构
+│   │   │   ├── schema.py                             训练样本、场景窗口、状态字段与快照顺序，按决策步确定死亡标记的可见范围，恢复缓存和 checkpoint 中的训练结构
 │   │   │   ├── skill_vocab.py                        正式技能与 policy 动作组成的模型技能词表
 │   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
-│   │   │   └── training.py                           定义 BC 运行参数、MTP 深度和权重、可选技能价值偏好、PPS 与诊断配置，按梯度精度确定权重精度
+│   │   │   └── training.py                           定义 BC 运行参数和验证配额解析，管理 MTP、价值偏好、PPS 与诊断配置，按梯度精度确定权重精度
 │   │   └── tests/                                    职业、策略、优化器、监控与输入输出契约测试
 │   ├── ccg-data/                                     uv 工作区成员，负责训练数据选择、缓存读写格式、样本合批和模型输入编码
 │   │   ├── pyproject.toml                            声明配置、契约、运行工具和 ccg-kernels 依赖
 │   │   ├── src/
 │   │   │   ├── cache/                                转换、训练和回放共享的数据来源与缓存格式
 │   │   │   │   ├── __init__.py                       轻量包入口
-│   │   │   │   ├── compiled_cache.py                 校验缓存签名、分片和 FP32 特征，读取 FP64 时间线，按决策顺序取跨片标签并在死亡或战斗结束时截断
+│   │   │   │   ├── compiled_cache.py                 按相对目录和日志名定位清单，按读取实例隔离历史库和分片，读取 FP64 时间线、跨片监督窗口与后续标签
 │   │   │   │   ├── prepared_sources.py               BC 与 GRPO 共享的只读训练数据选择器，并按验证副本固定配额校验 VAL compiled cache；训练进程不编译
 │   │   │   │   ├── scene_source.py                   为模型分析与回放选择可读的高百分位参考场景，逐片验证样本
 │   │   │   │   └── source_selection.py               隔离训练目录和 VAL，按副本均分配额，按百分位区间选择训练文件并确定补位顺序
 │   │   │   ├── encoding/                             模型外的输入编码与历史窗口
 │   │   │   │   ├── __init__.py                       轻量包入口
 │   │   │   │   ├── context_encoding.py               窗口提取、绝对状态编码、时间重锚与场景裁剪，使用共享归一化算子
-│   │   │   │   ├── history_window.py                 完整历史游标到分段窗口长度的纯函数；场景、状态／动作和死亡事件共享预算，超限保留最近 K 条动作后重新累积
+│   │   │   │   ├── history_window.py                 按统一上下文预算计算重置和裁剪后的历史窗口，定位窗口内的死亡标记
 │   │   │   │   ├── normalization.py                  加载输入归一化配置，检查各字段的缩放尺度是否为有效 FP32 值
 │   │   │   │   ├── normalizer.py                     字段缩放规则、时间尺度、职业单位和技能充能上限，调用共享 FP32 归一化算子
 │   │   │   │   └── state_features.py                 canonical 状态的唯一 reader 与编码后唯一拼接器；拒绝错序、非有限值和非二值可用性
 │   │   │   ├── __init__.py                           轻量包入口
 │   │   │   ├── collator.py                           按窗口合并历史和场景，用窗口内标签和窗口末尾的后续标签构造逐决策 MTP 目标
-│   │   │   ├── dataset.py                            校验缓存与词表，按场景、重置边界和连续历史前缀划分监督窗口
+│   │   │   ├── dataset.py                            校验缓存与词表，按整场连续历史前缀、场景和重置边界规划监督窗口，允许同一窗口跨存储分片
 │   │   │   └── sampler.py                            训练和验证均按密集窗口合批，每轮覆盖每个决策一次。训练按轮洗牌，续训恢复洗牌顺序，验证保留原始顺序
 │   │   └── tests/                                    选择、缓存、编码、数据集、合批与采样测试
 │   ├── ccg-fflogs-convert/                           uv 工作区成员，负责 FFLogs 日志转换、回放和训练缓存编译
@@ -216,7 +216,7 @@ FFXIV_CCG/
 │   │   ├── pyproject.toml                            将 ccg_models 映射到 src/，声明配置、契约、数据与算子依赖
 │   │   ├── src/
 │   │   │   ├── __init__.py                           轻量包入口，不初始化 PyTorch
-│   │   │   ├── checkpoint.py                         解析轮次和数据份数，核对输入契约、模型配置、数据规格和词表行数，严格加载推理权重
+│   │   │   ├── checkpoint.py                         解析轮次，核对输入契约、模型配置、数据规格和词表行数，加载推理权重
 │   │   │   ├── input_contract.py                     输入契约、残差结构、schema 与归一化规则的序列化和恢复
 │   │   │   ├── input_encoder.py                      场景、状态、技能和死亡标记的 FP32 投影与交错布局，支持投影前压紧有效行
 │   │   │   ├── model.py                              组装因果策略模型与独立动作头，调度训练、逐轨迹 KV 缓存推理和逐层分析，按真实动作统计 GCD 和 oGCD 命中，训练与验证时为 MTP 右移标签并共享技能嵌入和动作头

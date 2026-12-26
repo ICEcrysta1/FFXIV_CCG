@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing
 
+from ccg_contracts.game import SkillBook, load_project_config
 from ccg_fflogs_convert.config import (
     DEFAULT_DOWNTIME_GAP_SECONDS,
     load_convert_fflogs_job_config,
@@ -76,9 +78,7 @@ def convert_report_payload(
 def convert_report_to_training_payload(
     report_payload: dict[str, object],
     *,
-    backend,
-    project_config,
-    skill_book,
+    engine,
     source_id: int,
     encounter_name: str | None,
     report_code: str,
@@ -87,11 +87,12 @@ def convert_report_to_training_payload(
     downtime_gap_seconds: float = DEFAULT_DOWNTIME_GAP_SECONDS,
 ) -> tuple[dict[str, object] | None, Counter[tuple[int, str]]]:
     """直接把一份原始 FFLogs payload 转成最终训练样本。"""
+    project = load_project_config(job_tag=engine.job_tag)
     fight_payload, ignored_skill_counts = convert_report_payload(
         report_payload,
-        job_tag=backend.job_tag,
-        project_config=project_config,
-        skill_book=skill_book,
+        job_tag=engine.job_tag,
+        project_config=project,
+        skill_book=SkillBook.from_project_config(project),
         source_id=source_id,
         encounter_name=encounter_name,
         report_code=report_code,
@@ -102,9 +103,9 @@ def convert_report_to_training_payload(
     if fight_payload is None:
         return None, ignored_skill_counts
 
-    backend.init(
-        actual_base_gcd=float(fight_payload["gcd_time"]),
-        fight_remaining=float(fight_payload.get("duration", 0.0)),
-        initial_timestamp=0.0,
-    )
-    return build_training_samples(backend, fight_payload), ignored_skill_counts
+    with closing(engine.create_backend(
+        max_history=None,
+        actual_base_gcd=fight_payload["gcd_time"],
+        fight_remaining=fight_payload["duration"],
+    )) as backend:
+        return build_training_samples(backend, fight_payload), ignored_skill_counts

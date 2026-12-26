@@ -83,7 +83,6 @@ def write_compiled_cache_stream(
             "action_is_gcd": tuple(reader.action_is_gcd),
             "vocab_signature": vocab_signature,
             "shard_size": int(shard_size),
-            "history_bank_id": str(cache_path.resolve()),
             "shard_files": shard_files,
             # 历史 bank 按 source 只保存一份；样本自身只保留 end/length 引用。
             "history_bank": history_bank,

@@ -12,7 +12,11 @@ from ccg_contracts.context_fields import (
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
-from .encoding.history_window import fit_history_suffix_length, visible_scene_count
+from .encoding.history_window import (
+    fit_history_suffix_length,
+    history_dead_positions,
+    visible_scene_count,
+)
 
 
 class TrainingCollator:
@@ -72,15 +76,18 @@ class TrainingCollator:
             ),
             "action_values": torch.stack([sample["action_values"] for sample in decisions]),
         }
-        if "mtp_targets" in decisions[0]:
+        if dense:
+            batch.update(_decision_layout(windows))
+        elif "mtp_targets" in decisions[0]:
             batch["mtp_targets"] = torch.tensor(
                 [sample["mtp_targets"] for sample in decisions], dtype=self._index_dtype,
             )
-        if dense:
-            batch.update(_decision_layout(windows))
         history_lengths = [int(sample["history_length"]) for sample in windows]
         scene_lengths = [sample["scene_abs_values"].shape[0] for sample in windows]
-        dead_positions = [_history_dead_positions(sample) for sample in windows]
+        dead_positions = [
+            history_dead_positions(sample.get("_history_markers", ()), sample["history_end"] - 1, length)
+            for sample, length in zip(windows, history_lengths)
+        ]
         for field in CURRENT_STATE_RAW_FIELDS:
             key = field.name
             batch[key] = torch.stack([sample[key] for sample in windows])
@@ -170,20 +177,18 @@ def _build_length_mask(lengths: list[int]):
 
 def _merge_history_banks(samples: list[dict[str, object]]):
     """按显式 source bank ID 合并；同 source 即使样本被复制也只合并一次。"""
-    groups: dict[str, int] = {}
+    groups: dict[object, int] = {}
     ordered: list[dict[str, object]] = []
     sample_offsets: list[int] = []
     total_rows = 0
     bank_keys = tuple(field.name for field in ENCODING_BANK_FIELDS)
     for sample in samples:
-        bank = {key: sample[f"history_bank_{key}"] for key in bank_keys}
-        bank_id = sample.get("history_bank_id")
-        if bank_id is None or not str(bank_id):
-            raise ValueError("compact history sample is missing history_bank_id")
-        offset = groups.get(str(bank_id))
+        bank_id = sample["history_bank_id"]
+        offset = groups.get(bank_id)
         if offset is None:
+            bank = {key: sample[f"history_bank_{key}"] for key in bank_keys}
             offset = total_rows
-            groups[str(bank_id)] = offset
+            groups[bank_id] = offset
             ordered.append(bank)
             total_rows += bank["skill_ids"].shape[0]
         sample_offsets.append(offset)
@@ -207,14 +212,3 @@ def _compact_history_action_keys(sample: dict[str, object]) -> list[str]:
     end = int(sample["history_end"])
     length = int(sample["history_length"])
     return [str(key) for key in bank_keys[end - length : end]]
-
-
-def _history_dead_positions(sample: dict[str, object]) -> list[int]:
-    """窗口首尾边界均保留；随机裁短后依据最终动作窗口重新定位。"""
-    end = int(sample["history_end"]) - 1
-    start = end - int(sample["history_length"])
-    return [
-        int(marker["after_history_length"]) - start
-        for marker in sample.get("_history_markers", ())
-        if start <= int(marker["after_history_length"]) <= end
-    ]

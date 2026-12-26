@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import logging
-from itertools import islice
+from collections.abc import Callable
 from pathlib import Path
 
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.policy import PolicyRunConfig, resolve_policy_cache_dir
-from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
 from ..encoding.normalizer import Normalizer
@@ -19,7 +18,6 @@ from .compiled_cache import (
     load_compiled_cache_for_source,
 )
 from .source_selection import (
-    RawTrainingPathGroup,
     evenly_spaced_paths,
     select_training_raw_path_groups,
     select_validation_raw_path_groups,
@@ -28,8 +26,7 @@ from .source_selection import (
 logger = logging.getLogger(__name__)
 
 
-def _cached_groups(
-    groups: tuple[RawTrainingPathGroup, ...],
+def _cache_filter(
     *,
     job_tag: str,
     int_dtype,
@@ -37,12 +34,11 @@ def _cached_groups(
     cache_dir: Path,
     shard_size: int,
     max_shards: int,
-):
+) -> Callable[[Path], bool]:
     """只从原始候选定位缓存，每个 manifest 交给统一读取入口校验一次。"""
     normalizer = Normalizer()
     normalizer.ensure_job_resources(job_tag)
-    action_space = ActionSpace.from_job_tag(job_tag)
-    skill_vocab = SkillVocab.build_from_job_tag(job_tag)
+    action_space, skill_vocab = ActionSpace.from_job_tag_with_vocab(job_tag)
     shard_cache = CompiledShardCache(max_shards)
 
     def valid(source: Path) -> bool:
@@ -53,8 +49,7 @@ def _cached_groups(
         )
         return cached is not None and cached.num_samples > 0 and cached.job_tag == job_tag
 
-    for group in groups:
-        yield group, filter(valid, group.candidates)
+    return valid
 
 
 def load_training_sources(config: PolicyRunConfig) -> list[Path]:
@@ -92,11 +87,12 @@ def select_prepared_training_sources(
         raise FileNotFoundError(f"没有训练 JSON：{data_dir}")
     selected: list[Path] = []
     missing: list[str] = []
-    for group, candidates in _cached_groups(
-        groups, job_tag=job_tag, int_dtype=int_dtype, float_dtype=float_dtype,
+    valid = _cache_filter(
+        job_tag=job_tag, int_dtype=int_dtype, float_dtype=float_dtype,
         cache_dir=cache_dir, shard_size=shard_size, max_shards=max_shards,
-    ):
-        cached_paths = list(islice(candidates, group.target_count))
+    )
+    for group in groups:
+        cached_paths = group.select(valid)
         selected.extend(cached_paths)
         if len(cached_paths) < group.target_count:
             missing.append(f"{group.directory_name}: {len(cached_paths)}/{group.target_count}")
@@ -126,15 +122,16 @@ def select_prepared_validation_sources(
         raise FileNotFoundError(f"没有验证缓存目录：{validation_root}")
     selected: list[Path] = []
     shortages: list[str] = []
-    for group, candidates in _cached_groups(
-        groups, job_tag=job_tag, int_dtype=int_dtype, float_dtype=float_dtype,
+    valid = _cache_filter(
+        job_tag=job_tag, int_dtype=int_dtype, float_dtype=float_dtype,
         cache_dir=cache_dir, shard_size=shard_size, max_shards=max_shards,
-    ):
-        valid = list(candidates)
-        if len(valid) < group.target_count:
-            shortages.append(f"{group.directory_name}: {len(valid)}/{group.target_count}")
+    )
+    for group in groups:
+        cached_paths = list(filter(valid, group.candidates))
+        if len(cached_paths) < group.target_count:
+            shortages.append(f"{group.directory_name}: {len(cached_paths)}/{group.target_count}")
             continue
-        selected.extend(evenly_spaced_paths(valid, group.target_count))
+        selected.extend(evenly_spaced_paths(cached_paths, group.target_count))
     if shortages:
         raise FileNotFoundError(
             f"验证副本缓存不足：{validation_root} " + ", ".join(shortages)

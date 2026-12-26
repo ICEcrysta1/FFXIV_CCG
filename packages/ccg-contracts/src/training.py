@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .optimizer import OptimizerConfig
@@ -89,3 +90,11 @@ class RunConfig(PolicyRunConfig):
     def parameter_precision(self) -> str:
         """主干和输出头的参数精度与前向 autocast 精度分别保存。"""
         return PRECISION_FLOAT32 if self.fp32_gradients else self.precision
+
+
+def parse_validation_files(training: Mapping[str, object]) -> int:
+    """转换与 BC 共用验证集配额。"""
+    validation_files = training.get("validation_files", RunConfig.validation_files)
+    if isinstance(validation_files, bool) or not isinstance(validation_files, int) or validation_files < 1:
+        raise ValueError(f"training.validation_files must be a positive integer, got {validation_files!r}")
+    return validation_files

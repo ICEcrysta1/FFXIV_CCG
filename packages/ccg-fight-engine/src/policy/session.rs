@@ -156,31 +156,22 @@ impl PolicySession {
                 simulator.time()
             ));
         }
-        let action = self.available_action(action_key, simulator.decision_kind(self.timing))?;
         let model_state = simulator.capture_model_state()?;
-        self.record_observed(simulator, action, model_state)
-    }
-
-    pub(super) fn available_action(
-        &self,
-        action_key: &str,
-        phase: Option<ActionKind>,
-    ) -> Result<PolicyActionDefinition, String> {
-        let action = self.registry.get(action_key)?;
-        if phase != Some(action.kind) {
-            return Err(format!(
-                "{action_key} is unavailable in the current action window"
-            ));
-        }
-        Ok(action.clone())
+        self.record_observed(simulator, action_key, model_state)
     }
 
     pub(super) fn record_observed(
         &mut self,
         simulator: &mut Simulator,
-        action: PolicyActionDefinition,
+        action_key: &str,
         model_state: ModelStateSnapshot,
     ) -> Result<PolicyDecision, String> {
+        let action = self.registry.get(action_key)?;
+        if simulator.decision_kind(self.timing) != Some(action.kind) {
+            return Err(format!(
+                "{action_key} is unavailable in the current action window"
+            ));
+        }
         let before = simulator.get_state_without_history();
         let timestamp = before.time();
         let history_sequence = simulator.record_policy_decision(
@@ -189,7 +180,7 @@ impl PolicySession {
             &action.behavior,
         )?;
         let decision = PolicyDecision {
-            action,
+            action: action.clone(),
             timestamp,
             gcd_index: before.window.gcd_index(),
             state_after: simulator.get_state_without_history(),
@@ -240,8 +231,7 @@ impl PolicySession {
         simulator: &Simulator,
         history: HistoryWindow<'_>,
     ) -> Result<Value, String> {
-        let (mut context, _) =
-            self.build_context(simulator, simulator.decision_kind(self.timing), history)?;
+        let (mut context, _) = self.build_context(simulator, history)?;
         let deaths = simulator.window().deaths();
         if !deaths.is_empty() {
             context["history_markers"] = json!(deaths);
@@ -252,7 +242,6 @@ impl PolicySession {
     pub(super) fn build_context(
         &mut self,
         simulator: &Simulator,
-        phase: Option<ActionKind>,
         history: HistoryWindow<'_>,
     ) -> Result<(Value, ModelStateSnapshot), String> {
         let state = simulator.get_state();
@@ -382,6 +371,7 @@ impl PolicySession {
             trim(&mut merged, self.history_limit);
             &merged[..]
         };
+        let phase = simulator.decision_kind(self.timing);
         let mut output = cache.output.build_context(
             &state,
             &cache.action_keys,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ccg_contracts.training import RunConfig
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_data.sampler import ShardBatchSampler, build_batch_sampler
+from ccg_data.sampler import WindowBatchSampler, build_batch_sampler
 from ccg_fixtures.training_cache import (
     _TEST_TRAINING_PAYLOADS,
     make_demo_pt,
@@ -47,8 +47,8 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path)
         cache_dir=cache_dir,
     )
 
-    assert isinstance(train_loader.batch_sampler, ShardBatchSampler)
-    assert isinstance(val_loader.batch_sampler, ShardBatchSampler)
+    assert isinstance(train_loader.batch_sampler, WindowBatchSampler)
+    assert isinstance(val_loader.batch_sampler, WindowBatchSampler)
     assert all(reader.shard_size == config.compiled_cache_shard_size for reader in train_loader.dataset._readers)
     assert all(reader.shard_size == config.compiled_cache_shard_size for reader in val_loader.dataset._readers)
     training, validation = next(iter(train_loader)), next(iter(val_loader))
@@ -59,9 +59,9 @@ def test_training_dataloader_uses_shard_batch_sampler_after_precompile(tmp_path)
     assert validation["decision_rows"].tolist() == [0, 0]
 
 
-def test_shard_batch_sampler_keeps_batches_local_and_shuffles_each_epoch():
-    sampler = ShardBatchSampler(
-        [(0, 1, 2, 3), (4, 5, 6, 7)],
+def test_window_batch_sampler_shuffles_sources_and_windows_each_epoch():
+    sampler = WindowBatchSampler(
+        [[range(i, i + 1) for i in range(start, start + 4)] for start in (0, 4)],
         batch_size=2,
         seed=42,
         shuffle=True,
@@ -71,18 +71,17 @@ def test_shard_batch_sampler_keeps_batches_local_and_shuffles_each_epoch():
     second_epoch = list(sampler)
 
     assert len(sampler) == 4
-    assert sorted(index for batch in first_epoch for index in batch) == list(range(8))
-    assert all(len({index // 4 for index in batch}) == 1 for batch in first_epoch)
+    assert sorted(window.start for batch in first_epoch for window in batch) == list(range(8))
     assert first_epoch != second_epoch
-    assert first_epoch == [[7, 5], [6, 4], [3, 2], [0, 1]]
-    assert second_epoch == [[5, 4], [7, 6], [2, 0], [1, 3]]
+    assert [[window.start for window in batch] for batch in first_epoch] == [[7, 5], [6, 4], [3, 2], [0, 1]]
+    assert [[window.start for window in batch] for batch in second_epoch] == [[5, 4], [7, 6], [2, 0], [1, 3]]
     sampler.set_epoch(1)
     assert list(sampler) == second_epoch
 
 
 def test_dense_sampling_fills_across_shards_and_visits_each_decision_once():
     shards = [(range(3), range(3, 7)), (range(7, 10), range(10, 13))]
-    sampler = ShardBatchSampler(shards, batch_size=3, shuffle=True, seed=17)
+    sampler = WindowBatchSampler(shards, batch_size=3, shuffle=True, seed=17)
     batches = list(sampler)
     assert len(sampler) == len(batches) == 2
     assert list(map(len, batches)) == [3, 1]
@@ -92,15 +91,15 @@ def test_dense_sampling_fills_across_shards_and_visits_each_decision_once():
     assert list(sampler) == batches
 
 
-def test_build_batch_sampler_selects_by_shards():
+def test_build_batch_sampler_selects_windows():
     class Dataset:
-        shards = ()
+        windows = ()
 
-        def compiled_shard_indices(self):
-            return self.shards
+        def supervision_windows(self):
+            return self.windows
 
     dataset = Dataset()
     assert build_batch_sampler(dataset, batch_size=2, seed=1, shuffle=True) is None
-    dataset.shards = ((0, 1),)
+    dataset.windows = ((range(2),),)
     plain = build_batch_sampler(dataset, batch_size=2, seed=1, shuffle=False)
-    assert isinstance(plain, ShardBatchSampler)
+    assert isinstance(plain, WindowBatchSampler)

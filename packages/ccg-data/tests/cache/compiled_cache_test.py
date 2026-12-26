@@ -21,6 +21,7 @@ from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
     load_compiled_cache,
 )
+from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_data.sampler import build_batch_sampler
@@ -533,7 +534,7 @@ def test_validation_layout_maps_raw_to_cache(tmp_path):
     assert compiled.parent == tmp_path / ".cache" / "VAL" / "FRU"
 
 
-def test_compiled_cache_uses_shared_layout_and_keeps_source_identity(tmp_path):
+def test_compiled_cache_uses_only_source_layout_and_name(tmp_path):
     paths = [
         tmp_path / "raw/FRU/00-10/fight.json.br",
         tmp_path / "raw/FRU/90-100/fight.json.br",
@@ -542,8 +543,32 @@ def test_compiled_cache_uses_shared_layout_and_keeps_source_identity(tmp_path):
     outputs = [cache_path_for_source(tmp_path / ".cache", source) for source in paths]
     assert outputs[0].parent == outputs[2].parent == tmp_path / ".cache/FRU/00-10"
     assert outputs[1].parent == tmp_path / ".cache/FRU/90-100"
-    assert len({output.name for output in outputs}) == 3
-    assert all(output.name.endswith(".compiled.pt") for output in outputs)
+    assert {output.name for output in outputs} == {"fight.compiled.pt"}
+
+
+def test_moved_caches_keep_same_name_sources_separate_in_batch(tmp_path):
+    samples = []
+    for i, actions in enumerate((["fire_iii", "fire_iv"], ["blizzard_iii", "blizzard_iv"])):
+        root = tmp_path / str(i)
+        source = make_demo_pt(root, actions, fight_id="same")
+        cache = (root / ".cache").rename(root / "moved")
+        if i:
+            moved = tmp_path / "another" / "raw"
+            moved.parent.mkdir()
+            source = source.parent.rename(moved) / source.name
+        manifest = cache_path_for_source(cache, source)
+        payload = safe_torch_load(manifest)
+        assert {"source_path", "history_bank_id"}.isdisjoint(payload)
+        assert payload["shard_files"] == [f"{manifest.stem}.shard-00000.pt"]
+        dataset = TrainingDataset(
+            [source], expected_action_space=ActionSpace.from_job_tag("black_mage"),
+            normalizer=Normalizer(), job_tag="black_mage", context_capacity=64,
+            int_dtype=torch.int32, float_dtype=torch.float32, cache_dir=cache,
+        )
+        samples.append(dataset[1])
+    batch = TrainingCollator()(samples)
+    assert batch["label_action_key"] == ["fire_iv", "blizzard_iv"]
+    assert batch["history_ends"][1] > batch["history_ends"][0]
 
 
 @pytest.mark.parametrize("saved", [None, {"movement": {"speed": 0.5}}])

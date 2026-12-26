@@ -2,24 +2,23 @@
 
 from __future__ import annotations
 
-import logging
 import random
 from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 
 from ccg_contracts.data_spec import DataSpec
-from ccg_contracts.policy import ModelConfig
+from ccg_contracts.policy import ModelConfig, validate_policy_model_variant
 from ccg_contracts.training import RunConfig
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.serialization import safe_torch_load, stringify_paths, write_pt
-from ccg_models.checkpoint import (
-    checkpoint_data_counts,
-    checkpoint_epoch,
+from ccg_kernels.pytorch.serialization import (
+    read_checkpoint_metadata,
+    safe_torch_load,
+    stringify_paths,
+    write_pt,
 )
+from ccg_models.checkpoint import checkpoint_epoch
 from ccg_models.input_contract import ModelInputContract
-
-logger = logging.getLogger(__name__)
 
 _TRAINING_SUPERVISION = "dense"
 
@@ -83,7 +82,7 @@ def _validate_resume_optimizer(checkpoint_run_config: Mapping[str, object], conf
             f"checkpoint={saved_name!r} != current={current_optimizer['name']!r}; "
             f"{new_training_message}"
         )
-    # AdamW 不使用 Muon 参数；BC 恢复历史学习率与状态，权重衰减取当前配置。
+    # AdamW 不使用 Muon 参数。
     if saved_name == "adamw":
         return
     for field, current_value in current_optimizer.items():
@@ -99,12 +98,10 @@ def _validate_resume_checkpoint(
     checkpoint: Mapping[str, object],
     *,
     data_spec: DataSpec,
-    dataset,
     config: RunConfig,
     input_contract: ModelInputContract,
-    force_resume_data_mismatch: bool = False,
-) -> tuple[int, bool]:
-    """确保续训 checkpoint 与当前数据、模型和归一化契约完全一致。"""
+) -> int:
+    """校验模型输入和训练状态契约，返回已完成的轮次。"""
     checkpoint_data_spec = checkpoint.get("data_spec")
     if not isinstance(checkpoint_data_spec, Mapping):
         raise TypeError("resume checkpoint missing data_spec")
@@ -112,7 +109,7 @@ def _validate_resume_checkpoint(
 
     checkpoint_contract = ModelInputContract.from_checkpoint(checkpoint)
     checkpoint_contract.assert_matches_data_spec(data_spec)
-    checkpoint_contract.schema.assert_compatible_with(dataset.schema)
+    checkpoint_contract.schema.assert_compatible_with(input_contract.schema)
     checkpoint_contract.create_skill_vocab().assert_matches(
         input_contract.skill_vocab_entries, context="resume checkpoint",
     )
@@ -123,14 +120,7 @@ def _validate_resume_checkpoint(
         raise ValueError("resume checkpoint model config mismatch")
 
     if config.model_variant is not None:
-        checkpoint_model_variant = checkpoint.get("model_variant")
-        if not isinstance(checkpoint_model_variant, str) or not checkpoint_model_variant.strip():
-            raise ValueError("resume checkpoint missing model_variant")
-        if checkpoint_model_variant.strip() != config.model_variant:
-            raise ValueError(
-                "resume checkpoint model variant mismatch: "
-                f"{checkpoint_model_variant!r} != {config.model_variant!r}"
-            )
+        validate_policy_model_variant(checkpoint, config.model_variant, artifact_name="resume checkpoint")
 
     if checkpoint.get("training_supervision") != _TRAINING_SUPERVISION:
         raise ValueError(
@@ -168,18 +158,6 @@ def _validate_resume_checkpoint(
             "梯度精度变更需要开始新训练，不能使用 --action resume。"
         )
 
-    mismatch = False
-    counts = checkpoint_data_counts(checkpoint)
-    for key, saved in zip(("max_files", "validation_files"), counts, strict=True):
-        current = getattr(config, key)
-        if saved == current:
-            continue
-        mismatch = True
-        message = f"resume checkpoint {key} mismatch: checkpoint={saved!r} != current={current!r}"
-        if not force_resume_data_mismatch:
-            raise ValueError(message)
-        logger.warning("%s; force_resume_data_mismatch=True，使用当前数据份数。", message)
-
     checkpoint_precision = checkpoint.get("training_precision")
     if checkpoint_precision is not None and str(checkpoint_precision) != config.precision:
         raise ValueError("resume checkpoint training precision mismatch")
@@ -188,19 +166,7 @@ def _validate_resume_checkpoint(
     if not isinstance(checkpoint.get("optimizer_state_dict"), Mapping):
         raise TypeError("resume checkpoint missing optimizer_state_dict")
 
-    return checkpoint_epoch(checkpoint), mismatch
-
-
-def _restore_scheduler_state(scheduler, checkpoint: Mapping[str, object], *, completed_steps: int) -> None:
-    """恢复 scheduler；旧 checkpoint 没有 scheduler 时按已完成 batch 定位。"""
-    scheduler_state = checkpoint.get("scheduler_state_dict")
-    if isinstance(scheduler_state, Mapping):
-        scheduler.load_state_dict(dict(scheduler_state))
-        return
-
-    scheduler.last_epoch = int(completed_steps)
-    scheduler._step_count = max(1, int(completed_steps) + 1)
-    scheduler._last_lr = [group["lr"] for group in scheduler.optimizer.param_groups]
+    return checkpoint_epoch(checkpoint)
 
 
 def _metric_state_from_checkpoint(
@@ -232,9 +198,10 @@ def _restore_best_state(
     if isinstance(checkpoint.get("best_val_metrics"), Mapping):
         return _metric_state_from_checkpoint(checkpoint, pps_enabled=pps_enabled)
 
-    best_path = Path(resume_path).resolve().parent / "best.pt"
-    if best_path.is_file() and best_path != Path(resume_path).resolve():
-        best_checkpoint = _load_resume_checkpoint(best_path)
+    resume_path = resume_path.resolve()
+    best_path = resume_path.with_name("best.pt")
+    if best_path != resume_path and best_path.is_file():
+        best_checkpoint = read_checkpoint_metadata(best_path)
         restored = _metric_state_from_checkpoint(best_checkpoint, pps_enabled=pps_enabled)
         if restored[0] is not None:
             return restored
@@ -288,7 +255,6 @@ def _save_checkpoint(
     *,
     input_contract: ModelInputContract,
     scheduler=None,
-    best_key: tuple[float, float, float, float] | None = None,
     best_val_metrics: Mapping[str, float] | None = None,
 ) -> None:
     model_variant = getattr(config, "model_variant", None)
@@ -323,8 +289,6 @@ def _save_checkpoint(
         }
     if scheduler is not None:
         payload["scheduler_state_dict"] = scheduler.state_dict()
-    if best_key is not None:
-        payload["best_key"] = tuple(float(value) for value in best_key)
     if best_val_metrics is not None:
         payload["best_val_metrics"] = dict(best_val_metrics)
     write_pt(path, payload)

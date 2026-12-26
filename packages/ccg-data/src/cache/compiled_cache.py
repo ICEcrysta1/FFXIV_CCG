@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import math
+import pickle
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -28,9 +28,11 @@ from ccg_contracts.context_fields import (
 )
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.game import decision_timing
+from ccg_contracts.policy import PolicyRunConfig
 from ccg_contracts.schema import (
     TrainingSchema,
     read_history_markers,
+    visible_history_markers,
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.serialization import safe_torch_load
@@ -40,8 +42,8 @@ from ..encoding.normalizer import Normalizer
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CACHE_SHARD_SIZE = 512
-DEFAULT_CACHE_MAX_SHARDS = 8
+DEFAULT_CACHE_SHARD_SIZE = PolicyRunConfig.compiled_cache_shard_size
+DEFAULT_CACHE_MAX_SHARDS = PolicyRunConfig.compiled_cache_max_shards
 _TENSOR_COLUMNS = ("action_values", "action_legal_mask", *(field.name for field in CURRENT_STATE_RAW_FIELDS))
 _SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action_key", "raw_event_index")
 
@@ -167,10 +169,6 @@ class CompiledShardCache:
                 self._items.popitem(last=False)
             return loaded
 
-    def clear(self) -> None:
-        with self._lock:
-            self._items.clear()
-
     def __len__(self) -> int:
         with self._lock:
             return len(self._items)
@@ -198,10 +196,9 @@ class CompiledCacheReader:
     ):
         if not is_compiled_cache(payload):
             raise ValueError("unsupported compiled cache format")
-        self._cache_path = Path(cache_path)
         self._shard_cache = shard_cache
-        # 清单可在原路径重建。分片按读取实例隔离，避免命中旧清单留下的同名分片。
-        self._shard_cache_id = object()
+        # 清单可在原路径重建，分片和历史库都按读取实例隔离。
+        self.history_bank_id = object()
         self._schema = TrainingSchema.from_dict(payload["schema"])
         self._job_tag = str(payload["job_tag"])
         self._fight_id = str(payload.get("fight_id", ""))
@@ -210,8 +207,6 @@ class CompiledCacheReader:
             raise ValueError("compiled cache num_samples must be >= 0")
         self._num_actions = int(payload["num_actions"])
         self._skill_feature_names = tuple(payload["skill_feature_names"])
-        if "time_seconds" in self._skill_feature_names:
-            raise ValueError("compiled cache contains removed skill time_seconds feature")
         self._action_keys = tuple(payload["action_keys"])
         self._action_to_vocab_id = tuple(int(value) for value in payload["action_to_vocab_id"])
         self._action_is_gcd = tuple(payload["action_is_gcd"])
@@ -230,9 +225,6 @@ class CompiledCacheReader:
         self._shard_size = int(payload["shard_size"])
         if self._shard_size < 1 or len(payload["shard_files"]) != math.ceil(self._num_samples / self._shard_size):
             raise ValueError("compiled cache shard count does not match sample count")
-        self._history_bank_id = str(
-            payload.get("history_bank_id", self._cache_path.resolve())
-        )
         history_bank = payload["history_bank"]
         if not isinstance(history_bank, dict):
             raise TypeError("compiled cache history_bank must be a mapping")
@@ -285,10 +277,7 @@ class CompiledCacheReader:
         if action_keys[0] != "":
             raise ValueError("compiled cache history_bank must start with an empty sentinel row")
         self._history_bank = history_bank
-        self._shard_paths = tuple(
-            self._cache_path.parent / str(relative_path)
-            for relative_path in payload["shard_files"]
-        )
+        self._shard_paths = tuple(cache_path.parent / name for name in payload["shard_files"])
         self._history_markers = read_history_markers(
             payload["history_markers"], num_samples=self._num_samples,
         )
@@ -334,6 +323,17 @@ class CompiledCacheReader:
         """返回 manifest 引用的分片，供调用方监测文件失效。"""
         return self._shard_paths
 
+    def has_readable_shards(self) -> bool:
+        """逐片验证列式数据，避免在预检时还原所有样本或占用训练 LRU。"""
+        for index, path in enumerate(self._shard_paths):
+            try:
+                self._load_shard(index)
+            except (OSError, RuntimeError, ValueError, TypeError, LookupError,
+                    EOFError, pickle.UnpicklingError) as error:
+                logger.warning("缓存分片不可读取 %s: %s", path, error)
+                return False
+        return True
+
     @property
     def skill_feature_names(self) -> tuple[str, ...]:
         return self._skill_feature_names
@@ -346,11 +346,6 @@ class CompiledCacheReader:
     def history_bank(self) -> dict[str, object]:
         """返回 source 级历史 bank；调用方只读，不得原地修改其 tensor。"""
         return self._history_bank
-
-    @property
-    def history_bank_id(self) -> str:
-        """返回 source bank 的稳定身份标识，供 batch 合并去重。"""
-        return self._history_bank_id
 
     def step_metadata(self, sample_idx: int) -> dict[str, object]:
         sample = self.sample(sample_idx)
@@ -372,11 +367,10 @@ class CompiledCacheReader:
             sample = self.sample(sample_idx)
         elif not 0 <= sample_idx < self._num_samples:
             raise IndexError(f"compiled sample index out of range: {sample_idx}")
-        markers = tuple(dict(marker) for marker in self._history_markers if marker["step"] <= sample_idx + 1)
-        if markers and (sample.get("metadata", {}).get("step") != sample_idx + 1
-                        or markers[-1]["after_history_length"] > sample["history_end"] - 1):
-            raise ValueError("history marker must reference the sample history prefix")
-        return markers
+        return visible_history_markers(
+            self._history_markers, sample_idx,
+            step=sample["metadata"].get("step"), history_length=sample["history_end"] - 1,
+        )
 
     @property
     def base_gcd(self) -> float:
@@ -412,11 +406,7 @@ class CompiledCacheReader:
             if marker["step"] > start:
                 stop = min(stop, marker["step"] - 1)
                 break
-        labels = []
-        while start < stop:
-            end = min(stop, (start // self._shard_size + 1) * self._shard_size)
-            labels.extend(row["label_index"] for row in self.decision_rows(start, end))
-            start = end
+        labels = [row["label_index"] for row in self.decision_rows(start, stop)]
         return labels + [-100] * (depth - len(labels))
 
     def samples(self, sample_indices: Sequence[int]) -> list[dict[str, object]]:
@@ -439,11 +429,16 @@ class CompiledCacheReader:
         return [loaded_shards[shard_index][offset] for shard_index, offset in offsets]
 
     def decision_rows(self, start: int, stop: int) -> list[dict[str, object]]:
-        """读取同片连续决策的监督字段，不还原中间位置的输入张量。"""
-        shard_index, offset = divmod(start, self._shard_size)
-        if not 0 <= start < stop <= min(self.num_samples, (shard_index + 1) * self._shard_size):
-            raise ValueError("supervision window must stay within one shard")
-        return self._get_shard(shard_index).decisions[offset:offset + stop - start]
+        """按整场决策序号读取监督字段，窗口可以跨存储分片。"""
+        if not 0 <= start <= stop <= self.num_samples:
+            raise ValueError("supervision window must stay within one source")
+        rows = []
+        while start < stop:
+            shard_index, offset = divmod(start, self._shard_size)
+            count = min(stop - start, self._shard_size - offset)
+            rows.extend(self._get_shard(shard_index).decisions[offset:offset + count])
+            start += count
+        return rows
 
     def has_aligned_history(self, shard_index: int) -> bool:
         """整列检查常规连续历史；排队、逐行场景或死亡边界交由逐决策规划。"""
@@ -466,19 +461,16 @@ class CompiledCacheReader:
 
     def _get_shard(self, shard_index: int) -> _CompiledShard:
         return self._shard_cache.get(
-            (self._shard_cache_id, shard_index),
+            (self.history_bank_id, shard_index),
             lambda shard_index=shard_index: self._load_shard(shard_index),
         )
 
     def _load_shard(self, shard_index: int) -> _CompiledShard:
         shard_path = self._shard_paths[shard_index]
         payload = safe_torch_load(shard_path, mmap=True)
-        return self._decode_shard(payload, shard_index)
+        return self.decode_shard(payload, shard_index)
 
-    def decode_shard(self, payload, shard_index: int) -> list[dict[str, object]]:
-        return list(self._decode_shard(payload, shard_index))
-
-    def _decode_shard(self, payload, shard_index: int) -> _CompiledShard:
+    def decode_shard(self, payload, shard_index: int) -> _CompiledShard:
         """校验列式分片及每行的历史引用和动作监督。"""
         if not is_compiled_cache(payload):
             raise ValueError("invalid compiled cache shard")
@@ -564,17 +556,10 @@ class CompiledCacheReader:
 
 
 def cache_path_for_source(cache_dir: Path, source_path: Path) -> Path:
-    """复用数据阶段布局，生成保留副本/区间且不冲突的 manifest 路径。"""
+    """按 raw 下的相对目录和文件名定位清单，允许整体搬迁。"""
     output_path = map_dataset_output_path(source_path, output_root=cache_dir)
-    return output_path.with_name(_cache_filename_for_source(source_path))
-
-
-def _cache_filename_for_source(source_path: Path) -> str:
-    """保留现有缓存文件身份，目录布局不参与编译签名。"""
-    source_key = str(source_path.resolve()).lower().encode("utf-8")
-    digest = hashlib.sha1(source_key).hexdigest()[:12]
-    source_name = source_path.name.removesuffix(JSON_BROTLI_SUFFIX)
-    return f"{source_name}.{digest}.compiled.pt"
+    source_name = output_path.name.removesuffix(JSON_BROTLI_SUFFIX)
+    return output_path.with_name(f"{source_name}.compiled.pt")
 
 
 def load_compiled_cache_for_source(
@@ -696,14 +681,9 @@ def load_compiled_cache(
     shard_files = payload.get("shard_files")
     if not isinstance(shard_files, list):
         return None
-    if any(not (cache_path.parent / str(path)).is_file() for path in shard_files):
-        return None
     try:
-        return CompiledCacheReader(
-            payload,
-            cache_path=cache_path,
-            shard_cache=shard_cache,
-        )
+        reader = CompiledCacheReader(payload, cache_path=cache_path, shard_cache=shard_cache)
+        return reader if all(path.is_file() for path in reader.shard_paths) else None
     # 仅把 manifest 结构解析错误视为缓存损坏；MemoryError 等运行时错误必须继续抛出。
     except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
         return None

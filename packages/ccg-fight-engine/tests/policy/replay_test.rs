@@ -124,6 +124,25 @@ fn policy_replay_only_executes_supplied_requests() {
 }
 
 #[test]
+fn early_observation_only_sees_deaths_through_its_timestamp() {
+    let baseline = policy_sessions();
+    let mut sim = Simulator::new(rules(&baseline, None), 0.0, None).unwrap();
+    let mut policy = PolicySession::new(policy_registry(&baseline, true), None, timing());
+    let requests = r#"[
+        {"timestamp":1.0,"observe_at":0.5,"skill_key":"instant"},
+        {"timestamp":1.5,"skill_key":"punch"}
+    ]"#;
+    let facts = r#"[
+        {"timestamp":0.6,"event_kind":"player_death"},
+        {"timestamp":0.9,"event_kind":"player_revived_lb3"}
+    ]"#;
+    let frames = replay::run(&mut sim, &mut policy, requests, facts, false).unwrap();
+    assert_eq!(frames[0]["timestamp"], 0.5);
+    assert!(frames[0].get("history_markers").is_none());
+    assert_eq!(frames[1]["history_markers"][0]["timestamp"], 0.6);
+}
+
+#[test]
 fn preview_tracks_actual_acceptance_and_never_changes_the_queue() {
     let baseline = policy_sessions();
     let mut sim = Simulator::new(rules(&baseline, None), 0.0, None).unwrap();

@@ -146,7 +146,7 @@ def test_scene_source_skips_damaged_shard(scene_cache, later_shard, damage, capl
 
     before = {path: path.read_bytes() for path in cache_dir.rglob("*.pt")}
     assert _select(root, cache_dir) == expected
-    assert "跳过分片不可读取的参考场景" in caplog.text
+    assert "缓存分片不可读取" in caplog.text
     assert before == {path: path.read_bytes() for path in cache_dir.rglob("*.pt")}
 
 
@@ -169,6 +169,6 @@ def test_scene_source_does_not_hide_memory_error(scene_cache, monkeypatch):
     def fail(*_args):
         raise MemoryError("test allocation failure")
 
-    monkeypatch.setattr(CompiledCacheReader, "samples", fail)
+    monkeypatch.setattr(CompiledCacheReader, "_load_shard", fail)
     with pytest.raises(MemoryError, match="test allocation failure"):
         _select(root, cache_dir)

@@ -573,6 +573,43 @@ def test_only_synthetic_wait_uses_the_decision_delay(cs_backend):
     assert reader.history_length(1) == 1
     assert reader.history_length(2) == 2
 
+
+@pytest.mark.parametrize("cast", [0.0, 0.4, 0.6, 0.9, 1.0])
+def test_logged_gcd_preserves_queued_ogcd_effect_order(cs_backend, cast):
+    sequence = [
+        ("blizzard_iii", 0.0, 0.0),
+        ("swiftcast", 0.25, 0.0),
+        ("swiftcast", 39.75, 0.0),
+        ("fire_iii", 39.85, cast),
+    ]
+    if cast == 0.0:
+        sequence.append(("manafont", 40.0, 0.0))
+    sequence.append(("blizzard_iii", 42.1, 0.0))
+    actions = [
+        {"action_key": key, "request_time_offset": start, "time_offset": start + max(0.0, seconds - 0.5),
+         "actual_cast_seconds": seconds, "raw_event_index": index}
+        for index, (key, start, seconds) in enumerate(sequence)
+    ]
+    cs_backend.init(actual_base_gcd=2.5, fight_remaining=50.0)
+    samples = build_training_samples(cs_backend, _payload(actions, duration=50.0))["samples"]
+    real = [s for s in samples if s["label"]["action_key"] != "ogcd_wait"]
+    assert [s["label"]["raw_event_index"] for s in real] == list(range(len(actions)))
+    assert real[2]["label"]["queued"]
+    assert [s["request_time_offset"] for s in real] == [a["request_time_offset"] for a in actions]
+    assert all(s["label"]["request_order_adjustment_seconds"] == 0.0 for s in real)
+    assert real[2]["label"]["effect_offset"] == pytest.approx(0.1 if cast <= 0.9 else 0.5)
+    assert real[3]["label"]["accepted_offset"] == 0.0
+    assert real[3]["label"]["effect_offset"] == pytest.approx(max(0.0, cast - 0.5))
+    assert real[-1]["label"]["accepted_offset"] == pytest.approx(0.25)
+    for field in ("time_offset", "request_time_offset"):
+        times = [sample[field] for sample in samples]
+        assert times == sorted(times)
+    history = real[-1]["context"]["skill_history_context"]
+    assert [s["skill_key"] for s in history if s["skill_key"] != "ogcd_wait"] == [
+        action["action_key"] for action in actions[:-1]
+    ]
+
+
 def test_queued_gcd_does_not_end_the_players_weave(cs_backend):
     actions = [
         {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},

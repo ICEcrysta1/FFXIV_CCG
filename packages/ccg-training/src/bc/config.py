@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from pathlib import Path
 
 from ccg_config.project import (
     load_root_dotenv,
+    parse_positive_number,
     parse_strict_bool,
     resolve_env_bool,
 )
@@ -24,6 +24,7 @@ from ccg_contracts.training import (
     RunConfig,
     RuntimeDebugConfig,
     ValuePreferenceConfig,
+    parse_validation_files,
 )
 
 VAL_PPS_USE_KV_CACHE_ENV = "TRAINING_VAL_PPS_USE_KV_CACHE"
@@ -38,10 +39,10 @@ def _parse_value_preference_config(training: dict[str, object]) -> ValuePreferen
         enabled=parse_strict_bool(
             raw.get("enabled", ValuePreferenceConfig.enabled), field_name="training.value_preference.enabled"
         ),
-        loss_weight=_positive_number(
+        loss_weight=parse_positive_number(
             raw.get("loss_weight", ValuePreferenceConfig.loss_weight), "training.value_preference.loss_weight", allow_zero=True,
         ),
-        margin_scale=_positive_number(
+        margin_scale=parse_positive_number(
             raw.get("margin_scale", ValuePreferenceConfig.margin_scale), "training.value_preference.margin_scale",
         ),
     )
@@ -62,8 +63,8 @@ def _parse_mtp_config(training: dict[str, object]) -> MTPConfig:
     config = MTPConfig(
         enabled=enabled,
         depth=depth,
-        peak_weight=_positive_number(raw.get("peak_weight", MTPConfig.peak_weight), "training.mtp.peak_weight"),
-        final_weight=_positive_number(raw.get("final_weight", MTPConfig.final_weight), "training.mtp.final_weight"),
+        peak_weight=parse_positive_number(raw.get("peak_weight", MTPConfig.peak_weight), "training.mtp.peak_weight"),
+        final_weight=parse_positive_number(raw.get("final_weight", MTPConfig.final_weight), "training.mtp.final_weight"),
     )
     if config.final_weight > config.peak_weight:
         raise ValueError("training.mtp.final_weight must be <= training.mtp.peak_weight")
@@ -83,10 +84,10 @@ def _parse_pps_config(training: dict[str, object]) -> PpsConfig:
         enabled=parse_strict_bool(
             raw.get("enabled", PpsConfig.enabled), field_name="training.pps.enabled"
         ),
-        duration_seconds=_positive_number(
+        duration_seconds=parse_positive_number(
             raw.get("duration_seconds", PpsConfig.duration_seconds), "training.pps.duration_seconds"
         ),
-        normalization=_positive_number(
+        normalization=parse_positive_number(
             raw.get("normalization", PpsConfig.normalization), "training.pps.normalization"
         ),
         use_kv_cache=resolve_env_bool(VAL_PPS_USE_KV_CACHE_ENV, default=PpsConfig.use_kv_cache),
@@ -95,7 +96,7 @@ def _parse_pps_config(training: dict[str, object]) -> PpsConfig:
 
 def _parse_runtime_debug_config(training: dict[str, object]) -> RuntimeDebugConfig:
     """读取运行时调试参数，不改变未启用时的配置校验。"""
-    raw = training.get("runtime_debug", {}) or {}
+    raw = training.get("runtime_debug", {})
     if not isinstance(raw, dict):
         raise TypeError("training.runtime_debug must be a mapping")
     config = RuntimeDebugConfig(
@@ -138,13 +139,8 @@ def load_run_config(path: Path) -> RunConfig:
         raise ValueError(
             "training.max_history is removed; configure model.context_capacity"
         )
-    validation_files = training_raw.get("validation_files", RunConfig.validation_files)
-    if (isinstance(validation_files, bool) or not isinstance(validation_files, int)
-            or validation_files < 1):
-        raise ValueError(
-            f"training.validation_files must be a positive integer, got {validation_files!r}"
-        )
-    history_truncation_raw = training_raw.get("history_truncation", {}) or {}
+    validation_files = parse_validation_files(training_raw)
+    history_truncation_raw = training_raw.get("history_truncation", {})
     if not isinstance(history_truncation_raw, dict):
         raise TypeError("training.history_truncation must be a mapping")
     history_truncation_enabled = parse_strict_bool(
@@ -209,13 +205,3 @@ def load_run_config(path: Path) -> RunConfig:
         pps=_parse_pps_config(training_raw),
         tensorboard=TensorBoardConfig.from_mapping(training_raw.get("tensorboard")),
     )
-
-
-def _positive_number(value: object, name: str, *, allow_zero: bool = False) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{name} must be numeric")
-    number = float(value)
-    if not math.isfinite(number) or (number < 0 if allow_zero else number <= 0):
-        bound = ">= 0" if allow_zero else "> 0"
-        raise ValueError(f"{name} must be {bound} and finite")
-    return number

@@ -36,7 +36,7 @@ pub struct EngineRules {
     pub(crate) project: Arc<ProjectConfig>,
     pub(crate) system: Arc<SystemRules>,
     pub(crate) job: Arc<dyn JobStateMachine>,
-    pub(crate) skills: SkillBook,
+    skills: SkillBook,
     pub(crate) schema: Arc<SchemaConfig>,
     pub(crate) max_history: Option<usize>,
     skill_states: SkillStateRegistry,
@@ -122,6 +122,10 @@ impl EngineRules {
 
     pub fn job(&self) -> &Arc<dyn JobStateMachine> {
         &self.job
+    }
+
+    pub fn skill_book(&self) -> &SkillBook {
+        &self.skills
     }
 
     pub fn job_tag(&self) -> &str {

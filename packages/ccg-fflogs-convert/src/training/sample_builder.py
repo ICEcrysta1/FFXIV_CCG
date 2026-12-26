@@ -5,8 +5,6 @@ from __future__ import annotations
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 
-from .history_bank import history_reference
-
 
 class TrainingSampleBuilder:
     """装配完整历史引用、原始状态和固定动作监督的 compiled 样本。"""
@@ -30,15 +28,13 @@ class TrainingSampleBuilder:
         current_state = reader.current_state_batch(start, end, dtype=torch.float32)
         if start == end:
             return []
-        references = [history_reference(reader, index) for index in range(start, end)]
-        previous_indices = torch.tensor(
-            [history_end - 1 for history_end, _length in references], dtype=torch.int64,
-        )
+        lengths = [reader.history_length(index) for index in range(start, end)]
+        # 第 0 行是 padding，历史长度恰好是最后一条前驱的下标。
+        previous_indices = torch.tensor(lengths, dtype=torch.int64)
         previous_abs = self._history_bank["state_abs_values"].index_select(0, previous_indices)
         previous_null = self._history_bank["state_null_mask"].index_select(0, previous_indices)
-        no_history = torch.tensor([length == 0 for _end, length in references], dtype=torch.bool)
         # padding 的 null 为 false；无前驱样本必须视作全部前驱未知，不能直接借用 padding mask。
-        previous_null |= no_history[:, None]
+        previous_null |= previous_indices[:, None] == 0
         current_delta, current_reset = raw_state_delta(
             current_state.base_values, current_state.base_null_mask, previous_abs, previous_null,
         )
@@ -53,7 +49,7 @@ class TrainingSampleBuilder:
         scene_type_batch = scene_types.unsqueeze(0).repeat(batch_size, 1)
         return [
             self._assemble_sample(
-                reader, sample_idx, history_end=references[offset][0], history_length=references[offset][1],
+                reader, sample_idx, history_length=lengths[offset],
                 state_fields={
                     "current_state_abs_values": current_state.base_values[offset],
                     "current_state_delta_values": current_delta[offset],
@@ -68,7 +64,7 @@ class TrainingSampleBuilder:
         ]
 
     def _assemble_sample(
-        self, reader, sample_idx: int, *, history_end: int, history_length: int,
+        self, reader, sample_idx: int, *, history_length: int,
         state_fields: dict[str, object], action_values, action_legal_mask, scene_vectors, scene_types,
     ) -> dict[str, object]:
         label = reader.label(sample_idx)
@@ -86,7 +82,7 @@ class TrainingSampleBuilder:
             )
 
         return {
-            "history_end": history_end,
+            "history_end": history_length + 1,
             "history_length": history_length,
             "metadata": {
                 **reader.step_metadata(sample_idx),

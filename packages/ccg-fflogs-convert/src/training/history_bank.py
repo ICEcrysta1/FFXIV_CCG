@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ccg_kernels.normalization.state import raw_state_delta
+from ccg_kernels.normalization.state import raw_history_delta
 
 from ..source.skill_features import (
     build_skill_feature_matrix,
@@ -63,58 +63,20 @@ def build_history_bank(
     """
     from ccg_kernels.pytorch.backend import torch
 
-    skill_rows: list[dict[str, object]] = []
-    state_tokens: list[dict[str, object]] = []
-    execution_metrics: list[dict[str, object]] = []
+    skill_rows, state, execution_metrics = reader.history_rows()
     skill_ids = [0]
     action_keys = [""]
     skill_potencies = [0.0]
     cumulative_dot_potencies = [0.0]
 
-    previous_length = 0
-    for sample_idx in range(reader.num_samples):
-        actual_length = reader.history_length(sample_idx)
-        if actual_length < previous_length:
-            raise ValueError(
-                "training history length moved backwards: "
-                f"sample={sample_idx} actual={actual_length} previous={previous_length}"
-            )
-        current_skill_rows, current_state_tokens = reader.history_delta(sample_idx, 0, copy_rows=False)
-        current_metrics = reader.history_execution_metrics(sample_idx)
-        # 长度递增不能证明历史只追加；相同长度的重排或旧行回填同样必须拒绝。
-        for field, previous_rows, current_rows in (
-            ("skill", skill_rows, current_skill_rows),
-            ("state", state_tokens, current_state_tokens),
-            ("execution_metrics", execution_metrics, current_metrics),
-        ):
-            for row_index, previous_row in enumerate(previous_rows):
-                if current_rows[row_index] is not previous_row and current_rows[row_index] != previous_row:
-                    raise ValueError(
-                        "training history prefix changed: "
-                        f"sample={sample_idx} row={row_index} field={field} fight={reader.fight_id}"
-                    )
-        for delta_index, (skill_row, state_token, metric) in enumerate(
-            zip(current_skill_rows[previous_length:], current_state_tokens[previous_length:],
-                current_metrics[previous_length:], strict=True)
-        ):
-            context = (
-                f"history bank sample={sample_idx} delta={delta_index} "
-                f"fight={reader.fight_id}"
-            )
-            skill_ids.append(skill_vocab.require_lookup(skill_row.get("skill_id"), context=context))
-            skill_rows.append(skill_row)
-            state_tokens.append(state_token)
-            execution_metrics.append(metric)
-            action_keys.append(str(skill_row.get("skill_key", "")))
-            skill_potencies.append(float(skill_row.get("potency", 0.0)))
-            cumulative_dot_potencies.append(
-                extract_execution_metric(
-                    metric,
-                    feature_name="cumulative_dot_potency",
-                    context=context,
-                )
-            )
-        previous_length = actual_length
+    for index, (skill, metric) in enumerate(zip(skill_rows, execution_metrics, strict=True)):
+        context = f"history bank row={index} fight={reader.fight_id}"
+        skill_ids.append(skill_vocab.require_lookup(skill.get("skill_id"), context=context))
+        action_keys.append(str(skill.get("skill_key", "")))
+        skill_potencies.append(float(skill.get("potency", 0.0)))
+        cumulative_dot_potencies.append(
+            extract_execution_metric(metric, feature_name="cumulative_dot_potency", context=context)
+        )
 
     # 技能输入在原料和归一化阶段都保持 FP32，避免低精度提前合并数值。
     feature_matrix = build_skill_feature_matrix(
@@ -127,63 +89,20 @@ def build_history_bank(
             feature_matrix,
             reader.skill_feature_names,
         )
-    skill_ids = torch.tensor(skill_ids, dtype=int_dtype)
-    skill_features = torch.cat(
-        (
-            torch.zeros((1, feature_matrix.shape[-1]), dtype=torch.float32),
-            feature_matrix,
-        ),
-        dim=0,
-    )
+    delta, reset = raw_history_delta(state.base_values, state.base_null_mask)
 
-    state_matrix = reader.state_matrix_from_tokens(
-        state_tokens,
-        dtype=torch.float32,
-    )
-    # 原始状态先保留完整物理值；缺失只由 mask 表达，不参与相邻差分。
-    state_abs = state_matrix.base_values
-    previous_abs = torch.cat((torch.zeros_like(state_abs[:1]), state_abs[:-1]), dim=0)
-    previous_null = torch.cat(
-        (torch.ones_like(state_matrix.base_null_mask[:1]), state_matrix.base_null_mask[:-1]), dim=0,
-    )
-    state_delta, state_reset = raw_state_delta(
-        state_abs, state_matrix.base_null_mask, previous_abs, previous_null,
-    )
-    state_abs_values = torch.cat(
-        (
-            torch.zeros((1, state_abs.shape[-1]), dtype=torch.float32),
-            state_abs,
-        ),
-        dim=0,
-    )
-    state_delta_values = torch.cat((torch.zeros_like(state_abs_values[:1]), state_delta), dim=0)
-    state_null_mask = torch.cat(
-        (
-            torch.zeros((1, state_matrix.base_null_mask.shape[-1]), dtype=torch.bool),
-            state_matrix.base_null_mask,
-        ),
-        dim=0,
-    )
-    state_delta_reset_mask = torch.cat((torch.zeros_like(state_null_mask[:1]), state_reset), dim=0)
+    def with_padding(rows):
+        return torch.cat((rows.new_zeros((1, rows.shape[1])), rows))
 
     return {
-        "skill_ids": skill_ids,
-        "skill_features": skill_features,
-        "state_abs_values": state_abs_values,
-        "state_delta_values": state_delta_values,
-        "state_null_mask": state_null_mask,
-        "state_delta_reset_mask": state_delta_reset_mask,
-        "state_skill_state": torch.cat((torch.zeros((1, state_matrix.skill_state.shape[-1]), dtype=torch.float32), state_matrix.skill_state), dim=0),
+        "skill_ids": torch.tensor(skill_ids, dtype=int_dtype),
+        "skill_features": with_padding(feature_matrix),
+        "state_abs_values": with_padding(state.base_values),
+        "state_delta_values": with_padding(delta),
+        "state_null_mask": with_padding(state.base_null_mask),
+        "state_delta_reset_mask": with_padding(reset),
+        "state_skill_state": with_padding(state.skill_state),
         "action_keys": tuple(action_keys),
         "skill_potencies": torch.tensor(skill_potencies, dtype=torch.float32),
-        "cumulative_dot_potencies": torch.tensor(
-            cumulative_dot_potencies,
-            dtype=torch.float32,
-        ),
+        "cumulative_dot_potencies": torch.tensor(cumulative_dot_potencies, dtype=torch.float32),
     }
-
-
-def history_reference(reader, sample_idx: int) -> tuple[int, int]:
-    """返回样本对应的 end-exclusive 引用和有效窗口长度。"""
-    actual_length = reader.history_length(sample_idx)
-    return actual_length + 1, actual_length

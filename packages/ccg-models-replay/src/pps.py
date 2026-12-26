@@ -33,129 +33,50 @@ class PpsResult:
     cumulative_dot_potency: float
     duration_seconds: float
     pps: float
-    normalized_pps: float
-
-
-def evaluate_training_metrics(*, model, dataset, data_spec, vocab, config, device) -> dict[str, float]:
-    """依次评估真实验证场景和空场景，分别保留两组 PPS。"""
-    if not config.pps.enabled:
-        return {}
-    inputs = {
-        "model": model, "dataset": dataset, "data_spec": data_spec,
-        "vocab": vocab, "config": config, "device": device,
-    }
-    start = perf_counter()
-    logger.info("PPS 开始回放验证副本")
-    validation = evaluate_validation_pps(**inputs)
-    split = perf_counter()
-    logger.info("PPS 完成 %d 场副本，耗时 %.1f 秒，开始回放空场景", validation["val_pps_fights"], split - start)
-    empty = evaluate_none_pps(**inputs)
-    end = perf_counter()
-    logger.info("PPS 空场景耗时 %.1f 秒，回放总耗时 %.1f 秒", end - split, end - start)
-    return {**validation, **empty}
-
-
-def evaluate_none_pps(
-    model,
-    *,
-    dataset,
-    data_spec,
-    vocab,
-    config,
-    device: torch.device,
-) -> dict[str, float]:
-    """从空历史初始状态开始，执行模型 Top-1 合法动作并计算 none_pps。"""
-    pps_config = config.pps
-    if not pps_config.enabled:
-        return {}
-
-    normalizer = _dataset_normalizer(dataset)
-    model.eval()
-    policy_backend = _training_policy(model, device, config, normalizer, dataset.schema, data_spec)
-    cache_was_enabled = model._kv_cache_enabled
-
-    def run_empty(_item, policy, engine):
-        policy.configure_cache(pps_config.use_kv_cache)
-        with engine.create_backend(max_history=None, fight_remaining=pps_config.duration_seconds) as backend:
-            batcher = LiveBatchBuilder(
-                backend=backend,
-                vocab=vocab,
-                normalizer=normalizer,
-                schema=dataset.schema,
-                skill_feature_names=dataset.skill_feature_names,
-                scene_provider=SceneTemplateProvider.empty(data_spec.scene_dim),
-                device=torch.device("cpu"),
-                model_config=config.model,
-                action_keys=data_spec.action_keys,
-            )
-            return _run_rollout(
-                policy,
-                backend,
-                batcher,
-                end_time=pps_config.duration_seconds,
-                normalization=pps_config.normalization,
-                expected_action_keys=data_spec.action_keys,
-            )
-
-    try:
-        with ParallelRollouts(policy_backend, job_tag=data_spec.job_tag, workers=1) as rollouts:
-            result, = rollouts.map(run_empty, (None,))
-    finally:
-        policy_backend.configure_cache(cache_was_enabled)
-    return {
-        "none_pps": result.pps,
-        "none_pps_normalized": result.normalized_pps,
-        "none_pps_output_gcds": float(result.output_gcds),
-        "none_pps_duration_seconds": result.duration_seconds,
-        "none_pps_cumulative_potency": result.cumulative_potency,
-        "none_pps_cumulative_dot_potency": result.cumulative_dot_potency,
-    }
 
 
 @torch.no_grad()
-def evaluate_validation_pps(
-    model,
-    *,
-    dataset,
-    data_spec,
-    vocab,
-    config,
-    device: torch.device,
-) -> dict[str, float]:
-    """按验证副本执行模型自回归回放，并平均每个副本的最终 PPS。"""
+def evaluate_training_metrics(*, model, dataset, data_spec, vocab, config, device) -> dict[str, float]:
+    """依次评估真实验证场景和空场景，分别保留两组 PPS。"""
     pps_config = config.pps
     if not pps_config.enabled:
         return {}
 
+    if not math.isfinite(pps_config.normalization) or pps_config.normalization <= 0.0:
+        raise ValueError("PPS normalization must be > 0")
     normalizer = _dataset_normalizer(dataset)
-    model.eval()
+    schema = dataset.schema
+    encoder = ContextEncoder(normalizer, schema, layout=dataset.state_layout).to(device)
+    was_training = model.training
+    policy_backend = TrainingPolicyBackend(model, device=device, precision=config.precision, context_encoder=encoder)
     cache_was_enabled = model._kv_cache_enabled
-    policy_backend = _training_policy(model, device, config, normalizer, dataset.schema, data_spec)
 
-    def run_source(item, policy, engine):
-        source_index, reader = item
+    def run(item, policy, engine):
         policy.configure_cache(pps_config.use_kv_cache)
-        initial_time = 0.0
-        scene_provider = SceneTemplateProvider.from_reader(reader)
-        fight_end_time = scene_provider.facts.lookup.last_targetable_end()
-        if fight_end_time <= initial_time + DECISION_TIME_EPSILON:
-            raise ValueError(
-                "validation PPS source must have a positive replay window: "
-                f"fight={reader.fight_id!r} initial={initial_time} end={fight_end_time}"
-            )
-        with engine.create_backend(
-            max_history=None,
-            actual_base_gcd=reader.base_gcd,
-            fight_remaining=fight_end_time - initial_time,
-            initial_timestamp=initial_time,
-        ) as backend:
+        if item is None:
+            provider = SceneTemplateProvider.empty(data_spec.scene_dim)
+            end_time = pps_config.duration_seconds
+            base_gcd = None
+            label = "none"
+        else:
+            source_index, reader = item
+            provider = SceneTemplateProvider.from_reader(reader)
+            end_time = provider.facts.lookup.last_targetable_end()
+            if end_time <= DECISION_TIME_EPSILON:
+                raise ValueError(
+                    "validation PPS source must have a positive replay window: "
+                    f"fight={reader.fight_id!r} initial=0.0 end={end_time}"
+                )
+            base_gcd = reader.base_gcd
+            label = f"{source_index}:{reader.fight_id}"
+        with engine.create_backend(max_history=None, actual_base_gcd=base_gcd, fight_remaining=end_time) as backend:
             batcher = LiveBatchBuilder(
                 backend=backend,
                 vocab=vocab,
                 normalizer=normalizer,
-                schema=dataset.schema,
+                schema=schema,
                 skill_feature_names=dataset.skill_feature_names,
-                scene_provider=scene_provider,
+                scene_provider=provider,
                 device=torch.device("cpu"),
                 model_config=config.model,
                 action_keys=data_spec.action_keys,
@@ -164,42 +85,43 @@ def evaluate_validation_pps(
                 policy,
                 backend,
                 batcher,
-                scene=scene_provider.facts,
-                initial_time=initial_time,
-                end_time=fight_end_time,
-                normalization=pps_config.normalization,
+                scene=provider.facts if item is not None else None,
+                initial_time=0.0,
+                end_time=end_time,
                 expected_action_keys=data_spec.action_keys,
-                source_label=f"{source_index}:{reader.fight_id}",
+                source_label=label,
             )
 
+    metrics = {}
+    start = perf_counter()
     try:
+        model.eval()
         with ParallelRollouts(policy_backend, job_tag=data_spec.job_tag) as rollouts:
-            source_results = list(rollouts.map(run_source, enumerate(dataset.iter_source_readers())))
+            for scene in ("val", "none"):
+                validation = scene == "val"
+                label = "验证副本" if validation else "空场景"
+                logger.info("PPS 开始回放%s", label)
+                begin = perf_counter()
+                sources = enumerate(dataset.iter_source_readers()) if validation else (None,)
+                results = list(rollouts.map(run, sources))
+                if not results:
+                    raise ValueError("validation PPS found no source to replay")
+                pps = sum(result.pps for result in results) / len(results)
+                prefix = f"{scene}_pps"
+                metrics[prefix] = pps
+                metrics[f"{prefix}_normalized"] = pps / pps_config.normalization
+                if validation:
+                    metrics["val_pps_fights"] = float(len(results))
+                metrics[f"{prefix}_output_gcds"] = float(sum(result.output_gcds for result in results))
+                metrics[f"{prefix}_duration_seconds"] = sum(result.duration_seconds for result in results)
+                metrics[f"{prefix}_cumulative_potency"] = sum(result.cumulative_potency for result in results)
+                metrics[f"{prefix}_cumulative_dot_potency"] = sum(result.cumulative_dot_potency for result in results)
+                end = perf_counter()
+                logger.info("PPS 完成 %d 场%s，耗时 %.1f 秒，回放总耗时 %.1f 秒", len(results), label, end - begin, end - start)
     finally:
         policy_backend.configure_cache(cache_was_enabled)
-
-    if not source_results:
-        raise ValueError("validation PPS found no source to replay")
-
-    average_pps = sum(result.pps for result in source_results) / len(source_results)
-    return {
-        "val_pps": average_pps,
-        "val_pps_normalized": average_pps / pps_config.normalization,
-        "val_pps_fights": float(len(source_results)),
-        "val_pps_output_gcds": float(sum(result.output_gcds for result in source_results)),
-        "val_pps_duration_seconds": sum(result.duration_seconds for result in source_results),
-        "val_pps_cumulative_potency": sum(
-            result.cumulative_potency for result in source_results
-        ),
-        "val_pps_cumulative_dot_potency": sum(
-            result.cumulative_dot_potency for result in source_results
-        ),
-    }
-
-
-def _training_policy(model, device, config, normalizer, schema, data_spec):
-    encoder = ContextEncoder(normalizer, schema, layout=schema.state_layout(data_spec.action_keys)).to(device)
-    return TrainingPolicyBackend(model, device=device, precision=config.precision, context_encoder=encoder)
+        model.train(was_training)
+    return metrics
 
 
 def _dataset_normalizer(dataset) -> Normalizer:
@@ -217,7 +139,6 @@ def _run_rollout(
     backend: InProcessBackend,
     batcher,
     *,
-    normalization: float,
     expected_action_keys,
     end_time: float,
     scene: SceneFactScheduler | None = None,
@@ -225,8 +146,6 @@ def _run_rollout(
     source_label: str = "none",
 ) -> PpsResult:
     """木桩和副本都按模拟时间推进，GCD 数仅用于诊断。"""
-    if not math.isfinite(normalization) or normalization <= 0.0:
-        raise ValueError("PPS normalization must be > 0")
     duration = end_time - initial_time
     if not math.isfinite(duration) or duration <= DECISION_TIME_EPSILON:
         raise ValueError(f"PPS requires a positive replay window for {source_label}")
@@ -262,7 +181,6 @@ def _run_rollout(
         cumulative_dot_potency=cumulative_dot_potency,
         duration_seconds=elapsed,
         pps=pps,
-        normalized_pps=pps / normalization,
     )
 
 

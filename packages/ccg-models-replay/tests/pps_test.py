@@ -27,7 +27,7 @@ from ccg_models_replay.pps import (
     PpsResult,
     _run_rollout,
     _select_legal_action,
-    evaluate_validation_pps,
+    evaluate_training_metrics,
 )
 from ccg_models_replay.replay import (
     read_replay_cumulative_potency,
@@ -191,7 +191,7 @@ def test_real_pps_counts_queued_gcds_and_masks_policy_wait(cs_backend, monkeypat
         return result
 
     monkeypatch.setattr(cs_backend, "submit_action", tracked_submit)
-    result = _run_rollout(Policy(), cs_backend, builder, end_time=5.1, normalization=1000.0,
+    result = _run_rollout(Policy(), cs_backend, builder, end_time=5.1,
                           expected_action_keys=keys)
     assert result.output_gcds == 3
     assert result.cumulative_potency > 0
@@ -219,7 +219,6 @@ def test_pps_rollout_counts_output_gcds_and_includes_dot_potency():
         _FakeBackend(),
         _FakeBatcher(),
         end_time=4.0,
-        normalization=1000.0,
         expected_action_keys=("gcd", "illegal"),
     )
 
@@ -228,7 +227,6 @@ def test_pps_rollout_counts_output_gcds_and_includes_dot_potency():
     assert result.cumulative_dot_potency == pytest.approx(60.0)
     assert result.duration_seconds == pytest.approx(4.0)
     assert result.pps == pytest.approx(90.0)
-    assert result.normalized_pps == pytest.approx(0.09)
 
 
 def test_pps_rollout_rejects_action_order_mismatch():
@@ -238,7 +236,6 @@ def test_pps_rollout_rejects_action_order_mismatch():
             _FakeBackend(),
             _FakeBatcher(),
             end_time=1.0,
-            normalization=1000.0,
             expected_action_keys=("illegal", "gcd"),
         )
 
@@ -247,7 +244,7 @@ def test_pps_rejects_empty_time_window():
     with pytest.raises(ValueError, match="positive replay window"):
         _run_rollout(
             _FakePolicy(), _FakeBackend(), _FakeBatcher(), initial_time=2.0, end_time=2.0,
-            normalization=400.0, expected_action_keys=("gcd", "illegal"),
+            expected_action_keys=("gcd", "illegal"),
         )
 
 
@@ -276,7 +273,6 @@ def test_validation_rollout_stops_at_fight_end_and_uses_executed_history():
         _FakeBatcher(),
         initial_time=-1.0,
         end_time=2.5,
-        normalization=1000.0,
         expected_action_keys=("gcd", "illegal"),
         source_label="test-fight",
     )
@@ -287,7 +283,6 @@ def test_validation_rollout_stops_at_fight_end_and_uses_executed_history():
     assert result.cumulative_dot_potency == pytest.approx(80.0)
     assert result.duration_seconds == pytest.approx(3.5)
     assert result.pps == pytest.approx(480.0 / 3.5)
-    assert result.normalized_pps == pytest.approx(0.48 / 3.5)
 
 
 def test_empty_rollout_rejects_no_legal_action_without_future_events():
@@ -305,7 +300,6 @@ def test_empty_rollout_rejects_no_legal_action_without_future_events():
             _FakeBackend(),
             NoLegalBatcher(),
             end_time=3.5,
-            normalization=1000.0,
             expected_action_keys=("gcd", "illegal"),
         )
 
@@ -340,7 +334,7 @@ def test_validation_resumes_after_downtime_and_movement_and_settles_last_dot():
 
     result = _run_rollout(
         _FakePolicy(), Backend(), Batcher(), scene=scene, end_time=6.0,
-        normalization=400.0, expected_action_keys=("first", "illegal"),
+        expected_action_keys=("first", "illegal"),
     )
     assert submitted == pytest.approx([3.5])
     assert result.output_gcds == 0
@@ -368,7 +362,7 @@ def test_real_validation_runs_to_end_with_a_small_history_window():
 
                 result = _run_rollout(
                     _FakePolicy(), backend, Batcher(),
-                    end_time=180, normalization=1000,
+                    end_time=180,
                     expected_action_keys=("heated_split_shot", "ogcd_wait"),
                     source_label="full-duration-regression",
                 )
@@ -383,11 +377,12 @@ def test_real_validation_runs_to_end_with_a_small_history_window():
 
 @pytest.mark.parametrize("cache_was_enabled", [False, True])
 @pytest.mark.parametrize("use_kv_cache", [False, True])
-def test_validation_pps_uses_context_budget_and_retains_complete_raw_history(
-    monkeypatch, dataset, cache_was_enabled, use_kv_cache
+def test_training_pps_uses_shared_engine_and_independent_trajectory_caches(
+    monkeypatch, dataset, engines, cache_was_enabled, use_kv_cache
 ):
     spec = DataSpec.from_dataset(dataset)
     cache_events = []
+    slots = []
 
     class FakeModel(torch.nn.Module):
         _kv_cache_enabled = cache_was_enabled
@@ -398,9 +393,10 @@ def test_validation_pps_uses_context_budget_and_retains_complete_raw_history(
 
         def forward(self, batch):
             assert self._kv_cache_enabled is use_kv_cache
+            slots.extend(batch.get("_kv_cache_slots", ()))
             return {"logits": torch.ones_like(batch["action_legal_mask"], dtype=torch.float32)}
 
-    durations = iter((1.0, 2.0, 3.0))
+    durations = iter((1.0, 2.0, 3.0, 4.0))
 
     def fake_rollout(policy, backend, batcher, *, initial_time, expected_action_keys, **kwargs):
         assert backend.statistics()["timestamp"] == pytest.approx(initial_time)
@@ -409,16 +405,17 @@ def test_validation_pps_uses_context_budget_and_retains_complete_raw_history(
         batch, keys = batcher.build_raw(backend.observe_at(initial_time))
         policy.raw_logits(batch, keys)
         duration = next(durations)
-        return PpsResult(1, 120.0, 0.0, duration, 120.0 / duration, 0.12 / duration)
+        assert (kwargs["scene"] is None) == (duration == 4.0)
+        return PpsResult(1, 120.0, 0.0, duration, 120.0 / duration)
 
     monkeypatch.setattr(pps_module, "_run_rollout", fake_rollout)
     config = SimpleNamespace(
         model=ModelConfig(context_capacity=75),
-        pps=SimpleNamespace(enabled=True, normalization=1000.0, use_kv_cache=use_kv_cache),
+        pps=SimpleNamespace(enabled=True, normalization=1000.0, use_kv_cache=use_kv_cache, duration_seconds=4.0),
         precision="float32",
     )
     model = FakeModel()
-    result = evaluate_validation_pps(
+    result = pps_module.evaluate_training_metrics(
         model=model,
         dataset=dataset,
         data_spec=spec,
@@ -429,8 +426,14 @@ def test_validation_pps_uses_context_budget_and_retains_complete_raw_history(
     assert result["val_pps"] == pytest.approx((120 + 60 + 40) / 3)
     assert result["val_pps_normalized"] == pytest.approx(result["val_pps"] / 1000)
     assert result["val_pps_duration_seconds"] == 6.0
+    assert model.training
+    assert result["none_pps"] == 30.0
+    assert result["none_pps_normalized"] == pytest.approx(0.03)
+    assert result["none_pps_duration_seconds"] == 4.0
+    assert len(engines) == 1
+    assert len({id(slot) for slot in slots}) == (4 if use_kv_cache else 0)
     assert model._kv_cache_enabled is cache_was_enabled
-    assert cache_events == [use_kv_cache] * int(result["val_pps_fights"]) + [cache_was_enabled]
+    assert cache_events == [use_kv_cache] * 4 + [cache_was_enabled]
 
 
 @pytest.mark.parametrize("workers", [1, 3, 16])
@@ -458,7 +461,7 @@ def test_validation_real_queues_match_serial_and_release(dataset, monkeypatch, w
 
     config = SimpleNamespace(
         model=ModelConfig(context_capacity=12, history_reset_keep=4),
-        pps=SimpleNamespace(enabled=True, normalization=1000, use_kv_cache=False),
+        pps=SimpleNamespace(enabled=True, normalization=1000, use_kv_cache=False, duration_seconds=10),
         precision="float32",
     )
     model = FixedPolicy()
@@ -467,10 +470,10 @@ def test_validation_real_queues_match_serial_and_release(dataset, monkeypatch, w
         "model": model, "dataset": dataset, "data_spec": spec,
         "vocab": vocab, "config": config, "device": torch.device("cpu"),
     }
-    expected = evaluate_validation_pps(**kwargs)
+    expected = evaluate_training_metrics(**kwargs)
     model.batch_sizes.clear()
     monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_WORKERS", str(workers))
-    actual = evaluate_validation_pps(**kwargs)
+    actual = evaluate_training_metrics(**kwargs)
     assert actual == expected
     assert actual["val_pps_output_gcds"] > 0
     assert max(model.batch_sizes) == min(workers, 3)
@@ -505,7 +508,6 @@ def test_sixteen_real_queues_keep_bounded_history_for_180_seconds():
                     return {"action_legal_mask": torch.tensor([[legal, wait]])}, keys
             result = _run_rollout(
                 client, backend, Batcher(), end_time=180,
-                normalization=1000,
                 expected_action_keys=keys, source_label=str(index),
             )
             stats = backend.statistics()

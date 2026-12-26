@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use ccg_gcd_ogcd::{ActionKind, DecisionTiming};
-use fight_engine::config::{PolicyActionRegistry, ProjectConfig, SchemaConfig, SkillBook};
+use fight_engine::config::{PolicyActionRegistry, ProjectConfig, SchemaConfig};
 use fight_engine::contracts::JobRegistry;
 use fight_engine::engine::EngineRules;
 use fight_engine::engine::sessions::{
@@ -149,12 +149,14 @@ impl PythonEngine {
             .detach(|| {
                 let project = Arc::new(ProjectConfig::load(&project_root, &job_tag)?);
                 let schema = Arc::new(SchemaConfig::load(&project_root)?);
-                let skills = SkillBook::from_project_config(&project)?;
-                let policy = Arc::new(PolicyActionRegistry::load(&project_root, &skills)?);
                 let mut registry = JobRegistry::default();
                 registry.register::<BlackMage>()?;
                 registry.register::<Machinist>()?;
                 let rules = Arc::new(EngineRules::from_project(project, schema, &registry, None)?);
+                let policy = Arc::new(PolicyActionRegistry::load(
+                    &project_root,
+                    rules.skill_book(),
+                )?);
                 SimulationEngine::new(rules, policy, timing, capacity)
             })
             .map_err(PyRuntimeError::new_err)?;

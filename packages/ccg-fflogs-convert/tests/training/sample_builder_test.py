@@ -269,7 +269,7 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
         reader.decode_shard(legacy, 0)
 
     fields = {**packed["fields"], "unused": [None] * len(rows)}
-    _assert_compiled_equal(reader.decode_shard({**packed, "fields": fields}, 0), rows)
+    _assert_compiled_equal(list(reader.decode_shard({**packed, "fields": fields}, 0)), rows)
     fields.pop("label_index")
     with pytest.raises(ValueError, match="sample fields"):
         reader.decode_shard({**packed, "fields": fields}, 0)
@@ -470,7 +470,7 @@ def test_batch_compiled_tensor_mutation_keeps_other_samples_reader_source_and_ba
     samples = builder.build_batch(reader, 0, 3) + builder.build_batch(reader, 3, reader.num_samples)
     unchanged_samples = deepcopy(samples)
     unchanged_payload, unchanged_bank = deepcopy(payload), deepcopy(bank)
-    current_before = reader.current_state_matrix(1, dtype=torch.float32)
+    current_before = reader.current_state_batch(1, 2, dtype=torch.float32)
     scene_before = reader.scene_tokens(1, float_dtype=torch.float32, int_dtype=getattr(torch, int_dtype_name))
 
     for value in samples[1].values():
@@ -483,7 +483,7 @@ def test_batch_compiled_tensor_mutation_keeps_other_samples_reader_source_and_ba
         _assert_compiled_equal(samples[index], unchanged_samples[index])
     assert payload == unchanged_payload
     _assert_compiled_equal(bank, unchanged_bank)
-    current_after = reader.current_state_matrix(1, dtype=torch.float32)
+    current_after = reader.current_state_batch(1, 2, dtype=torch.float32)
     for field in ("base_values", "base_null_mask", "skill_state"):
         _assert_compiled_equal(getattr(current_before, field), getattr(current_after, field))
     _assert_compiled_equal(scene_before, reader.scene_tokens(
@@ -491,20 +491,17 @@ def test_batch_compiled_tensor_mutation_keeps_other_samples_reader_source_and_ba
     ))
 
 
-def test_cached_current_batch_returns_fresh_tensors_and_public_reader_still_reads_current_payload():
-    """内部批量缓存不能通过返回值被改写，原公开单样本读取仍反映调用方修改。"""
-    payload, reader, _bank, _builder = _batch_components()
+def test_cached_current_batch_returns_fresh_tensors():
+    _payload, reader, _bank, _builder = _batch_components()
     first = reader.current_state_batch(0, 3, dtype=torch.float32)
-    expected = [reader.current_state_matrix(index, dtype=torch.float32) for index in range(3)]
+    expected = deepcopy(first)
     first.base_values[0, 1] = -123.0
     first.base_null_mask[0, 1] = True
     first.skill_state[0, 0] = 1 - first.skill_state[0, 0]
     repeated = reader.current_state_batch(0, 3, dtype=torch.float32)
 
     for field in ("base_values", "base_null_mask", "skill_state"):
-        _assert_compiled_equal(getattr(repeated, field), torch.cat([getattr(item, field) for item in expected]))
-    payload["samples"][0]["context"]["current_state_context"]["tokens"][0]["player_state"][1] = 9123.0
-    assert reader.current_state_matrix(0, dtype=torch.float32).base_values[0, 1].item() == 9123.0
+        _assert_compiled_equal(getattr(repeated, field), getattr(expected, field))
 
 
 def test_batch_compile_empty_ranges_do_not_create_samples():
@@ -537,7 +534,7 @@ def test_current_state_preserves_explicit_missing_values_without_action_dimensio
     payload = make_causal_source()
     payload["samples"][0]["context"]["current_state_context"]["tokens"][0]["player_state"] = [None, None, 0.0]
     reader = TrainingSourceReader(payload)
-    raw = reader.current_state_matrix(0, dtype=torch.float32)
+    raw = reader.current_state_batch(0, 1, dtype=torch.float32)
     assert raw.base_values.tolist() == [[0.0] * 5]
     assert raw.base_null_mask.tolist() == [[True, True, False, False, False]]
     sample = make_sample_builder(reader).build(reader, 0)

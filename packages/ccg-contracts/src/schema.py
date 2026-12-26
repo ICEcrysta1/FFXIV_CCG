@@ -286,7 +286,7 @@ def _string_tuple_field(payload: Mapping[str, object], key: str) -> tuple[str, .
 
 
 def read_history_markers(markers, *, num_samples: int) -> tuple[dict[str, object], ...]:
-    """只校验离散历史标记；样本和数值历史的关联由各 reader 验证。"""
+    """校验整场离散历史标记的顺序和取值。"""
     if not isinstance(markers, (list, tuple)):
         raise TypeError("history markers must be a list or tuple")
     result = []
@@ -307,6 +307,14 @@ def read_history_markers(markers, *, num_samples: int) -> tuple[dict[str, object
                        "after_history_length": length, "step": step})
         previous_timestamp, previous_step, previous_length = timestamp, step, length
     return tuple(result)
+
+
+def visible_history_markers(markers, sample_idx: int, *, step: int, history_length: int) -> tuple[dict[str, object], ...]:
+    """死亡不推进技能历史，按首次可见的决策步截取前缀。"""
+    visible = tuple(dict(marker) for marker in markers if marker["step"] <= sample_idx + 1)
+    if visible and (step != sample_idx + 1 or visible[-1]["after_history_length"] > history_length):
+        raise ValueError("history marker must reference the sample history prefix")
+    return visible
 
 
 SCENE_WINDOW_ORDER = (

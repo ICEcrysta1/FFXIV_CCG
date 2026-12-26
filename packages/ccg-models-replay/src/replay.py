@@ -287,7 +287,6 @@ class AutoregressiveReplay:
         self.data_spec = self._session.data_spec
         self.input_contract = self._session.input_contract
         self.vocab = self._session.vocab
-        self.backend.configure_cache(config.use_kv_cache)
 
         reader = self._session.load_reader(config)
         if reader.job_tag != self.data_spec.job_tag:

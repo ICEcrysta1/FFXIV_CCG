@@ -40,6 +40,8 @@ pub struct ActionLifecycle {
     pub request_state: CombatState,
     pub timing: ActionTimingPlan,
     pub accepted_timestamp: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cooldown_at: Option<f64>,
     pub model_state: ModelStateSnapshot,
 }
 
@@ -167,13 +169,23 @@ impl Simulator {
         actual_cast_seconds: Option<f64>,
         decision: Option<ModelStateSnapshot>,
     ) -> Result<ActionSubmissionResult, String> {
+        self.submit_action_by(request, actual_cast_seconds, decision, None)
+    }
+
+    pub(crate) fn submit_action_by(
+        &mut self,
+        request: ActionRequest,
+        actual_cast_seconds: Option<f64>,
+        decision: Option<ModelStateSnapshot>,
+        confirmed_by: Option<f64>,
+    ) -> Result<ActionSubmissionResult, String> {
         if actual_cast_seconds.is_some_and(|duration| !duration.is_finite() || duration < 0.0) {
             return Err("actual cast duration must be finite and non-negative".into());
         }
         let skill = self.rules.resolve_skill(&request.skill_key)?.clone();
         self.advance_clock_to(request.timestamp)?;
         let request_state = self.get_state_without_history();
-        let submission =
+        let mut submission =
             self.rules
                 .evaluate_action_submission(&request_state, &skill, actual_cast_seconds)?;
         let kind = skill.kind;
@@ -195,6 +207,18 @@ impl Simulator {
         let timing =
             self.rules
                 .build_action_timing_plan(&request_state, &skill, actual_cast_seconds)?;
+        // 已确认的瞬发动作可以先于模拟的排队截止时刻结算，充能仍按原时间扣除。
+        let mut cooldown_at = None;
+        if let Some(at) = confirmed_by
+            && submission.queued
+            && timing.actual_cast_seconds == 0.0
+            && (request.timestamp..submission.accepted_timestamp).contains(&at)
+            && request_state.window.cast_ends_at() <= at
+        {
+            cooldown_at = Some(submission.accepted_timestamp);
+            submission.accepted_timestamp = at;
+            submission.queued = at > request.timestamp;
+        }
         let effect_timestamp = timing.effect_at(submission.accepted_timestamp);
         let model_state = match decision {
             Some(state) => state,
@@ -212,6 +236,7 @@ impl Simulator {
             request_state,
             timing,
             accepted_timestamp: submission.accepted_timestamp,
+            cooldown_at,
             model_state,
         };
         let event = TimelineEvent {
@@ -425,7 +450,11 @@ fn handle_event(
                 &payload.timing,
                 payload.request.timestamp,
             );
-            rules.system.consume_cooldown(&mut next, &payload.skill);
+            rules.system.consume_cooldown_at(
+                &mut next,
+                &payload.skill,
+                payload.cooldown_at.unwrap_or(event.timestamp),
+            );
             if payload.skill.kind == ActionKind::Gcd {
                 rules
                     .job

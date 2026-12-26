@@ -8,6 +8,7 @@ from statistics import median
 
 from ccg_contracts.scene import SCENE_EPSILON, SLIDECAST_WINDOW_SECONDS
 from ccg_fflogs_convert.config import MovementDetectionConfig
+from ccg_runtime.scene.state import merge_intervals
 
 from .movement_curve import sample_bezier_speed, threshold_windows
 
@@ -46,12 +47,7 @@ def detect_forced_movement_windows(
         times, speed, threshold=movement_detection.speed_threshold, duration=duration,
     )
     merge_gap = movement_detection.merge_gap_gcds * actual_base_gcd
-    merged: list[tuple[float, float]] = []
-    for start, end in candidates:
-        if merged and start - merged[-1][1] <= merge_gap + SCENE_EPSILON:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
+    merged = merge_intervals(candidates, gap=merge_gap + SCENE_EPSILON)
     minimum_length = (
         movement_detection.minimum_window_gcds * actual_base_gcd - SLIDECAST_WINDOW_SECONDS
     )

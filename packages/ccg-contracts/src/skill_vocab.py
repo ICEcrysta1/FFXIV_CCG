@@ -86,39 +86,24 @@ class SkillVocab:
     @classmethod
     def build_from_job_tag(cls, job_tag: str, config_path: Path | None = None) -> SkillVocab:
         """从职业标签构建 SkillVocab。"""
-        project_config = load_project_config(config_path, job_tag=job_tag)
-        if project_config.job.key != job_tag:
-            raise ValueError(
-                f"loaded config job {project_config.job.key!r} != requested {job_tag!r}"
-            )
-        return cls.build_from_config(project_config)
+        return cls.build_from_config(load_project_config(config_path, job_tag=job_tag))
 
     @classmethod
     def build_from_config(cls, project_config) -> SkillVocab:
         """从已加载的项目配置构建 SkillVocab。"""
         vocab: dict[int, int] = {}
-        next_id = 1
+        # 系统技能、职业技能各自排序，控制动作按配置声明顺序追加。
+        for skills in (project_config.system.skills, project_config.job.skills):
+            for skill in sorted(skills, key=lambda item: (item.key, item.game_id)):
+                vocab.setdefault(skill.game_id, len(vocab) + 1)
 
-        for skill in sorted(project_config.system.skills, key=lambda item: (item.key, item.game_id)):
-            if skill.game_id not in vocab:
-                vocab[skill.game_id] = next_id
-                next_id += 1
-
-        for skill in sorted(project_config.job.skills, key=lambda item: (item.key, item.game_id)):
-            if skill.game_id not in vocab:
-                vocab[skill.game_id] = next_id
-                next_id += 1
-
-        # policy 动作不属于 SkillBook，但在模型输出和 label 中仍是正式 token。
-        # 放在真实技能之后可保持既有真实技能 vocab id 稳定。
         for action in project_config.policy_actions:
             if action.raw_id in vocab:
                 raise ValueError(
                     "policy action raw_id conflicts with game skill: "
                     f"{action.key} ({action.raw_id})"
                 )
-            vocab[action.raw_id] = next_id
-            next_id += 1
+            vocab[action.raw_id] = len(vocab) + 1
 
         reverse = {vocab_id: raw_skill_id for raw_skill_id, vocab_id in vocab.items()}
         return cls(vocab, reverse)

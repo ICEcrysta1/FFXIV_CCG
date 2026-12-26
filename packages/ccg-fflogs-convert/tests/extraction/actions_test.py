@@ -7,7 +7,6 @@ from ccg_contracts.game import SkillBook, load_project_config
 from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
 from ccg_fflogs_convert.config import GcdDetectionConfig
 from ccg_fflogs_convert.extraction.actions import (
-    annotate_action_movement,
     detect_gcd_from_logs,
     extract_gcd_cast_windows,
     extract_supported_actions,
@@ -24,7 +23,6 @@ def test_extract_supported_actions_resolves_action_keys_and_potion(cs_backend, c
                 "timestamp": 1000,
                 "abilityGameID": 152,
                 "ability": {"name": "爆炎"},
-                "sourceResources": {"x": 0.0, "y": 0.0},
             },
             {
                 "type": "cast", "sourceID": 10, "timestamp": 1100,
@@ -41,7 +39,6 @@ def test_extract_supported_actions_resolves_action_keys_and_potion(cs_backend, c
                 "packetID": 7, "extraAbilityGameID": 34603669,
                 "abilityGameID": 1000049,
                 "ability": {"name": "强化药"},
-                "sourceResources": {"x": 1.0, "y": 1.0},
             },
             {
                 "type": "cast",
@@ -70,32 +67,6 @@ def test_extract_supported_actions_resolves_action_keys_and_potion(cs_backend, c
     assert ignored == {(123456, "未知技能"): 1}
 
 
-def test_annotate_action_movement_prefers_runtime_cast_seconds():
-    actions = [
-        {
-            "timestamp": 100.0,
-            "action_key": "blizzard_iii",
-            "cast_time": 3.5,
-            "actual_cast_seconds": 0.0,
-            "x": 0.0,
-            "y": 0.0,
-        },
-        {
-            "timestamp": 101.0,
-            "action_key": "blizzard_iv",
-            "cast_time": 2.0,
-            "x": 4.5,
-            "y": 0.0,
-        },
-    ]
-
-    annotate_action_movement(actions)
-
-    assert actions[1]["moved"] is True
-    assert actions[1]["forced_move"] is False
-    assert actions[1]["instant_move"] is True
-
-
 def test_extract_supported_actions_includes_flare(cs_backend, cs_skill_book):
     raw_payload = {
         "events": [
@@ -105,7 +76,6 @@ def test_extract_supported_actions_includes_flare(cs_backend, cs_skill_book):
                 "timestamp": 1000,
                 "abilityGameID": 162,
                 "ability": {"name": "鏍哥垎"},
-                "sourceResources": {"x": 0.0, "y": 0.0},
             },
         ],
     }
@@ -125,11 +95,21 @@ def test_extract_supported_actions_includes_flare(cs_backend, cs_skill_book):
     assert actions[0]["skill_id"] == 162
 
 
+@pytest.mark.parametrize("gap", [2420, 2600])
+def test_gcd_accepts_exact_minimum_samples_and_partial_last_bin(gap):
+    config = GcdDetectionConfig(3577, (), 2.5, 4, 3, 1800, 2601, 10)
+    events = [
+        {"type": "begincast", "sourceID": 10, "timestamp": i * gap, "abilityGameID": 3577}
+        for i in range(4)
+    ]
+    assert detect_gcd_from_logs(events, 10, gcd_detection=config) == gap / 1000
+
+
 def test_detect_gcd_from_logs_uses_configured_probe_skill_and_haste_exclusions():
     gcd_detection = GcdDetectionConfig(
         probe_skill_game_id=999001,
         haste_excluded_buff_game_ids=(999777,),
-        fallback_seconds=DEFAULT_BASE_GCD,
+        fallback_seconds=2.4,
         min_probe_casts=4,
         min_gap_samples=3,
         histogram_lower_ms=1800,
@@ -267,6 +247,23 @@ def test_actual_cast_windows_include_cancelled_begins_and_estimated_prepull():
         {"action_key": "fire_iv", "request_timestamp": pytest.approx(12.983),
          "request_order_adjustment_seconds": pytest.approx(0.003)},
     ], id="queue_window_jitter"),
+    pytest.param({"events": [
+        {"type": "begincast", "sourceID": 10, "timestamp": 1000, "duration": 2000, "abilityGameID": 3577},
+        {"type": "cast", "sourceID": 10, "timestamp": 1000.0005, "abilityGameID": 25796},
+        {"type": "cast", "sourceID": 10, "timestamp": 2500, "abilityGameID": 3577},
+    ]}, [
+        {"request_timestamp": 1.0000005},
+        {"request_timestamp": 1.0000005},
+    ], id="sub_epsilon_jitter"),
+    pytest.param({"events": [
+        {"type": "begincast", "sourceID": 10, "timestamp": 258035, "duration": 3377, "abilityGameID": 154},
+        {"type": "begincast", "sourceID": 10, "timestamp": 258833, "duration": 1930, "abilityGameID": 3576},
+        {"type": "cast", "sourceID": 10, "timestamp": 260172, "abilityGameID": 7561},
+        {"type": "cast", "sourceID": 10, "timestamp": 260797, "abilityGameID": 154},
+    ]}, [
+        {},
+        {"cast_timing_source": "instant_cast_inferred", "actual_cast_seconds": 0.0, "request_timestamp": 260.797},
+    ], id="interrupted_by_another_spell"),
     pytest.param({"events": [
         {"type": "begincast", "sourceID": 10, "timestamp": 1000, "duration": 1709,
          "abilityGameID": 154, "ability": {"name": "冰封"}},

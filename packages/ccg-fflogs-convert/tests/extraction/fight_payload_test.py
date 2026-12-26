@@ -4,49 +4,44 @@ from __future__ import annotations
 
 import pytest
 from ccg_fflogs_convert.config import load_convert_fflogs_config
-from ccg_fflogs_convert.extraction.actions import annotate_action_movement
 from ccg_fflogs_convert.extraction.fight_payload import build_fight_payload
 from ccg_fixtures.scene import DEFAULT_BASE_GCD, raid_buff_window_token
 
 
-def test_build_fight_payload_uses_new_scene_context_shell(cs_backend, cs_skill_book):
+@pytest.mark.parametrize("has_raw_events", [False, True])
+def test_build_fight_payload_uses_new_scene_context_shell(cs_backend, cs_skill_book, has_raw_events):
     fight_actions = [
         {
             "timestamp": 100.0,
             "action_key": "fire_iii",
             "skill_id": 152,
             "skill_name": "爆炎",
-            "raw_skill_name": "爆炎",
-            "cast_time": 3.5,
             "is_damaging": True,
-            "x": 0.0,
-            "y": 0.0,
         },
         {
             "timestamp": 104.0,
             "action_key": "amplifier",
             "skill_id": 25796,
             "skill_name": "详述",
-            "raw_skill_name": "详述",
-            "cast_time": 0.0,
             "is_damaging": False,
-            "x": 4.5,
-            "y": 0.0,
         },
         {
             "timestamp": 111.5,
             "action_key": "xenoglossy",
             "skill_id": 16507,
             "skill_name": "异言",
-            "raw_skill_name": "异言",
-            "cast_time": 0.0,
             "is_damaging": True,
-            "x": 4.5,
-            "y": 0.0,
         },
     ]
-    annotate_action_movement(fight_actions)
 
+    hit = {"type": "damage", "sourceID": 10, "timestamp": 105000, "abilityGameID": 25794, "targetID": 201}
+    raw_events = [
+        hit,
+        dict(hit),
+        {"type": "calculateddamage", "sourceID": 10, "timestamp": 105000,
+         "ability": {"guid": 25794}, "targetID": 202},
+        {**hit, "sourceID": 11, "targetID": 203},
+    ] if has_raw_events else None
     payload = build_fight_payload(
         fight_actions,
         fight_id="demo_F1",
@@ -61,6 +56,8 @@ def test_build_fight_payload_uses_new_scene_context_shell(cs_backend, cs_skill_b
         raid_buff_marker_keys=("amplifier",),
         raid_buff_window_duration=20.0,
         movement_detection=load_convert_fflogs_config().movement_detection,
+        raw_events=raw_events,
+        skill_book=cs_skill_book,
     )
 
     assert payload["job_tag"] == "black_mage"
@@ -71,18 +68,18 @@ def test_build_fight_payload_uses_new_scene_context_shell(cs_backend, cs_skill_b
         "raid_buff_window_context",
         "target_count_window_context",
     }
-    # 没有原始坐标观测时，不再从动作移动标记生成零时长场景 token。
     assert payload["scene_context"]["forced_movement_context"]["tokens"] == []
     assert payload["scene_context"]["raid_buff_window_context"]["tokens"] == [
         raid_buff_window_token(4.0, 24.0)
     ]
-    assert payload["scene_context"]["target_count_window_context"]["tokens"] == []
+    assert payload["scene_context"]["target_count_window_context"]["tokens"] == (
+        [[5.0, 6.5, 1.5, 2.0]] if has_raw_events else []
+    )
     assert any(
         token[3] == 0.0
         for token in payload["scene_context"]["targetable_window_context"]["tokens"]
     )
     assert payload["actions"][0]["action_key"] == "fire_iii"
-    assert payload["actions"][1]["forced_move"] is True
 
 
 def test_fight_payload_translates_all_requests_to_earliest_zero():
@@ -96,8 +93,6 @@ def test_fight_payload_translates_all_requests_to_earliest_zero():
             "skill_name": "爆炎" if index == 0 else "详述",
             "actual_cast_seconds": 3.5 if index == 0 else 0.0,
             "is_damaging": index == 0,
-            "x": 0.0,
-            "y": 0.0,
         }
         for index, request in enumerate(raw_requests)
     ]
@@ -143,7 +138,7 @@ def _lifecycle_payload(events, *, cast_action=None):
     actions = [
         {"timestamp": timestamp, "request_timestamp": timestamp,
          "action_key": "amplifier", "skill_id": 25796, "skill_name": "详述",
-         "is_damaging": False, "x": 0.0, "y": 0.0}
+         "is_damaging": False}
         for timestamp in (100.0, 140.0)
     ]
     if cast_action is not None:

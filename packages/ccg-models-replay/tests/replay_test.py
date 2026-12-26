@@ -265,7 +265,7 @@ def test_replay_uses_session_normalizer_for_batch_builder(monkeypatch, construct
     AutoregressiveReplay(config, session=session)
 
     assert captured["batch_normalizer"] is session_normalizer
-    assert backend.cache_calls == [use_kv_cache]
+    assert backend.cache_calls == []
 
 
 def test_replay_constructor_failure_keeps_session_ownership_with_caller(constructor_config):

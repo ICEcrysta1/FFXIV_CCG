@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ccg_config.project import PROJECT_ROOT
@@ -14,6 +14,8 @@ DEFAULT_DOWNTIME_GAP_SECONDS = 6.0
 CONVERT_CONFIG_ROOT = PROJECT_ROOT / "config" / "convert_fflogs"
 CONVERT_DEFAULT_CONFIG_PATH = CONVERT_CONFIG_ROOT / "default.yaml"
 CONVERT_JOB_CONFIG_DIR = CONVERT_CONFIG_ROOT / "jobs"
+
+
 @dataclass(frozen=True)
 class GcdDetectionConfig:
     """原始日志的基础 GCD 估算配置。"""
@@ -104,17 +106,9 @@ def load_convert_fflogs_job_config(
             f"convert_fflogs job config key mismatch: expected {job_tag!r}, got {configured_job_tag!r}"
         )
     overrides = _require_mapping(payload, "gcd_detection", source=str(job_path))
-    defaults = default_config.gcd_detection_defaults
-    merged = {
-        "fallback_seconds": defaults.fallback_seconds,
-        "min_probe_casts": defaults.min_probe_casts,
-        "min_gap_samples": defaults.min_gap_samples,
-        "histogram_lower_ms": defaults.histogram_lower_ms,
-        "histogram_upper_ms": defaults.histogram_upper_ms,
-        "histogram_bin_width_ms": defaults.histogram_bin_width_ms,
-        **overrides,
-    }
-    gcd_detection = _build_gcd_detection_config(merged, source=str(job_path))
+    gcd_detection = _build_gcd_detection_config(
+        {**asdict(default_config.gcd_detection_defaults), **overrides}, source=str(job_path),
+    )
     if gcd_detection.probe_skill_game_id <= 0:
         raise ValueError(f"{job_path}: gcd_detection.probe_skill_game_id must be > 0")
     return ConvertFflogsJobConfig(

@@ -28,7 +28,14 @@ class ActionSpace:
 
     @classmethod
     def from_job_tag(cls, job_tag: str) -> ActionSpace:
-        return cls.from_config(load_project_config(job_tag=job_tag))
+        return cls.from_job_tag_with_vocab(job_tag)[0]
+
+    @classmethod
+    def from_job_tag_with_vocab(cls, job_tag: str) -> tuple[ActionSpace, SkillVocab]:
+        """从同一份职业配置构建输入词表和对应的输出动作。"""
+        project = load_project_config(job_tag=job_tag)
+        vocab = SkillVocab.build_from_config(project)
+        return cls.from_config(project, skill_vocab=vocab), vocab
 
     @classmethod
     def from_config(cls, project_config, *, skill_vocab: SkillVocab | None = None) -> ActionSpace:

@@ -9,12 +9,7 @@ from ccg_config.json_br import JSON_BROTLI_SUFFIX, is_brotli_json, write_json_br
 from ..api.client import FFLogsV2Client
 from ..api.validation import _validate_report_code
 from ..contracts.events import _attach_analysis_events
-from ..contracts.report import (
-    FightInfo,
-    ReportMeta,
-    _build_download_payload,
-    _find_fight,
-)
+from ..contracts.report import FightInfo, _build_download_payload, _find_fight
 from ..io.filenames import _build_output_filename
 from ..io.urls import parse_fflogs_url
 
@@ -53,7 +48,7 @@ def download_single(
         logger.info("共 %d 场战斗, 全部保留", len(meta.fights))
 
     with ThreadPoolExecutor(max_workers=1) as damage_pool:
-        _fetch_contents(client, meta, fight, source_id, mode, result, damage_pool=damage_pool)
+        _fetch_contents(client, fight, mode, result, damage_pool=damage_pool)
     output_path = output or os.path.join(
         output_dir, _build_output_filename(report_code, result["fight_id"], source_id),
     )
@@ -63,25 +58,25 @@ def download_single(
 
 
 def _fetch_contents(
-    client: FFLogsV2Client, meta: ReportMeta, fight: FightInfo | None,
-    source_id: int | None, mode: str, result: dict, *, damage_pool: ThreadPoolExecutor,
+    client: FFLogsV2Client, fight: FightInfo | None, mode: str, result: dict, *, damage_pool: ThreadPoolExecutor,
 ) -> None:
+    code, source_id = result["report_code"], result["source_id"]
     if mode == "damage-only":
         if not fight or not source_id:
             raise ValueError("拉取伤害表需要 --fight 和 --source")
-        result["damage_table"] = client.get_damage_table(meta.code, fight, source_id)
+        result["damage_table"] = client.get_damage_table(code, fight, source_id)
         return
     damage = (
-        damage_pool.submit(client.get_damage_table, meta.code, fight, source_id)
-        if mode != "events-only" and source_id and fight else None
+        damage_pool.submit(client.get_damage_table, code, fight, source_id)
+        if mode != "events-only" and source_id and fight and "damage_table" not in result else None
     )
     try:
         # 分析器需要整场事实，选定玩家只用于训练索引与伤害表。
         if fight:
-            events = client.get_fight_events(meta.code, fight, require_complete=True)
+            events = client.get_fight_events(code, fight, require_complete=True)
         else:
             events = client.get_report_events(
-                meta.code, end_time=meta.report["end"] - meta.report["start"], require_complete=True,
+                code, end_time=result["end"] - result["start"], require_complete=True,
             )
     finally:
         if damage is not None:

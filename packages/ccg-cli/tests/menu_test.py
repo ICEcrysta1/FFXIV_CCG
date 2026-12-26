@@ -1,4 +1,4 @@
-"""Linux 操作入口的菜单选择、续训确认和监控生命周期回归测试。"""
+"""Linux 操作入口的菜单选择、续训和监控生命周期回归测试。"""
 
 from __future__ import annotations
 
@@ -11,28 +11,8 @@ from types import SimpleNamespace
 import pytest
 from ccg_cli import grpo, menu, training
 from ccg_kernels.pytorch.serialization import write_pt
-from ccg_models.checkpoint import (
-    UNKNOWN_MAX_FILES,
-    CheckpointCandidate,
-    checkpoint_epoch,
-)
+from ccg_models.checkpoint import checkpoint_epoch
 from ccg_tensorboard import server
-
-
-def prepare_resume(monkeypatch, *, validation_files=20):
-    selected = CheckpointCandidate(Path("unused.pt"), 2, 1280, validation_files, is_grpo=False)
-    config = SimpleNamespace(max_files=1280, validation_files=20)
-    monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: (selected, config))
-
-
-@pytest.mark.parametrize("saved_validation_files", [None, 15])
-def test_resume_menu_prompts_for_validation_count_mismatch(monkeypatch, capsys, saved_validation_files):
-    prepare_resume(monkeypatch, validation_files=saved_validation_files)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "N")
-    monkeypatch.setattr(training, "run", lambda *_args, **_kwargs: pytest.fail("取消后不得启动训练或监控"))
-    with pytest.raises(menu.OperationCancelled):
-        menu.invoke_tool("resume", interactive=True)
-    assert "training.validation_files" in capsys.readouterr().out
 
 
 @pytest.fixture
@@ -51,18 +31,18 @@ def monitor(monkeypatch):
     return calls
 
 
-def test_resume_confirm_passes_force_and_reaps_monitor_on_training_error(monkeypatch, monitor):
-    prepare_resume(monkeypatch, validation_files=15)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "Y")
+def test_resume_reaps_monitor_on_training_error(monkeypatch, monitor):
+    selected = menu.CheckpointCandidate(Path("unused.pt"), 2, is_grpo=False)
+    monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: selected)
 
     def run(args):
-        monitor.append((args.resume, args.force_resume_data_mismatch))
+        monitor.append(args.resume)
         raise RuntimeError("训练失败")
 
     monkeypatch.setattr(training, "run", run)
     with pytest.raises(RuntimeError, match="训练失败"):
         menu.invoke_tool("resume", interactive=True)
-    assert monitor == [("start", "bc"), (Path("unused.pt"), True), ("stop", "bc")]
+    assert monitor == [("start", "bc"), selected.path, ("stop", "bc")]
 
 
 @pytest.mark.parametrize("action, scope", [("train", "bc"), ("grpo", "grpo")])
@@ -73,14 +53,22 @@ def test_training_menu_uses_tensorboard_with_selected_scope(monkeypatch, monitor
     assert monitor == [("start", scope), action, ("stop", scope)]
 
 
-def test_resume_unchanged_data_does_not_prompt_or_force(monkeypatch, monitor):
-    prepare_resume(monkeypatch)
-    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("份数一致时不应询问"))
+def test_resume_menu_accepts_changed_data_counts_without_confirmation(monkeypatch, monitor, tmp_path, capsys):
+    saved = tmp_path / "saved.pt"
+    write_pt(saved, {"epoch": 2, "run_config": {"max_files": 100, "validation_files": 5}})
+    write_pt(tmp_path / "grpo.pt", {"epoch": 1, "grpo_checkpoint": True})
+    config = SimpleNamespace(output_dir=tmp_path, max_files=200, validation_files=10, max_epochs=3)
+    monkeypatch.setattr(
+        "ccg_contracts.policy.resolve_policy_model", lambda: (tmp_path / "config.yaml", "black_mage", "artzip"),
+    )
+    monkeypatch.setattr("ccg_training.bc.config.load_run_config", lambda _path: config)
+    choices = iter(("4", "1"))
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(choices))
     calls = []
     monkeypatch.setattr(training, "run", calls.append)
-    assert menu.invoke_tool("resume", interactive=True) == 0
-    assert calls[0].resume == Path("unused.pt")
-    assert not calls[0].force_resume_data_mismatch
+    assert menu.main([]) == 0
+    assert calls[0].resume == saved
+    assert "grpo.pt" not in capsys.readouterr().out
 
 
 def test_noninteractive_resume_never_reads_stdin(monkeypatch, monitor, tmp_path):
@@ -89,9 +77,8 @@ def test_noninteractive_resume_never_reads_stdin(monkeypatch, monitor, tmp_path)
     monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("非交互 action 禁止读取 stdin"))
     calls = []
     monkeypatch.setattr(training, "run", calls.append)
-    assert menu.main(["--action", "resume", "--checkpoint", str(saved), "--force-resume-data-mismatch"]) == 0
+    assert menu.main(["--action", "resume", "--checkpoint", str(saved)]) == 0
     assert calls[0].resume == saved
-    assert calls[0].force_resume_data_mismatch
 
 
 @pytest.mark.parametrize("action, message", [("grpo", "后训练失败"),
@@ -117,7 +104,7 @@ def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, cap
 
 def test_checkpoint_selection_sorts_best_last_and_keeps_grpo_namespace(monkeypatch, capsys):
     candidates = [
-        CheckpointCandidate(Path(name), 2, 1280, 20, is_grpo=name == "grpo.pt")
+        menu.CheckpointCandidate(Path(name), 2, is_grpo=name == "grpo.pt")
         for name in ("best.pt", "epoch_002.pt", "grpo.pt")
     ]
     monkeypatch.setattr("builtins.input", lambda _prompt: "A1")
@@ -188,51 +175,6 @@ def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
         "best.pt": 12,
         "epoch_005_val_pps_500.00.pt": 20,
     }
-    assert all(
-        item.max_files is UNKNOWN_MAX_FILES
-        for item in (*resumable, *rejected)
-    )
-    assert all(item.validation_files is None for item in (*resumable, *rejected))
-
-
-def test_collect_checkpoint_candidates_exposes_saved_data_counts(tmp_path):
-    output_dir = tmp_path / "output"
-    output_dir.mkdir()
-    write_pt(
-        output_dir / "epoch_002.pt",
-        {"epoch": 2, "run_config": {"max_files": 1280, "validation_files": 100}},
-    )
-
-    resumable, rejected, skipped = menu.collect_checkpoint_candidates(
-        output_dir,
-        max_epochs=3,
-    )
-
-    assert skipped == ()
-    assert len(rejected) == 0
-    assert resumable[0].max_files == 1280
-    assert resumable[0].validation_files == 100
-
-
-def test_collect_checkpoint_candidates_distinguishes_unknown_and_explicit_unlimited(
-    tmp_path,
-):
-    output_dir = tmp_path / "output"
-    output_dir.mkdir()
-    write_pt(output_dir / "legacy.pt", {"epoch": 1})
-    write_pt(output_dir / "unlimited.pt", {"epoch": 2, "run_config": {"max_files": None}})
-
-    resumable, rejected, skipped = menu.collect_checkpoint_candidates(
-        output_dir,
-        max_epochs=3,
-    )
-
-    assert skipped == ()
-    assert len(rejected) == 0
-    assert resumable[0].max_files is UNKNOWN_MAX_FILES
-    assert resumable[1].max_files is None
-    assert resumable[0].validation_files is None
-    assert resumable[1].validation_files is None
 
 
 def test_read_checkpoint_epoch_uses_mmap_without_loading_storages(tmp_path, monkeypatch):

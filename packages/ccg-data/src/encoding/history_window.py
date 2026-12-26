@@ -116,6 +116,15 @@ def fit_history_suffix_length(
         length -= 1
 
 
+def history_dead_positions(markers, end: int, length: int) -> list[int]:
+    """保留最终动作窗口两端的死亡标记，按窗口起点重新定位。"""
+    start = end - length
+    return [
+        marker["after_history_length"] - start for marker in markers
+        if start <= marker["after_history_length"] <= end
+    ]
+
+
 def _history_marker_positions(
     markers: Sequence[Mapping[str, object]], total_history: int,
 ) -> tuple[int, ...]:

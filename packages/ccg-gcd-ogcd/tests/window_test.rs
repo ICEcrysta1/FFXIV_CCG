@@ -31,6 +31,10 @@ fn queued_gcd_waits_for_all_locks_and_survives_an_instant_weave() {
     assert!(window.submission(2.3, Ogcd, Some(2.3), 0.6, None).accepted);
     window.accept(3, 2.3, Ogcd, &timing(0.0, 0.0), 2.3);
     assert!(window.has_queued_action());
+    assert_eq!(
+        window.submission(2.5, Gcd, Some(2.5), 0.6, None).reason,
+        "action_queue_occupied"
+    );
     window.accept(2, 2.6, Gcd, &timing(2.5, 0.0), 2.0);
     assert!(!window.has_queued_action());
     assert_eq!(window.last_accepted(), Some((2.6, Gcd)));
@@ -72,6 +76,7 @@ fn weave_uses_only_the_time_after_cast_and_before_recast() {
         window.submission(2.0, Ogcd, Some(2.0), 0.6, None).reason,
         "ogcd_limit"
     );
+    assert!(window.submission(2.0, Ogcd, Some(2.5), 0.6, None).queued);
     window.settle(2.5);
     assert_eq!(window.ogcds_weaved(), 0);
 }

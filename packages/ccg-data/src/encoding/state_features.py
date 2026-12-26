@@ -29,10 +29,14 @@ def validate_state_feature_keys(state_context: Mapping[str, object], layout: Sta
 
 def read_state_tokens(state_context: Mapping[str, object], layout: StateFeatureLayout) -> StateTokenTensors:
     """统一拒绝错序、非有限 FP32、未知请求时间及非法技能状态。"""
+    validate_state_feature_keys(state_context, layout)
+    return state_token_tensors(state_context.get("tokens"), layout)
+
+
+def state_token_tensors(tokens, layout: StateFeatureLayout) -> StateTokenTensors:
+    """已校验列顺序后，批量读取原始 FP32 状态行。"""
     from ccg_kernels.pytorch.backend import torch
 
-    validate_state_feature_keys(state_context, layout)
-    tokens = state_context.get("tokens")
     if not isinstance(tokens, (list, tuple)):
         raise TypeError("state context tokens must be a list")
     values, nulls, skill_states = [], [], []

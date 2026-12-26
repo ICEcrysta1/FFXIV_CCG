@@ -140,7 +140,7 @@ def test_scene_facts_only_cover_injected_kinds():
         target_count_tokens=[build_target_count_window_token(10.0, 20.0, 2)],
         raid_buff_tokens=[build_raid_buff_window_token(5.0, 25.0)],
     )
-    facts = SceneFactScheduler(scene_context).pop_facts_through(1_000.0)
+    facts = SceneStateLookup(scene_context).facts()
 
     assert {fact.event_kind for fact in facts} == {
         BOSS_TARGETABLE_CHANGED,
@@ -156,7 +156,7 @@ def test_scene_facts_only_cover_injected_kinds():
 
 
 def _target_count_facts(scene_context: dict[str, object]):
-    facts = SceneFactScheduler(scene_context).pop_facts_through(1_000.0)
+    facts = SceneStateLookup(scene_context).facts()
     return [fact for fact in facts if fact.event_kind == TARGET_COUNT_CHANGED]
 
 

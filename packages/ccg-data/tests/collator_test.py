@@ -30,7 +30,7 @@ from ccg_models import repetition as repetition_module
 def test_dense_windows_match_single_decisions_including_resets_and_future_labels(tmp_path):
     path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "fire_iv", "fire_iv"], fight_id="dense")
     dataset = make_dataset([path], context_capacity=8, history_reset_keep=1, mtp_depth=2)
-    sampler = build_batch_sampler(dataset, batch_size=32, seed=7, shuffle=False, dense_supervision=True)
+    sampler = build_batch_sampler(dataset, batch_size=32, seed=7, shuffle=False)
     windows, = sampler
     assert [index for window in windows for index in window] == list(range(len(dataset)))
     assert 1 < len(windows) < len(dataset)
@@ -81,7 +81,7 @@ def test_dense_decisions_keep_early_weave_as_label_and_mtp_target(tmp_path, cs_b
     write_test_compiled_cache(source, payload, tmp_path / ".cache", {})
     dataset = make_dataset([source], mtp_depth=2)
     shard, = dataset.compiled_shard_indices()
-    windows = dataset.supervision_windows(shard)
+    windows = dataset.supervision_windows()[0]
     assert windows == (range(len(dataset)),)
     collate = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0)
     dense = collate(dataset.__getitems__(list(windows)))
@@ -94,10 +94,18 @@ def test_dense_decisions_keep_early_weave_as_label_and_mtp_target(tmp_path, cs_b
         assert dense[field].equal(plain[field])
 
 
-def test_dense_crop_keeps_the_supervised_suffix_across_shards(tmp_path):
+@pytest.mark.parametrize("shard_size", [1, 2, 3, 6])
+def test_dense_crop_keeps_the_supervised_suffix_across_shards(tmp_path, shard_size):
     path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "fire_iv", "fire_iv"], fight_id="dense_crop")
-    dataset = make_dataset([path], cache_dir=tmp_path / "shards", compiled_cache_shard_size=3, mtp_depth=2)
-    sampler = build_batch_sampler(dataset, batch_size=2, seed=7, shuffle=False, dense_supervision=True)
+    dataset = make_dataset([path], cache_dir=tmp_path / "shards", compiled_cache_shard_size=shard_size, mtp_depth=2)
+    assert dataset.supervision_windows() == ((range(6),),)
+    whole = TrainingCollator()([dataset[range(6)]])
+    assert whole["label_index"].tolist() == [dataset[i]["label_index"] for i in range(6)]
+    assert whole["mtp_targets"].tolist() == [dataset[i]["mtp_targets"] for i in range(6)]
+
+    reader, = dataset.iter_source_readers()
+    reader.sample(2)["current_state_skill_state"][0] += 1
+    sampler = build_batch_sampler(dataset, batch_size=2, seed=7, shuffle=False)
     windows, = sampler
     assert windows == [range(3), range(3, 6)]
     collator = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0,

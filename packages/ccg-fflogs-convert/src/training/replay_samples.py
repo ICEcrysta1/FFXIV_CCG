@@ -49,9 +49,8 @@ def build_training_samples(
     facts = _replay_facts(scheduler, fight_payload.get("external_events", []))
     if not isfinite(fight_duration):
         raise ValueError("fight duration must be finite")
-    windows = replay_policy_sequence(backend, requests, facts, windows_only=True)
     fight_id = str(fight_payload.get("fight_id", "unknown_fight"))
-    plan = _plan_requests(requests, windows, fight_duration, fight_id)
+    plan = _plan_requests(backend, requests, facts, actions, fight_duration, fight_id)
     frames = replay_policy_sequence(backend, [request for _, request in plan], facts)
     history = HistoryPrefixInterner()
     history_markers: list[dict[str, object]] = []
@@ -132,8 +131,26 @@ def _after_instant_gcd(window):
     return window["previous"] == "gcd" and window["cast_seconds"] == 0
 
 
-def _plan_requests(requests, windows, duration, fight_id):
-    """先收齐真实插入，再在各窗口末次插入之后补一次等待。"""
+def _plan_requests(backend, requests, facts, actions, duration, fight_id):
+    """先按真实效果顺序对齐排队动作，再统计整场插入间隔。"""
+    windows = replay_policy_sequence(backend, requests, facts, windows_only=True)
+    for index in range(1, len(requests)):
+        previous = windows[index - 1]["submission"]
+        if not previous["accepted"]:
+            break
+        if not previous["queued"]:
+            continue
+        current = windows[index]["submission"]
+        at = requests[index]["timestamp"]
+        effect = previous["effect_timestamp"]
+        earlier = actions[index - 1].get("time_offset")
+        later = actions[index].get("time_offset")
+        # 同刻预排的效果也可能先于队列接受。只在日志已确认上一动作生效时对齐。
+        if (current["accepted"] and at < effect and current["effect_timestamp"] <= effect
+                and earlier is not None and later is not None and earlier <= at and earlier <= later):
+            requests[index - 1]["confirmed_by"] = at
+            windows = replay_policy_sequence(backend, requests, facts, windows_only=True)
+
     last_weave = {}
     delays = []
     for index, (request, row) in enumerate(zip(requests, windows, strict=True)):

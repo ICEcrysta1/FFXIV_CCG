@@ -32,7 +32,6 @@ from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 scene_cache = fixtures.scene_cache
 
 
-
 def test_joint_conversion_fills_failed_paths_in_the_same_encounter(tmp_path, monkeypatch):
     root = tmp_path / "raw"
     training = [root / name for name in ("FRU", "M5S")]
@@ -47,7 +46,7 @@ def test_joint_conversion_fills_failed_paths_in_the_same_encounter(tmp_path, mon
         rounds.append(paths)
         return [path for path in paths if path.name != "0.json.br"]
 
-    monkeypatch.setattr(compiler, "precompile_raw_training_caches", compile_round)
+    monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
     train, val = prepare_training_and_validation_caches(
         root, max_files=4, validation_files=4, job_tag="black_mage",
         int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
@@ -72,7 +71,7 @@ def test_training_quota_counts_existing_cache_before_compiling(tmp_path, monkeyp
         calls.append(paths)
         return [path for path in paths if path == train[3]]
 
-    monkeypatch.setattr(compiler, "precompile_raw_training_caches", compile_round)
+    monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
     options = {
         "max_files": 2, "validation_files": 1, "job_tag": "black_mage",
         "int_dtype": "int32", "float_dtype": "float32", "cache_dir": tmp_path / ".cache",
@@ -102,7 +101,7 @@ def test_training_shortage_does_not_stop_validation_conversion(tmp_path, monkeyp
         attempted.extend(paths)
         return [path for path in paths if path in high or path == val_sources[1]]
 
-    monkeypatch.setattr(compiler, "precompile_raw_training_caches", compile_round)
+    monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
     with pytest.raises(ValueError, match=r"FRU/00-10: required=2 valid=0 missing=2") as error:
         prepare_training_and_validation_caches(
             root, max_files=4, validation_files=1, job_tag="black_mage",
@@ -128,7 +127,7 @@ def test_joint_conversion_reports_training_and_validation_shortages(tmp_path, mo
         attempted.extend(paths)
         return []
 
-    monkeypatch.setattr(compiler, "precompile_raw_training_caches", compile_round)
+    monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
     with pytest.raises(ValueError) as error:
         prepare_training_and_validation_caches(
             root, max_files=1, validation_files=3, job_tag="black_mage",
@@ -152,7 +151,7 @@ def test_missing_validation_directory_is_reported_after_training_conversion(tmp_
         attempted.extend(paths)
         return paths
 
-    monkeypatch.setattr(compiler, "precompile_raw_training_caches", compile_round)
+    monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
     with pytest.raises(ValueError, match=r"VAL: required=1 valid=0 missing=1"):
         prepare_training_and_validation_caches(
             root, max_files=1, validation_files=1, job_tag="black_mage",
@@ -582,9 +581,7 @@ def test_real_process_cache_compile_matches_serial_and_keeps_full_history(tmp_pa
         elif isinstance(left, dict):
             assert left.keys() == right.keys()
             for key in left:
-                # 缓存目录身份不同；完整历史、候选、标签及其他元数据必须逐值一致。
-                if key != "history_bank_id":
-                    assert_equal(left[key], right[key])
+                assert_equal(left[key], right[key])
         elif isinstance(left, (list, tuple)):
             assert len(left) == len(right)
             for a, b in zip(left, right):
@@ -649,7 +646,6 @@ def test_real_raw_cache_reused_across_windows_and_random_crops(tmp_path, monkeyp
             compiled_cache_shard_size=4, context_capacity=2 * capacity + 6, history_reset_keep=keep,
         )
         reader = dataset._readers[0]
-        assert reader._cache_path == manifest
         signatures.append(safe_torch_load(manifest, map_location="meta")["cache_signature"])
         total = reader.sample(len(dataset) - 1)["history_length"]
         sample = dataset[len(dataset) - 1]
@@ -771,7 +767,7 @@ def test_model_cache_rejects_inactive_row_drift_before_recompiling(scene_cache, 
     assert load_compiled_cache(path, signature=payload["cache_signature"], expected_action_space=actions,
                                expected_skill_vocab=saved_vocab, shard_cache=CompiledShardCache(1)) is None
     before = {p: p.read_bytes() for p in cache_dir.rglob("*.pt")}
-    monkeypatch.setattr(SkillVocab, "build_from_job_tag", lambda *_a, **_kw: changed)
+    monkeypatch.setattr(ActionSpace, "from_job_tag_with_vocab", lambda _job: (actions, changed))
     monkeypatch.setattr(compiler, "InProcessEngine", lambda *_a, **_kw: pytest.fail("词表不匹配时不启动引擎"))
     with pytest.raises(ValueError, match="cache compilation skill vocab mismatch.*raw_skill_id=900001"):
         compiler.precompile_raw_training_caches(
@@ -794,7 +790,7 @@ def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(sc
         payload["config_dependencies"] = {"movement": {"speed": speed}}
         write_pt(artifact, payload)
     monkeypatch.setattr(compiler, "build_conversion_config_dependencies", lambda *_a, **_kw: expected)
-    monkeypatch.setattr(compiler, "precompile_raw_training_caches", lambda *_a, **_kw: pytest.fail("同组有效缓存已满足配额"))
+    monkeypatch.setattr(compiler, "_compile_missing_sources", lambda *_a, **_kw: pytest.fail("同组有效缓存已满足配额"))
     assert compiler.prepare_training_and_validation_caches(
         root, max_files=1, validation_files=1, job_tag="black_mage", int_dtype=torch.int32,
         float_dtype=torch.float32, cache_dir=cache_dir, shard_size=768,
