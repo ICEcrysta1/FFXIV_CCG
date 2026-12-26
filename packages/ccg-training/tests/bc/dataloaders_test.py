@@ -111,12 +111,16 @@ def test_build_dataloaders_rejects_empty_or_overlapping_inputs(tmp_path):
             [tmp_path / "train.json"], config, validation_paths=[],
             int_dtype=torch.int32, float_dtype=torch.float32,
         )
-    with pytest.raises(ValueError, match="training and VAL sources must not overlap"):
-        dataloaders_module.build_dataloaders(
-            [tmp_path / "same.json"], config,
-            validation_paths=[tmp_path / "same.json"],
-            int_dtype=torch.int32, float_dtype=torch.float32,
-        )
+    source = tmp_path / "same.json"
+    source.touch()
+    alias = tmp_path / "alias.json"
+    alias.symlink_to(source)
+    for validation in (source, alias):
+        with pytest.raises(ValueError, match="training and VAL sources must not overlap"):
+            dataloaders_module.build_dataloaders(
+                [source], config, validation_paths=[validation],
+                int_dtype=torch.int32, float_dtype=torch.float32,
+            )
 
 
 def test_worker_options_only_enable_prefetch_for_workers(tmp_path):

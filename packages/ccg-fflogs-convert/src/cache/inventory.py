@@ -6,7 +6,11 @@ import hashlib
 import json
 from pathlib import Path
 
-from ccg_config.versions import CACHE_FORMAT, CACHE_VALIDATOR_VERSION
+from ccg_config.versions import (
+    CACHE_FORMAT,
+    CACHE_VALIDATOR_VERSION,
+    TRAINING_SAMPLE_SCHEMA_VERSION,
+)
 from ccg_data.cache.compiled_cache import (
     build_cache_signature,
     cache_path_for_source,
@@ -30,6 +34,7 @@ class ConversionCacheInventory:
                 normalizer=load_options["normalizer"], shard_size=load_options["shard_size"],
             ),
             "validator": CACHE_VALIDATOR_VERSION, "format": CACHE_FORMAT,
+            "sample_schema_version": TRAINING_SAMPLE_SCHEMA_VERSION,
             "job": job_tag, "config": load_options.get("expected_config"),
             "actions": [actions.action_keys, actions.action_to_vocab_id, actions.action_is_gcd],
             "vocab": None if vocab is None else tuple(vocab),

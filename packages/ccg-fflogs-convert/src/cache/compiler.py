@@ -113,10 +113,6 @@ def _compile_training_path_groups(
         int_dtype=int_dtype, float_dtype=float_dtype, shard_size=shard_size,
         shard_cache=shard_cache, expected_config=config_dependencies,
     )
-    groups = tuple(
-        replace(group, candidates=tuple(dict.fromkeys(path.resolve() for path in group.candidates)))
-        for group in groups
-    )
     valid: set[Path] = set()
     pending = []
     for group in groups:

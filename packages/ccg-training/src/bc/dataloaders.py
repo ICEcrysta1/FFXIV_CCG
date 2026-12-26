@@ -55,8 +55,8 @@ def build_dataloaders(
     normalizer = Normalizer()
     if config.job_tag is not None:
         normalizer.configure_job_resources(config.job_tag)
-    train_paths = [Path(path) for path in raw_paths]
-    val_paths = [Path(path) for path in validation_paths]
+    train_paths = [Path(path).resolve() for path in raw_paths]
+    val_paths = [Path(path).resolve() for path in validation_paths]
     if set(train_paths) & set(val_paths):
         raise ValueError("training and VAL sources must not overlap")
 

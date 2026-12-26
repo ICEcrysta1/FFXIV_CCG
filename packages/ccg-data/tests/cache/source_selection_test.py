@@ -108,6 +108,22 @@ def test_training_selection_excludes_val_and_rejects_explicit_validation_paths(t
             select_training_raw_path_groups(directory)
 
 
+def test_quota_excludes_links_between_training_and_validation(tmp_path):
+    root = tmp_path / "raw"
+    train = root / "FRU" / "90-100" / "train.json.br"
+    val = root / "VAL" / "FRU" / "val.json.br"
+    for source in (train, val):
+        source.parent.mkdir(parents=True)
+        source.touch()
+    (train.parent / val.name).symlink_to(val)
+    (val.parent / train.name).symlink_to(train)
+    (root / "VAL" / "M5S").symlink_to(train.parent, target_is_directory=True)
+
+    assert select_training_raw_paths(root) == [train]
+    groups = select_validation_raw_path_groups(root, 2)
+    assert [group.candidates for group in groups] == [(val,), ()]
+
+
 def test_max_files_balances_buckets_and_keeps_fallback_within_bucket(tmp_path):
     for bucket, count in (("90-100", 4), ("00-10", 4), ("40-50", 1)):
         directory = tmp_path / "FRU" / bucket

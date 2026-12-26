@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,6 +44,11 @@ def _encounter_and_bucket(root: Path, source: Path) -> tuple[str, str | None]:
     encounter = relative[0]
     bucket = relative[1] if len(relative) >= 3 and relative[1] in PERCENTILE_BUCKETS else None
     return encounter, bucket
+
+
+def _group_files(paths: Iterable[Path]) -> list[Path]:
+    """根目录已解析，只计入本组的真实文件，避免软链接跨组或重复占用配额。"""
+    return [path for path in paths if path.resolve() == path]
 
 
 def evenly_spaced_paths(files: list[Path], count: int) -> tuple[Path, ...]:
@@ -102,7 +108,7 @@ def select_training_raw_path_groups(
     quotas = equal_quotas(encounters, max_files) if max_files is not None and max_files > 0 else {}
     groups = []
     for encounter in encounters:
-        buckets = by_encounter[encounter]
+        buckets = {bucket: _group_files(files) for bucket, files in by_encounter[encounter].items()}
         ordered_buckets = sorted(
             buckets,
             key=lambda bucket: (bucket is None, PERCENTILE_BUCKETS.index(bucket) if bucket is not None else 0),
@@ -153,7 +159,7 @@ def select_validation_raw_path_groups(
         RawTrainingPathGroup(
             encounter,
             target,
-            tuple(sorted((validation_root / encounter).glob(f"*{JSON_BROTLI_SUFFIX}"))),
+            tuple(sorted(_group_files((validation_root / encounter).glob(f"*{JSON_BROTLI_SUFFIX}")))),
         )
         for encounter, target in quotas.items() if target
     )

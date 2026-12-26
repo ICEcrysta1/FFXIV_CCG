@@ -14,7 +14,6 @@
 
 ### Breaking Changes
 
-- 控制动作随项目配置一次解析，统一从 `ProjectConfig.policy_actions` 读取。转换入口 `build_training_samples(backend, fight_payload)` 按动作键和输出索引生成标签，移除标签中重复的技能 ID、名称、无效原因和已停用的时序重试字段。
 - `CombatState.window` 是唯一的 GCD 和 oGCD 窗口。Rust 包 `ccg-gcd-ogcd` 负责动作排队、读条、插入上限、窗口推进、死亡复活和死亡标记的插入时机。窗口内待执行的 oGCD 占用插入名额。等待关闭本轮插入，复活后的单独 oGCD 不会重开旧窗口。日志回放与自主推理共用 `Simulator::submit_action`，回执提供技能类型。
 - BC 保留状态机接受的每次日志请求。无法对齐到决策时钟时使用实际请求前的观测，在线动作掩码不筛除训练标签。爆发药按同一玩家、事件包和物品匹配施放时刻，仅在缺少配对施放时使用药效时刻。MTP 按决策顺序预测，到死亡或战斗结束时截断。续训时按已完成步数和剩余批次计算学习率和 MTP 权重的衰减终点。在线死亡标记随向量观测返回。
 - 动作队列窗口、决策时序和控制动作统一迁到 `config/gcd-ogcd.yaml`。转换器先预览整场真实动作，再按窗口补等待。真实 oGCD 保留玩家请求时刻，瞬发 GCD 后的首个等待按本场首次插入延迟的均值和方差做正态采样。PPS 和推理使用固定时钟。
@@ -35,6 +34,7 @@
 
 ### Changed
 
+- 控制动作随项目配置一次解析，统一从 `ProjectConfig.policy_actions` 读取。`build_training_samples(backend, fight_payload)` 不再接收 `skill_book`，按动作键和输出索引生成标签。已有 PT 缓存可继续使用。
 - ONNX 导出、部署契约和发布校验迁到 `packages/ccg-models-export`。回放包共用部署契约。菜单第 7 项和 `./ffxiv_ccg.sh --action export` 默认执行完整发布流程，新增的 `graph` 子命令只导出并验证整图。
 - 模型自回归回放迁到 `packages/ccg-models-replay`，训练验证、GRPO 和 ONNX 导出共用该包。`./ffxiv_ccg.sh --action replay` 支持多场景回放、历史消融和一致性验收参数。
 - 模型分析迁到 `packages/ccg-models-analysis`。统一入口 `./ffxiv_ccg.sh --action analysis` 支持分析参数，默认输出目录保持不变。分析图和损失地形的元数据使用原子写入。
@@ -76,7 +76,7 @@
 
 ### Fixed
 
-- FFLogs 首次无法解析角色 ID 时，后续榜单记录仍可重试。分片数量与样本数不符的训练和验证缓存不计入配额。
+- FFLogs 首次无法解析角色 ID 时，后续榜单记录仍可重试。转换预检和训练读取都会核对分片数量与样本数。训练集和验证集选源时排除软链接，避免同一份日志跨集使用。
 - 修复 compiled cache 反序列化吞掉 `MemoryError`、将内存不足误判为缓存未命中的问题；现在原样向调用方传播内存错误，其他损坏缓存继续回退，并为缓存读取与 TensorBoard 图诊断失败日志补全异常堆栈。
 - 归一化计算统一使用 FP32 入口，拒绝非 FP32 技能原料；公共尺度及保存的量谱、Buff、技能层数上限须处于 FP32 正常正数范围，提前拒绝转型后成为零或无穷大的分母，避免状态和场景编码产生 NaN/Inf。
 - 修复策略记录接受 `NaN/±Inf` 时间并写入历史的问题。
