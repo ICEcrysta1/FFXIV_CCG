@@ -36,7 +36,7 @@ training:
 
   # 训练输入 JSON 文件数上限；null 表示使用模型输入目录下全部有效文件。
   # 训练与验证各自按副本均分，余数按副本名排序分配。训练再在副本内均分到已有百分位区间。
-  max_files: 4400
+  max_files: 6600
 
   # 训练阶段：从 .cache/VAL/<副本>/ 的有效 compiled PT 中总共消费多少份验证数据。
   # 与下载器 batch.yaml 的 validation_ratio 独立；该比例只决定每个副本准备多少 VAL。
