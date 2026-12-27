@@ -85,7 +85,7 @@ BC 训练和恢复训练按 `training.yaml` 中的 `training.tensorboard.enabled
 
 | 面板 | 数据与用途 |
 |---|---|
-| Scalars / Custom Scalars | 记录区间的样本加权损失、整体准确率、GCD 和 oGCD Top-1、启用的各级 MTP Top-1 和 Top-3、实际更新学习率、梯度范数，以及每轮的 Benchmark 综合 PPCD。步号为累计优化器更新次数 |
+| Scalars / Custom Scalars | 记录区间的样本加权损失、整体准确率、GCD 和 oGCD Top-1、启用的各级 MTP Top-1 和 Top-3、实际更新学习率、梯度范数。Benchmark 图组展示每轮综合 PPCD、历史最佳 PPCD 与当前职业的各类别 PPCD。步号为累计优化器更新次数 |
 | Graphs | 首个真实编码样本的 eval 前向结构图，仅代表该样本的形状与分支 |
 | Histograms / Distributions | 权重、未缩放梯度、logits 与概率 |
 | Projector | 分别展示输入技能 embedding 和独立输出动作头，带动作名、raw id、vocab id 和 GCD 类型，排除 padding 行 |

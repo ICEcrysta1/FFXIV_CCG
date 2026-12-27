@@ -150,6 +150,8 @@ FFXIV_CCG/
 
 用 `ccg_models_inference.policy.PolicyInference` 加载 checkpoint，并反复调用 `raw_logits(batch)`。模型按 checkpoint 的 `data_spec.action_keys` 排列输出列，调用方也用相同顺序编码输入中的技能状态。输出是模型设备上的 FP32 `[batch, action]` 张量。调用方负责场景 token、上下文裁剪、合法动作掩码、Top-K、采样和停止条件。
 
+连续推理时，每条轨迹用 `policy.new_trajectory()` 建立标识。调用 `raw_logits(batch, trajectories=...)` 时，标识顺序与张量行对齐。推理包按轨迹持有 KV，负责批次重排、前缀变化和权重更新时的缓存处理。
+
 训练后的 Benchmark 通过 `PolicyInference.from_model` 复用当前模型的权重和设备，训练编排负责切换并恢复模型模式。
 
 显式日志回放属于 FFLogs 转换。转换入口以序列提交输入，按 `CONVERT_FFLOGS_WORKERS` 或 `--workers` 分配引擎队列，已有有效缓存时复用。

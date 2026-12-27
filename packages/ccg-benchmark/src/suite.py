@@ -36,6 +36,9 @@ class BenchmarkSuite:
     version: int
     categories: tuple[BenchmarkCategory, ...]
 
+    def categories_for_job(self, job_tag: str) -> tuple[BenchmarkCategory, ...]:
+        return tuple(category for category in self.categories if category.job_tag in (None, job_tag))
+
 
 def _entries(value: object, field: str) -> list[dict[str, object]]:
     if not isinstance(value, list) or not value or not all(isinstance(item, dict) for item in value):

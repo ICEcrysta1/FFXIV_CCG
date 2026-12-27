@@ -13,6 +13,7 @@ from dataclasses import asdict, is_dataclass
 from ccg_kernels.pytorch.backend import nn, torch
 
 from .labels import tensorboard_tag
+from .writer import write_scalar_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,10 @@ def _metadata_cell(value) -> str:
     return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
 
 
+def _benchmark_category_metric(category_id: str) -> str:
+    return f"categories/{category_id}/ppcd"
+
+
 class _GraphModel(nn.Module):
     """用张量位置参数和单张量输出适配 TensorBoard 的 JIT tracer。"""
 
@@ -60,7 +65,10 @@ class _GraphModel(nn.Module):
 class TensorBoardMonitor:
     """有界、确定性的诊断采样，禁用时不额外前向或读取设备标量。"""
 
-    def __init__(self, writer, config, *, model, vocab=None, metadata=None, initial_step=0):
+    def __init__(
+        self, writer, config, *, model, vocab=None, metadata=None, initial_step=0,
+        benchmark_categories: tuple[str, ...] = (),
+    ):
         self.writer = writer
         self.config = config
         self.model = model
@@ -91,6 +99,7 @@ class TensorBoardMonitor:
                 "步号表示累计优化器更新次数。训练损失和实际学习率按记录区间内的样本数加权平均。"
                 "行为克隆的 GCD 和 oGCD Top-1 按真实动作分组，ogcd_wait 只计入 oGCD。"
                 "启用 MTP 时，各级 Top-1 和 Top-3 按该级有效的未来动作标签统计，包含等待动作。"
+                "Benchmark 各类别曲线记录每轮 PPCD，综合曲线按清单的类别权重汇总。"
                 "Embedding 分别展示输入技能表和独立输出头，排除 padding 行。"
                 "Graph 是首个真实编码样本的 eval 前向静态图，形状与分支只代表该样本。",
                 initial_step,
@@ -112,12 +121,20 @@ class TensorBoardMonitor:
                         f"{prefix}/mtp_{level}_top{k}_accuracy"
                         for prefix in prefixes for k in (1, 3)
                     ]
-            self.writer.add_custom_scalars({
+            layout = {
                 "行为克隆训练": {
                     title: ["Multiline", [tensorboard_tag(tag) for tag in tags]]
                     for title, tags in panels.items()
                 },
-            })
+            }
+            if benchmark_categories:
+                layout["Benchmark"] = {
+                    "综合 PPCD 和历史最佳": ["Multiline", ["benchmark/ppcd", "benchmark/best_ppcd"]],
+                    "各类别 PPCD": [
+                        "Multiline", [f"benchmark/{_benchmark_category_metric(category)}" for category in benchmark_categories],
+                    ],
+                }
+            self.writer.add_custom_scalars(layout)
         self._log_embeddings(global_step=initial_step)
 
     def _supports(self, name):
@@ -127,7 +144,7 @@ class TensorBoardMonitor:
         return self.enabled and (global_step == 1 or global_step % self.config.histogram_every_steps == 0)
 
     def log_graph(self, batch) -> None:
-        """仅追踪一次真实输入；完整恢复模式、随机数、KV 与运行时诊断状态。"""
+        """仅追踪一次真实输入，完整恢复模式、随机数与运行时诊断状态。"""
         if self._graph_attempted or not self.config.graph or not self._supports("add_graph"):
             return
         self._graph_attempted = True
@@ -144,11 +161,10 @@ class TensorBoardMonitor:
         }
         modules = list(self.model.modules())
         training_modes = [module.training for module in modules]
-        saved = [
-            (module, name, getattr(module, name))
+        saved_debug = [
+            (module, module._runtime_debug)
             for module in modules
-            for name in ("_kv_cache_enabled", "_kv_cache", "_runtime_debug")
-            if hasattr(module, name)
+            if hasattr(module, "_runtime_debug")
         ]
         devices = sorted({tensor.device.index for tensor in inputs.values() if tensor.is_cuda})
         parameter = next(self.model.parameters(), None)
@@ -166,8 +182,8 @@ class TensorBoardMonitor:
         try:
             with torch.random.fork_rng(devices=devices), torch.no_grad(), autocast:
                 self.model.eval()
-                for module, name, _value in saved:
-                    setattr(module, name, False if name == "_kv_cache_enabled" else None)
+                for module, _value in saved_debug:
+                    module._runtime_debug = None
                 with warnings.catch_warnings():
                     # 静态图固定真实样本的形状；shape 分支警告不代表训练路径错误。
                     warnings.simplefilter("ignore", torch.jit.TracerWarning)
@@ -178,8 +194,8 @@ class TensorBoardMonitor:
             if self._supports("add_text"):
                 self.writer.add_text(tensorboard_tag("diagnostics/graph_error"), str(exc), 0)
         finally:
-            for module, name, value in saved:
-                setattr(module, name, value)
+            for module, value in saved_debug:
+                module._runtime_debug = value
             for module, training in zip(modules, training_modes):
                 module.training = training
 
@@ -270,6 +286,19 @@ class TensorBoardMonitor:
         self._log_parameters(global_step)
         if self._epoch % self.config.embedding_every_epochs == 0:
             self._log_embeddings(global_step=global_step)
+
+    def log_benchmark(
+        self, *, ppcd: float, best_ppcd: float, category_ppcd: Mapping[str, float], global_step: int,
+    ) -> None:
+        if not self.enabled:
+            return
+        write_scalar_metrics(
+            self.writer,
+            {"ppcd": ppcd, "best_ppcd": best_ppcd}
+            | {_benchmark_category_metric(category): value for category, value in category_ppcd.items()},
+            prefix="benchmark",
+            global_step=global_step,
+        )
 
     def finish(self, metrics: Mapping, *, global_step: int) -> None:
         """只结束一次 HParams session，沿用当前 run，避免额外生成伪 run。"""

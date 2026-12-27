@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from itertools import islice
@@ -13,6 +13,7 @@ from ccg_config.json import json_payload_sha256
 from ccg_config.project import load_root_dotenv, resolve_env_int
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
+from .inputs import BenchmarkBatchEncoder
 from .rollout import DecisionRequest, RolloutResult, rollout_requests, select_actions
 from .suite import BenchmarkCase, BenchmarkSuite, load_suite
 
@@ -70,6 +71,7 @@ def resolve_benchmark_batch_size(batch_size: int | None = None) -> int:
 def benchmark_fingerprint(suite: BenchmarkSuite, *, device: str, precision: str, batch_size: int) -> str:
     return json_payload_sha256({
         "suite": asdict(suite), "device": device, "precision": precision, "batch_size": batch_size,
+        "trajectory_kv": True,
     })
 
 
@@ -81,8 +83,13 @@ class _ActiveCase:
 
 
 def _score_cases(
-    policy: PolicyInference, engine: InProcessEngine, cases: tuple[BenchmarkCase, ...], batch_size: int,
+    policy: PolicyInference,
+    engine: InProcessEngine,
+    cases: tuple[BenchmarkCase, ...],
+    batch_size: int,
+    on_progress: Callable[[int, int], None] | None,
 ) -> tuple[CaseResult, ...]:
+    encoder = BenchmarkBatchEncoder(policy)
     waiting = iter(enumerate(cases))
     completed: dict[int, CaseResult] = {}
 
@@ -95,6 +102,8 @@ def _score_cases(
             return _ActiveCase(index, rollout, rollout.send(choice))
         except StopIteration as stopped:
             completed[index] = _case_result(cases[index], stopped.value)
+            if on_progress is not None:
+                on_progress(len(completed), len(cases))
             return None
 
     def start_next(stack: ExitStack) -> _ActiveCase | None:
@@ -112,7 +121,7 @@ def _score_cases(
     with ExitStack() as stack:
         active = [case for _ in range(batch_size) if (case := start_next(stack)) is not None]
         while active:
-            choices = select_actions(policy, [case.request for case in active])
+            choices = select_actions(policy, encoder, [case.request for case in active])
             next_batch = []
             for case, choice in zip(active, choices, strict=True):
                 following = advance(case.index, case.rollout, choice) or start_next(stack)
@@ -123,19 +132,25 @@ def _score_cases(
 
 
 def evaluate(
-    policy: PolicyInference, suite: BenchmarkSuite | None = None, *, batch_size: int | None = None,
+    policy: PolicyInference,
+    suite: BenchmarkSuite | None = None,
+    *,
+    batch_size: int | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> BenchmarkResult:
     """同一策略每次合批执行多个场景的决策，再按清单权重汇总 PPCD。"""
     batch_size = resolve_benchmark_batch_size(batch_size)
     suite = load_suite() if suite is None else suite
     job_tag = policy.data_spec.job_tag
-    included = tuple(category for category in suite.categories if category.job_tag in (None, job_tag))
+    included = suite.categories_for_job(job_tag)
     if not any(category.weight > 0 for category in included):
         raise ValueError(f"benchmark suite has no scored category for {job_tag}")
     cases = tuple(case for category in included for case in category.cases)
     batch_size = min(batch_size, len(cases))
+    if on_progress is not None:
+        on_progress(0, len(cases))
     with InProcessEngine(job_tag, capacity=batch_size) as engine:
-        results = iter(_score_cases(policy, engine, cases, batch_size))
+        results = iter(_score_cases(policy, engine, cases, batch_size, on_progress))
     categories = []
     for category in included:
         scored = tuple(islice(results, len(category.cases)))

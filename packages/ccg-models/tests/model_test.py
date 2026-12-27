@@ -227,12 +227,13 @@ def test_eval_mtp_requires_targets_and_preserves_main_logits_with_kv_cache():
     labeled = dict(batch, mtp_targets=torch.tensor([[1, -100]]))
     baseline = model(batch)
     assert "mtp_logits" not in baseline
-    model.enable_kv_cache()
-    validation = model(labeled)
+    validation = model(labeled, kv_cache=None)
+    assert "kv_cache" not in validation
     assert validation["mtp_logits"].shape == (1, 2, spec.num_actions)
     torch.testing.assert_close(validation["logits"], baseline["logits"])
-    replay = model(batch)
+    replay = model(batch, kv_cache=None)
     assert "mtp_logits" not in replay
+    assert "kv_cache" in replay
     torch.testing.assert_close(replay["logits"], baseline["logits"])
 
 

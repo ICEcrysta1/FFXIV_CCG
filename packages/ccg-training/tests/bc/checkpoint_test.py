@@ -382,7 +382,7 @@ def test_mtp_checkpoint_keeps_policy_loadable_and_resumes_training(
     metrics = resume_context.checkpoint["metrics"]
     monkeypatch.setattr(trainer, "build_dataloader", lambda *_a, **_kw: ([0], dataset))
     monkeypatch.setattr(trainer, "load_suite", lambda: BenchmarkSuite(1, ()))
-    monkeypatch.setattr(trainer, "evaluate", lambda _policy, _suite, **_kwargs: SimpleNamespace(ppcd=650.0))
+    monkeypatch.setattr(trainer, "evaluate", lambda _policy, _suite, **_kwargs: SimpleNamespace(ppcd=650.0, categories=()))
     monkeypatch.setattr(
         trainer.PolicyInference, "from_model",
         lambda model, **_kwargs: SimpleNamespace(input_device=torch.device("cpu"), precision="float32"),

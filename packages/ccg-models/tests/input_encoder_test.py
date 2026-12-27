@@ -243,14 +243,15 @@ def test_packed_shared_budget_matches_full_forward_with_kv_cache():
     batch = make_batch(model.data_spec, batch_size=2, scene_length=7, history_length=3)
     batch["scene_mask"][1, 1:] = False
     batch["history_mask"][0] = False
-    model.enable_kv_cache(True)
+    cache = None
     for offset in (0.0, 0.2):
         batch["current_state_vectors"].fill_(offset)
         expected = model.trace(batch)
         expected_logits = model.score_hidden(expected.encoded, expected.hidden, batch)
-        actual = model(batch)["logits"]
-        torch.testing.assert_close(actual, expected_logits, atol=2e-6, rtol=2e-6)
-        assert model._kv_cache.prefix_tokens.shape[1] == 7
+        actual = model(batch, kv_cache=cache)
+        torch.testing.assert_close(actual["logits"], expected_logits, atol=2e-6, rtol=2e-6)
+        cache = actual["kv_cache"]
+        assert cache.prefix_tokens.shape[1] == 7
 
 
 @pytest.mark.parametrize("history_length", [0, 2])
@@ -327,14 +328,15 @@ def test_death_embedding_only_affects_its_token_and_later_context():
 def test_death_prefix_append_and_insertion_match_uncached_forward():
     model = _model()
     batch = make_batch(model.data_spec)
-    model.enable_kv_cache(True)
+    cache = None
     for positions in ([], [2], [2, 2], [0, 1, 2]):
         batch["history_dead_positions"] = torch.tensor([positions], dtype=torch.long)
         batch["history_dead_mask"] = torch.ones((1, len(positions)), dtype=torch.bool)
         trace = model.trace(batch)
         expected = model.score_hidden(trace.encoded, trace.hidden, batch)
-        actual = model(batch)["logits"]
-        torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-6)
+        actual = model(batch, kv_cache=cache)
+        torch.testing.assert_close(actual["logits"], expected, atol=2e-6, rtol=2e-6)
+        cache = actual["kv_cache"]
 
 
 def test_death_padding_and_action_padding_match_standalone_samples():
@@ -369,8 +371,7 @@ def test_death_bf16_cuda_preserves_fp32_embedding_gradients_and_cached_logits():
     model.eval()
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         expected = model(batch)["logits"]
-        model.enable_kv_cache(True)
-        actual = model(batch)["logits"]
+        actual = model(batch, kv_cache=None)["logits"]
     torch.testing.assert_close(actual, expected, atol=0.02, rtol=0.02)
 
 

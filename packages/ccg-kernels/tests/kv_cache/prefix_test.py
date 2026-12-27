@@ -13,7 +13,7 @@ from ccg_fixtures.model import (
     make_kv_model,
     make_state_groups,
 )
-from ccg_kernels.kv_cache.prefix import KVCacheSlot
+from ccg_kernels.kv_cache.prefix import KVCacheSlot, TransformerKVCache
 from ccg_models.model import CausalPolicyModel
 
 
@@ -68,7 +68,7 @@ def test_shared_context_reanchor_and_scene_clip_rebuild_kv():
         with torch.no_grad():
             cached.input_encoder.state_reset_proj.weight.fill_(0.031)
         full.load_state_dict(cached.state_dict())
-    cached.enable_kv_cache(True)
+    cache = None
     normalizer = Normalizer(NormalizerConfig())
     normalizer = Normalizer.from_contract({
         **normalizer.normalization_contract, "skill_charge_limits": dict.fromkeys(spec.action_keys, 1),
@@ -110,10 +110,12 @@ def test_shared_context_reanchor_and_scene_clip_rebuild_kv():
                 "scene_mask": torch.ones((1, 3), dtype=torch.bool),
             }
             batch = context.encode(raw)
-            torch.testing.assert_close(cached(batch)["logits"], full(batch)["logits"], rtol=2e-5, atol=2e-5)
+            actual = cached(batch, kv_cache=cache)
+            cache = actual["kv_cache"]
+            torch.testing.assert_close(actual["logits"], full(batch)["logits"], rtol=2e-5, atol=2e-5)
             if cursor in (5, 8):
                 assert length == 2
-                assert cached._kv_cache.prefix_tokens.shape[1] == 6
+                assert cache.prefix_tokens.shape[1] == 6
                 torch.testing.assert_close(batch["history_state_vectors"][0, 0, 1], torch.tensor(0.0))
                 assert batch["history_state_reset_mask"][0, 0].tolist() == [True, True, False]
                 assert batch["scene_vectors"].shape == (1, 2, 3)
@@ -133,7 +135,7 @@ def test_qk_normalized_kv_reuses_old_keys_once_and_matches_dense_trace(monkeypat
         n_heads=4, num_kv_heads=num_kv_heads, qk_norm_scale=scale,
         activation="swiglu",
     )
-    model.enable_kv_cache(True)
+    cache = None
     calls = []
     original = qk.normalize_qk
 
@@ -153,9 +155,11 @@ def test_qk_normalized_kv_reuses_old_keys_once_and_matches_dense_trace(monkeypat
         for history_length, offset, width in requests:
             batch = make_kv_batch(history_length, current_state_offset=offset)
             calls.clear()
-            cached_logits = model(batch)["logits"]
+            actual = model(batch, kv_cache=cache)
+            cache = actual["kv_cache"]
+            cached_logits = actual["logits"]
             assert calls == [(width, width)] * model.config.n_layers
-            keys = model._kv_cache.key_cache
+            keys = cache.key_cache
             for key in keys:
                 assert key.shape[1] == num_kv_heads
                 rms = key.square().mean(-1).sqrt()
@@ -177,19 +181,20 @@ def test_qk_normalized_kv_reuses_old_keys_once_and_matches_dense_trace(monkeypat
 @torch.no_grad()
 def test_kv_cache_matches_full_forward_when_history_appends(activation: str):
     model, full_model = _make_model_pair(activation=activation)
-    model.enable_kv_cache(True)
+    cache = None
 
     for history_length in (0, 1, 2):
         batch = make_kv_batch(history_length)
         full_logits = full_model(batch)["logits"]
-        cached_output = model(batch)
+        cached_output = model(batch, kv_cache=cache)
+        cache = cached_output["kv_cache"]
 
         assert all(
             key.shape[1] == model.config.num_kv_heads
             and value.shape[1] == model.config.num_kv_heads
             for key, value in zip(
-                model._kv_cache.key_cache,
-                model._kv_cache.value_cache,
+                cache.key_cache,
+                cache.value_cache,
             )
         )
 
@@ -197,9 +202,9 @@ def test_kv_cache_matches_full_forward_when_history_appends(activation: str):
             cached_output["logits"], full_logits, rtol=1e-5, atol=1e-6
         )
 
-    assert model._kv_cache.prefix_tokens.shape[1] == 6
-    assert model._kv_cache.key_cache[0].shape[2] == 6
-    assert not hasattr(model._kv_cache, "layer_outputs")
+    assert cache.prefix_tokens.shape[1] == 6
+    assert cache.key_cache[0].shape[2] == 6
+    assert not hasattr(cache, "layer_outputs")
 
 
 @torch.no_grad()
@@ -243,8 +248,6 @@ def test_kv_cache_reuses_each_row_until_its_first_changed_token_or_position():
 @torch.no_grad()
 def test_kv_cache_keeps_shorter_row_when_the_longest_fight_finishes():
     model, full = _make_model_pair()
-    model.enable_kv_cache(True)
-    slots = [KVCacheSlot(), KVCacheSlot()]
     batch = {key: value.repeat_interleave(2, dim=0) for key, value in make_kv_batch(4).items()}
     batch["history_mask"][1, 2:] = False
     following = make_kv_batch(3)
@@ -252,19 +255,19 @@ def test_kv_cache_keeps_shorter_row_when_the_longest_fight_finishes():
     for key in ("scene_vectors", "history_state_vectors", "history_skill_features"):
         batch[key][1].zero_()
         following[key].zero_()
-    batch["_kv_cache_slots"] = slots
-    model(batch)
-    following["_kv_cache_slots"] = slots[1:]
+    previous = model(batch, kv_cache=None)["kv_cache"]
+    cache = TransformerKVCache.from_slots([KVCacheSlot(previous, row=1)])
 
     widths = _record_query_widths(model)
-    torch.testing.assert_close(model(following)["logits"], full(following)["logits"], rtol=1e-5, atol=2e-6)
+    torch.testing.assert_close(
+        model(following, kv_cache=cache)["logits"], full(following)["logits"], rtol=1e-5, atol=2e-6,
+    )
     assert widths == [3] * model.config.n_layers
 
 
 @torch.no_grad()
 def test_independent_slots_survive_regrouping_reordering_and_one_fight_reset():
     model, full = _make_model_pair()
-    model.enable_kv_cache(True)
     widths = _record_query_widths(model)
     first, second = KVCacheSlot(), KVCacheSlot()
 
@@ -276,9 +279,11 @@ def test_independent_slots_survive_regrouping_reordering_and_one_fight_reset():
         batch["history_skill_features"].zero_()
         batch["scene_vectors"].zero_()
         batch["scene_vectors"][:, 0, 0] = torch.tensor(markers)
-        batch["_kv_cache_slots"] = list(slots)
         widths.clear()
-        torch.testing.assert_close(model(batch)["logits"], full(batch)["logits"], rtol=1e-5, atol=2e-6)
+        result = model(batch, kv_cache=TransformerKVCache.from_slots(list(slots)))
+        for row, slot in enumerate(slots):
+            slot.batch, slot.row = result["kv_cache"], row
+        torch.testing.assert_close(result["logits"], full(batch)["logits"], rtol=1e-5, atol=2e-6)
         assert widths == [expected_width] * model.config.n_layers
 
     check(11, (first, 1.0, 4))
@@ -295,11 +300,10 @@ def test_kv_cache_keeps_frozen_request_state_before_the_appended_skill():
     """上次最新状态进入历史后仍是同一 token，后续技能不能反向改变该状态。"""
     torch.manual_seed(914)
     model, full_model = _make_model_pair()
-    model.enable_kv_cache(True)
     previous = make_kv_batch(0)
     previous["current_state_null_mask"][0, 1] = True
     previous_trace = full_model.trace(previous)
-    model(previous)
+    cache = model(previous, kv_cache=None)["kv_cache"]
 
     following = make_kv_batch(1, current_state_offset=10.0)
     following["history_state_vectors"][:, 0] = previous["current_state_vectors"]
@@ -317,17 +321,15 @@ def test_kv_cache_keeps_frozen_request_state_before_the_appended_skill():
         following_trace.hidden[:, state_position],
         previous_trace.hidden[:, state_position], rtol=1e-5, atol=1e-6,
     )
-    torch.testing.assert_close(
-        model(following)["logits"], full_model(following)["logits"], rtol=1e-5, atol=1e-6,
-    )
+    result = model(following, kv_cache=cache)
+    torch.testing.assert_close(result["logits"], full_model(following)["logits"], rtol=1e-5, atol=1e-6)
     # 新请求和缺失值标记只更新末尾最新状态，不回填已冻结的历史状态。
     following["current_state_vectors"][0, 1] += 20.0
     following["current_state_null_mask"][0, 2] = True
+    result = model(following, kv_cache=result["kv_cache"])
+    torch.testing.assert_close(result["logits"], full_model(following)["logits"], rtol=1e-5, atol=1e-6)
     torch.testing.assert_close(
-        model(following)["logits"], full_model(following)["logits"], rtol=1e-5, atol=1e-6,
-    )
-    torch.testing.assert_close(
-        model._kv_cache.prefix_tokens[:, state_position], previous_trace.encoded["tokens"][:, state_position],
+        result["kv_cache"].prefix_tokens[:, state_position], previous_trace.encoded["tokens"][:, state_position],
         atol=0, rtol=0,
     )
 
@@ -336,20 +338,19 @@ def test_kv_cache_keeps_frozen_request_state_before_the_appended_skill():
 def test_kv_cache_recomputes_current_state_without_rebuilding_prefix():
     model, full_model = _make_model_pair()
     prefix_batch = make_kv_batch(2)
-    model.enable_kv_cache(True)
-    model(prefix_batch)
+    cache = model(prefix_batch, kv_cache=None)["kv_cache"]
     widths = _record_query_widths(model)
     changed_current = make_kv_batch(2, current_state_offset=10.0)
     changed_current["current_state_null_mask"][0, 1] = True
 
     full_logits = full_model(changed_current)["logits"]
-    cached_output = model(changed_current)
+    cached_output = model(changed_current, kv_cache=cache)
 
     torch.testing.assert_close(
         cached_output["logits"], full_logits, rtol=1e-5, atol=1e-6
     )
     assert widths == [1] * model.config.n_layers
-    assert model._kv_cache.prefix_tokens.shape[1] == 6
+    assert cached_output["kv_cache"].prefix_tokens.shape[1] == 6
 
 
 @pytest.mark.parametrize("precision", ("float32", "bf16"))
@@ -362,7 +363,7 @@ def test_kv_hyper_connections_match_dense_for_prefix_append_current_and_rebuild(
             module.scale.copy_(torch.tensor([0.4, -0.3, 0.6]))
             module.base.add_(torch.linspace(-0.7, 0.5, 24) * (index + 1))
     full_model.load_state_dict(model.state_dict())
-    model.enable_kv_cache(True)
+    cache = None
     widths = _record_query_widths(model)
     requests = [(0, 0.0, False, 3), (1, 0.0, False, 3), (1, 10.0, False, 1),
                 (2, 0.0, False, 3), (2, 0.0, True, 7)]
@@ -373,7 +374,9 @@ def test_kv_hyper_connections_match_dense_for_prefix_append_current_and_rebuild(
             batch["scene_vectors"][0, 0, 0] += 7.0
         widths.clear()
         with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16, enabled=precision == "bf16"):
-            actual = model(batch)["logits"]
+            result = model(batch, kv_cache=cache)
+            cache = result["kv_cache"]
+            actual = result["logits"]
             expected = full_model(batch)["logits"]
             trace = full_model.trace(batch)
             traced = full_model.score_hidden(trace.encoded, trace.hidden, batch)
@@ -385,7 +388,7 @@ def test_kv_hyper_connections_match_dense_for_prefix_append_current_and_rebuild(
 def test_kv_cache_handles_empty_prefix_then_append_reuse_and_rebuild():
     """空前缀可追加历史；只改当前状态复用缓存，历史改动则重建。"""
     model, full_model = _make_model_pair(activation="swiglu")
-    model.enable_kv_cache(True)
+    cache = None
     widths = _record_query_widths(model)
     requests = ((0, 0.0, False, 1), (1, 0.0, False, 3),
                 (1, 10.0, False, 1), (1, 10.0, True, 2))
@@ -398,10 +401,9 @@ def test_kv_cache_handles_empty_prefix_then_append_reuse_and_rebuild():
             for key in ("scene_vectors", "scene_types", "scene_mask"):
                 batch[key] = batch[key][:, :0]
             widths.clear()
-            torch.testing.assert_close(
-                model(batch)["logits"], full_model(batch)["logits"], rtol=1e-5, atol=1e-6,
-            )
-            cache = model._kv_cache
+            result = model(batch, kv_cache=cache)
+            torch.testing.assert_close(result["logits"], full_model(batch)["logits"], rtol=1e-5, atol=1e-6)
+            cache = result["kv_cache"]
             assert cache.prefix_tokens.shape[1] == 2 * history_length
             assert all(key.shape[2] == 2 * history_length for key in cache.key_cache)
             assert widths == [width] * model.config.n_layers
@@ -422,8 +424,7 @@ def test_kv_cache_handles_empty_prefix_then_append_reuse_and_rebuild():
 def test_kv_cache_rebuilds_for_state_masks_and_sliding_window(changed_field: str):
     """历史状态、逻辑位置或固定窗口改变时，不沿用旧前缀。"""
     model, full_model = _make_model_pair()
-    model.enable_kv_cache(True)
-    model(make_kv_batch(2))
+    cache = model(make_kv_batch(2), kv_cache=None)["kv_cache"]
     changed_batch = make_kv_batch(2)
     if changed_field == "sliding_history":
         for key in ("history_skill_features", "history_state_vectors"):
@@ -437,49 +438,52 @@ def test_kv_cache_rebuilds_for_state_masks_and_sliding_window(changed_field: str
         changed_batch[changed_field][0, 0] = False
 
     full_logits = full_model(changed_batch)["logits"]
-    cached_output = model(changed_batch)
+    cached_output = model(changed_batch, kv_cache=cache)
 
     torch.testing.assert_close(
         cached_output["logits"], full_logits, rtol=1e-5, atol=1e-6,
     )
     encoded = model.input_encoder(changed_batch)
-    torch.testing.assert_close(model._kv_cache.prefix_valid, encoded["prefix_valid"])
+    torch.testing.assert_close(cached_output["kv_cache"].prefix_valid, encoded["prefix_valid"])
     torch.testing.assert_close(
-        model._kv_cache.prefix_position_ids, encoded["position_ids"][:, :6],
+        cached_output["kv_cache"].prefix_position_ids, encoded["position_ids"][:, :6],
     )
 
 
 @torch.no_grad()
 def test_kv_cache_rebuilds_when_history_is_not_an_append():
     model, full_model = _make_model_pair()
-    model.enable_kv_cache(True)
-    model(make_kv_batch(2))
+    cache = model(make_kv_batch(2), kv_cache=None)["kv_cache"]
     changed_history = make_kv_batch(2, changed_history=True)
 
     full_logits = full_model(changed_history)["logits"]
-    cached_output = model(changed_history)
+    cached_output = model(changed_history, kv_cache=cache)
 
     torch.testing.assert_close(
         cached_output["logits"], full_logits, rtol=1e-5, atol=1e-6
     )
-    assert model._kv_cache.prefix_tokens.shape[1] == 6
+    assert cached_output["kv_cache"].prefix_tokens.shape[1] == 6
 
 
 def test_kv_cache_requires_eval_without_gradients_and_does_not_add_checkpoint_parameters():
     model = make_kv_model()
     state_keys = set(model.state_dict())
     model.train()
-    model.enable_kv_cache(True)
     batch = make_kv_batch(1)
-    model(batch)
-    assert model._kv_cache is None
+    assert "kv_cache" not in model(batch, kv_cache=None)
     model.eval()
-    model(batch)["logits"].square().sum().backward()
-    assert model._kv_cache is None
+    result = model(batch, kv_cache=None)
+    result["logits"].square().sum().backward()
+    assert "kv_cache" not in result
     assert all(parameter.grad is not None for parameter in model.encoder.parameters())
     with torch.no_grad():
-        model(batch)
-    assert model._kv_cache is not None
+        cache = model(batch, kv_cache=None)["kv_cache"]
+        assert isinstance(cache, TransformerKVCache)
+        assert "kv_cache" not in model(batch)
+        dense = dict(batch, decision_rows=torch.tensor([0]), decision_offsets=torch.tensor([2]))
+        dense_result = model(dense, kv_cache=cache)
+        assert "kv_cache" not in dense_result
+        torch.testing.assert_close(dense_result["logits"], model(dense)["logits"])
     assert set(model.state_dict()) == state_keys
 
 
@@ -498,11 +502,10 @@ def test_kv_cache_attention_routes_through_sdpa(monkeypatch):
         counting,
     )
     model, full_model = _make_model_pair()
-    model.enable_kv_cache(True)
     batch = make_kv_batch(2)
 
     with torch.no_grad():
-        cached_output = model(batch)
+        cached_output = model(batch, kv_cache=None)
         full_logits = full_model(batch)["logits"]
 
     assert calls
@@ -517,7 +520,6 @@ def test_kv_cache_matches_under_explicit_sdpa_backends():
         pytest.skip("SDPA backend selection requires CUDA")
 
     model, full_model = _make_model_pair()
-    model.enable_kv_cache(True)
     model.to("cuda")
     full_model.to("cuda")
     batch = {
@@ -527,23 +529,20 @@ def test_kv_cache_matches_under_explicit_sdpa_backends():
 
     with torch.no_grad():
         full_logits = full_model(batch)["logits"]
-        default_logits = model(batch)["logits"]
-        model.reset_kv_cache()
+        default_logits = model(batch, kv_cache=None)["logits"]
         with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.EFFICIENT_ATTENTION):
-            efficient_logits = model(batch)["logits"]
-        model.reset_kv_cache()
+            efficient_logits = model(batch, kv_cache=None)["logits"]
         try:
             with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.FLASH_ATTENTION):
-                flash_logits = model(batch)["logits"]
+                flash_logits = model(batch, kv_cache=None)["logits"]
         except RuntimeError:
             flash_logits = None
         cudnn_backend = getattr(torch.nn.attention.SDPBackend, "CUDNN_ATTENTION", None)
         cudnn_logits = None
         if cudnn_backend is not None:
-            model.reset_kv_cache()
             try:
                 with torch.nn.attention.sdpa_kernel(cudnn_backend):
-                    cudnn_logits = model(batch)["logits"]
+                    cudnn_logits = model(batch, kv_cache=None)["logits"]
             except RuntimeError:
                 cudnn_logits = None
 

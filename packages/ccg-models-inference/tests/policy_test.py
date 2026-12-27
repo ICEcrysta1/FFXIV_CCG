@@ -96,6 +96,87 @@ def test_checkpoint_runs_encoded_batch_on_cpu_when_cuda_is_unavailable(tmp_path,
         policy.raw_logits({name: tensor[:0] for name, tensor in batch.items()})
 
 
+def test_trajectory_slots_follow_rows_through_reordering_replacement_and_reset(tmp_path, monkeypatch):
+    monkeypatch.setattr(inference, "preferred_torch_device", lambda: torch.device("cpu"))
+    checkpoint = tmp_path / "model.pt"
+    spec, _ = write_small_checkpoint(checkpoint)
+    policy = PolicyInference(checkpoint)
+    first, second, replacement = (policy.new_trajectory() for _ in range(3))
+    batch = make_batch(spec, batch_size=2, history_length=2)
+    batch["history_state_vectors"][1].add_(0.25)
+
+    torch.testing.assert_close(policy.raw_logits(batch, trajectories=(first, second)), policy.raw_logits(batch))
+    original = first._slot.batch
+    assert second._slot.batch is original
+    assert (first._slot.row, second._slot.row) == (0, 1)
+
+    reversed_batch = {name: batch[name].flip(0) for name in MODEL_INPUT_NAMES}
+    reversed_batch["current_state_vectors"].add_(0.125)
+    torch.testing.assert_close(
+        policy.raw_logits(reversed_batch, trajectories=(second, first)), policy.raw_logits(reversed_batch),
+    )
+    assert (first._slot.row, second._slot.row) == (1, 0)
+    first_cache = first._slot.batch
+
+    torch.testing.assert_close(
+        policy.raw_logits(reversed_batch, trajectories=(second, replacement)), policy.raw_logits(reversed_batch),
+    )
+    assert first._slot.batch is first_cache
+    assert second._slot.batch is replacement._slot.batch
+    reset = make_batch(spec, history_length=0, scene_length=1)
+    torch.testing.assert_close(policy.raw_logits(reset, trajectories=(second,)), policy.raw_logits(reset))
+    assert first._slot.batch is first_cache
+    assert second._slot.batch is not replacement._slot.batch
+
+    with pytest.raises(ValueError, match="distinct"):
+        policy.raw_logits(batch, trajectories=(first, first))
+    foreign = PolicyInference(checkpoint).new_trajectory()
+    with pytest.raises(ValueError, match="another policy"):
+        policy.raw_logits(batch, trajectories=(first, foreign))
+
+
+def test_borrowed_weight_update_invalidates_trajectory_cache(tmp_path):
+    checkpoint = tmp_path / "model.pt"
+    spec, contract = write_small_checkpoint(checkpoint)
+    saved = ModelCheckpoint.from_mapping(safe_torch_load(checkpoint))
+    model = saved.load_model(parameter_dtype=torch.float32)
+    policy = PolicyInference.from_model(model, data_spec=spec, input_contract=contract, precision="float32")
+    trajectory = policy.new_trajectory()
+    batch = make_batch(spec, history_length=2)
+    policy.raw_logits(batch, trajectories=(trajectory,))
+    generation = trajectory._generation
+    with torch.no_grad():
+        next(model.encoder.parameters()).add_(0.125)
+
+    torch.testing.assert_close(policy.raw_logits(batch, trajectories=(trajectory,)), policy.raw_logits(batch))
+    assert trajectory._generation > generation
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 流")
+def test_trajectory_cache_is_rebuilt_when_the_cuda_stream_changes(tmp_path):
+    checkpoint = tmp_path / "model.pt"
+    spec, _ = write_small_checkpoint(checkpoint)
+    policy = PolicyInference(checkpoint)
+    trajectory = policy.new_trajectory()
+    batch = make_batch(spec, history_length=2)
+    first_stream = torch.cuda.current_stream(policy.input_device)
+    other_stream = torch.cuda.Stream(device=policy.input_device)
+    cached = []
+    registration = policy._model.register_forward_pre_hook(
+        lambda _model, _args, kwargs: cached.append(kwargs["kv_cache"]), with_kwargs=True,
+    )
+    try:
+        policy.raw_logits(batch, trajectories=(trajectory,))
+        policy.raw_logits(batch, trajectories=(trajectory,))
+        other_stream.wait_stream(first_stream)
+        with torch.cuda.stream(other_stream):
+            policy.raw_logits(batch, trajectories=(trajectory,))
+        first_stream.wait_stream(other_stream)
+    finally:
+        registration.remove()
+    assert cached[0] is None and cached[1] is not None and cached[2] is None
+
+
 def test_checkpoint_does_not_inherit_default_dtype_or_device(tmp_path, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     checkpoint = tmp_path / "model.pt"

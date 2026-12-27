@@ -28,6 +28,7 @@ def policy(monkeypatch):
             )
 
     monkeypatch.setattr(benchmark, "BenchmarkInputs", Inputs)
+    monkeypatch.setattr(benchmark, "BenchmarkBatchEncoder", lambda _policy: SimpleNamespace(encode=lambda rows: rows[0]))
     action_space, _ = ActionSpace.from_job_tag_with_vocab("black_mage")
     action_keys = action_space.action_keys
     scores = torch.zeros((1, len(action_keys)))
@@ -35,7 +36,7 @@ def policy(monkeypatch):
     scores[0, action_keys.index("high_thunder")] = 3
     scores[0, action_keys.index("fire_iii")] = 2
     scores[0, action_keys.index("ogcd_wait")] = 1
-    return SimpleNamespace(data_spec=action_space, raw_logits=lambda _batch: scores)
+    return SimpleNamespace(data_spec=action_space, new_trajectory=object, raw_logits=lambda _batch, **_kwargs: scores)
 
 
 @pytest.mark.parametrize("duration, potency", [(2.99, 0.0), (3.0, 290.0), (6.54, 440.0), (6.55, 500.0)])
@@ -81,9 +82,9 @@ def test_rollout_hands_off_after_opening_and_records_settled_model_actions(polic
     forward = policy.raw_logits
     cursors = []
 
-    def raw_logits(batch):
+    def raw_logits(batch, **kwargs):
         cursors.append(batch["history_cursor"])
-        return forward(batch)
+        return forward(batch, **kwargs)
 
     policy.raw_logits = raw_logits
     with InProcessEngine("black_mage", capacity=1) as engine:

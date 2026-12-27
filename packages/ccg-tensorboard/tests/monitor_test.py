@@ -112,6 +112,7 @@ def test_disabled_monitor_does_not_forward_or_touch_writer():
     monitor.log_step(torch.zeros(1, 2), global_step=1)
     monitor.log_gradients(1)
     monitor.log_epoch(global_step=1)
+    monitor.log_benchmark(ppcd=1.0, best_ppcd=2.0, category_ppcd={"dummy": 1.0}, global_step=1)
     monitor.finish({"loss": 1}, global_step=1)
 
 
@@ -162,9 +163,15 @@ def test_custom_scalar_layout_references_real_chinese_events(tmp_path, mtp_depth
             metrics[f"mtp_{level}_top1_accuracy"] = 0.5
             metrics[f"mtp_{level}_top3_accuracy"] = 0.8
     with SummaryWriter(str(tmp_path)) as writer:
-        TensorBoardMonitor(writer, TensorBoardConfig(enabled=True), model=_model(), metadata=metadata)
+        monitor = TensorBoardMonitor(
+            writer, TensorBoardConfig(enabled=True), model=_model(), metadata=metadata,
+            benchmark_categories=("dummy", "movement"),
+        )
         for prefix, metrics in groups.items():
             write_scalar_metrics(writer, metrics, prefix=prefix, global_step=17)
+        monitor.log_benchmark(
+            ppcd=527.5, best_ppcd=530.0, category_ppcd={"dummy": 540.0, "movement": 515.0}, global_step=17,
+        )
     events = EventAccumulator(str(tmp_path)).Reload()
     layout = Layout.FromString(events.Tensors("custom_scalars__config__")[0].tensor_proto.string_val[0])
     assert layout.category[0].title == "行为克隆训练"
@@ -173,6 +180,15 @@ def test_custom_scalar_layout_references_real_chinese_events(tmp_path, mtp_depth
     assert {title for title in titles if title.startswith("MTP")} == {
         f"MTP第{level}级准确率" for level in range(1, mtp_depth + 1)
     }
+    benchmark = layout.category[1]
+    assert benchmark.title == "Benchmark"
+    assert [list(chart.multiline.tag) for chart in benchmark.chart] == [
+        ["benchmark/ppcd", "benchmark/best_ppcd"],
+        ["benchmark/categories/dummy/ppcd", "benchmark/categories/movement/ppcd"],
+    ]
+    assert [events.Scalars(tag)[0].value for chart in benchmark.chart for tag in chart.multiline.tag] == [
+        527.5, 530.0, 540.0, 515.0,
+    ]
     for category in layout.category:
         for chart in category.chart:
             if chart.title.startswith("MTP"):
@@ -263,11 +279,8 @@ def test_real_graph_preserves_repetition_rng_and_runtime_state(
     )
 
     model.train()
-    # 混合子模块模式、非空 KV 和诊断哨兵可以发现 train()/eval() 的隐式副作用。
+    # 混合子模块模式和诊断哨兵可以发现 train()/eval() 的隐式副作用。
     model.encoder.layers[0].dropout1.eval()
-    model.enable_kv_cache()
-    cache_sentinel = object()
-    model._kv_cache = cache_sentinel
     debug_sentinel = object()
     model.set_runtime_debug(debug_sentinel)
     modules = tuple(model.modules())
@@ -306,7 +319,5 @@ def test_real_graph_preserves_repetition_rng_and_runtime_state(
     if cuda_rng is not None:
         assert torch.equal(cuda_rng, torch.cuda.get_rng_state())
     assert tuple(module.training for module in modules) == modes
-    assert model._kv_cache_enabled is True
-    assert model._kv_cache is cache_sentinel
     assert all(module._runtime_debug is original for module, original in debug_states)
     assert all(torch.equal(value, model.state_dict()[name]) for name, value in parameters.items())

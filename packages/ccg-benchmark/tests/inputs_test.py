@@ -5,9 +5,9 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from ccg_benchmark.inputs import BenchmarkInputs, collate_model_inputs
+from ccg_benchmark.inputs import BenchmarkBatchEncoder, BenchmarkInputs
 from ccg_contracts.action_space import ActionSpace
-from ccg_contracts.context_fields import MODEL_INPUT_NAMES
+from ccg_contracts.context_fields import MODEL_INPUT_FIELDS, MODEL_INPUT_NAMES
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.output import STATE_SNAPSHOTS, STATE_VECTOR_GROUP_SCHEMAS
 from ccg_contracts.policy import ModelConfig
@@ -73,8 +73,10 @@ def test_benchmark_inputs_encode_native_scene_history_and_death():
         scene.sync_through(queue, -3.5)
         initial = queue.observe_vector_delta_at(-3.5, after_sequence=0).context
         inputs, policy = _make_inputs(initial, scene)
+        encoder = BenchmarkBatchEncoder(policy)
         spec = policy.data_spec
-        first, _ = inputs.build(initial)
+        first_raw, _ = inputs.build(initial)
+        first = encoder.encode([first_raw])
         assert first["history_skill_ids"].shape == (1, 0)
         assert first["scene_types"].tolist() == [[0, 1]]
         torch.testing.assert_close(first["scene_vectors"][0, 1, 3:], torch.zeros(spec.scene_dim - 3))
@@ -89,11 +91,12 @@ def test_benchmark_inputs_encode_native_scene_history_and_death():
         observation = queue.observe_vector_delta_at(1.0, after_sequence=inputs.history_cursor).context
         assert observation["state_history_context"]["tokens"] == []
         original = deepcopy(observation)
-        batch, mask = inputs.build(observation)
+        raw, mask = inputs.build(observation)
         complete = queue.observe_vector_delta_at(1.0, after_sequence=0).context
 
     rebuilt = BenchmarkInputs(policy, scene).build(complete)
-    torch.testing.assert_close((batch, mask), rebuilt, rtol=0, atol=0)
+    torch.testing.assert_close((raw, mask), rebuilt, rtol=0, atol=0)
+    batch = encoder.encode([raw])
 
     assert set(batch) == set(MODEL_INPUT_NAMES)
     assert all(tensor.is_cpu for tensor in batch.values())
@@ -104,14 +107,26 @@ def test_benchmark_inputs_encode_native_scene_history_and_death():
     assert observation == original
 
     reduced_scene = SceneFactScheduler(_targetable_window())
-    reduced, _ = BenchmarkInputs(policy, reduced_scene).build(complete)
-    collated = collate_model_inputs([first, reduced])
+    reduced_raw, _ = BenchmarkInputs(policy, reduced_scene).build(complete)
+    reduced = encoder.encode([reduced_raw])
+    collated = encoder.encode([first_raw, reduced_raw])
     assert collated["scene_mask"].tolist() == [[True, True], [True, False]]
     assert collated["history_mask"].tolist() == [[False], [True]]
     assert collated["history_dead_mask"].tolist() == [[False], [True]]
     assert collated["history_dead_positions"].tolist() == [[0], [1]]
     assert collated["history_state_null_mask"][0].all()
     assert not collated["history_state_reset_mask"][0].any()
+    for field in MODEL_INPUT_FIELDS:
+        combined = collated[field.name]
+        separate = [first[field.name], reduced[field.name]]
+        if field.sequence_axis is None:
+            torch.testing.assert_close(combined, torch.cat(separate), atol=0, rtol=0)
+            continue
+        assert combined.shape[1] == max(row.shape[1] for row in separate)
+        for row, individual in zip(combined, separate, strict=True):
+            length = individual.shape[1]
+            torch.testing.assert_close(row[:length], individual[0], atol=0, rtol=0)
+            assert (row[length:] == field.padding_value).all()
 
     config = replace(policy.model_config, d_model=8, n_layers=1, n_heads=2, ff_dim=16, dropout=0.0)
     model = CausalPolicyModel(spec, config, vocab_size=policy.input_contract.create_skill_vocab().size()).eval()
@@ -154,10 +169,11 @@ def test_benchmark_inputs_rebuild_shared_history_window():
         "skill_history_context": canonical["skill_history_context"][2:],
         "history_start": 2,
     }
-    batch, mask = inputs.build(rest)
+    raw, mask = inputs.build(rest)
     rebuilt = BenchmarkInputs(policy, scene).build(canonical)
-    torch.testing.assert_close((batch, mask), rebuilt, rtol=0, atol=0)
+    torch.testing.assert_close((raw, mask), rebuilt, rtol=0, atol=0)
     assert inputs.history_cursor == 5
+    batch = BenchmarkBatchEncoder(policy).encode([raw])
 
     assert batch["history_mask"].tolist() == [[True, True]]
     assert batch["history_dead_positions"].tolist() == [[1, 1, 2]]

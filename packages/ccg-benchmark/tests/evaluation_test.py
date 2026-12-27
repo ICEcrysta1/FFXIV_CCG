@@ -39,6 +39,7 @@ def test_evaluate_weights_category_means_with_each_cases_base_gcd(tmp_path, monk
         return SimpleNamespace(total_potency=potency, opening_recovery=None)
 
     pending = iter(inputs)
+    monkeypatch.setattr(evaluation, "BenchmarkBatchEncoder", lambda _policy: None)
     monkeypatch.setattr(evaluation, "rollout_requests", rollout_requests)
     policy = SimpleNamespace(data_spec=SimpleNamespace(job_tag="black_mage"), input_device=torch.device("cpu"))
     report = evaluation.evaluate(policy, load_suite(manifest), batch_size=1)
@@ -61,6 +62,7 @@ def test_evaluate_batches_16_independent_decisions_and_preserves_scores(monkeypa
     spec = make_data_spec()
     capacities = []
     rows_per_forward = []
+    handles = {}
 
     @contextmanager
     def open_engine(job_tag, *, capacity):
@@ -74,28 +76,42 @@ def test_evaluate_batches_16_independent_decisions_and_preserves_scores(monkeypa
         batch["current_state_vectors"][0, 0] = index
         legal = torch.tensor([[index % 2 == 0, True]])
         record_preferred = index % 3 == 0
+        trajectory = object()
+        handles[index] = trajectory
         for _ in range(2 if index == 0 else 1):
-            selected, preferred = yield DecisionRequest(batch, legal, record_preferred)
+            selected, preferred = yield DecisionRequest(batch, legal, record_preferred, trajectory)
             assert selected == index % 2
             assert preferred == (0 if record_preferred else None)
         return SimpleNamespace(total_potency=10.0 * (index + selected), opening_recovery=None)
 
-    def raw_logits(batch):
+    def raw_logits(batch, *, trajectories):
         row_indices = batch["current_state_vectors"][:, 0]
         rows_per_forward.append(len(row_indices))
+        assert list(trajectories) == [handles[int(index)] for index in row_indices]
         assert torch.equal(batch["history_mask"].sum(dim=1), row_indices.long() % 3)
         return torch.stack((row_indices + 1.0, row_indices), dim=1)
 
+    def encode_model_rows(rows):
+        return {
+            "current_state_vectors": torch.cat([row["current_state_vectors"] for row in rows]),
+            "history_mask": torch.nn.utils.rnn.pad_sequence(
+                [row["history_mask"][0] for row in rows], batch_first=True,
+            ),
+        }
+
     monkeypatch.setattr(evaluation, "InProcessEngine", open_engine)
     monkeypatch.setattr(evaluation, "rollout_requests", rollout_requests)
+    monkeypatch.setattr(evaluation, "BenchmarkBatchEncoder", lambda _policy: SimpleNamespace(encode=encode_model_rows))
     policy = SimpleNamespace(data_spec=spec, raw_logits=raw_logits, input_device=torch.device("cpu"))
 
     serial = evaluation.evaluate(policy, suite, batch_size=1)
     assert rows_per_forward == [1] * 19
     rows_per_forward.clear()
-    batched = evaluation.evaluate(policy, suite)
+    progress = []
+    batched = evaluation.evaluate(policy, suite, on_progress=lambda completed, total: progress.append((completed, total)))
 
     assert capacities == [1, 16]
     assert rows_per_forward == [16, 3]
+    assert progress == [(completed, len(cases)) for completed in range(len(cases) + 1)]
     assert [case.id for category in batched.categories for case in category.cases] == [str(i) for i in range(18)]
     assert batched == serial

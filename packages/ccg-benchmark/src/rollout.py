@@ -14,10 +14,10 @@ from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.engine.scheduler import DecisionScheduler
 from ccg_runtime.scene.state import SceneFactScheduler
 
-from .inputs import BenchmarkInputs, collate_model_inputs
+from .inputs import BenchmarkBatchEncoder, BenchmarkInputs
 
 if TYPE_CHECKING:
-    from ccg_models_inference.policy import PolicyInference
+    from ccg_models_inference.policy import InferenceTrajectory, PolicyInference
     from ccg_runtime.engine.backend import InProcessBackend, InProcessEngine
     from ccg_runtime.engine.types import ObservationResult
 
@@ -49,13 +49,17 @@ class DecisionRequest:
     batch: dict[str, torch.Tensor]
     legal_mask: torch.Tensor
     record_preferred: bool
+    trajectory: InferenceTrajectory
 
 
 def select_actions(
-    policy: PolicyInference, requests: list[DecisionRequest],
+    policy: PolicyInference, encoder: BenchmarkBatchEncoder, requests: list[DecisionRequest],
 ) -> list[tuple[int, int | None]]:
     """一次推理和一次回传，为每场选择合法动作并按需记录原始首选。"""
-    logits = policy.raw_logits(collate_model_inputs([request.batch for request in requests]))
+    logits = policy.raw_logits(
+        encoder.encode([request.batch for request in requests]),
+        trajectories=[request.trajectory for request in requests],
+    )
     legal = torch.cat([request.legal_mask for request in requests], dim=0)
     selected = logits.masked_fill(~legal.to(logits.device, non_blocking=True), -torch.inf).argmax(dim=1)
     if any(request.record_preferred for request in requests):
@@ -102,6 +106,7 @@ def rollout(
     prepull_seconds: float = 0.0,
 ) -> RolloutResult:
     """执行强制开场，再以合法 Top-1 推进，统计 0 至截止时刻的威力。"""
+    encoder = BenchmarkBatchEncoder(policy)
     with closing(rollout_requests(
         policy, engine, duration_seconds=duration_seconds, base_gcd_seconds=base_gcd_seconds,
         scene_context=scene_context, opening_actions=opening_actions, prepull_seconds=prepull_seconds,
@@ -112,7 +117,7 @@ def rollout(
                 request = requests.send(choice)
             except StopIteration as result:
                 return result.value
-            choice, = select_actions(policy, [request])
+            choice, = select_actions(policy, encoder, [request])
 
 
 def rollout_requests(
@@ -138,6 +143,7 @@ def rollout_requests(
     ):
         raise ValueError("benchmark prepull requires a GCD as the first opening action")
     inputs = BenchmarkInputs(policy, scene)
+    trajectory = policy.new_trajectory()
     with engine.create_backend(
         max_history=None, actual_base_gcd=base_gcd_seconds,
         initial_timestamp=-prepull_seconds, fight_remaining=duration_seconds + prepull_seconds,
@@ -179,7 +185,9 @@ def rollout_requests(
             action = None
             preferred_index = None
             if bool(legal_mask.any()):
-                request = DecisionRequest(batch, legal_mask, handoff is not None and len(recovery_actions) < 24)
+                request = DecisionRequest(
+                    batch, legal_mask, handoff is not None and len(recovery_actions) < 24, trajectory,
+                )
                 selected_index, preferred_index = yield request
                 action = action_keys[selected_index]
             track = preferred_index is not None and action != OGCD_WAIT_ACTION_KEY

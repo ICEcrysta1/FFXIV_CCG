@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from ccg_benchmark.suite import BenchmarkCategory, BenchmarkSuite
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.skill_vocab import SkillVocab
@@ -141,7 +142,7 @@ def test_run_training_rejects_missing_model_variant_before_loading_data(
     ("float16", False), ("float16", True),
 ])
 def test_run_training_orchestrates_checkpoint_saving(
-    tmp_path, monkeypatch, caplog, mock_benchmark_policy,
+    tmp_path, monkeypatch, caplog, capsys, mock_benchmark_policy,
     saved_scheduler_step, resume_lr, has_matching_best, precision, fp32_gradients,
 ):
     caplog.set_level(logging.INFO)
@@ -155,9 +156,13 @@ def test_run_training_orchestrates_checkpoint_saving(
         def __init__(self):
             self.values = []
             self.closed = False
+            self.layout = None
 
         def add_scalar(self, tag, value, step):
             self.values.append((tag, value, step))
+
+        def add_custom_scalars(self, layout):
+            self.layout = layout
 
         def close(self):
             self.closed = True
@@ -241,16 +246,31 @@ def test_run_training_orchestrates_checkpoint_saving(
             })
 
     scores = iter((250.0, 200.0))
+    suite = BenchmarkSuite(1, (
+        BenchmarkCategory("dummy", "木桩", 10.0, ()),
+        BenchmarkCategory("opening_recovery", "异常起手", 10.0, (), "black_mage"),
+        BenchmarkCategory("burst", "爆发", 10.0, (), "machinist"),
+    ))
 
-    def fake_evaluate(_policy, _suite, **_kwargs):
+    def fake_evaluate(_policy, requested_suite, *, on_progress, **_kwargs):
         assert not calls["model"].training
-        return SimpleNamespace(ppcd=next(scores))
+        assert requested_suite is suite
+        if on_progress is not None:
+            for completed in range(4):
+                on_progress(completed, 3)
+        score = next(scores)
+        categories = tuple(
+            SimpleNamespace(id=category.id, ppcd=score + 5.0 - index * 10.0)
+            for index, category in enumerate(suite.categories_for_job("black_mage"))
+        )
+        return SimpleNamespace(ppcd=score, categories=categories)
 
     monkeypatch.setattr(trainer, "build_dataloader", fake_build_dataloader)
     monkeypatch.setattr(trainer, "resolve_registered_job_tags", lambda: ("black_mage",))
     monkeypatch.setattr(trainer, "CausalPolicyModel", FakeModel)
     monkeypatch.setattr(trainer, "train_epoch", fake_train_epoch)
     monkeypatch.setattr(trainer, "_save_checkpoint", fake_save_checkpoint)
+    monkeypatch.setattr(trainer, "load_suite", lambda: suite)
     monkeypatch.setattr(trainer, "evaluate", fake_evaluate)
     monkeypatch.setattr(
         trainer,
@@ -283,6 +303,10 @@ def test_run_training_orchestrates_checkpoint_saving(
     )
 
     assert result["best_benchmark_ppcd"] == pytest.approx(250.0)
+    header_one, row_one, header_two, row_two = capsys.readouterr().err.splitlines()
+    assert header_one.split() == header_two.split() == ["Val", "PPCD"]
+    assert "1/2   250.00: 100%" in row_one and "3/3" in row_one
+    assert "2/2   200.00: 100%" in row_two and "3/3" in row_two
     assert result["last_train_metrics"]["top1_accuracy"] == pytest.approx(0.6)
     assert result["output_dir"] == tmp_path / "override-output"
     assert calls["train_step_offsets"] == [0, 1]
@@ -293,6 +317,12 @@ def test_run_training_orchestrates_checkpoint_saving(
         for tag, _value, step in tensorboard_writer.values
     )
     assert ("benchmark/ppcd", 200.0, 2) in tensorboard_writer.values
+    assert ("benchmark/best_ppcd", 250.0, 2) in tensorboard_writer.values
+    assert ("benchmark/categories/dummy/ppcd", 205.0, 2) in tensorboard_writer.values
+    assert ("benchmark/categories/opening_recovery/ppcd", 195.0, 2) in tensorboard_writer.values
+    assert tensorboard_writer.layout["Benchmark"]["各类别 PPCD"][1] == [
+        "benchmark/categories/dummy/ppcd", "benchmark/categories/opening_recovery/ppcd",
+    ]
     assert calls["model_args"][2] == dataset.skill_vocab.size()
     model_log = next(
         record.getMessage() for record in caplog.records
@@ -390,6 +420,9 @@ def test_run_training_orchestrates_checkpoint_saving(
     assert (resume_output / "best.pt").is_file()
     assert resumed["last_train_metrics"]["top1_accuracy"] == pytest.approx(0.6)
     assert calls["train_step_offsets"] == [saved_scheduler_step if saved_scheduler_step is not None else 1]
+    assert (
+        "benchmark/best_ppcd", 270.0 if has_matching_best else 260.0, calls["train_step_offsets"][0] + 1,
+    ) in tensorboard_writer.values
     assert [entry[0].name for entry in calls["checkpoints"]] == [
         "final.pt",
         *([] if has_matching_best else ["best.pt"]),
@@ -485,7 +518,7 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
         score = next(scores)
         if score == 260.0 and failure_stage == "benchmark":
             raise RuntimeError("benchmark failed")
-        return SimpleNamespace(ppcd=score)
+        return SimpleNamespace(ppcd=score, categories=())
 
     def save_checkpoint(path, _model, _optimizer, epoch, *_args, **_kwargs):
         if epoch == 2 and path.name == f"{failure_stage}.pt":

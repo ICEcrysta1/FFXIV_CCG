@@ -5,7 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ccg_config.versions import CANONICAL_CONTEXT_SCHEMA_VERSION, require_version
-from ccg_contracts.context_fields import MODEL_INPUT_FIELDS
+from ccg_contracts.context_fields import (
+    CURRENT_STATE_RAW_FIELDS,
+    HISTORY_RAW_FIELDS,
+    MODEL_INPUT_FIELDS,
+    RAW_SCENE_FIELDS,
+)
 from ccg_contracts.output import (
     ACTION_KEYS_KEY,
     ACTION_LEGAL_MASK_KEY,
@@ -33,20 +38,39 @@ if TYPE_CHECKING:
     from ccg_models_inference.policy import PolicyInference
 
 
-def collate_model_inputs(rows: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
-    """按模型字段契约分别补齐各段，保留每个场景原有的有效位置。"""
-    if len(rows) == 1:
-        return rows[0]
-    batch = {}
-    for field in MODEL_INPUT_FIELDS:
-        values = [row[field.name] for row in rows]
-        if field.sequence_axis is None:
-            batch[field.name] = torch.cat(values, dim=0)
-        else:
-            batch[field.name] = torch.nn.utils.rnn.pad_sequence(
-                [value[0] for value in values], batch_first=True, padding_value=field.padding_value,
-            )
-    return batch
+_BENCHMARK_RAW_FIELDS = (
+    *CURRENT_STATE_RAW_FIELDS,
+    *HISTORY_RAW_FIELDS,
+    *RAW_SCENE_FIELDS,
+    *(field for field in MODEL_INPUT_FIELDS if field.name in {
+        "scene_mask", "history_mask", "history_dead_positions", "history_dead_mask",
+    }),
+)
+
+
+class BenchmarkBatchEncoder:
+    """同一策略的所有场景共用一次 CPU 上下文编码。"""
+
+    def __init__(self, policy: PolicyInference):
+        contract = policy.input_contract
+        schema = contract.schema
+        layout = schema.state_layout(policy.data_spec.action_keys)
+        with torch.device("cpu"):
+            self._encoder = ContextEncoder(contract.create_normalizer(), schema, layout=layout)
+
+    def encode(self, rows: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
+        if len(rows) == 1:
+            return self._encoder.encode(rows[0])
+        batch = {}
+        for field in _BENCHMARK_RAW_FIELDS:
+            values = [row[field.name] for row in rows]
+            if field.sequence_axis is None:
+                batch[field.name] = torch.cat(values, dim=0)
+            else:
+                batch[field.name] = torch.nn.utils.rnn.pad_sequence(
+                    [value[0] for value in values], batch_first=True, padding_value=field.padding_value,
+                )
+        return self._encoder.encode(batch)
 
 
 class BenchmarkInputs:
@@ -65,7 +89,6 @@ class BenchmarkInputs:
         self._history_request_times: list[float] = []
 
         with torch.device("cpu"):
-            self._encoder = ContextEncoder(self._normalizer, schema, layout=self._layout)
             self._history = {
                 "history_state_abs_values": torch.empty((0, self._layout.base_state_dim), dtype=torch.float32),
                 "history_state_null_mask": torch.empty((0, self._layout.base_state_dim), dtype=torch.bool),
@@ -86,7 +109,7 @@ class BenchmarkInputs:
         return len(self._history_request_times)
 
     def build(self, canonical: dict[str, object]) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-        """返回一条编码后的 CPU 决策及与动作列对齐的合法掩码。"""
+        """返回合批编码所需的 CPU 原料及与动作列对齐的合法掩码。"""
         with torch.device("cpu"):
             return self._build(canonical)
 
@@ -164,10 +187,9 @@ class BenchmarkInputs:
             "current_state_delta_reset_mask": current_reset,
             "current_state_skill_state": current.skill_state,
         }
-        batch = self._encoder.encode(raw_batch)
         self._history = history
         self._history_request_times = request_times
-        return batch, legal_mask.unsqueeze(0)
+        return raw_batch, legal_mask.unsqueeze(0)
 
 
 def _scene_tensors(schema: TrainingSchema, scene_context: dict[str, object]) -> tuple[torch.Tensor, torch.Tensor]:

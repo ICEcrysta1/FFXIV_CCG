@@ -5,12 +5,13 @@ from __future__ import annotations
 import logging
 import math
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, replace
 from functools import partial
 from pathlib import Path
 
 from ccg_benchmark.evaluation import (
+    BenchmarkResult,
     benchmark_fingerprint,
     evaluate,
     resolve_benchmark_batch_size,
@@ -48,6 +49,7 @@ from .checkpoint import (
 )
 from .dataloaders import build_dataloader
 from .epochs import train_epoch
+from .progress import BenchmarkProgress
 
 logger = logging.getLogger(__name__)
 
@@ -145,16 +147,16 @@ def run_training(
         suite, device=policy.input_device.type, precision=policy.precision, batch_size=benchmark_batch_size,
     )
 
-    def score_benchmark() -> float:
+    def score_benchmark(*, on_progress: Callable[[int, int], None] | None = None) -> BenchmarkResult:
         was_training = model.training
         model.eval()
         try:
-            ppcd = evaluate(policy, suite, batch_size=benchmark_batch_size).ppcd
+            result = evaluate(policy, suite, batch_size=benchmark_batch_size, on_progress=on_progress)
         finally:
             model.train(was_training)
-        if not math.isfinite(ppcd) or ppcd < 0:
-            raise ValueError(f"invalid Benchmark PPCD: {ppcd}")
-        return ppcd
+        if not math.isfinite(result.ppcd) or result.ppcd < 0:
+            raise ValueError(f"invalid Benchmark PPCD: {result.ppcd}")
+        return result
 
     if resume_checkpoint is not None:
         model.load_state_dict(resume_checkpoint["model_state_dict"])
@@ -258,14 +260,14 @@ def run_training(
                 strict = not config.mtp.enabled
                 try:
                     model.load_state_dict(checkpoint["model_state_dict"], strict=strict)
-                    return score_benchmark()
+                    return score_benchmark().ppcd
                 finally:
                     model.load_state_dict(resume_checkpoint["model_state_dict"], strict=strict)
 
             best_benchmark_ppcd = _restore_best_benchmark(
                 resume_checkpoint, resume_path, config.output_dir / "best.pt",
                 suite_fingerprint=suite_fingerprint,
-                evaluate_resume=score_benchmark, evaluate_best=score_previous_best,
+                evaluate_resume=lambda: score_benchmark().ppcd, evaluate_best=score_previous_best,
             )
             logger.info("续训 Benchmark 综合 PPCD 基线 %.2f", best_benchmark_ppcd)
             logger.info(
@@ -285,6 +287,7 @@ def run_training(
                 model=model,
                 vocab=vocab,
                 initial_step=global_step,
+                benchmark_categories=tuple(category.id for category in suite.categories_for_job(data_spec.job_tag)),
                 metadata={
                     "training": asdict(config),
                     "training_supervision": _TRAINING_SUPERVISION,
@@ -320,15 +323,13 @@ def run_training(
             )
             global_step = scheduler.last_epoch
             last_train_metrics = train_metrics
-            logger.info("第 %d/%d 轮开始运行 Benchmark v%d", epoch, config.max_epochs, suite.version)
-            benchmark_ppcd = score_benchmark()
+            with BenchmarkProgress(epoch=epoch, max_epochs=config.max_epochs) as progress:
+                benchmark = score_benchmark(on_progress=progress.update)
+                progress.finish(benchmark.ppcd)
+            benchmark_ppcd = benchmark.ppcd
             improves_best = best_benchmark_ppcd is None or benchmark_ppcd > best_benchmark_ppcd
             if improves_best:
                 best_benchmark_ppcd = benchmark_ppcd
-            logger.info(
-                "第 %d/%d 轮 Benchmark 综合 PPCD %.2f，当前最高 %.2f",
-                epoch, config.max_epochs, benchmark_ppcd, best_benchmark_ppcd,
-            )
             epoch_name = f"epoch_{epoch:03d}.pt"
             best_names = ("best.pt",) if improves_best else ()
             if epoch == config.max_epochs:
@@ -357,8 +358,11 @@ def run_training(
                 write_scalar_metrics(
                     tensorboard_writer, {"index": epoch}, prefix="epoch", global_step=global_step,
                 )
-                write_scalar_metrics(
-                    tensorboard_writer, {"ppcd": benchmark_ppcd}, prefix="benchmark", global_step=global_step,
+                tensorboard_monitor.log_benchmark(
+                    ppcd=benchmark_ppcd,
+                    best_ppcd=best_benchmark_ppcd,
+                    category_ppcd={category.id: category.ppcd for category in benchmark.categories},
+                    global_step=global_step,
                 )
                 tensorboard_monitor.log_epoch(global_step=global_step)
 
