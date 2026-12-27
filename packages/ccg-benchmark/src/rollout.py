@@ -7,7 +7,9 @@ from collections.abc import Generator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ccg_contracts.game import load_project_config
 from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
+from ccg_contracts.scene import SLIDECAST_WINDOW_SECONDS
 from ccg_runtime.engine.scheduler import DecisionScheduler
 from ccg_runtime.scene.state import SceneFactScheduler
 
@@ -38,9 +40,7 @@ class OpeningRecovery:
 
 
 @dataclass(frozen=True)
-class CaseResult:
-    id: str
-    duration_seconds: float
+class RolloutResult:
     base_gcd_seconds: float
     total_potency: float
     pps: float
@@ -78,8 +78,9 @@ def rollout_requests(
     engine: InProcessEngine,
     case: BenchmarkCase,
     *,
+    base_gcd_seconds: float,
     encoder: BenchmarkBatchEncoder,
-) -> Generator[DecisionRequest, tuple[int, int | None] | None, CaseResult]:
+) -> Generator[DecisionRequest, tuple[int, int | None] | None, RolloutResult]:
     """每次需要策略决策时交出单场张量，收到选技结果后继续。"""
     scene = SceneFactScheduler(case.scene_context)
     action_keys = policy.data_spec.action_keys
@@ -91,14 +92,19 @@ def rollout_requests(
     for action in opening_actions:
         if action == OGCD_WAIT_ACTION_KEY or action not in action_keys:
             raise ValueError(f"invalid benchmark opening action: {action!r}")
-    if prepull_seconds and (
-        not opening_actions or not policy.data_spec.action_is_gcd[action_keys.index(opening_actions[0])]
-    ):
-        raise ValueError("benchmark prepull requires a GCD as the first opening action")
+    if prepull_seconds:
+        if not opening_actions or not policy.data_spec.action_is_gcd[action_keys.index(opening_actions[0])]:
+            raise ValueError("benchmark prepull requires a GCD as the first opening action")
+        nominal_gcd = load_project_config(job_tag=engine.job_tag).system.skill_table_base_gcd
+        # 预读按技能表读条缩放，保留引擎固定的滑步时长和结算时点。
+        prepull_seconds = max(
+            0.0, (prepull_seconds + SLIDECAST_WINDOW_SECONDS) * base_gcd_seconds / nominal_gcd
+            - SLIDECAST_WINDOW_SECONDS,
+        )
     inputs = encoder.new_scene(scene)
     trajectory = policy.new_trajectory()
     with engine.create_backend(
-        max_history=None, actual_base_gcd=case.base_gcd_seconds,
+        max_history=None, actual_base_gcd=base_gcd_seconds,
         initial_timestamp=-prepull_seconds, fight_remaining=duration_seconds + prepull_seconds,
     ) as backend:
         scheduler = _ScoreBoundaryScheduler(backend, scene, has_prepull=bool(prepull_seconds))
@@ -163,4 +169,4 @@ def rollout_requests(
         assert scheduler.prepull_potency is not None
         potency = _total_potency(state) - scheduler.prepull_potency
         pps = potency / duration_seconds
-        return CaseResult(case.id, duration_seconds, case.base_gcd_seconds, potency, pps, pps * case.base_gcd_seconds, recovery)
+        return RolloutResult(base_gcd_seconds, potency, pps, pps * base_gcd_seconds, recovery)

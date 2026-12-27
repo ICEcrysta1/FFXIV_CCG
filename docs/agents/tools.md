@@ -108,11 +108,11 @@ FFXIV_CCG/
 ├── packages/ccg-benchmark/                           在合成场景中统一评估策略模型
 │   ├── pyproject.toml                                声明评估依赖及随包发布的场景文件
 │   ├── src/
-│   │   ├── cases/                                    YAML 记录测试目录、用途和权重，各目录内保存 JSON 场景
-│   │   ├── suite.py                                  读取清单、时间窗口和基础 GCD
+│   │   ├── cases/                                    套件 YAML 记录类别与权重，gcd.yaml 记录共享基础 GCD 档位，各目录内保存 JSON 场景
+│   │   ├── suite.py                                  读取清单、共享基础 GCD 档位和 JSON 场景
 │   │   ├── inputs.py                                 共享模型输入契约，按场景维护增量历史并合批编码
 │   │   ├── rollout.py                                推进单场原生队列并统计已结算威力与 PPCD
-│   │   └── evaluation.py                             统一调度场景、合批选择合法动作并汇总综合分
+│   │   └── evaluation.py                             合批调度各场景的 GCD 档位，先平均场景分数再加权
 │   └── tests/                                        张量输入、场景执行和权重汇总
 ├── packages/ccg-runtime/                             数据处理、训练和分析共享的运行工具
 │   ├── pyproject.toml                                声明配置、契约和原生引擎依赖

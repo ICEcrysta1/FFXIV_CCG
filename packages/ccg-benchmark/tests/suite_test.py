@@ -13,7 +13,7 @@ def test_benchmark_suite_rejects_unknown_fields(tmp_path, section):
     manifest = {"version": 1, "categories": [category]}
     window = {"feature_keys": [], "tokens": []}
     context = {"targetable_window_context": window}
-    scene = {"duration_seconds": 10.0, "base_gcd_seconds": 2.5, "scene_context": context}
+    scene = {"duration_seconds": 10.0, "scene_context": context}
     {"suite": manifest, "category": category, "case": scene, "context": context, "window": window}[section]["unknown_field"] = 0
     write_json(scene_path, scene)
     path = tmp_path / "suite.yaml"

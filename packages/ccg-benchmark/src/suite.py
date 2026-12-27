@@ -1,4 +1,4 @@
-"""读取包内基准清单、类别权重和原始 JSON 场景。"""
+"""读取基准清单、基础 GCD 档位和原始 JSON 场景。"""
 
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ from ccg_config.yaml import read_yaml, reject_unknown_keys
 from ccg_contracts.schema import SCENE_WINDOW_ORDER
 
 DEFAULT_SUITE = Path(__file__).parent / "cases" / "suite.yaml"
+DEFAULT_GCD_CONFIG = DEFAULT_SUITE.with_name("gcd.yaml")
 
 
 @dataclass(frozen=True)
 class BenchmarkCase:
     id: str
     duration_seconds: float
-    base_gcd_seconds: float
     scene_context: dict[str, object]
     opening_actions: tuple[str, ...] = ()
     prepull_seconds: float = 0.0
@@ -36,6 +36,7 @@ class BenchmarkCategory:
 class BenchmarkSuite:
     version: int
     categories: tuple[BenchmarkCategory, ...]
+    base_gcd_seconds: tuple[float, ...]
 
     def categories_for_job(self, job_tag: str) -> tuple[BenchmarkCategory, ...]:
         return tuple(category for category in self.categories if category.job_tag in (None, job_tag))
@@ -62,6 +63,14 @@ def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
     version = raw.get("version")
     if type(version) is not int or version < 1:
         raise ValueError("benchmark version must be a positive integer")
+    gcd_config = read_yaml(DEFAULT_GCD_CONFIG, description="benchmark GCD configuration")
+    reject_unknown_keys(gcd_config, {"base_gcd_seconds"}, section=str(DEFAULT_GCD_CONFIG))
+    gcd_values = gcd_config.get("base_gcd_seconds")
+    if not isinstance(gcd_values, list) or not gcd_values:
+        raise ValueError("benchmark base_gcd_seconds must be a nonempty list")
+    base_gcd_seconds = tuple(parse_positive_number(value, "benchmark base_gcd_seconds") for value in gcd_values)
+    if len(set(base_gcd_seconds)) != len(base_gcd_seconds):
+        raise ValueError("benchmark base_gcd_seconds must not contain duplicates")
     categories = []
     category_ids: set[str] = set()
     window_keys = {key for key, _ in SCENE_WINDOW_ORDER}
@@ -85,7 +94,7 @@ def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
             if not isinstance(scene, dict) or not isinstance(scene.get("scene_context"), dict):
                 raise TypeError(f"benchmark scene requires a scene_context mapping: {scene_path}")
             reject_unknown_keys(
-                scene, {"duration_seconds", "base_gcd_seconds", "scene_context", "opening_actions", "prepull_seconds"},
+                scene, {"duration_seconds", "scene_context", "opening_actions", "prepull_seconds"},
                 section=str(scene_path),
             )
             scene_context = scene["scene_context"]
@@ -106,7 +115,6 @@ def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
             cases.append(BenchmarkCase(
                 id=scene_path.stem,
                 duration_seconds=parse_positive_number(scene.get("duration_seconds"), f"{scene_path} duration_seconds"),
-                base_gcd_seconds=parse_positive_number(scene.get("base_gcd_seconds"), f"{scene_path} base_gcd_seconds"),
                 scene_context=scene_context,
                 opening_actions=tuple(action.strip() for action in opening_actions),
                 prepull_seconds=prepull_seconds,
@@ -115,4 +123,4 @@ def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
         categories.append(BenchmarkCategory(category_id, description, weight, tuple(cases), job_tag))
     if not any(category.weight > 0 for category in categories):
         raise ValueError("benchmark requires a positive category weight")
-    return BenchmarkSuite(version, tuple(categories))
+    return BenchmarkSuite(version, tuple(categories), base_gcd_seconds)

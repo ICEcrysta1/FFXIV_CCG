@@ -1,6 +1,5 @@
 {
   "duration_seconds": 480.0,
-  "base_gcd_seconds": 2.5,
   "scene_context": {
     "targetable_window_context": {
       "feature_keys": [

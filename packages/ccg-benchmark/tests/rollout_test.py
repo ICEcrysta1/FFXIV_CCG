@@ -62,9 +62,9 @@ def policy(monkeypatch):
     return SimpleNamespace(data_spec=spec, new_trajectory=object, raw_logits=lambda _batch, **_kwargs: scores)
 
 
-def _run_case(policy, duration, *, scene=None, opening=(), prepull=0.0):
-    case = BenchmarkCase("case", duration, 2.5, scene or {}, opening, prepull)
-    suite = BenchmarkSuite(1, (BenchmarkCategory("test", "单场", 1, (case,)),))
+def _run_case(policy, duration, *, scene=None, opening=(), prepull=0.0, gcd=2.5):
+    case = BenchmarkCase("case", duration, scene or {}, opening, prepull)
+    suite = BenchmarkSuite(1, (BenchmarkCategory("test", "单场", 1, (case,)),), (gcd,))
     return evaluation.evaluate(policy, suite, batch_size=1).categories[0].cases[0]
 
 
@@ -88,11 +88,12 @@ def test_rollout_with_no_legal_action_ends_before_next_event(policy):
 
 
 @pytest.mark.parametrize("prepull, potency", [(3.0, 290.0), (3.5, 0.0)])
-def test_rollout_preserves_native_prepull_and_scores_only_from_zero(policy, prepull, potency):
+@pytest.mark.parametrize("gcd", [2.00, 2.15, 2.30, 2.45, 2.50])
+def test_rollout_preserves_native_prepull_and_scores_only_from_zero(policy, prepull, potency, gcd):
     policy.raw_logits = lambda *_args, **_kwargs: pytest.fail("截止前没有模型决策")
-    result = _run_case(policy, 0.01, opening=("blizzard_iii",), prepull=prepull)
+    result = _run_case(policy, 0.01, opening=("blizzard_iii",), prepull=prepull, gcd=gcd)
     assert result.total_potency == pytest.approx(potency)
-    assert result.opening_recovery == OpeningRecovery(0.01, 10000, 0, ())
+    assert result.opening_recovery == {gcd: OpeningRecovery(0.01, 10000, 0, ())}
 
 
 def test_rollout_hands_off_after_opening_and_records_settled_model_actions(policy):
@@ -105,8 +106,8 @@ def test_rollout_hands_off_after_opening_and_records_settled_model_actions(polic
 
     policy.raw_logits = raw_logits
     result = _run_case(policy, 14.0, opening=("fire_iii", "high_thunder", "fire_iv"), prepull=3.0)
-    recovery = result.opening_recovery
-    assert recovery is not None
+    assert result.opening_recovery is not None
+    recovery = result.opening_recovery[2.5]
     assert min(cursors) == 3
     assert recovery.timestamp >= 5.0
     assert recovery.mp == 6400

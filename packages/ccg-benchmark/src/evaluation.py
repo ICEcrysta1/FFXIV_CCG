@@ -15,11 +15,22 @@ from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
 from .inputs import BenchmarkBatchEncoder
-from .rollout import CaseResult, DecisionRequest, rollout_requests
+from .rollout import DecisionRequest, OpeningRecovery, RolloutResult, rollout_requests
 from .suite import BenchmarkCase, BenchmarkSuite, load_suite
 
 if TYPE_CHECKING:
     from ccg_models_inference.policy import PolicyInference
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    id: str
+    duration_seconds: float
+    total_potency: float
+    pps: float
+    ppcd: float
+    opening_recovery: dict[float, OpeningRecovery] | None
+
 
 @dataclass(frozen=True)
 class CategoryResult:
@@ -55,9 +66,9 @@ def benchmark_fingerprint(suite: BenchmarkSuite, *, device: str, precision: str,
 
 
 @dataclass
-class _ActiveCase:
+class _ActiveRollout:
     index: int
-    rollout: Generator[DecisionRequest, tuple[int, int | None] | None, CaseResult]
+    rollout: Generator[DecisionRequest, tuple[int, int | None] | None, RolloutResult]
     request: DecisionRequest
 
 
@@ -88,29 +99,36 @@ def _score_cases(
     policy: PolicyInference,
     engine: InProcessEngine,
     cases: tuple[BenchmarkCase, ...],
+    base_gcd_seconds: tuple[float, ...],
     batch_size: int,
     on_progress: Callable[[int, int], None] | None,
 ) -> tuple[CaseResult, ...]:
     encoder = BenchmarkBatchEncoder(policy)
-    waiting = iter(enumerate(cases))
-    completed: dict[int, CaseResult] = {}
+    waiting = ((index, case, gcd) for index, case in enumerate(cases) for gcd in base_gcd_seconds)
+    completed: list[dict[float, RolloutResult]] = [{} for _ in cases]
+    finished_cases = 0
 
     def advance(
         index: int,
-        rollout: Generator[DecisionRequest, tuple[int, int | None] | None, CaseResult],
+        rollout: Generator[DecisionRequest, tuple[int, int | None] | None, RolloutResult],
         choice: tuple[int, int | None] | None,
-    ) -> _ActiveCase | None:
+    ) -> _ActiveRollout | None:
+        nonlocal finished_cases
         try:
-            return _ActiveCase(index, rollout, rollout.send(choice))
+            return _ActiveRollout(index, rollout, rollout.send(choice))
         except StopIteration as stopped:
-            completed[index] = stopped.value
-            if on_progress is not None:
-                on_progress(len(completed), len(cases))
+            result: RolloutResult = stopped.value
+            scored = completed[index]
+            scored[result.base_gcd_seconds] = result
+            if len(scored) == len(base_gcd_seconds):
+                finished_cases += 1
+                if on_progress is not None:
+                    on_progress(finished_cases, len(cases))
             return None
 
-    def start_next(stack: ExitStack) -> _ActiveCase | None:
-        for index, case in waiting:
-            rollout = rollout_requests(policy, engine, case, encoder=encoder)
+    def start_next(stack: ExitStack) -> _ActiveRollout | None:
+        for index, case, gcd in waiting:
+            rollout = rollout_requests(policy, engine, case, base_gcd_seconds=gcd, encoder=encoder)
             stack.callback(rollout.close)
             if (active := advance(index, rollout, None)) is not None:
                 return active
@@ -126,7 +144,16 @@ def _score_cases(
                 if following is not None:
                     next_batch.append(following)
             active = next_batch
-    return tuple(completed[index] for index in range(len(cases)))
+    results = []
+    for case, scored in zip(cases, completed, strict=True):
+        runs = tuple(scored[gcd] for gcd in base_gcd_seconds)
+        recovery = {run.base_gcd_seconds: run.opening_recovery for run in runs if run.opening_recovery is not None}
+        results.append(CaseResult(
+            case.id, case.duration_seconds,
+            fmean(run.total_potency for run in runs), fmean(run.pps for run in runs),
+            fmean(run.ppcd for run in runs), recovery or None,
+        ))
+    return tuple(results)
 
 
 def evaluate(
@@ -136,7 +163,7 @@ def evaluate(
     batch_size: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> BenchmarkResult:
-    """同一策略每次合批执行多个场景的决策，再按清单权重汇总 PPCD。"""
+    """合批执行各场景的 GCD 档位，先求场景均分再按类别加权。"""
     batch_size = resolve_benchmark_batch_size(batch_size)
     suite = load_suite() if suite is None else suite
     job_tag = policy.data_spec.job_tag
@@ -144,11 +171,11 @@ def evaluate(
     if not any(category.weight > 0 for category in included):
         raise ValueError(f"benchmark suite has no scored category for {job_tag}")
     cases = tuple(case for category in included for case in category.cases)
-    batch_size = min(batch_size, len(cases))
+    batch_size = min(batch_size, len(cases) * len(suite.base_gcd_seconds))
     if on_progress is not None:
         on_progress(0, len(cases))
     with InProcessEngine(job_tag, capacity=batch_size) as engine:
-        results = iter(_score_cases(policy, engine, cases, batch_size, on_progress))
+        results = iter(_score_cases(policy, engine, cases, suite.base_gcd_seconds, batch_size, on_progress))
     categories = []
     for category in included:
         scored = tuple(islice(results, len(category.cases)))

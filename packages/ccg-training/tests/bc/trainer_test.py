@@ -250,7 +250,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         BenchmarkCategory("dummy", "木桩", 10.0, ()),
         BenchmarkCategory("opening_recovery", "异常起手", 10.0, (), "black_mage"),
         BenchmarkCategory("burst", "爆发", 10.0, (), "machinist"),
-    ))
+    ), (2.5,))
 
     def fake_evaluate(_policy, requested_suite, *, on_progress, **_kwargs):
         assert not calls["model"].training

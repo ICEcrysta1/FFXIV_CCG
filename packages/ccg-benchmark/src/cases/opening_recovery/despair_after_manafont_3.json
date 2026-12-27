@@ -1,5 +1,4 @@
 {
-  "base_gcd_seconds": 2.5,
   "duration_seconds": 480.0,
   "opening_actions": [
     "fire_iii",
