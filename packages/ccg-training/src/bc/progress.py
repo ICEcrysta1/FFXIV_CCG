@@ -7,7 +7,6 @@ import shutil
 import sys
 import time
 from collections import deque
-from collections.abc import Mapping
 from copy import copy
 
 from ccg_kernels.pytorch.backend import torch
@@ -37,25 +36,6 @@ def _columns(values, widths) -> str:
     return " ".join(f"{value:>{width}}" for width, value in zip(widths, values))
 
 
-def format_metrics(metrics: Mapping[str, float], *, epoch: str) -> str:
-    """回放按场景分行，避免重复打印已在验证进度中显示的分类指标。"""
-    labels = ("Val", "scene", "PPS", "norm", "fights", "seconds", "GCD", "direct", "DoT", "score")
-    widths = (max(8, len(epoch)), 6, 8, 8, 6, 9, 6, 11, 9, 8)
-    rows = [_columns(labels, widths)]
-    for scene in ("val", "none"):
-        prefix = f"{scene}_pps"
-        values = [epoch, scene]
-        for suffix, precision in (
-            ("", ".2f"), ("_normalized", ".4f"), ("_fights", ".0f"), ("_duration_seconds", ".2f"),
-            ("_output_gcds", ".0f"), ("_cumulative_potency", ".1f"), ("_cumulative_dot_potency", ".1f"),
-        ):
-            value = metrics.get(prefix + suffix)
-            values.append(format(value, precision) if value is not None else "-")
-        values.append(f"{metrics['top1_val_pps_average']:.4f}" if scene == "val" else "-")
-        rows.append(_columns(values, widths))
-    return "\n".join(rows)
-
-
 class EpochProgress:
     """交互终端定时读取指标；重定向时只输出表头和最终结果。"""
 
@@ -66,12 +46,11 @@ class EpochProgress:
         *,
         epoch: int,
         max_epochs: int | None,
-        phase: str,
         total: int,
     ):
         self.totals, self.device, self.total = totals, device, total
         self.epoch = f"{epoch}/{max_epochs}" if max_epochs is not None else str(epoch)
-        self.labels = (phase, "GPU_mem", *(_label(name) for name in totals.display_names))
+        self.labels = ("Epoch", "GPU_mem", *(_label(name) for name in totals.display_names))
         self.widths = tuple(max(8, len(label)) for label in self.labels)
         self.widths = (max(self.widths[0], len(self.epoch)), *self.widths[1:])
         self.stream = sys.stderr
@@ -207,4 +186,4 @@ class EpochProgress:
         self._display(final=True, interrupted=exc_type is not None)
 
 
-__all__ = ["EpochProgress", "format_metrics"]
+__all__ = ["EpochProgress"]

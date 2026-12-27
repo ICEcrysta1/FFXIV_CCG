@@ -31,18 +31,14 @@ from ..diagnostics import RuntimeDebugRecorder
 from ..optimizer import build_optimizer
 from .checkpoint import (
     _TRAINING_SUPERVISION,
-    _best_metric_key,
-    _epoch_checkpoint_name,
     _load_resume_checkpoint,
-    _restore_best_state,
+    _restore_best_train_ce,
     _restore_rng_state,
     _save_checkpoint,
-    _top1_val_pps_average,
     _validate_resume_checkpoint,
 )
-from .dataloaders import build_dataloaders
-from .epochs import train_epoch, validate
-from .progress import format_metrics
+from .dataloaders import build_dataloader
+from .epochs import train_epoch
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +47,6 @@ def run_training(
     config: RunConfig,
     *,
     raw_paths: list[Path],
-    validation_paths: list[Path],
     output_dir: Path | None = None,
     max_epochs: int | None = None,
     batch_size: int | None = None,
@@ -83,14 +78,10 @@ def run_training(
         raise ValueError("training model_variant must be configured before initialization")
     if model_variant != model_variant.strip():
         config = replace(config, model_variant=model_variant.strip())
-    if not validation_paths:
-        raise FileNotFoundError("no prepared VAL compiled caches supplied for validation")
-
     precision = load_tensor_dtypes()
-    train_loader, val_loader, train_dataset, val_dataset = build_dataloaders(
+    train_loader, train_dataset = build_dataloader(
         raw_paths,
         config,
-        validation_paths=validation_paths,
         int_dtype=precision.int_dtype,
         float_dtype=precision.float_dtype,
     )
@@ -223,20 +214,16 @@ def run_training(
     )
     tensorboard_monitor = None
     last_train_metrics: dict[str, float] = {}
-    last_val_metrics: dict[str, float] = {}
     try:
         if tensorboard_writer is not None:
             logger.info("TensorBoard events: %s", tensorboard_writer.log_dir)
-        best_key: tuple[float, float, float, float] | None = None
-        best_val_metrics: dict[str, float] = {}
+        best_train_ce: float | None = None
         start_epoch = resume_epoch + 1
         if resume_checkpoint is not None:
             sampler = getattr(train_loader, "batch_sampler", None)
             if isinstance(sampler, WindowBatchSampler):
                 sampler.set_epoch(resume_epoch)
-            best_key, best_val_metrics = _restore_best_state(
-                resume_checkpoint, Path(resume_path), pps_enabled=config.pps.enabled,
-            )
+            best_train_ce = _restore_best_train_ce(resume_checkpoint, config.output_dir / "best.pt")
             _restore_rng_state(resume_checkpoint)
             logger.info(
                 "从 checkpoint=%s 的第 %d 轮继续训练，下一轮为 %d",
@@ -295,36 +282,6 @@ def run_training(
             )
             global_step = scheduler.last_epoch
             last_train_metrics = train_metrics
-            validation_kwargs = {
-                "value_preference": config.value_preference,
-                "epoch": epoch,
-                "max_epochs": config.max_epochs,
-                "context_encoder": context_encoder,
-            }
-            if tensorboard_monitor is not None:
-                validation_kwargs.update(
-                    tensorboard_monitor=tensorboard_monitor,
-                    global_step=global_step,
-                )
-            val_metrics = validate(
-                model,
-                val_loader,
-                device,
-                config.precision,
-                **validation_kwargs,
-            )
-            last_val_metrics = val_metrics
-            if config.pps.enabled:
-                from ccg_models_replay.pps import evaluate_training_metrics
-
-                val_metrics.update(evaluate_training_metrics(
-                    model=model, dataset=val_dataset, data_spec=data_spec,
-                    vocab=vocab, config=config, device=device,
-                ))
-                val_metrics["top1_val_pps_average"] = _top1_val_pps_average(
-                    val_metrics["top1_accuracy"],
-                    val_metrics["val_pps_normalized"],
-                )
             if tensorboard_writer is not None:
                 epoch_step = global_step
                 write_scalar_metrics(
@@ -334,29 +291,13 @@ def run_training(
                     global_step=epoch_step,
                 )
                 write_scalar_metrics(
-                    tensorboard_writer,
-                    val_metrics,
-                    prefix="validation",
-                    global_step=epoch_step,
-                )
-                write_scalar_metrics(
                     tensorboard_writer, {"index": epoch}, prefix="epoch", global_step=epoch_step,
                 )
                 tensorboard_monitor.log_epoch(global_step=epoch_step)
-            if config.pps.enabled:
-                logger.info(
-                    "\n%s",
-                    format_metrics(val_metrics, epoch=f"{epoch}/{config.max_epochs}"),
-                )
-
-            current_key = _best_metric_key(val_metrics, pps_enabled=config.pps.enabled)
-            is_best = best_key is None or current_key > best_key
-            if is_best:
-                best_key = current_key
-                best_val_metrics = dict(val_metrics)
-
-            checkpoint_names = [_epoch_checkpoint_name(epoch, val_metrics)]
-            if is_best:
+            checkpoint_names = [f"epoch_{epoch:03d}.pt"]
+            train_ce = train_metrics["cross_entropy_loss"]
+            if math.isfinite(train_ce) and (best_train_ce is None or train_ce < best_train_ce):
+                best_train_ce = train_ce
                 checkpoint_names.append("best.pt")
             for checkpoint_name in checkpoint_names:
                 _save_checkpoint(
@@ -366,10 +307,10 @@ def run_training(
                     epoch,
                     config,
                     data_spec,
-                    val_metrics,
+                    train_metrics,
                     input_contract=input_contract,
                     scheduler=scheduler,
-                    best_val_metrics=best_val_metrics,
+                    best_train_cross_entropy_loss=best_train_ce,
                 )
 
         _save_checkpoint(
@@ -379,27 +320,22 @@ def run_training(
             config.max_epochs,
             config,
             data_spec,
-            last_val_metrics,
+            last_train_metrics,
             input_contract=input_contract,
             scheduler=scheduler,
-            best_val_metrics=best_val_metrics,
+            best_train_cross_entropy_loss=best_train_ce,
         )
         return {
             "data_spec": data_spec,
-            "best_val_score": None if best_key is None else best_key[0],
-            "best_val_top1_accuracy": best_val_metrics.get("top1_accuracy", 0.0),
-            "best_val_pps": best_val_metrics.get("val_pps", 0.0),
-            "last_val_metrics": last_val_metrics,
+            "best_train_cross_entropy_loss": best_train_ce,
+            "last_train_metrics": last_train_metrics,
             "output_dir": config.output_dir,
         }
     finally:
         try:
             if tensorboard_monitor is not None:
                 tensorboard_monitor.finish(
-                    {
-                        **{f"train/epoch/{key}": value for key, value in last_train_metrics.items()},
-                        **{f"validation/{key}": value for key, value in last_val_metrics.items()},
-                    },
+                    {f"train/epoch/{key}": value for key, value in last_train_metrics.items()},
                     global_step=scheduler.last_epoch,
                 )
         finally:

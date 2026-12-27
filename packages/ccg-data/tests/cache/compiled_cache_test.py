@@ -306,7 +306,7 @@ def test_compiled_scene_reader_keeps_empty_scenes_and_rejects_missing_fields(tmp
 
     source_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="scene_reader_boundary")
     dataset = make_dataset([source_path])
-    reader = next(dataset.iter_source_readers())
+    reader = dataset._readers[0]
     shard_path = reader.shard_paths[0]
     payload = safe_torch_load(shard_path)
     if scene_case == "empty":
@@ -401,7 +401,7 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
     )
     assert len(dataset) == 0
     assert dataset.compiled_shard_indices() == ()
-    assert build_batch_sampler(dataset, batch_size=2, seed=42, shuffle=False) is None
+    assert build_batch_sampler(dataset, batch_size=2, seed=42) is None
 
 
 @pytest.mark.parametrize("null_anchor", [False, True])

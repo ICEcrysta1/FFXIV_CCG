@@ -1,4 +1,4 @@
-"""GRPO checkpoint 保存、优化器快照与贪心保护回滚。"""
+"""GRPO checkpoint 保存、优化器快照和回滚。"""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def _save_grpo_checkpoint(
     precision: str,
     metrics: Mapping[str, float],
 ) -> None:
-    """保存可被现有 replay/ONNX 流程读取的自描述 GRPO checkpoint。"""
+    """保存模型推理可读取的自描述 GRPO checkpoint。"""
     model_variant = getattr(config, "model_variant", None)
     if not isinstance(model_variant, str) or not model_variant.strip():
         raise ValueError("GRPO checkpoint model_variant must be configured before saving")

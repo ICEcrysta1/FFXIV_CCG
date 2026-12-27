@@ -1,13 +1,11 @@
 """下载目标代号与 FFLogs 两级 ID 映射测试。"""
 
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from ccg_config.yaml import write_yaml
 from ccg_fflogs_download.config import (
     load_download_encounters,
-    load_validation_ratio,
     resolve_download_encounter,
 )
 
@@ -50,21 +48,3 @@ def test_invalid_or_duplicate_config_is_rejected(tmp_path: Path):
     })
     with pytest.raises(ValueError, match="duplicate"):
         load_download_encounters(path)
-
-
-def test_default_validation_ratio():
-    assert load_validation_ratio() == Decimal("0.10")
-
-
-@pytest.mark.parametrize("value", [0, -0.1, 1.1, True, "0.2", None, float("nan")])
-def test_invalid_validation_ratio_is_rejected(tmp_path, value):
-    path = tmp_path / "batch.yaml"
-    write_yaml(path, {"validation_ratio": value})
-    with pytest.raises(ValueError, match="validation_ratio"):
-        load_validation_ratio(path)
-
-
-def test_configured_validation_ratio(tmp_path):
-    path = tmp_path / "batch.yaml"
-    write_yaml(path, {"validation_ratio": 0.07})
-    assert load_validation_ratio(path) == Decimal("0.07")

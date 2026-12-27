@@ -20,16 +20,14 @@ class TensorBoardConfig:
     histogram_every_steps: int = 500
     embedding_every_epochs: int = 1
     max_histogram_values: int = 4096
-    pr_curves: bool = True
-    pr_curve_max_samples: int = 4096
 
     def __post_init__(self) -> None:
-        for name in ("enabled", "graph", "pr_curves"):
+        for name in ("enabled", "graph"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"training.tensorboard.{name} must be a boolean")
         for name in (
             "log_every_steps", "flush_secs", "histogram_every_steps",
-            "embedding_every_epochs", "max_histogram_values", "pr_curve_max_samples",
+            "embedding_every_epochs", "max_histogram_values",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int):

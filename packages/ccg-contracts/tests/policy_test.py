@@ -16,7 +16,6 @@ from ccg_contracts.policy import (
     resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
     resolve_policy_device,
-    resolve_policy_grpo_dir,
     resolve_policy_model,
 )
 from ccg_training.bc.config import load_run_config
@@ -301,14 +300,6 @@ def test_training_cache_dir_is_scoped_by_job(monkeypatch, tmp_path):
     monkeypatch.setenv("TRAINING_CACHE_ROOT", str(tmp_path))
 
     assert resolve_policy_cache_dir("black_mage") == tmp_path / "black_mage" / ".cache"
-
-
-def test_grpo_directory_follows_env_cache_root_and_job(monkeypatch, tmp_path):
-    monkeypatch.setenv("TRAINING_CACHE_ROOT", str(tmp_path / "data" / "human" / "job"))
-
-    assert resolve_policy_grpo_dir("black_mage") == (
-        tmp_path / "data" / "human" / "job" / "black_mage" / "grpo"
-    ).resolve()
 
 
 @pytest.mark.parametrize("field,value", [("history_reset_keep", True), ("history_reset_keep", 8.5),

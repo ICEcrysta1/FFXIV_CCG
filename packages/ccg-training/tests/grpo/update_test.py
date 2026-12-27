@@ -11,9 +11,9 @@ from ccg_kernels.pytorch.backend import torch
 from ccg_training.grpo.config import GrpoConfig
 from ccg_training.grpo.storage import GrpoRolloutStore
 from ccg_training.grpo.update import (
-    _update_policy,
     collate_grpo_decisions,
     compute_grpo_loss,
+    update_policy,
 )
 
 
@@ -88,7 +88,6 @@ def test_compute_grpo_loss_is_finite_and_differentiable(monkeypatch):
         )
     )
     grpo = GrpoConfig(
-        group_size=2,
         max_iterations=1,
         minibatch_size=2,
     )
@@ -228,7 +227,7 @@ def test_grpo_update_weights_metrics_by_decisions_and_defers_host_reads(monkeypa
         return original_item(tensor, *args, **kwargs)
 
     monkeypatch.setattr(torch.Tensor, "item", reject_metric_scalar_read)
-    metrics = _update_policy(
+    metrics = update_policy(
         policy, optimizer, None, store, grpo=config,
         repetition=RepetitionConfig("blacklist", ("fire_iii",), 1.0),
         device=torch.device("cpu"), precision="float32",
@@ -262,7 +261,7 @@ def test_grpo_tensorboard_interval_uses_sample_weights_and_applied_learning_rate
 
     writer = ScalarRecorder()
     monkeypatch.setattr("ccg_training.grpo.update.compute_grpo_loss", loss_fn)
-    _update_policy(
+    update_policy(
         policy,
         optimizer,
         scheduler,
@@ -317,7 +316,7 @@ def test_grpo_monitor_reads_existing_forward_and_live_gradients(tmp_path):
             self.distributions.append((values, global_step, prefix))
 
     monitor = MonitorRecorder()
-    metrics = _update_policy(
+    metrics = update_policy(
         policy,
         optimizer,
         None,

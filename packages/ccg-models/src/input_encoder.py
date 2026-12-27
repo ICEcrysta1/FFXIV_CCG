@@ -242,7 +242,7 @@ class CausalInputEncoder(nn.Module):
             # 数值入口固定为 FP32，禁止在投影之前提前量化。
             validate_tensor(field, batch[field.name], dimensions)
         if (batch["scene_mask"].device.type == "cpu"
-                and not torch.onnx.is_in_onnx_export() and not torch.compiler.is_compiling()):
+                and not torch.compiler.is_compiling()):
             dead_mask = batch["history_dead_mask"]
             dead_positions = batch["history_dead_positions"]
             history_counts = batch["history_mask"].sum(dim=1)

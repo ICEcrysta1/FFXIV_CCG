@@ -11,8 +11,6 @@ dependencies = [
     "ccg-kernels",
     "ccg-models",
     "ccg-models-analysis",
-    "ccg-models-export",
-    "ccg-models-replay",
     "ccg-runtime",
     "ccg-tensorboard",
     "ccg-training",
@@ -27,8 +25,6 @@ ccg-fflogs-download = { workspace = true }
 ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }
 ccg-models-analysis = { workspace = true }
-ccg-models-export = { workspace = true }
-ccg-models-replay = { workspace = true }
 ccg-runtime = { workspace = true }
 ccg-tensorboard = { workspace = true }
 ccg-training = { workspace = true }

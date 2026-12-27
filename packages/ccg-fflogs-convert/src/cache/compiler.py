@@ -22,7 +22,6 @@ from ccg_data.cache.compiled_cache import (
 from ccg_data.cache.source_selection import (
     RawTrainingPathGroup,
     select_training_raw_path_groups,
-    select_validation_raw_path_groups,
 )
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.config import DEFAULT_DOWNTIME_GAP_SECONDS
@@ -42,11 +41,10 @@ from .writer import write_compiled_cache_stream
 logger = logging.getLogger(__name__)
 
 
-def prepare_training_and_validation_caches(
+def prepare_training_caches(
     data_dir: Path,
     *,
     max_files: int | None,
-    validation_files: int,
     job_tag: str,
     int_dtype,
     float_dtype,
@@ -55,15 +53,9 @@ def prepare_training_and_validation_caches(
     max_workers: int = 1,
     max_shards: int = DEFAULT_CACHE_MAX_SHARDS,
     downtime_gap_seconds: float = DEFAULT_DOWNTIME_GAP_SECONDS,
-) -> tuple[list[Path], list[Path]]:
-    """训练档位与 VAL 副本共同编译，所有组补位结束后统一检查缺额。"""
-    training_groups = select_training_raw_path_groups(data_dir, max_files)
-    try:
-        validation_groups = select_validation_raw_path_groups(data_dir, validation_files)
-    except FileNotFoundError:
-        # 尚无 VAL 副本目录时，也要先完成训练档位的转换与缺额统计。
-        validation_groups = (RawTrainingPathGroup("VAL", validation_files, ()),)
-    groups = training_groups + validation_groups
+) -> list[Path]:
+    """按副本和档位编译训练日志，补位结束后统一检查缺额。"""
+    groups = select_training_raw_path_groups(data_dir, max_files)
     valid = _compile_groups(
         groups, job_tag=job_tag, normalizer=Normalizer(),
         downtime_gap_seconds=downtime_gap_seconds,
@@ -87,8 +79,7 @@ def prepare_training_and_validation_caches(
             "JSON compiled cache quotas could not be filled: "
             + "; ".join(shortages)
         )
-    split = sum(group.target_count for group in training_groups)
-    return valid_paths[:split], valid_paths[split:]
+    return valid_paths
 
 
 def precompile_raw_training_caches(

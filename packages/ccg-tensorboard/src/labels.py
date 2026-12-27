@@ -12,7 +12,6 @@ _PREFIX_LABELS = {
     "grpo/rollout": "GRPO/回放",
     "grpo/model": "GRPO/模型输出",
     "train": "训练",
-    "validation": "验证",
     "rollout": "回放",
     "diagnostics": "诊断",
     "run": "运行信息",
@@ -34,34 +33,12 @@ _METRIC_LABELS = {
     "next_learning_rate": "下次更新学习率",
     "gradient_norm": "裁剪前梯度范数",
     "grad_norm": "裁剪前梯度范数",
-    "val_pps": "真实副本每秒平均威力（val_pps）",
-    "none_pps": "空场景每秒平均威力（none_pps）",
-    "val_pps_normalized": "归一化真实副本每秒平均威力（val_pps_normalized）",
-    "none_pps_normalized": "归一化空场景每秒平均威力（none_pps_normalized）",
-    "val_pps_fights": "真实副本回放场次",
-    "val_pps_duration_seconds": "真实副本模拟总时长（秒）",
-    "none_pps_duration_seconds": "空场景模拟时长（秒）",
-    "val_pps_output_gcds": "真实副本已执行GCD总数",
-    "none_pps_output_gcds": "空场景已执行GCD总数",
-    "val_pps_cumulative_potency": "真实副本直伤总威力",
-    "none_pps_cumulative_potency": "空场景直伤总威力",
-    "val_pps_cumulative_dot_potency": "真实副本DoT总威力",
-    "none_pps_cumulative_dot_potency": "空场景DoT总威力",
-    "top1_val_pps_average": "Top-1与归一化副本PPS均值",
     "logits": "动作原始得分",
     "probabilities": "动作预测概率",
     "predicted_action": "预测动作编号",
     "label_action": "标签动作编号",
     "input_skills": "输入技能表",
     "output_actions": "输出动作头",
-    "confusion_matrix": "动作混淆矩阵（按真实动作归一化）",
-    "confusion_counts": "动作混淆计数",
-    "support": "样本数",
-    "recall": "召回率",
-    "precision": "精确率",
-    "diagnostic_samples": "有效诊断样本数",
-    "diagnostic_rejected_samples": "拒绝诊断样本数",
-    "pr_sample_count": "PR采样数",
     "nonfinite_samples": "非有限值采样数",
     "graph_error": "模型结构图写入错误",
     "configuration": "配置",
@@ -78,10 +55,6 @@ _METRIC_LABELS = {
     "legal_logits": "合法动作原始得分",
     "legal_probabilities": "合法动作概率",
     "selected_probability": "已选动作概率",
-    "greedy_pps_before": "更新前贪心PPS",
-    "greedy_pps_after": "更新后贪心PPS",
-    "greedy_pps_after_update": "更新后贪心PPS（回滚前）",
-    "best_greedy_pps": "最佳贪心PPS",
     "sample_pps": "采样PPS",
     "sample_pps_mean": "采样PPS均值",
     "reward_delta": "相对基准奖励差",
@@ -96,8 +69,6 @@ _METRIC_LABELS = {
     "action_index": "已选动作编号",
     "actions": "总决策数",
     "decision_count": "轨迹决策数",
-    "rollout_max_duration_seconds": "回放时长上限（秒）",
-    "greedy_guard_rollback": "贪心表现保护回滚标记",
 }
 
 _PARAMETER_LABELS = {
@@ -162,11 +133,6 @@ def tensorboard_tag(tag: str) -> str:
     if tag.startswith("diagnostics/nonfinite_samples/"):
         source = tag.removeprefix("diagnostics/nonfinite_samples/")
         return f"诊断/非有限值采样数/{tensorboard_tag(source)}"
-    if tag.startswith("validation/actions/"):
-        action, separator, metric = tag.removeprefix("validation/actions/").rpartition("/")
-        if not separator:
-            return f"验证/动作/{metric}/精确率与召回率曲线"
-        return f"验证/动作/{action}/{_METRIC_LABELS.get(metric, metric)}"
     for prefix, label in _PREFIX_LABELS.items():
         if tag.startswith(prefix + "/"):
             suffix = tag[len(prefix) + 1:]

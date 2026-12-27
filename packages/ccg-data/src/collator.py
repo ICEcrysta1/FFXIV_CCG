@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 
 from ccg_contracts.context_fields import (
+    CONTEXT_FIELDS_BY_NAME,
     CURRENT_STATE_RAW_FIELDS,
     ENCODING_BANK_FIELDS,
     RAW_SCENE_FIELDS,
@@ -17,6 +18,33 @@ from .encoding.history_window import (
     history_dead_positions,
     visible_scene_count,
 )
+
+
+def collate_model_inputs(samples):
+    """按独立轴右侧补齐变长场景、动作和死亡事件；固定动作保持原始顺序。"""
+    if not samples:
+        raise ValueError("cannot collate empty model inputs")
+    if any(sample.keys() != samples[0].keys() for sample in samples[1:]):
+        raise ValueError("model input fields must match across rows")
+    if any(value.shape[0] != 1 for sample in samples for value in sample.values() if isinstance(value, torch.Tensor)):
+        raise ValueError("each input must contain exactly one row")
+    if len(samples) == 1:
+        return samples[0]
+    result = {}
+    for key in samples[0]:
+        values = [sample[key] for sample in samples]
+        if isinstance(values[0], torch.Tensor):
+            field = CONTEXT_FIELDS_BY_NAME.get(key)
+            if field is not None and field.sequence_axis is not None:
+                result[key] = torch.nn.utils.rnn.pad_sequence(
+                    [value[0] for value in values], batch_first=True,
+                    padding_value=field.padding_value,
+                )
+            else:
+                result[key] = torch.cat(values, dim=0)
+        else:
+            result[key] = [list(value[0]) for value in values]
+    return result
 
 
 class TrainingCollator:

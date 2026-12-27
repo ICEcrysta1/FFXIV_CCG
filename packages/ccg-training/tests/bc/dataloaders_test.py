@@ -2,23 +2,17 @@ from __future__ import annotations
 
 import ccg_training.bc.dataloaders as dataloaders_module
 import pytest
-from ccg_contracts.data_spec import DataSpec
-from ccg_contracts.policy import ModelConfig
 from ccg_contracts.training import (
     MTPConfig,
     RunConfig,
     ValuePreferenceConfig,
 )
-from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_fixtures.model import make_training_dataset
 from ccg_fixtures.training_cache import make_demo_pt
-from ccg_kernels.mtp.prediction import MultiTokenPrediction
-from ccg_kernels.pytorch.backend import DataLoader, torch
-from ccg_models.model import CausalPolicyModel
-from ccg_training.bc.epochs import validate
+from ccg_kernels.pytorch.backend import torch
 
 
-def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
+def test_build_dataloader_covers_single_file_empty_shard_and_value_paths(
     tmp_path, monkeypatch,
 ):
     dataset = make_training_dataset()
@@ -37,92 +31,43 @@ def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
         job_tag="black_mage",
         value_preference=ValuePreferenceConfig(enabled=True, loss_weight=0.1),
     )
-    train_loader, val_loader, train_dataset, val_dataset = dataloaders_module.build_dataloaders(
+    train_loader, train_dataset = dataloaders_module.build_dataloader(
         [tmp_path / "one.json"],
         config,
-        validation_paths=[tmp_path / "val.json"],
         int_dtype=torch.int32,
         float_dtype=torch.float32,
     )
 
     assert train_loader.batch_size == config.batch_size
-    assert val_loader.batch_size == config.batch_size
     assert train_dataset is dataset
-    assert val_dataset is dataset
     assert "skill_values" not in collators[0]
-    assert "skill_values" not in collators[1]
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_mtp_targets_follow_the_same_setting_in_training_and_validation(tmp_path, enabled):
+def test_mtp_targets_follow_the_training_setting(tmp_path, enabled):
     train = make_demo_pt(tmp_path, ["fire_iii"], fight_id="train")
-    val = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="val")
     config = RunConfig(
         raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage", pin_memory=False,
         mtp=MTPConfig(enabled=enabled, depth=2),
     )
-    train_loader, val_loader, _, _ = dataloaders_module.build_dataloaders(
-        [train], config, validation_paths=[val], cache_dir=tmp_path / ".cache",
+    train_loader, _ = dataloaders_module.build_dataloader(
+        [train], config, cache_dir=tmp_path / ".cache",
         int_dtype=torch.int32, float_dtype=torch.float32,
     )
-    training, validation = next(iter(train_loader)), next(iter(val_loader))
+    training = next(iter(train_loader))
     if enabled:
         assert training["mtp_targets"].tolist() == [[-100, -100]]
-        assert validation["mtp_targets"].tolist() == [[validation["label_index"][1].item(), -100], [-100, -100]]
     else:
-        assert "mtp_targets" not in training and "mtp_targets" not in validation
+        assert "mtp_targets" not in training
 
 
-def test_dense_validation_matches_individual_decisions_across_resets_and_fights(tmp_path):
-    train = make_demo_pt(tmp_path, ["fire_iii"], fight_id="train")
-    val = [make_demo_pt(tmp_path, ["fire_iii"] + ["fire_iv"] * n, fight_id=f"val{n}") for n in (3, 1)]
-    config = RunConfig(
-        raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage", pin_memory=False,
-        batch_size=2, mtp=MTPConfig(enabled=True, depth=2),
-        model=ModelConfig(d_model=16, n_layers=1, n_heads=2, ff_dim=24, context_capacity=8, history_reset_keep=1),
-        history_truncation_enabled=True, history_truncation_probability=1.0, history_min_recent=1,
-    )
-    _, dense, _, dataset = dataloaders_module.build_dataloaders(
-        [train], config, validation_paths=val, cache_dir=tmp_path / ".cache",
-        int_dtype=torch.int32, float_dtype=torch.float32,
-    )
-    assert [i for batch in dense.batch_sampler for window in batch for i in window] == list(range(len(dataset)))
-    assert not dense.collate_fn.history_truncation_enabled
-    single = DataLoader(dataset, batch_size=1, collate_fn=dense.collate_fn)
-    torch.manual_seed(63)
-    model = CausalPolicyModel(DataSpec.from_dataset(dataset), config.model, vocab_size=dataset.skill_vocab.size())
-    model.mtp = MultiTokenPrediction(config.model, depth=2)
-    encoder = ContextEncoder(dataset.normalizer, dataset.schema, layout=dataset.state_layout)
-    expected = validate(model, single, torch.device("cpu"), context_encoder=encoder)
-    actual = validate(model, dense, torch.device("cpu"), context_encoder=encoder)
-    assert "mtp_2_top3_accuracy" in actual
-    assert actual == pytest.approx(expected, abs=1e-6)
-
-
-def test_build_dataloaders_rejects_empty_or_overlapping_inputs(tmp_path):
+def test_build_dataloader_rejects_empty_inputs(tmp_path):
     config = RunConfig(raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage")
     with pytest.raises(ValueError, match="no raw JSON files found"):
-        dataloaders_module.build_dataloaders(
-            [], config, validation_paths=[tmp_path / "val.json"],
+        dataloaders_module.build_dataloader(
+            [], config,
             int_dtype=torch.int32, float_dtype=torch.float32
         )
-    with pytest.raises(ValueError, match="no VAL compiled caches found"):
-        dataloaders_module.build_dataloaders(
-            [tmp_path / "train.json"], config, validation_paths=[],
-            int_dtype=torch.int32, float_dtype=torch.float32,
-        )
-    source = tmp_path / "same.json"
-    source.touch()
-    alias = tmp_path / "alias.json"
-    alias.symlink_to(source)
-    for validation in (source, alias):
-        with pytest.raises(ValueError, match="training and VAL sources must not overlap"):
-            dataloaders_module.build_dataloaders(
-                [source], config, validation_paths=[validation],
-                int_dtype=torch.int32, float_dtype=torch.float32,
-            )
-
-
 def test_worker_options_only_enable_prefetch_for_workers(tmp_path):
     config = RunConfig(raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage")
     assert dataloaders_module._dataloader_options(config) == {"num_workers": 0, "pin_memory": True}

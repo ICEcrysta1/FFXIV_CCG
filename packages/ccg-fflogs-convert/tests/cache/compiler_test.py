@@ -20,7 +20,7 @@ from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache import compiler, writer
 from ccg_fflogs_convert.cache.compiler import (
     precompile_raw_training_caches,
-    prepare_training_and_validation_caches,
+    prepare_training_caches,
 )
 from ccg_fflogs_convert.training.replay_samples import build_training_samples
 from ccg_fixtures import scene_cache as fixtures
@@ -32,11 +32,11 @@ from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 scene_cache = fixtures.scene_cache
 
 
-def test_joint_conversion_fills_failed_paths_in_the_same_encounter(tmp_path, monkeypatch):
+def test_training_conversion_fills_failed_paths_in_the_same_encounter(tmp_path, monkeypatch):
     root = tmp_path / "raw"
     training = [root / name for name in ("FRU", "M5S")]
-    validation = [root / "VAL" / name for name in ("FRU", "M5S")]
-    for directory in training + validation:
+    held_out = root / "VAL" / "FRU"
+    for directory in [*training, held_out]:
         directory.mkdir(parents=True)
         for index in range(3):
             (directory / f"{index}.json.br").touch()
@@ -47,23 +47,22 @@ def test_joint_conversion_fills_failed_paths_in_the_same_encounter(tmp_path, mon
         return [path for path in paths if path.name != "0.json.br"]
 
     monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
-    train, val = prepare_training_and_validation_caches(
-        root, max_files=4, validation_files=4, job_tag="black_mage",
+    train = prepare_training_caches(
+        root, max_files=4, job_tag="black_mage",
         int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
     )
     assert train == [directory / f"{index}.json.br" for directory in training for index in (2, 1)]
-    assert val == [directory / f"{index}.json.br" for directory in validation for index in (1, 2)]
-    assert [len(paths) for paths in rounds] == [8, 4]
+    assert [len(paths) for paths in rounds] == [4, 2]
+    assert all(path.parent != held_out for paths in rounds for path in paths)
 
 
 def test_training_quota_counts_existing_cache_before_compiling(tmp_path, monkeypatch):
     root = tmp_path / "raw"
     train = [root / "FRU" / f"{index}.json.br" for index in range(4)]
-    val = root / "VAL" / "FRU" / "validation.json.br"
-    for source in [*train, val]:
+    for source in train:
         source.parent.mkdir(parents=True, exist_ok=True)
         source.touch()
-    cached = {train[0], val}
+    cached = {train[0]}
     monkeypatch.setattr(compiler.ConversionCacheInventory, "is_current", lambda _, path: path in cached)
     calls = []
 
@@ -73,25 +72,23 @@ def test_training_quota_counts_existing_cache_before_compiling(tmp_path, monkeyp
 
     monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
     options = {
-        "max_files": 2, "validation_files": 1, "job_tag": "black_mage",
+        "max_files": 2, "job_tag": "black_mage",
         "int_dtype": "int32", "float_dtype": "float32", "cache_dir": tmp_path / ".cache",
     }
-    assert prepare_training_and_validation_caches(root, **options) == ([train[3], train[0]], [val])
+    assert prepare_training_caches(root, **options) == [train[3], train[0]]
     assert calls == [[train[1]], [train[3]]]
 
     cached.add(train[2])
     calls.clear()
-    assert prepare_training_and_validation_caches(root, **options) == ([train[0], train[2]], [val])
+    assert prepare_training_caches(root, **options) == [train[0], train[2]]
     assert calls == []
 
 
-def test_training_shortage_does_not_stop_validation_conversion(tmp_path, monkeypatch):
-    """训练档位缺额时仍尝试 VAL 同副本的后备文件，再统一报缺额。"""
+def test_training_shortage_reports_exhausted_bucket(tmp_path, monkeypatch):
     root = tmp_path / "raw"
     low = [root / "FRU" / "00-10" / f"train_{index}.json.br" for index in range(3)]
     high = [root / "FRU" / "90-100" / f"train_{index}.json.br" for index in range(3)]
-    val_sources = [root / "VAL" / "FRU" / f"val_{index}.json.br" for index in range(2)]
-    for source in low + high + val_sources:
+    for source in low + high:
         source.parent.mkdir(parents=True, exist_ok=True)
         source.touch()
 
@@ -99,65 +96,28 @@ def test_training_shortage_does_not_stop_validation_conversion(tmp_path, monkeyp
 
     def compile_round(paths, **_kwargs):
         attempted.extend(paths)
-        return [path for path in paths if path in high or path == val_sources[1]]
+        return [path for path in paths if path in high]
 
     monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
-    with pytest.raises(ValueError, match=r"FRU/00-10: required=2 valid=0 missing=2") as error:
-        prepare_training_and_validation_caches(
-            root, max_files=4, validation_files=1, job_tag="black_mage",
+    with pytest.raises(ValueError, match=r"FRU/00-10: required=2 valid=0 missing=2"):
+        prepare_training_caches(
+            root, max_files=4, job_tag="black_mage",
             int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
         )
 
-    assert "VAL/FRU" not in str(error.value)
-    assert set(attempted) == set(low + [high[0], high[2]] + val_sources)
+    assert set(attempted) == set(low + [high[0], high[2]])
 
 
-def test_joint_conversion_reports_training_and_validation_shortages(tmp_path, monkeypatch):
-    """两个数据集都缺额时，报告列出各自的组，不用另一组补位。"""
-    root = tmp_path / "raw"
-    for source in (
-        root / "FRU" / "00-10" / "train.json.br",
-        root / "VAL" / "FRU" / "val.json.br",
-    ):
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.touch()
-    attempted = []
-
-    def compile_round(paths, **_kwargs):
-        attempted.extend(paths)
-        return []
-
-    monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
-    with pytest.raises(ValueError) as error:
-        prepare_training_and_validation_caches(
-            root, max_files=1, validation_files=3, job_tag="black_mage",
-            int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
-        )
-
-    assert "FRU/00-10: required=1 valid=0 missing=1" in str(error.value)
-    assert "VAL/FRU: required=3 valid=0 missing=3" in str(error.value)
-    assert len(attempted) == 2
-
-
-def test_missing_validation_directory_is_reported_after_training_conversion(tmp_path, monkeypatch):
-    """尚无 VAL 目录时也先编译训练文件，然后报告验证缺额。"""
+def test_default_training_conversion_accepts_single_training_source(tmp_path, monkeypatch):
     root = tmp_path / "raw"
     source = root / "FRU" / "00-10" / "train.json.br"
     source.parent.mkdir(parents=True)
     source.touch()
-    attempted = []
-
-    def compile_round(paths, **_kwargs):
-        attempted.extend(paths)
-        return paths
-
-    monkeypatch.setattr(compiler, "_compile_missing_sources", compile_round)
-    with pytest.raises(ValueError, match=r"VAL: required=1 valid=0 missing=1"):
-        prepare_training_and_validation_caches(
-            root, max_files=1, validation_files=1, job_tag="black_mage",
-            int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
-        )
-    assert attempted == [source]
+    monkeypatch.setattr(compiler, "_compile_missing_sources", lambda paths, **_kwargs: paths)
+    assert prepare_training_caches(
+        root, max_files=1, job_tag="black_mage", int_dtype="int32", float_dtype="float32",
+        cache_dir=tmp_path / ".cache",
+    ) == [source]
 
 
 def test_precompile_rejects_workers_above_engine_capacity_before_loading_conversion(tmp_path, monkeypatch):
@@ -292,26 +252,32 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     ) == [raw_path]
     # primary 候选 z.json.br 没有缓存；现有 demo PT 已满足配额，不应编译 z.json.br。
     write_json_br(raw_path.parent / "z.json.br", {})
-    validation = tmp_path / "raw" / "VAL" / "FRU" / "val.json.br"
-    validation.parent.mkdir(parents=True)
-    validation.touch()
-
-    def convert_validation(path, **kwargs):
-        assert path == validation
-        return training_payload, {}
-
-    monkeypatch.setattr(compiler, "convert_raw_file", convert_validation)
-    assert prepare_training_and_validation_caches(
-        tmp_path / "raw", max_files=1, validation_files=1, job_tag="black_mage",
+    assert prepare_training_caches(
+        tmp_path / "raw", max_files=1, job_tag="black_mage",
         int_dtype=torch.int32, float_dtype=torch.float32,
         cache_dir=cache_dir, shard_size=1, max_workers=1,
-    ) == ([raw_path], [validation])
+    ) == [raw_path]
     assert select_prepared_training_sources(
         tmp_path / "raw",
         max_files=1, job_tag="black_mage",
         int_dtype=torch.int32, float_dtype=torch.float32,
         cache_dir=cache_dir, shard_size=1,
     ) == [raw_path]
+    explicit_source = tmp_path / "raw" / "EX4" / "90-100" / "explicit.json.br"
+    explicit_source.parent.mkdir(parents=True)
+    explicit_source.touch()
+
+    def convert_explicit(path, **_kwargs):
+        assert path == explicit_source
+        return training_payload, {}
+
+    monkeypatch.setattr(compiler, "convert_raw_file", convert_explicit)
+    assert precompile_raw_training_caches(
+        [explicit_source], job_tag="black_mage", normalizer=Normalizer(),
+        int_dtype=torch.int32, float_dtype=torch.float32,
+        cache_dir=cache_dir, shard_size=1, max_workers=1,
+    ) == [explicit_source]
+    assert cache_path_for_source(cache_dir, explicit_source).is_file()
     assert manifest.is_file()
     read_normalizer = Normalizer()
     read_normalizer.ensure_job_resources("black_mage")
@@ -694,8 +660,11 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
 
     from ccg_fixtures.scene import forced_movement_window_token
     from ccg_kernels.pytorch.backend import torch
-    from ccg_models_replay.context import SceneTemplateProvider
-    from ccg_runtime.scene.state import SceneStateLookup, rewrite_scene_player_state
+    from ccg_runtime.scene.state import (
+        SceneFactScheduler,
+        SceneStateLookup,
+        rewrite_scene_player_state,
+    )
 
     scene = build_test_scene_context(
         targetable_tokens=[targetable_window_token(0, 610, targetable=True, segment_kind="combat_final")],
@@ -729,9 +698,18 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     assert reader.base_gcd == 2.435125
     assert reader.step_metadata(1)["time_offset"] == 599.9
     assert reader.step_metadata(2)["time_offset"] == 600.004
-    provider = SceneTemplateProvider.from_reader(reader)
-    assert provider.tokens[0].dtype == torch.float32
-    restored = provider.facts
+    values, types = reader.scene_tokens(0, float_dtype=torch.float64, int_dtype=torch.int32)
+    restored = SceneFactScheduler({
+        window.context_key: {
+            "feature_keys": list(window.feature_keys),
+            "tokens": [
+                row[:len(window.feature_keys)]
+                for row, kind in zip(values.tolist(), types.tolist(), strict=True)
+                if kind == window.scene_type_id
+            ],
+        }
+        for window in reader.schema.scene_windows
+    })
     expected = SceneStateLookup(original_scene)
     start, end = expected.movement_windows[0]
     for timestamp in (600.004, math.nextafter(start, -math.inf), start,
@@ -782,19 +760,18 @@ def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(sc
     root, cache_dir, create = scene_cache
     stale = create("FRU/90-100/stale.json.br")
     current = create("FRU/90-100/current.json.br")
-    validation = create("VAL/FRU/val.json.br")
     expected = {"movement": {"speed": 0.5}}
-    for source, speed in ((stale, 0.6), (current, 0.5), (validation, 0.5)):
+    for source, speed in ((stale, 0.6), (current, 0.5)):
         artifact = cache_path_for_source(cache_dir, source)
         payload = safe_torch_load(artifact)
         payload["config_dependencies"] = {"movement": {"speed": speed}}
         write_pt(artifact, payload)
     monkeypatch.setattr(compiler, "build_conversion_config_dependencies", lambda *_a, **_kw: expected)
     monkeypatch.setattr(compiler, "_compile_missing_sources", lambda *_a, **_kw: pytest.fail("同组有效缓存已满足配额"))
-    assert compiler.prepare_training_and_validation_caches(
-        root, max_files=1, validation_files=1, job_tag="black_mage", int_dtype=torch.int32,
+    assert compiler.prepare_training_caches(
+        root, max_files=1, job_tag="black_mage", int_dtype=torch.int32,
         float_dtype=torch.float32, cache_dir=cache_dir, shard_size=768,
-    ) == ([current], [validation])
+    ) == [current]
 
 
 def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(scene_cache, tmp_path, monkeypatch):

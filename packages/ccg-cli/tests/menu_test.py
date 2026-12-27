@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ccg_cli import grpo, menu, training
+from ccg_cli import menu, training
 from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models.checkpoint import checkpoint_epoch
 from ccg_tensorboard import server
@@ -20,12 +20,12 @@ def monitor(monkeypatch):
     calls = []
 
     @contextmanager
-    def watch(scope, *, config=None):
-        calls.append(("start", scope))
+    def watch(*, config=None):
+        calls.append(("start", "bc"))
         try:
             yield
         finally:
-            calls.append(("stop", scope))
+            calls.append(("stop", "bc"))
 
     monkeypatch.setattr(server, "training_monitor", watch)
     return calls
@@ -45,19 +45,17 @@ def test_resume_reaps_monitor_on_training_error(monkeypatch, monitor):
     assert monitor == [("start", "bc"), selected.path, ("stop", "bc")]
 
 
-@pytest.mark.parametrize("action, scope", [("train", "bc"), ("grpo", "grpo")])
-def test_training_menu_uses_tensorboard_with_selected_scope(monkeypatch, monitor, action, scope):
+def test_training_menu_uses_bc_tensorboard_scope(monkeypatch, monitor):
     monkeypatch.setattr(training, "run", lambda args: monitor.append("train"))
-    monkeypatch.setattr(grpo, "run", lambda **_kwargs: monitor.append("grpo"))
-    assert menu.invoke_tool(action) == 0
-    assert monitor == [("start", scope), action, ("stop", scope)]
+    assert menu.invoke_tool("train") == 0
+    assert monitor == [("start", "bc"), "train", ("stop", "bc")]
 
 
 def test_resume_menu_accepts_changed_data_counts_without_confirmation(monkeypatch, monitor, tmp_path, capsys):
     saved = tmp_path / "saved.pt"
-    write_pt(saved, {"epoch": 2, "run_config": {"max_files": 100, "validation_files": 5}})
+    write_pt(saved, {"epoch": 2, "run_config": {"max_files": 100}})
     write_pt(tmp_path / "grpo.pt", {"epoch": 1, "grpo_checkpoint": True})
-    config = SimpleNamespace(output_dir=tmp_path, max_files=200, validation_files=10, max_epochs=3)
+    config = SimpleNamespace(output_dir=tmp_path, max_files=200, max_epochs=3)
     monkeypatch.setattr(
         "ccg_contracts.policy.resolve_policy_model", lambda: (tmp_path / "config.yaml", "black_mage", "artzip"),
     )
@@ -81,16 +79,15 @@ def test_noninteractive_resume_never_reads_stdin(monkeypatch, monitor, tmp_path)
     assert calls[0].resume == saved
 
 
-@pytest.mark.parametrize("action, message", [("grpo", "后训练失败"),
-                                            ("export", "ONNX 图已导出，但 PT/ORT parity 门禁未通过")])
-def test_tool_failure_returns_one_and_reports_error(monkeypatch, capsys, action, message, monitor):
-    monkeypatch.setattr(menu, "run_export", lambda *_args, **_kwargs: 2)
-    def fail_grpo(**_kwargs):
-        raise RuntimeError("后训练失败")
+def test_interactive_analysis_uses_explicit_scene_and_checkpoint(monkeypatch):
+    selected = menu.CheckpointCandidate(Path("model.pt"), 2, is_grpo=False)
+    monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: selected)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "fight.json.br")
+    calls = []
+    monkeypatch.setattr(menu, "run_analysis", lambda args, **options: calls.append((args, options)))
 
-    monkeypatch.setattr(grpo, "run", fail_grpo)
-    assert menu.main(["--action", action]) == 1
-    assert f"执行失败：{message}" in capsys.readouterr().err
+    assert menu.invoke_tool("analysis", interactive=True) == 0
+    assert calls == [(["--raw-json", "fight.json.br"], {"checkpoint": selected.path})]
 
 
 def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, capsys):
@@ -140,12 +137,11 @@ def test_linux_shell_entrypoints_syntax_help_and_permissions(tmp_path):
         assert result.returncode == 0, result.stderr
         assert ("./setup.sh [--help]" if name == "setup.sh" else "--action") in result.stdout
 
-    for command in (["replay", "--precision", "float32"], ["export", "graph", "--precision", "bf16"], ["grpo"]):
-        result = subprocess.run(
-            [str(tmp_path / "ffxiv_ccg.sh"), "--action", *command, "--help"],
-            capture_output=True, text=True, check=True,
-        )
-        assert "--precision" in result.stdout and "--checkpoint" in result.stdout
+    result = subprocess.run(
+        [str(tmp_path / "ffxiv_ccg.sh"), "--action", "analysis", "--help"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "--raw-json" in result.stdout
 
 
 def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
@@ -157,9 +153,9 @@ def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
     # final.pt 的 epoch 是 8，把 max_epochs 提高到 12 后即可合法续训。
     write_pt(output_dir / "final.pt", {"epoch": 8})
     # 文件名看起来是第 5 轮，载荷却是 20 轮，应按载荷判定。
-    write_pt(output_dir / "epoch_005_val_pps_500.00.pt", {"epoch": 20})
+    write_pt(output_dir / "epoch_005.pt", {"epoch": 20})
     # 正常中间 checkpoint 仍然可续训。
-    write_pt(output_dir / "epoch_003_val_pps_480.00.pt", {"epoch": 3})
+    write_pt(output_dir / "epoch_003.pt", {"epoch": 3})
 
     resumable, rejected, skipped = menu.collect_checkpoint_candidates(
         output_dir,
@@ -168,12 +164,12 @@ def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
 
     assert skipped == ()
     assert {item.path.name: item.epoch for item in resumable} == {
-        "epoch_003_val_pps_480.00.pt": 3,
+        "epoch_003.pt": 3,
         "final.pt": 8,
     }
     assert {item.path.name: item.epoch for item in rejected} == {
         "best.pt": 12,
-        "epoch_005_val_pps_500.00.pt": 20,
+        "epoch_005.pt": 20,
     }
 
 

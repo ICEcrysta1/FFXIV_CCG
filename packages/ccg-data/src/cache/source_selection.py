@@ -1,4 +1,4 @@
-"""按副本均分训练和验证配额，并保留失败文件的补位顺序。"""
+"""按副本均分训练配额，并保留失败文件的补位顺序。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
-from ccg_config.json_br import JSON_BROTLI_SUFFIX
 from ccg_runtime.data.layout import (
     DATASET_STAGES,
     PERCENTILE_BUCKETS,
@@ -27,11 +26,6 @@ class RawTrainingPathGroup:
     directory_name: str
     target_count: int
     candidates: tuple[Path, ...]
-
-    @property
-    def primary_paths(self) -> tuple[Path, ...]:
-        """返回首轮文件，剩余候选用于失败补位。"""
-        return self.candidates[: self.target_count]
 
     def select(self, valid: Callable[[Path], bool]) -> list[Path]:
         """只校验到本组配额满足为止。"""
@@ -134,37 +128,3 @@ def select_training_raw_path_groups(
         ", ".join(f"{group.directory_name}={group.target_count}" for group in groups),
     )
     return tuple(groups)
-
-
-def select_training_raw_paths(data_dir: Path, max_files: int | None = None) -> list[Path]:
-    """按副本和区间配额选择首轮训练文件。"""
-    return [
-        path
-        for group in select_training_raw_path_groups(data_dir, max_files)
-        for path in group.primary_paths
-    ]
-
-
-def select_validation_raw_path_groups(
-    data_dir: Path, max_files: int,
-) -> tuple[RawTrainingPathGroup, ...]:
-    """按验证副本固定均分配额；只从各自 VAL 目录补位，不跨副本。"""
-    if isinstance(max_files, bool) or not isinstance(max_files, int) or max_files < 1:
-        raise ValueError("validation max_files must be a positive integer")
-    source = Path(data_dir).resolve()
-    stage = find_source_stage(source)
-    if stage is None:
-        raise ValueError(f"validation source must be under raw: {source}")
-    validation_root = stage / "VAL"
-    by_encounter: dict[str, list[Path]] = {}
-    for path in _group_files(sorted(validation_root.glob(f"*/*{JSON_BROTLI_SUFFIX}"))):
-        by_encounter.setdefault(path.parent.name, []).append(path)
-    if not by_encounter:
-        raise FileNotFoundError(f"没有验证副本日志：{validation_root}")
-    if max_files < len(by_encounter):
-        raise ValueError(f"validation_files={max_files} 小于验证副本数 {len(by_encounter)}")
-    quotas = equal_quotas(sorted(by_encounter), max_files)
-    return tuple(
-        RawTrainingPathGroup(f"VAL/{encounter}", target, tuple(by_encounter[encounter]))
-        for encounter, target in quotas.items()
-    )

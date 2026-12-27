@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from ccg_data.collator import collate_model_inputs
 from ccg_kernels.losses.grpo import clipped_policy_loss
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
@@ -11,19 +12,18 @@ from ccg_models.repetition import (
     apply_repetition_penalty,
     prepare_repetition_penalty,
 )
-from ccg_models_replay.parallel import collate_live_batches
 from ccg_tensorboard.monitor import TensorBoardMonitor
 from ccg_tensorboard.writer import write_scalar_metrics
 from ccg_training.grpo.config import GrpoConfig
 
 from ..metrics import MetricAccumulator
-from .storage import GrpoDecision, GrpoRolloutStore, StoredGrpoTrajectory
+from .storage import GrpoDecision, GrpoRolloutStore
 
 
 def collate_grpo_decisions(
     decisions: Sequence[GrpoDecision],
 ) -> dict[str, object]:
-    return collate_live_batches([decision.batch for decision in decisions])
+    return collate_model_inputs([decision.batch for decision in decisions])
 
 
 def compute_grpo_loss(
@@ -54,7 +54,7 @@ def compute_grpo_loss(
     )
 
 
-def _update_policy(
+def update_policy(
     model,
     optimizer,
     scheduler,
@@ -180,11 +180,3 @@ def _update_policy(
             update_minibatch(selected_decisions, minibatch_advantages)
     flush_interval(global_step_offset + update_count)
     return totals.mean() | {"optimizer_updates": float(update_count)}
-
-
-def _weighted_advantage_stats(trajectories: Sequence[StoredGrpoTrajectory]) -> tuple[float, float]:
-    """按实际参与更新的决策数加权。"""
-    count = sum(entry.decision_count for entry in trajectories)
-    mean = sum(entry.advantage * entry.decision_count for entry in trajectories) / count
-    variance = sum((entry.advantage - mean) ** 2 * entry.decision_count for entry in trajectories) / count
-    return mean, variance ** 0.5

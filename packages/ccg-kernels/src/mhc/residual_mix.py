@@ -47,7 +47,6 @@ class HyperConnections(nn.Module):
     def expand(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """复制输入流，首个子层只读取第一路。"""
         streams = tokens.unsqueeze(-2).expand(-1, -1, self.hc_mult, -1)
-        # 首层是固定选择器；先用 bool 构造，避免 ONNX 物化 FP32 scatter 更新块。
         pre_mix = tokens.new_zeros((*tokens.shape[:2], self.hc_mult), dtype=torch.bool)
         pre_mix[..., 0] = True
         return streams, pre_mix.float()
@@ -55,7 +54,7 @@ class HyperConnections(nn.Module):
     def _can_fuse_streams(self, streams: torch.Tensor) -> bool:
         # 大批次的四路连续流适合分块，首层 expand 和末层少量读出走原路径。
         return (
-            streams.is_cuda and self.training and torch.is_grad_enabled() and not torch.onnx.is_in_onnx_export()
+            streams.is_cuda and self.training and torch.is_grad_enabled()
             and self.hc_mult == 4 and streams.dtype == torch.bfloat16 and streams.is_contiguous()
             and streams.shape[-2:] == (4, self.fn.shape[1] // 4)
             and streams.numel() >= 256 * self.fn.shape[1]
@@ -67,8 +66,8 @@ class HyperConnections(nn.Module):
 
     def mixes_with_residual(self, streams: torch.Tensor):
         """返回混合系数及原流，允许投影反向在写回时累加后续分支的梯度。"""
-        if streams.is_cuda and self.training and torch.is_grad_enabled() and not torch.onnx.is_in_onnx_export():
-            # 在捕获前注册系数算子，CPU 和导出路径不加载 Triton。
+        if streams.is_cuda and self.training and torch.is_grad_enabled():
+            # 在 CUDA 捕获前注册系数算子。
             from .hyper_connections_cuda import ProjectStreams, hc_coefficients
 
             if self._can_fuse_streams(streams) and self.fn.dtype == torch.float32 and self.fn.is_contiguous():
@@ -109,7 +108,7 @@ class HyperConnections(nn.Module):
         return self.collapse(streams, pre_mix, norm), streams
 
     def _recompute(self, operation, compiled_operation, *inputs):
-        if self.training and torch.is_grad_enabled() and not torch.onnx.is_in_onnx_export():
+        if self.training and torch.is_grad_enabled():
             if inputs[0].is_cuda:
                 # 编译入口也关闭 AMP，确保 AOT 反向的投影矩阵乘继续使用 FP32。
                 with torch.autocast(device_type=inputs[0].device.type, enabled=False, cache_enabled=False):
@@ -140,7 +139,7 @@ class HyperConnections(nn.Module):
             post = 2 * torch.sigmoid(mixes[..., mult:2 * mult] * self.scale[1] + self.base[mult:2 * mult])
             logits = (mixes[..., 2 * mult:] * self.scale[2] + self.base[2 * mult:]).unflatten(-1, (mult, mult))
             comb = logits.softmax(dim=-1) + self.hc_eps
-            if mult == 4 and comb.is_cuda and torch.is_inference_mode_enabled() and not torch.onnx.is_in_onnx_export():
+            if mult == 4 and comb.is_cuda and torch.is_inference_mode_enabled():
                 from .hyper_connections_cuda import sinkhorn4
 
                 return pre, post, sinkhorn4(comb, self.hc_sinkhorn_iters, self.hc_eps)
@@ -193,7 +192,7 @@ class HyperConnections(nn.Module):
         """重算 FP32 混合副本，训练只保存原始流、子层输出和系数。"""
         if (
             self.hc_mult == 4 and output.is_cuda and self.training and torch.is_grad_enabled()
-            and not torch.onnx.is_in_onnx_export() and output.is_contiguous()
+            and output.is_contiguous()
             and post.is_contiguous() and comb.is_contiguous()
             and (residual.is_contiguous() or
                  (residual.stride(-2) == 0 and residual.select(-2, 0).is_contiguous()))

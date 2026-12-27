@@ -50,7 +50,7 @@ def test_swiglu_local_recomputation_keeps_only_low_precision_hidden_and_exact_gr
             torch.testing.assert_close(parameter.grad, target.grad, rtol=0, atol=0)
 
 
-def test_swiglu_local_recomputation_skips_outer_checkpoint_eval_no_grad_and_onnx(monkeypatch):
+def test_swiglu_local_recomputation_respects_outer_checkpoint_eval_and_no_grad(monkeypatch):
     from ccg_kernels.preln import transformer
 
     original = transformer.checkpoint
@@ -64,15 +64,13 @@ def test_swiglu_local_recomputation_skips_outer_checkpoint_eval_no_grad_and_onnx
     layer = TraceableTransformerEncoderLayer(
         d_model=8, nhead=2, dim_feedforward=24, activation="swiglu", dropout=0.0,
     )
-    for training, grad_enabled, outer, exporting, expected in (
-        (True, True, False, False, 1), (True, True, True, False, 1),
-        (False, True, False, False, 0), (True, False, False, False, 0),
-        (True, True, False, True, 0),
+    for training, grad_enabled, outer, expected in (
+        (True, True, False, 1), (True, True, True, 1),
+        (False, True, False, 0), (True, False, False, 0),
     ):
         calls.clear()
         layer.train(training)
         layer.set_activation_checkpoint_ffn(outer)
-        monkeypatch.setattr(torch.onnx, "is_in_onnx_export", lambda exporting=exporting: exporting)
         with torch.set_grad_enabled(grad_enabled):
             layer._ff_block(torch.randn(1, 2, 8, requires_grad=True))
         assert len(calls) == expected

@@ -182,7 +182,7 @@ def run_causal_encoder(
     if (
         current_only and encoder.training and not collect_layer_hidden and not force_explicit_mask
         and tokens.is_cuda and torch.is_autocast_enabled("cuda")
-        and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
+        and not torch.jit.is_tracing()
         and (cu is not None or can_pack(encoder, tokens.device, torch.get_autocast_dtype("cuda")))
     ):
         if cu is None:

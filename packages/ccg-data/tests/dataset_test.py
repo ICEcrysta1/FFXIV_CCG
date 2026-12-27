@@ -209,7 +209,7 @@ def test_mtp_targets_follow_decisions_across_shards_until_death_or_fight_end(tmp
 def test_dense_planning_splits_on_changed_scene_state_and_death(tmp_path):
     path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "fire_iv", "fire_iv"], fight_id="boundaries")
     dataset = make_dataset([path], mtp_depth=2)
-    reader, = dataset.iter_source_readers()
+    reader, = dataset._readers
     shard, = dataset.compiled_shard_indices()
     assert dataset.supervision_windows()[0] == (range(6),)
     reader.sample(1)["scene_vectors"].zero_()

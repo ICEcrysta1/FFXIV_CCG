@@ -78,18 +78,9 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
     assert tensorboard_server.start(**options) == 0
     assert len(started) == 1
 
-    options["scope"] = "grpo"
-    assert tensorboard_server.start(**options) == 0
-    assert len(started) == 1
-
-    write_yaml(grpo_config, {"grpo": {"tensorboard": {"enabled": True}}})
-    assert tensorboard_server.start(**options) == 0
-    assert started == [(6017, expected_root)] * 2
-    assert opened[-1] == "http://127.0.0.1:6017"
 
 
-@pytest.mark.parametrize(("scope", "other"), [("bc", "grpo"), ("grpo", "training")])
-def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope, other):
+def test_server_ignores_grpo_training_settings(monkeypatch, tmp_path):
     """另一阶段的无效监控参数不影响本阶段，服务也不依赖训练包。"""
     import builtins
     import importlib.util
@@ -106,9 +97,9 @@ def test_server_loads_only_selected_training_config(monkeypatch, tmp_path, scope
     spec.loader.exec_module(server)
     monkeypatch.setattr(policy_config, "POLICY_MODEL_ROOT", tmp_path)
     config = tmp_path / "black_mage" / "artzip" / "config.yaml"
-    write_yaml(config, {other: {"tensorboard": {"enabled": "invalid"}}})
+    write_yaml(config, {"grpo": {"tensorboard": {"enabled": "invalid"}}})
     monkeypatch.setattr(server, "resolve_tensorboard_port", lambda: 6017)
-    assert server.start(config=config, if_enabled=True, scope=scope) == 0
+    assert server.start(config=config, if_enabled=True) == 0
 
 
 def test_background_server_waits_for_readiness(monkeypatch, tmp_path):
@@ -155,7 +146,7 @@ def test_training_monitor_closes_worker_pipe_and_reaps_on_error(monkeypatch, tmp
     popen = Mock(return_value=process)
     monkeypatch.setattr(tensorboard_server.subprocess, "Popen", popen)
 
-    with pytest.raises(RuntimeError, match="training failed"), tensorboard_server.training_monitor("bc"):
+    with pytest.raises(RuntimeError, match="training failed"), tensorboard_server.training_monitor():
         assert popen.call_args.args[0] == [
             tensorboard_server.sys.executable, "-m", "ccg_tensorboard.server",
             "--port", "6017", "--logdir", str(tmp_path),
@@ -240,5 +231,5 @@ def test_training_cannot_stop_an_existing_service(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(tensorboard_server, "_settings", lambda **_kw: (6017, tmp_path))
     monkeypatch.setattr(tensorboard_server, "_check_existing_service", lambda *_args: True)
     monkeypatch.setattr(tensorboard_server, "_stop", lambda *_args: pytest.fail("不能关闭其他入口的进程"))
-    with tensorboard_server.training_monitor("bc"):
+    with tensorboard_server.training_monitor():
         assert "训练仍会继续" in capsys.readouterr().err

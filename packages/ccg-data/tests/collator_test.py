@@ -11,7 +11,6 @@ from ccg_contracts.policy import ModelConfig
 from ccg_contracts.repetition import RepetitionConfig
 from ccg_data.collator import TrainingCollator
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_data.sampler import build_batch_sampler
 from ccg_fixtures.model import (
     make_batch,
     make_data_spec,
@@ -30,8 +29,7 @@ from ccg_models import repetition as repetition_module
 def test_dense_windows_match_single_decisions_including_resets_and_future_labels(tmp_path):
     path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "fire_iv", "fire_iv"], fight_id="dense")
     dataset = make_dataset([path], context_capacity=8, history_reset_keep=1, mtp_depth=2)
-    sampler = build_batch_sampler(dataset, batch_size=32, seed=7, shuffle=False)
-    windows, = sampler
+    windows, = dataset.supervision_windows()
     assert [index for window in windows for index in window] == list(range(len(dataset)))
     assert 1 < len(windows) < len(dataset)
     collator = TrainingCollator(plan_packing=True)
@@ -103,11 +101,10 @@ def test_dense_crop_keeps_the_supervised_suffix_across_shards(tmp_path, shard_si
     assert whole["label_index"].tolist() == [dataset[i]["label_index"] for i in range(6)]
     assert whole["mtp_targets"].tolist() == [dataset[i]["mtp_targets"] for i in range(6)]
 
-    reader, = dataset.iter_source_readers()
+    reader, = dataset._readers
     reader.sample(2)["current_state_skill_state"][0] += 1
-    sampler = build_batch_sampler(dataset, batch_size=2, seed=7, shuffle=False)
-    windows, = sampler
-    assert windows == [range(3), range(3, 6)]
+    windows, = dataset.supervision_windows()
+    assert windows == (range(3), range(3, 6))
     collator = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0,
                                 history_min_recent=2)
     batch = collator(dataset.__getitems__(windows))

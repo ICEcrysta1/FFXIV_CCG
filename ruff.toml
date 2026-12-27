@@ -20,11 +20,6 @@ extend-select = ["TID251", "RUF100", "PGH004"]
 "brotli".msg = "压缩日志统一使用 ccg_config.json_br 的 read_json_br 和 write_json_br。"
 "json.load".msg = "JSON 文件统一使用 ccg_config.json.read_json。"
 "json.dump".msg = "JSON 文件统一使用 ccg_config.json.write_json。"
-"onnx.load".msg = "ONNX 文件统一使用 ccg_config.onnx.read_onnx。"
-"onnx.load_model".msg = "ONNX 文件统一使用 ccg_config.onnx.read_onnx。"
-"onnx.save".msg = "ONNX 文件统一使用 ccg_config.onnx.write_onnx。"
-"onnx.save_model".msg = "ONNX 文件统一使用 ccg_config.onnx.write_onnx。"
-"onnxruntime.InferenceSession".msg = "通过 ccg_runtime.onnx.session.create_ort_session 加载部署模型。"
 
 "torch.load".msg = "通过 ccg_kernels.pytorch.serialization.safe_torch_load 使用 ccg_config.pt 读取文件。"
 "torch.serialization.load".msg = "通过 ccg_kernels.pytorch.serialization.safe_torch_load 使用 ccg_config.pt 读取文件。"

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
@@ -11,43 +9,6 @@ from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models_analysis import context as analysis_context
-
-
-def test_analysis_scene_uses_independent_env_and_cli_override(monkeypatch, tmp_path):
-    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
-    monkeypatch.setenv("MODEL_ANALYSIS_SCENE_JSON", "analysis.json.br")
-    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "replay.json.br")
-    kwargs = {"raw_root": tmp_path, "cache_dir": tmp_path / ".cache",
-              "job_tag": "black_mage", "cache_shard_size": 768,
-              "normalizer": object(), "skill_vocab": object(),
-              "expected_action_space": ActionSpace(("a", "b"), (1, 2), (True, False))}
-    assert analysis_context._resolve_analysis_source(None, **kwargs) == tmp_path / "analysis.json.br"
-    assert analysis_context._resolve_analysis_source(Path("cli.json.br"), **kwargs) == tmp_path / "cli.json.br"
-
-
-def test_analysis_scene_defaults_to_prepared_cache(monkeypatch, tmp_path):
-    monkeypatch.setenv("MODEL_ANALYSIS_SCENE_JSON", " ")
-    monkeypatch.setenv("AUTOREGRESSIVE_REPLAY_SCENE_JSON", "replay.json.br")
-    expected = tmp_path / "90-100" / "scene.json.br"
-    calls = []
-
-    def select(root, **kwargs):
-        calls.append((root, kwargs))
-        return expected
-
-    monkeypatch.setattr(analysis_context, "find_prepared_scene_source", select)
-    action_space = ActionSpace(("a", "b"), (1, 2), (True, False))
-    normalizer, vocab = object(), object()
-    assert analysis_context._resolve_analysis_source(
-        None, raw_root=tmp_path, cache_dir=tmp_path / ".cache",
-        job_tag="black_mage", cache_shard_size=768,
-        expected_action_space=action_space,
-        normalizer=normalizer, skill_vocab=vocab,
-    ) == expected
-    assert calls == [(tmp_path, {"cache_dir": tmp_path / ".cache",
-                               "job_tag": "black_mage", "cache_shard_size": 768,
-                               "expected_action_space": action_space,
-                               "normalizer": normalizer, "expected_skill_vocab": vocab})]
 
 
 def test_analysis_device_falls_back_to_cpu(monkeypatch):
@@ -71,15 +32,10 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
 ):
     from dataclasses import asdict, replace
 
-    from ccg_fixtures.onnx_export import _write_small_checkpoint
-    from ccg_models_export.contracts.capacity import (
-        TENSOR_INPUT_NAMES,
-        CapacityContract,
-        make_inputs,
-    )
+    from ccg_fixtures.model import make_batch, write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
-    spec, saved = _write_small_checkpoint(checkpoint)
+    spec, saved = write_small_checkpoint(checkpoint)
     payload = safe_torch_load(checkpoint)
     payload.update(metadata)
     write_pt(checkpoint, payload)
@@ -107,6 +63,7 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     class Dataset:
         def __init__(self, sources, **kwargs):
             seen["dataset"] = kwargs
+            assert sources == [tmp_path / "source.json.br"]
             for key, value in asdict(spec).items():
                 setattr(self, key, value)
             self.schema = saved.schema
@@ -120,16 +77,10 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
         def __len__(self):
             return 1
 
-    def select(_root, **kwargs):
-        seen["source"] = kwargs
-        return tmp_path / "source.json.br"
-
-    monkeypatch.setenv("MODEL_ANALYSIS_SCENE_JSON", "")
     monkeypatch.setattr(analysis_context, "TrainingDataset", Dataset)
-    monkeypatch.setattr(analysis_context, "find_prepared_scene_source", select)
     monkeypatch.setattr(analysis_context, "Normalizer", lambda: pytest.fail("分析不得从当前 YAML 重建归一化器"))
     monkeypatch.setattr(SkillVocab, "build_from_job_tag", lambda *_a, **_kw: pytest.fail("分析不得重建当前技能词表"))
-    kwargs = {"checkpoint_path": checkpoint, "model_variant": "artzip", "source_path": None, "raw_root": tmp_path,
+    kwargs = {"checkpoint_path": checkpoint, "model_variant": "artzip", "source_path": tmp_path / "source.json.br",
               "cache_dir": tmp_path / ".cache", "max_history": 4, "cache_shard_size": 512,
               "cache_max_shards": 2, "output_dir": tmp_path / "analysis", "device_name": "cpu", "precision": precision}
     if reordered_schema:
@@ -142,25 +93,21 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     assert normalizer.normalization_contract == saved.normalizer_contract
     time_index = saved.schema.state_layout(spec.action_keys).base_feature_keys.index("previous_action_after.time_seconds")
     assert context.context_encoder.state_divisors[time_index] == pytest.approx(normalizer.time_scale)
-    assert seen["source"]["normalizer"] is normalizer
-    assert seen["source"]["expected_skill_vocab"] is seen["dataset"]["skill_vocab"]
+    assert tuple(seen["dataset"]["skill_vocab"]) == tuple(context.vocab)
     assert context.model.input_encoder.skill_embed.weight.shape[0] == 8
     assert context.precision == precision
     for name, parameter in context.model.named_parameters():
         parameter_dtype = torch.float32 if name.startswith(('input_encoder.', 'encoder.residual_mix.')) else expected_dtype
         assert parameter.dtype == parameter_dtype, name
         torch.testing.assert_close(parameter, payload["model_state_dict"][name].to(parameter_dtype), rtol=0, atol=0)
-    inputs = make_inputs(
-        spec, CapacityContract(context_capacity=12), vocab_size=8, scene_valid=1, history_valid=1,
-        state_layout=saved.schema.state_layout(spec.action_keys),
-        dtype=torch.float32, seed=7,
-    )
+    inputs = make_batch(spec, history_length=1, scene_length=1)
+    inputs.pop("label_index")
     forward_dtypes = []
     hook = context.model.encoder.layers[0].linear1.register_forward_hook(
         lambda _module, _inputs, output: forward_dtypes.append(output.dtype)
     )
     with torch.no_grad(), context.autocast():
-        logits = context.model(dict(zip(TENSOR_INPUT_NAMES, inputs, strict=True)))["logits"]
+        logits = context.model(inputs)["logits"]
     hook.remove()
     assert forward_dtypes == [torch.bfloat16 if precision == "bf16" else torch.float32]
     assert logits.dtype == torch.float32 and torch.isfinite(logits).all()
@@ -170,20 +117,20 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
 
 @pytest.mark.parametrize("parameter_precision", [None, True, 0, "float64", "bfloat16", []])
 def test_analysis_rejects_invalid_saved_parameter_precision(monkeypatch, tmp_path, parameter_precision):
-    from ccg_fixtures.onnx_export import _write_small_checkpoint
+    from ccg_fixtures.model import write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
-    _write_small_checkpoint(checkpoint)
+    write_small_checkpoint(checkpoint)
     payload = safe_torch_load(checkpoint)
     payload["training_parameter_precision"] = parameter_precision
     write_pt(checkpoint, payload)
-    monkeypatch.setattr(analysis_context, "_resolve_analysis_source", lambda *_args, **_kwargs: pytest.fail(
+    monkeypatch.setattr(analysis_context, "_load_analysis_dataset", lambda *_args, **_kwargs: pytest.fail(
         "参数精度元数据损坏时应先拒绝 checkpoint，不加载分析数据"
     ))
 
     with pytest.raises(ValueError, match="training_parameter_precision"):
         analysis_context.load_model_analysis_context(
-            model_variant="artzip", checkpoint_path=checkpoint, source_path=None, raw_root=tmp_path,
+            model_variant="artzip", checkpoint_path=checkpoint, source_path=tmp_path / "unused.json.br",
             cache_dir=tmp_path / ".cache", max_history=4, cache_shard_size=512,
             cache_max_shards=2, output_dir=tmp_path / "analysis", device_name="cpu", precision="float32",
         )
@@ -247,7 +194,6 @@ def test_model_analysis_rejects_bf16_without_cuda(tmp_path):
         analysis_context.load_model_analysis_context(
             model_variant="artzip", checkpoint_path=tmp_path / "unused.pt",
             source_path=tmp_path / "unused.json",
-            raw_root=tmp_path,
             cache_dir=tmp_path / "cache",
             max_history=1,
             cache_shard_size=1,
@@ -265,7 +211,7 @@ def test_model_analysis_rejects_old_checkpoint_contract_before_old_fields(monkey
     with pytest.raises(ValueError, match="unsupported input contract version"):
         analysis_context.load_model_analysis_context(
             model_variant="artzip", checkpoint_path=tmp_path / "old.pt", source_path=tmp_path / "source.json",
-            raw_root=tmp_path, cache_dir=tmp_path, max_history=1,
+            cache_dir=tmp_path, max_history=1,
             cache_shard_size=1, cache_max_shards=1, output_dir=tmp_path,
             device_name="cpu", precision="float32",
         )

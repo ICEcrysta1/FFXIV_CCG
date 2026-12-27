@@ -15,18 +15,17 @@ ROOT = Path(__file__).resolve().parent
 KERNELS = ROOT / "packages/ccg-kernels"
 CONFIG = ROOT / "packages/ccg-config"
 KERNEL_DEPENDENCIES = {"torch", "triton"}
-MODEL_BACKENDS = {"ccg_kernels", "onnx", "onnxruntime", "onnxscript"}
+MODEL_BACKENDS = {"ccg_kernels"}
 
 
 @pytest.mark.parametrize("module", [
     "ccg_fflogs_convert.config",
     "ccg_fflogs_download.config",
-    "ccg_models_export.config",
     "ccg_data.encoding.normalization",
     "ccg_contracts.policy",
     "ccg_contracts.policy_actions",
     "ccg_contracts.repetition",
-    "ccg_models_replay.config",
+    "ccg_models_inference",
     "ccg_contracts.tensorboard",
     "ccg_contracts.output",
     "ccg_contracts.scene",
@@ -40,7 +39,6 @@ MODEL_BACKENDS = {"ccg_kernels", "onnx", "onnxruntime", "onnxscript"}
     "ccg_models.input_contract",
     "ccg_config.project",
     "ccg_config.pt",
-    "ccg_config.onnx",
     "ccg_config.yaml",
     "ccg_config.json",
     "ccg_config.json_br",
@@ -48,8 +46,6 @@ MODEL_BACKENDS = {"ccg_kernels", "onnx", "onnxruntime", "onnxscript"}
     "ccg_contracts.training",
     "ccg_contracts.game",
     "ccg_contracts.precision",
-    "ccg_runtime.onnx.session",
-    "ccg_kernels.onnx.tensors",
     "ccg_kernels",
     "ccg_kernels.pytorch.precision",
     "ccg_kernels.pytorch.serialization",
@@ -69,7 +65,7 @@ import sys
 importlib.import_module(sys.argv[1])
 forbidden = {'ccg_cli', 'ccg_tensorboard', 'ccg_training', 'grpo', 'torch'}
 if sys.argv[1].startswith('ccg_config.'):
-    forbidden.update({'ccg_kernels', 'triton', 'onnx', 'onnxruntime', 'onnxscript'})
+    forbidden.update({'ccg_kernels', 'triton'})
 unexpected = sorted(
     name for name in sys.modules
     if name.split('.')[0] in forbidden
@@ -107,11 +103,11 @@ def test_backend_dependencies():
                     f"{path.relative_to(ROOT)} 请改为依赖 ccg-kernels，移除 {requirement}"
                 )
                 if path.parent == CONFIG:
-                    assert name.replace("-", "_") not in MODEL_BACKENDS | {"onnxruntime_gpu"}
+                    assert name.replace("-", "_") not in MODEL_BACKENDS
 
 
 @pytest.mark.parametrize("package, blocked_lines", [
-    ("ccg-config", {1, 2, 8}),
+    ("ccg-config", {1, 2}),
     ("ccg-kernels", {3, 4, 6, 7}),
     ("ccg-training", {1, 2, 3, 4, 6, 7}),
 ])
@@ -121,7 +117,7 @@ def test_ruff_scopes_file_and_kernel_rules_separately(package, blocked_lines):
         [sys.executable, "-m", "ruff", "check", "--output-format=json",
          "--stdin-filename", f"packages/{package}/src/probe.py", "-"],
         input="import torch\nimport triton\nimport yaml\nimport brotli\nimport json\n"
-              "json.load(f)\ntorch.save(value, f)\nimport onnx\n",
+              "json.load(f)\ntorch.save(value, f)\n",
         cwd=ROOT, capture_output=True, text=True, check=False,
     )
     assert result.returncode == 1, result.stderr
@@ -139,11 +135,8 @@ def _direct_file_io(call: ast.Call) -> bool:
     """检查 Ruff 无法解析的注入模块和通过 pathlib 手工编解码的路径。"""
     func = call.func
     if isinstance(func, ast.Attribute):
-        if func.attr in {"load", "save", "load_model", "save_model", "InferenceSession", "export"}:
-            return (
-                getattr(func.value, "id", None) in {"onnx", "ort", "onnxruntime", "torch"}
-                or getattr(func.value, "attr", None) == "onnx"
-            )
+        if func.attr in {"load", "save"} and getattr(func.value, "id", None) == "torch":
+            return True
         if func.attr == "loads" and ast.unparse(func.value) == "json" and call.args:
             arg = call.args[0]
             return isinstance(arg, ast.Call) and getattr(arg.func, "attr", "") in {"read_text", "read_bytes"}
@@ -160,7 +153,7 @@ def _direct_file_io(call: ast.Call) -> bool:
         return False
     return any(
         isinstance(item, ast.Constant) and isinstance(item.value, str)
-        and item.value.lower().endswith((".yaml", ".yml", ".json", ".jsonl", ".json.br", ".pt", ".onnx"))
+        and item.value.lower().endswith((".yaml", ".yml", ".json", ".jsonl", ".json.br", ".pt"))
         for item in ast.walk(path)
     )
 

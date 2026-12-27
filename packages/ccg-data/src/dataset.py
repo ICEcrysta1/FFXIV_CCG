@@ -182,10 +182,6 @@ class TrainingDataset(Dataset):
             for start in range(first, stop, reader.shard_size)
         )
 
-    def iter_source_readers(self):
-        """按 source 返回只读 compiled cache reader，供整场验证回放使用。"""
-        return iter(tuple(self._readers))
-
     def supervision_windows(self) -> tuple[tuple[range, ...], ...]:
         """每场独立规划监督窗口，存储分片不改变历史前缀和窗口边界。"""
         groups = []

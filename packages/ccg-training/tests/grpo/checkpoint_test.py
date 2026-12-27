@@ -15,9 +15,9 @@ from ccg_fixtures.model import make_data_spec, make_input_contract
 from ccg_kernels.adamw.optimizer import build_adamw
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
+from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.input_contract import ModelInputContract
 from ccg_models.model import CausalPolicyModel
-from ccg_models_replay.backends import PyTorchPolicyBackend
 from ccg_training.grpo.checkpoint import (
     _restore_grpo_rollback_state,
     _save_grpo_checkpoint,
@@ -75,8 +75,9 @@ def test_grpo_checkpoint_preserves_complete_input_vocab(tmp_path):
     assert payload["run_config"]["output_dir"] == str(config.output_dir)
     saved = ModelInputContract.from_checkpoint(payload)
     assert saved.create_skill_vocab().to_dict() == input_contract.create_skill_vocab().to_dict()
-    backend = PyTorchPolicyBackend(path, device="cpu", use_kv_cache=False)
-    assert backend.vocab_entries == input_contract.skill_vocab_entries
+    checkpoint = ModelCheckpoint.from_mapping(payload)
+    assert checkpoint.input_contract.skill_vocab_entries == input_contract.skill_vocab_entries
+    assert checkpoint.load_model(parameter_dtype=torch.float32).input_encoder.skill_embed.num_embeddings == 5
     assert saved.create_skill_vocab().lookup(0) == 4
     assert saved.create_skill_vocab().lookup(900001) == 3
 

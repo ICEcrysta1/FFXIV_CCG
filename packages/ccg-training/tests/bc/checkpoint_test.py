@@ -371,14 +371,12 @@ def test_mtp_checkpoint_keeps_policy_loadable_and_resumes_training(
 ):
     config = replace(
         resume_context.config, mtp=MTPConfig(enabled=True),
-        pps=replace(resume_context.config.pps, enabled=False),
         precision="bf16", fp32_gradients=fp32_gradients,
     )
     dataset = make_training_dataset()
     dataset.skill_vocab = resume_context.dataset.skill_vocab
     metrics = resume_context.checkpoint["metrics"]
-    monkeypatch.setattr(trainer, "build_dataloaders", lambda *_a, **_kw: ([0], [0], dataset, dataset))
-    monkeypatch.setattr(trainer, "validate", lambda *_a, **_kw: metrics)
+    monkeypatch.setattr(trainer, "build_dataloader", lambda *_a, **_kw: ([0], dataset))
 
     def train_epoch(model, _loader, optimizer, scheduler, *_args, epoch, **_kwargs):
         if epoch == 1:
@@ -392,13 +390,15 @@ def test_mtp_checkpoint_keeps_policy_loadable_and_resumes_training(
         return metrics
 
     monkeypatch.setattr(trainer, "train_epoch", train_epoch)
-    paths = {"raw_paths": [tmp_path / "raw"], "validation_paths": [tmp_path / "val"]}
+    paths = {"raw_paths": [tmp_path / "raw"]}
     trainer.run_training(config, **paths, device_name="cpu", max_epochs=1)
     path = config.output_dir / "final.pt"
     saved = safe_torch_load(path)
     policy = ModelCheckpoint.from_mapping(saved).load_model(parameter_dtype=torch.float32)
     assert policy.state_dict().keys() == saved["model_state_dict"].keys()
     assert saved["mtp_state_dict"]
+    assert saved["train_metrics"] == metrics
+    assert saved["best_train_cross_entropy_loss"] == metrics["cross_entropy_loss"]
     trainer.run_training(
         replace(config, seed=config.seed + 1), **paths, device_name="cpu", max_epochs=2, resume_path=path,
     )
@@ -516,26 +516,6 @@ def test_checkpoint_save_rejects_missing_model_variant(tmp_path):
         )
 
 
-def test_best_metric_key_uses_requested_tie_break_order():
-    base = {
-        "top1_accuracy": 0.8,
-        "top3_accuracy": 0.9,
-        "value_preference_loss": 0.3,
-        "top1_val_pps_average": 0.75,
-    }
-    better_top3 = {**base, "top3_accuracy": 0.95}
-    better_value_loss = {**better_top3, "value_preference_loss": 0.1}
-
-    assert checkpoint_module._best_metric_key(
-        better_top3,
-        pps_enabled=True,
-    ) > checkpoint_module._best_metric_key(base, pps_enabled=True)
-    assert checkpoint_module._best_metric_key(
-        better_value_loss,
-        pps_enabled=True,
-    ) > checkpoint_module._best_metric_key(better_top3, pps_enabled=True)
-
-
 def test_load_resume_checkpoint_rejects_missing_and_non_mapping(tmp_path):
     with pytest.raises(FileNotFoundError, match="resume checkpoint not found"):
         checkpoint_module._load_resume_checkpoint(tmp_path / "missing.pt")
@@ -589,7 +569,7 @@ def test_resume_uses_current_data_selection(resume_context):
     resume_context.checkpoint["run_config"].update(
         raw_data_dir="/old/raw", max_files=1280, validation_files=101,
     )
-    resume_context.config = replace(resume_context.config, max_files=None, validation_files=44)
+    resume_context.config = replace(resume_context.config, max_files=None)
     assert _validate(resume_context) == 1
 
 
@@ -598,70 +578,50 @@ def test_run_training_rejects_resume_at_configured_epoch_limit(tmp_path, monkeyp
     write_pt(checkpoint_path, resume_context.checkpoint)
     monkeypatch.setattr(
         trainer,
-        "build_dataloaders",
-        lambda *_args, **_kwargs: ([0], [0], resume_context.dataset, resume_context.dataset),
+        "build_dataloader",
+        lambda *_args, **_kwargs: ([0], resume_context.dataset),
     )
 
     with pytest.raises(ValueError, match="already reached epoch 1"):
         trainer.run_training(
             replace(resume_context.config, max_epochs=1),
             raw_paths=[tmp_path / "prepared.json"],
-            validation_paths=[tmp_path / "val.json"],
             device_name="cpu",
             resume_path=checkpoint_path,
         )
 
 
-@pytest.mark.parametrize("pps_enabled", (False, True))
-def test_restore_best_state_uses_checkpoint_metadata_and_best_fallback(tmp_path, resume_context, pps_enabled):
-    best_metrics = {
-        **resume_context.checkpoint["metrics"],
-        "top1_accuracy": 0.8,
-        "top3_accuracy": 0.95,
-    }
-    if pps_enabled:
-        best_metrics.update(val_pps=280.0, val_pps_normalized=0.7, top1_val_pps_average=0.75)
-    best_key = (0.75 if pps_enabled else 0.8, 0.8, 0.95, -0.2)
+@pytest.mark.parametrize("previous", [None, True, -1, float("inf"), float("nan"), "0.3"])
+def test_restore_best_train_ce_requires_comparable_finite_metric(previous, tmp_path):
     checkpoint = {
-        **resume_context.checkpoint,
-        "best_key": best_key,
-        "best_val_metrics": best_metrics,
+        "metrics": {"cross_entropy_loss": 0.01},
+        "best_val_metrics": {"cross_entropy_loss": 0.01},
+        "best_train_cross_entropy_loss": previous,
     }
-    key, metrics = checkpoint_module._restore_best_state(
-        checkpoint,
-        tmp_path / "resume.pt",
-        pps_enabled=pps_enabled,
-    )
-    assert key == best_key
-    assert metrics == best_metrics
-
-    resume_path = tmp_path / "resume.pt"
     best_path = tmp_path / "best.pt"
-    write_pt(resume_path, resume_context.checkpoint)
-    write_pt(best_path, {"metrics": best_metrics})
-    key, metrics = checkpoint_module._restore_best_state(
-        resume_context.checkpoint,
-        resume_path,
-        pps_enabled=pps_enabled,
-    )
-    assert key == best_key
-    assert metrics == best_metrics
+    write_pt(best_path, {
+        "train_metrics": {"cross_entropy_loss": 0.3},
+        "best_train_cross_entropy_loss": 0.3,
+    })
+    assert checkpoint_module._restore_best_train_ce(checkpoint, best_path) is None
+    checkpoint["best_train_cross_entropy_loss"] = 0.3
+    assert checkpoint_module._restore_best_train_ce(checkpoint, best_path) == 0.3
 
 
-def test_resume_ignores_previous_ppg_scores_even_with_saved_best_key(tmp_path, resume_context):
-    old_metrics = {**resume_context.checkpoint["metrics"], "val_ppg": 550.0, "top1_val_ppg_average": 0.625}
-    checkpoint = {
-        **resume_context.checkpoint,
-        "metrics": old_metrics,
-        "best_key": (0.625, 0.7, 0.9, -0.2),
-        "best_val_metrics": old_metrics,
-    }
-    resume_path = tmp_path / "resume.pt"
-    assert checkpoint_module._restore_best_state(checkpoint, resume_path, pps_enabled=True) == (None, {})
-    write_pt(tmp_path / "best.pt", checkpoint)
-    assert checkpoint_module._restore_best_state(
-        {"metrics": old_metrics}, resume_path, pps_enabled=True,
-    ) == (None, {})
+@pytest.mark.parametrize("payload", [
+    {"best_train_cross_entropy_loss": 0.3, "train_metrics": {"cross_entropy_loss": 0.5}},
+    {"best_train_cross_entropy_loss": 0.5, "train_metrics": {"cross_entropy_loss": 0.3}},
+    {"best_val_metrics": {"cross_entropy_loss": 0.3}},
+    None,
+])
+def test_restore_best_train_ce_rejects_invalid_best_checkpoint(payload, tmp_path):
+    checkpoint = {"best_train_cross_entropy_loss": 0.3}
+    best_path = tmp_path / "best.pt"
+    if payload is None:
+        best_path.write_bytes(b"incomplete checkpoint")
+    else:
+        write_pt(best_path, payload)
+    assert checkpoint_module._restore_best_train_ce(checkpoint, best_path) is None
 
 
 def test_restore_rng_state_restores_matching_cuda_state_and_rejects_count_mismatch(monkeypatch):

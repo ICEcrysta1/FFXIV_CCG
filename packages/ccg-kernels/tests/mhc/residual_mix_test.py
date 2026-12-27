@@ -319,18 +319,16 @@ def test_hyper_connection_recompute_saves_original_storage_and_preserves_gradien
             torch.testing.assert_close(actual.grad, expected.grad, rtol=1e-6, atol=1e-6)
 
 
-@pytest.mark.parametrize("mode", ("eval", "no_grad", "onnx"))
-def test_hyper_connection_recompute_bypasses_inference_and_export(monkeypatch, mode):
+@pytest.mark.parametrize("mode", ("eval", "no_grad"))
+def test_hyper_connection_recompute_bypasses_inference(monkeypatch, mode):
     module = HyperConnections(8).train(mode != "eval")
 
     def unexpected_checkpoint(*args, **kwargs):
-        pytest.fail("HC inference or export must bypass activation recomputation")
+        pytest.fail("HC inference must bypass activation recomputation")
 
     monkeypatch.setattr(residual_mix, "checkpoint", unexpected_checkpoint)
     for operation in ("mixes", "collapse", "combine"):
         monkeypatch.setattr(module, f"_compiled_{operation}", unexpected_checkpoint)
-    if mode == "onnx":
-        monkeypatch.setattr(torch.onnx, "is_in_onnx_export", lambda: True)
     streams = torch.randn(1, 2, 4, 8, requires_grad=True)
     with torch.set_grad_enabled(mode != "no_grad"):
         pre, post, comb = module.mixes(streams)

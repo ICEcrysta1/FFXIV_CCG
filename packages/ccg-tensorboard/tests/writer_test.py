@@ -123,8 +123,8 @@ def test_write_scalar_metrics_skips_non_finite_and_non_numeric_values():
     tensorboard.write_scalar_metrics(
         writer,
         {"loss": 0.25, "bad": float("nan"), "label": "text"},
-        prefix="validation",
+        prefix="train/epoch",
         global_step=120,
     )
 
-    assert writer.values == [("验证/总损失", 0.25, 120)]
+    assert writer.values == [("训练/每轮/总损失", 0.25, 120)]

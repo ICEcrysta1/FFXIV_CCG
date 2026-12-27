@@ -16,7 +16,7 @@ def raw_root(tmp_path, monkeypatch):
         "model": {"d_model": "invalid"}, "optimizers": {"bc": {"name": "invalid"}},
     })
     write_yaml(tmp_path / "training.yaml", {"training": {
-        "max_files": 8, "validation_files": 4, "mtp": {"depth": 0},
+        "max_files": 8, "mtp": {"depth": 0},
         "compiled_cache_shard_size": 16, "compiled_cache_max_shards": 4,
     }})
     monkeypatch.setattr(convert_cli, "resolve_policy_model", lambda: (manifest, "black_mage", "artzip"))
@@ -30,16 +30,15 @@ def test_cli_training_selection_uses_model_quota(tmp_path, monkeypatch, workers,
     calls = {}
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", str(workers))
 
-    def prepare_both(path, **kwargs):
+    def prepare_training(path, **kwargs):
         calls.update(path=path, **kwargs)
-        return [tmp_path / "done.json.br"], [tmp_path / "VAL" / "FRU" / "val.json.br"]
+        return [tmp_path / "done.json.br"]
 
-    monkeypatch.setattr(convert_cli, "prepare_training_and_validation_caches", prepare_both)
+    monkeypatch.setattr(convert_cli, "prepare_training_caches", prepare_training)
     assert menu.main(["--action", "convert"]) == 0
     assert calls["path"] == raw_root
     assert calls["max_files"] == 8
     assert calls["max_workers"] == workers
-    assert calls["validation_files"] == 4
     assert calls["shard_size"] == 16
     assert calls["max_shards"] == 4
 
@@ -61,7 +60,7 @@ def test_cli_rejects_workers_above_engine_capacity_before_compilation(
         pytest.fail("越界并发数不得进入文件选择或缓存编译")
 
     for name in ("_resolve_input_files", "load_tensor_dtypes", "precompile_raw_training_caches",
-                 "prepare_training_and_validation_caches"):
+                 "prepare_training_caches"):
         monkeypatch.setattr(convert_cli, name, reject_work)
     with pytest.raises(SystemExit) as error:
         menu.main(argv)

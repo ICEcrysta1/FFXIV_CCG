@@ -5,13 +5,11 @@ from __future__ import annotations
 import pytest
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.repetition import RepetitionConfig
-from ccg_contracts.training import ValuePreferenceConfig
 from ccg_fixtures.model import TinyModel, make_batch, make_data_spec
 from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.model import CausalPolicyModel
-from ccg_training.bc import epochs
-from ccg_training.bc.epochs import train_epoch, validate
+from ccg_training.bc.epochs import train_epoch
 
 
 class _ScalarRecorder:
@@ -44,7 +42,7 @@ def _batches(*counts):
     return [{"label_index": torch.zeros(count, dtype=torch.long)} for count in counts]
 
 
-def test_train_and_validation_epoch_metrics():
+def test_train_epoch_metrics():
     model = TinyModel()
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _step: 1.0)
@@ -60,38 +58,12 @@ def test_train_and_validation_epoch_metrics():
         tensorboard_log_every_steps=1,
         global_step_offset=6,
     )
-    validation_metrics = validate(
-        model,
-        batches,
-        torch.device("cpu"),
-    )
     assert train_metrics["top1_accuracy"] == pytest.approx(1.0)
-    assert validation_metrics["top3_accuracy"] == pytest.approx(1.0)
+    assert train_metrics["top3_accuracy"] == pytest.approx(1.0)
     assert any(
         tag == "训练/记录区间/总损失" and step == 7
         for tag, _value, step in tensorboard_writer.values
     )
-
-
-def test_validation_value_loss_counts_legal_pairs_across_batches(capsys):
-    config = ValuePreferenceConfig(enabled=True, loss_weight=0.5, margin_scale=1.0)
-    model, device = TinyModel(), torch.device("cpu")
-    batch = {
-        "label_index": torch.tensor([0, 1, 0]),
-        "action_values": torch.tensor([[2.0, 1.0]] * 3),
-        "action_legal_mask": torch.tensor([[True, True], [True, True], [True, False]]),
-    }
-    split = [{key: value[part] for key, value in batch.items()} for part in (slice(1), slice(1, None))]
-    empty = validate(model, split[1:], device, value_preference=config)
-    assert empty["value_preference_loss"] == 0
-    assert empty["loss"] == empty["cross_entropy_loss"]
-    whole = validate(model, [batch], device, value_preference=config)
-    capsys.readouterr()
-    metrics = validate(model, split, device, value_preference=config)
-    assert metrics == pytest.approx(whole)
-    assert metrics["value_preference_loss"] == pytest.approx(torch.log(torch.tensor(2.0)).item())
-    assert metrics["loss"] == pytest.approx(metrics["cross_entropy_loss"] + 0.5 * metrics["value_preference_loss"])
-    assert f'{metrics["loss"]:.4g}' in capsys.readouterr().err
 
 
 def test_step_scalars_average_all_samples_in_interval_and_flush_partial_interval():
@@ -183,23 +155,20 @@ def test_skill_and_future_accuracies_count_valid_targets_per_interval_and_epoch(
     optimizer = torch.optim.SGD(model.parameters(), lr=0)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
     writer = _ScalarRecorder()
-    train = train_epoch(
+    metrics = train_epoch(
         model, batches, optimizer, scheduler, torch.device("cpu"), tensorboard_writer=writer,
         tensorboard_log_every_steps=2, mtp_schedule=(lambda _: 0.1) if mtp else None,
     )
-    val = validate(model, batches, torch.device("cpu"))
-    assert "mtp_loss" not in val
-    for metrics in (train, val):
-        assert metrics["top1_accuracy"] == pytest.approx(2 / 6)
-        assert metrics["gcd_top1_accuracy"] == 0
-        assert metrics["ogcd_top1_accuracy"] == pytest.approx(2 / 3)
-        if mtp:
-            assert metrics["mtp_1_top1_accuracy"] == pytest.approx(2 / 4)
-            assert metrics["mtp_1_top3_accuracy"] == pytest.approx(3 / 4)
-            assert metrics["mtp_2_top1_accuracy"] == pytest.approx(1 / 3)
-            assert metrics["mtp_2_top3_accuracy"] == pytest.approx(2 / 3)
-        else:
-            assert not any(key.startswith("mtp_") for key in metrics)
+    assert metrics["top1_accuracy"] == pytest.approx(2 / 6)
+    assert metrics["gcd_top1_accuracy"] == 0
+    assert metrics["ogcd_top1_accuracy"] == pytest.approx(2 / 3)
+    if mtp:
+        assert metrics["mtp_1_top1_accuracy"] == pytest.approx(2 / 4)
+        assert metrics["mtp_1_top3_accuracy"] == pytest.approx(3 / 4)
+        assert metrics["mtp_2_top1_accuracy"] == pytest.approx(1 / 3)
+        assert metrics["mtp_2_top3_accuracy"] == pytest.approx(2 / 3)
+    else:
+        assert not any(key.startswith("mtp_") for key in metrics)
     assert [v for tag, v, _ in writer.values if tag.endswith("/GCD Top-1准确率")] == [0]
     assert [v for tag, v, _ in writer.values if tag.endswith("/oGCD Top-1准确率")] == [0.5, 1.0]
     assert [v for tag, v, _ in writer.values if tag.endswith("/MTP第2级Top-1准确率")] == pytest.approx(
@@ -250,29 +219,6 @@ def test_monitor_receives_encoded_batch_gradients_before_update_and_actual_outpu
     assert len(model.outputs) == 1
 
 
-def test_validation_monitor_collects_each_real_batch_and_ends_at_training_step():
-    model = _Policy()
-    observed = []
-
-    class Monitor:
-        def begin_validation(self):
-            observed.append("begin")
-
-        def update_validation(self, logits, labels):
-            assert logits is model.outputs[-1]
-            observed.append(labels.shape[0])
-
-        def end_validation(self, *, global_step):
-            observed.append(("end", global_step))
-
-    validate(
-        model, _batches(3, 1), torch.device("cpu"),
-        tensorboard_monitor=Monitor(), global_step=29,
-    )
-    assert observed == ["begin", 3, 1, ("end", 29)]
-    assert len(model.outputs) == 2
-
-
 def test_invalid_direct_scalar_interval_is_rejected():
     model = _Policy()
     optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
@@ -284,8 +230,7 @@ def test_invalid_direct_scalar_interval_is_rejected():
         )
 
 
-@pytest.mark.parametrize("train", (True, False))
-def test_epoch_metrics_keep_sample_weighting_and_prepare_repetition(train, monkeypatch):
+def test_epoch_metrics_keep_sample_weighting_and_prepare_repetition(monkeypatch):
     class Policy(torch.nn.Module):
         repetition = RepetitionConfig("blacklist", ("a",), 1.0)
 
@@ -312,8 +257,5 @@ def test_epoch_metrics_keep_sample_weighting_and_prepare_repetition(train, monke
     batches = [{"label_index": torch.zeros(count, dtype=torch.long),
                 "action_legal_mask": torch.ones((count, 2), dtype=torch.bool)} for count in (3, 1)]
     monkeypatch.setattr(torch.Tensor, "item", reject_item)
-    if train:
-        metrics = epochs.train_epoch(model, batches, optimizer, scheduler, torch.device("cpu"))
-    else:
-        metrics = epochs.validate(model, batches, torch.device("cpu"))
+    metrics = train_epoch(model, batches, optimizer, scheduler, torch.device("cpu"))
     assert metrics == pytest.approx({"loss": 2.5, "cross_entropy_loss": 2.5, "value_preference_loss": 0.0, "top1_accuracy": 0.625, "top3_accuracy": 1.0})

@@ -9,11 +9,6 @@ from ccg_config.yaml import write_yaml
 from ccg_training.grpo.config import GrpoConfig, load_grpo_run_config
 
 
-def test_grpo_config_rejects_nonpositive_time_horizon():
-    with pytest.raises(ValueError, match="max_duration_seconds must be > 0"):
-        GrpoConfig(max_duration_seconds=0.0)
-
-
 def test_load_grpo_run_config_reads_shared_training_max_files(tmp_path):
     """GRPO 与 BC 共用模型 YAML 的 training.max_files，校验规则也一致。"""
     config_path = tmp_path / "config.yaml"
@@ -38,22 +33,15 @@ def test_load_grpo_run_config_reads_shared_training_max_files(tmp_path):
         load_grpo_run_config(config_path)
 
 
-def test_grpo_defaults_use_sixteen_samples_and_scene_time_horizon():
-    config = GrpoConfig()
-    assert config.group_size == 16
-    assert config.max_duration_seconds is None
-
-
-def test_grpo_artzip_sampling_settings():
+def test_grpo_artzip_policy_settings():
     assert GrpoConfig().temperature == pytest.approx(1.3)
     _, config = load_grpo_run_config(Path("config/models/black_mage/artzip/config.yaml"))
-    assert config.group_size == 16
-    assert config.max_duration_seconds == pytest.approx(1200.0)
+    assert config.max_iterations == 10
     assert config.temperature == pytest.approx(1.3)
 
 
 def test_rejects_nested_grpo_config(tmp_path):
     path = tmp_path / "config.yaml"
-    write_yaml(path, {"training": {"grpo": {"group_size": 4}}})
+    write_yaml(path, {"training": {"grpo": {"inner_updates": 4}}})
     with pytest.raises(ValueError, match=r"training\.grpo"):
         load_grpo_run_config(path)

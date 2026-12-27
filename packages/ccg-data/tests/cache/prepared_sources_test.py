@@ -1,4 +1,4 @@
-"""训练与验证文件的只读筛选和缓存校验。"""
+"""训练文件的只读筛选和缓存校验。"""
 
 from __future__ import annotations
 
@@ -8,36 +8,6 @@ from types import SimpleNamespace
 import pytest
 from ccg_config.json_br import write_json_br
 from ccg_data.cache import prepared_sources
-from ccg_data.cache.prepared_sources import (
-    select_prepared_training_sources,
-    select_prepared_validation_sources,
-)
-from ccg_data.encoding.normalizer import Normalizer
-from ccg_fixtures.training_cache import make_demo_pt, write_test_compiled_cache
-from ccg_kernels.pytorch.precision import load_tensor_dtypes
-
-
-def test_validation_selector_reads_real_compiled_pt_from_val_layout(tmp_path):
-    """真实 manifest、签名和分片只会从指定阶段的 VAL 副本被选中。"""
-    source = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="val_fru")
-    from ccg_fixtures.training_cache import _TEST_TRAINING_PAYLOADS
-
-    validation = tmp_path / "raw" / "VAL" / "FRU" / "val_fru.json.br"
-    validation.parent.mkdir(parents=True)
-    write_json_br(validation, {})
-    cache_dir = tmp_path / ".cache"
-    precision = load_tensor_dtypes()
-    write_test_compiled_cache(
-        validation, _TEST_TRAINING_PAYLOADS[source.resolve()], cache_dir,
-        {"normalizer": Normalizer(),
-         "int_dtype": precision.int_dtype,
-         "float_dtype": precision.float_dtype},
-    )
-    assert select_prepared_validation_sources(
-        cache_dir, data_dir=tmp_path / "raw", max_files=1,
-        job_tag="black_mage", int_dtype=precision.int_dtype,
-        float_dtype=precision.float_dtype,
-    ) == [validation]
 
 
 def test_training_source_selection_requires_precompiled_cache(tmp_path, monkeypatch):
@@ -67,49 +37,5 @@ def test_training_source_selection_requires_precompiled_cache(tmp_path, monkeypa
     with pytest.raises(FileNotFoundError, match="先运行训练文件转换"):
         prepared_sources.select_prepared_training_sources(
             tmp_path / "raw", max_files=2, job_tag="black_mage",
-            int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
-        )
-
-
-def test_validation_source_selection_requires_each_encounter_quota(tmp_path, monkeypatch):
-    """验证只读 VAL 的 PT；一个副本缺额时，即使另一副本富余也拒绝。"""
-    cache_dir = tmp_path / ".cache"
-    source_root = tmp_path / "raw"
-    (cache_dir / "VAL").mkdir(parents=True)
-    valid = set()
-    for encounter in ("FRU", "M5S"):
-        for index in range(3):
-            source = source_root / "VAL" / encounter / f"{index}.json.br"
-            source.parent.mkdir(parents=True, exist_ok=True)
-            write_json_br(source, {})
-            valid.add(source)
-    write_json_br(source_root / "VAL" / "FRU" / "raw_only.json.br", {})
-    monkeypatch.setattr(
-        prepared_sources, "load_compiled_cache_for_source",
-        lambda source, **_kwargs: (
-            SimpleNamespace(num_samples=3, job_tag="black_mage") if source in valid else None
-        ),
-    )
-    selected = prepared_sources.select_prepared_validation_sources(
-        cache_dir, data_dir=source_root, max_files=4, job_tag="black_mage",
-        int_dtype="int32", float_dtype="float32",
-    )
-    assert len(selected) == 4
-    assert [sum(path.parent.name == name for path in selected) for name in ("FRU", "M5S")] == [2, 2]
-    assert all(path.parent.parent.parent == source_root for path in selected)
-
-    valid.remove(source_root / "VAL" / "FRU" / "0.json.br")
-    valid.remove(source_root / "VAL" / "FRU" / "1.json.br")
-    with pytest.raises(FileNotFoundError, match="FRU: 1/2"):
-        prepared_sources.select_prepared_validation_sources(
-            cache_dir, data_dir=source_root, max_files=4, job_tag="black_mage",
-            int_dtype="int32", float_dtype="float32",
-        )
-
-
-def test_training_selector_rejects_explicit_val_root(tmp_path):
-    with pytest.raises(ValueError, match="训练输入不能指向验证目录"):
-        select_prepared_training_sources(
-            tmp_path / "raw" / "VAL", max_files=1, job_tag="black_mage",
             int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
         )

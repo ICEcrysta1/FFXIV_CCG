@@ -26,7 +26,7 @@ def config_root(tmp_path, monkeypatch):
         "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
         "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
         "models/black_mage/artzip/grpo.yaml",
-        "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml",
+        "fflogs_scraper/encounters.yaml",
     )
     for name in paths:
         target = root / "config" / name
@@ -135,7 +135,7 @@ def test_read_side_training_settings_and_other_job_routing_are_excluded(config_r
     "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
     "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
     "models/black_mage/artzip/grpo.yaml",
-    "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml",
+    "fflogs_scraper/encounters.yaml",
     "skills/machinist.yaml", "convert_fflogs/jobs/machinist.yaml",
 ])
 def test_unrelated_yaml_is_not_loaded(config_root, filename):

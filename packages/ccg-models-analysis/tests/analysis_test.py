@@ -121,7 +121,8 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
         lambda _context, **kwargs: [tmp_path / "loss.png", tmp_path / "loss.npz"],
     )
     assert menu.main([
-        "--action", "analysis", "--output", str(output_dir), "--max-samples", "0",
+        "--action", "analysis", "--raw-json", str(fake_context.source_path),
+        "--output", str(output_dir), "--max-samples", "0",
         "--loss-landscape", "--device", "cpu",
     ]) == 0
     metadata = read_json(output_dir / "analysis_metadata.json")
@@ -134,9 +135,11 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
     assert len(runtime_calls) == 1
     assert runtime_calls[0]["precision"] == "float32"
     assert runtime_calls[0]["model_variant"] == "artzip"
+    assert runtime_calls[0]["source_path"] == fake_context.source_path
 
     assert menu.main([
-        "--action", "analysis", "--loss-landscape-only", "--output", str(output_dir), "--device", "cpu",
+        "--action", "analysis", "--raw-json", str(fake_context.source_path),
+        "--loss-landscape-only", "--output", str(output_dir), "--device", "cpu",
     ]) == 0
     assert feature_calls == [fake_context]
     assert len(runtime_calls) == 2

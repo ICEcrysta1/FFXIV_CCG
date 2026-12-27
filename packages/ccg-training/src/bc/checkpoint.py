@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import pickle
 import random
 from collections.abc import Mapping
 from dataclasses import asdict
@@ -21,38 +23,6 @@ from ccg_models.checkpoint import checkpoint_epoch
 from ccg_models.input_contract import ModelInputContract
 
 _TRAINING_SUPERVISION = "dense"
-
-
-def _top1_val_pps_average(top1_accuracy: float, normalized_val_pps: float) -> float:
-    """把 top1 与独立验证集 PPS（已归一）合成主评分。"""
-    return (float(top1_accuracy) + float(normalized_val_pps)) / 2.0
-
-
-def _best_metric_key(
-    metrics: dict[str, float],
-    *,
-    pps_enabled: bool,
-) -> tuple[float, float, float, float]:
-    """按主评分、top1、top3、value loss 构造可直接比较的排序键。"""
-    score = (
-        metrics["top1_val_pps_average"]
-        if pps_enabled
-        else metrics["top1_accuracy"]
-    )
-    return (
-        float(score),
-        float(metrics["top1_accuracy"]),
-        float(metrics["top3_accuracy"]),
-        -float(metrics.get("value_preference_loss", 0.0)),
-    )
-
-
-def _epoch_checkpoint_name(epoch: int, metrics: dict[str, float]) -> str:
-    """生成包含本轮 PPS 的 checkpoint 文件名。"""
-    pps = metrics.get("val_pps")
-    if pps is None:
-        return f"epoch_{epoch:03d}.pt"
-    return f"epoch_{epoch:03d}_val_pps_{float(pps):.2f}.pt"
 
 
 def _load_resume_checkpoint(path: Path) -> dict[str, object]:
@@ -169,44 +139,24 @@ def _validate_resume_checkpoint(
     return checkpoint_epoch(checkpoint)
 
 
-def _metric_state_from_checkpoint(
-    checkpoint: Mapping[str, object],
-    *,
-    pps_enabled: bool,
-) -> tuple[tuple[float, float, float, float] | None, dict[str, float]]:
-    metrics = checkpoint.get("best_val_metrics")
-    if not isinstance(metrics, Mapping):
-        metrics = checkpoint.get("metrics")
-    if not isinstance(metrics, Mapping):
-        return None, {}
-    normalized_metrics = {str(key): float(value) for key, value in metrics.items()}
+def _restore_best_train_ce(checkpoint: Mapping[str, object], best_path: Path) -> float | None:
+    """目标目录拥有与续训基线匹配的 best 权重时才沿用该分数。"""
+    saved = checkpoint.get("best_train_cross_entropy_loss")
+    if isinstance(saved, bool) or not isinstance(saved, (int, float)) or not math.isfinite(saved) or saved < 0:
+        return None
+    if not best_path.is_file():
+        return None
     try:
-        key = _best_metric_key(normalized_metrics, pps_enabled=pps_enabled)
-    except KeyError:
-        return None, {}
-    return key, normalized_metrics
-
-
-def _restore_best_state(
-    checkpoint: Mapping[str, object],
-    resume_path: Path,
-    *,
-    pps_enabled: bool,
-) -> tuple[tuple[float, float, float, float] | None, dict[str, float]]:
-    """恢复 best 指标；兼容尚未保存 best 元数据的 epoch checkpoint。"""
-    # 旧排序键不标记评分单位，须按当前指标名重建，缺失 PPS 时重新建立基线。
-    if isinstance(checkpoint.get("best_val_metrics"), Mapping):
-        return _metric_state_from_checkpoint(checkpoint, pps_enabled=pps_enabled)
-
-    resume_path = resume_path.resolve()
-    best_path = resume_path.with_name("best.pt")
-    if best_path != resume_path and best_path.is_file():
-        best_checkpoint = read_checkpoint_metadata(best_path)
-        restored = _metric_state_from_checkpoint(best_checkpoint, pps_enabled=pps_enabled)
-        if restored[0] is not None:
-            return restored
-
-    return _metric_state_from_checkpoint(checkpoint, pps_enabled=pps_enabled)
+        best = read_checkpoint_metadata(best_path)
+    except (EOFError, OSError, RuntimeError, TypeError, ValueError, pickle.UnpicklingError):
+        return None
+    train_metrics = best.get("train_metrics")
+    if not isinstance(train_metrics, Mapping):
+        return None
+    for value in (best.get("best_train_cross_entropy_loss"), train_metrics.get("cross_entropy_loss")):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != saved:
+            return None
+    return float(saved)
 
 
 def _capture_rng_state() -> dict[str, object]:
@@ -251,11 +201,11 @@ def _save_checkpoint(
     epoch,
     config,
     data_spec,
-    metrics,
+    train_metrics,
     *,
     input_contract: ModelInputContract,
     scheduler=None,
-    best_val_metrics: Mapping[str, float] | None = None,
+    best_train_cross_entropy_loss: float | None = None,
 ) -> None:
     model_variant = getattr(config, "model_variant", None)
     if not isinstance(model_variant, str) or not model_variant.strip():
@@ -275,11 +225,12 @@ def _save_checkpoint(
         "training_precision": config.precision,
         "training_parameter_precision": config.parameter_precision,
         "run_config": stringify_paths(asdict(config)),
-        "metrics": metrics,
+        "train_metrics": train_metrics,
+        "best_train_cross_entropy_loss": best_train_cross_entropy_loss,
         "rng_state": _capture_rng_state(),
     }
     if config.mtp.enabled:
-        # 回放、导出和 GRPO 仍然严格加载不含训练辅助模块的策略权重。
+        # 推理和导出严格加载不含训练辅助模块的策略权重。
         payload["model_state_dict"] = {
             key: value for key, value in model_state.items() if not key.startswith("mtp.")
         }
@@ -289,6 +240,4 @@ def _save_checkpoint(
         }
     if scheduler is not None:
         payload["scheduler_state_dict"] = scheduler.state_dict()
-    if best_val_metrics is not None:
-        payload["best_val_metrics"] = dict(best_val_metrics)
     write_pt(path, payload)

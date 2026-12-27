@@ -1,4 +1,4 @@
-"""单轮训练与验证：批次编码、损失、参数更新及指标采集。"""
+"""单轮训练的批次编码、损失、参数更新和指标采集。"""
 
 from __future__ import annotations
 
@@ -8,8 +8,6 @@ from contextlib import nullcontext
 from ccg_contracts.repetition import RepetitionConfig
 from ccg_contracts.training import RunConfig, ValuePreferenceConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_kernels.losses.primary import primary_loss
-from ccg_kernels.losses.value_preference import value_preference_totals
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import autocast_context, move_batch
 from ccg_kernels.sampling.logits import topk_hits
@@ -90,7 +88,7 @@ def train_epoch(
     )
     repetition = getattr(model, "repetition", RepetitionConfig())
     with EpochProgress(
-        totals, device, epoch=epoch, max_epochs=max_epochs, phase="Epoch", total=len(loader),
+        totals, device, epoch=epoch, max_epochs=max_epochs, total=len(loader),
     ) as progress:
         for step, batch in enumerate(loader, start=1):
             optimizer.zero_grad(set_to_none=True)
@@ -164,66 +162,4 @@ def train_epoch(
                 # 每个点汇总本日志区间的所有样本，末尾不足一个区间也会写入。
                 interval_totals = MetricAccumulator(interval_totals.names, device=device)
             progress.update()
-    return totals.mean()
-
-
-class _ValidationMetrics(MetricAccumulator):
-    """主策略按决策、价值偏好按有效动作对归一化，汇报时再组合损失。"""
-
-    def __init__(self, device, value_weight: float):
-        super().__init__(_DECISION_METRICS, device=device)
-        self.display_names = ("loss", *self.names, "value_preference_loss")
-        self.value_weight = value_weight
-
-    def mean(self) -> dict[str, float]:
-        metrics = super().mean()
-        value = metrics.setdefault("value_preference_loss", 0.0)
-        metrics["loss"] = metrics["cross_entropy_loss"] + self.value_weight * value
-        return metrics
-
-
-@torch.no_grad()
-def validate(
-    model,
-    loader,
-    device,
-    precision: str = "float32",
-    *,
-    value_preference: ValuePreferenceConfig = RunConfig.value_preference,
-    epoch: int = 0,
-    max_epochs: int | None = None,
-    context_encoder: ContextEncoder | None = None,
-    tensorboard_monitor: TensorBoardMonitor | None = None,
-    global_step: int = 0,
-) -> dict[str, float]:
-    model.eval()
-    totals = _ValidationMetrics(device, value_preference.effective_weight)
-    repetition = getattr(model, "repetition", RepetitionConfig())
-    if tensorboard_monitor is not None:
-        tensorboard_monitor.begin_validation()
-    with EpochProgress(
-        totals, device, epoch=epoch, max_epochs=max_epochs, phase="Val", total=len(loader),
-    ) as progress:
-        for batch in loader:
-            batch = prepare_repetition_penalty(batch, repetition)
-            batch = move_batch(batch, device, non_blocking=device.type == "cuda")
-            if context_encoder is not None:
-                batch = context_encoder.encode(batch)
-            with autocast_context(device, precision):
-                output = model(batch)
-            if tensorboard_monitor is not None:
-                tensorboard_monitor.update_validation(output["logits"], batch["label_index"])
-            counts = _accuracy_counts(output, batch)
-            if totals.value_weight > 0:
-                counts["value_preference_loss"] = torch.stack(
-                    value_preference_totals(output["logits"], batch, value_preference)
-                )
-            totals.update(
-                _decision_metrics(output, primary_loss(output, batch)),
-                weight=batch["label_index"].shape[0],
-                counts=counts,
-            )
-            progress.update()
-    if tensorboard_monitor is not None:
-        tensorboard_monitor.end_validation(global_step=global_step)
     return totals.mean()

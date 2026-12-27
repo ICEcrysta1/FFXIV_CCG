@@ -25,14 +25,6 @@ MUON_ADAMW_FORMAT = "muon_adamw_v1"
 GRPO_ROLLOUT_FORMAT = 8
 DIAGNOSTICS_SCHEMA_VERSION = 1
 
-DEPLOYMENT_PROFILE_VERSION = 1
-CAPACITY_REPORT_VERSION = 1
-DEPLOYMENT_CONTRACT_VERSION = 30
-DEPLOYMENT_MANIFEST_VERSION = 18
-GOLDEN_FORMAT = "deterministic-npz-v2"
-RELEASE_REPORT_VERSION = 3
-RELEASE_GATE_VERSION = 1
-
 
 def require_version(value: object, expected: int, name: str, *, hint: str = "") -> None:
     """拒绝非整数版本，避免将小数截断后误接受旧产物。"""

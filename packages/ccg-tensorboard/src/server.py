@@ -168,18 +168,16 @@ def _settings(
     config: Path | None = None,
     logdir: Path | None = None,
     if_enabled: bool = False,
-    scope: str = "bc",
 ) -> tuple[int, Path] | None:
     port = resolve_tensorboard_port()
     config_path, _, model_variant = resolve_policy_model(config)
     raw = load_policy_config(config_path)
-    section = "training" if scope == "bc" else "grpo"
-    stage = raw.get(section)
+    stage = raw.get("training")
     if stage is not None and not isinstance(stage, dict):
-        raise TypeError(f"{section} must be a mapping")
+        raise TypeError("training must be a mapping")
     settings = TensorBoardConfig.from_mapping(stage.get("tensorboard") if stage else None)
     if if_enabled and not settings.enabled:
-        print(f"当前模型未启用 {scope.upper()} TensorBoard，跳过 Web 监控。", flush=True)
+        print("当前模型未启用训练 TensorBoard，跳过 Web 监控。", flush=True)
         return None
 
     log_dir = (
@@ -200,9 +198,8 @@ def start(
     background: bool = False,
     open_browser: bool = False,
     if_enabled: bool = False,
-    scope: str = "bc",
 ) -> int:
-    settings = _settings(config=config, logdir=logdir, if_enabled=if_enabled, scope=scope)
+    settings = _settings(config=config, logdir=logdir, if_enabled=if_enabled)
     if settings is None:
         return 0
     port, log_dir = settings
@@ -215,12 +212,12 @@ def start(
 
 
 @contextmanager
-def training_monitor(scope: str, *, config: Path | None = None):
+def training_monitor(*, config: Path | None = None):
     """监控不可用时允许训练继续，退出时只回收本次启动的服务。"""
     worker = None
     try:
         try:
-            settings = _settings(scope=scope, config=config, if_enabled=True)
+            settings = _settings(config=config, if_enabled=True)
             if settings is not None:
                 port, log_dir = settings
                 worker = _start_background(port=port, log_dir=log_dir, owned=True)

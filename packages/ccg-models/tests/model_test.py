@@ -257,8 +257,8 @@ def test_common_model_uses_pt_dimensions_and_job_route(tmp_path):
     assert output["top3_accuracy"].ndim == 0
 
     inference_batch = {key: value for key, value in batch.items() if key != "label_index"}
-    predictions, logits = model.predict(inference_batch)
-    assert predictions.shape == (2,)
+    with torch.inference_mode():
+        logits = model(inference_batch)["logits"]
     assert logits.shape == (2, data_spec.num_actions)
 
 

@@ -7,16 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from ccg_config.project import (
-    resolve_env_path,
-    resolve_project_job_tag,
-)
+from ccg_config.project import resolve_project_job_tag, resolve_project_path
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import validate_policy_model_variant
 from ccg_contracts.repetition import repetition_config_from_checkpoint
 from ccg_contracts.skill_vocab import SkillVocab
-from ccg_data.cache.scene_source import find_prepared_scene_source
 from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.context_encoding import ContextEncoder
@@ -30,7 +26,6 @@ from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import checkpoint_parameter_dtype
 
 logger = logging.getLogger(__name__)
-MODEL_ANALYSIS_SCENE_JSON_ENV = "MODEL_ANALYSIS_SCENE_JSON"
 
 
 @dataclass
@@ -78,8 +73,7 @@ def load_model_analysis_context(
     *,
     checkpoint_path: Path,
     model_variant: str,
-    source_path: Path | None,
-    raw_root: Path,
+    source_path: Path,
     cache_dir: Path,
     max_history: int | None,
     cache_shard_size: int,
@@ -110,12 +104,7 @@ def load_model_analysis_context(
     vocab = input_contract.create_skill_vocab()
     normalizer = input_contract.create_normalizer()
     action_space = ActionSpace.from_data_spec(data_spec)
-    source_path = _resolve_analysis_source(
-        source_path, raw_root=raw_root, cache_dir=cache_dir,
-        job_tag=job_tag, cache_shard_size=cache_shard_size,
-        expected_action_space=action_space,
-        normalizer=normalizer, skill_vocab=vocab,
-    )
+    source_path = resolve_project_path(source_path)
     model = saved.load_model(
         parameter_dtype=parameter_dtype, device=device, repetition=repetition_config_from_checkpoint(checkpoint),
     )
@@ -154,25 +143,6 @@ def load_model_analysis_context(
     )
 
 
-
-
-def _resolve_analysis_source(
-    explicit: Path | None, *, raw_root: Path, cache_dir: Path,
-    job_tag: str, cache_shard_size: int,
-    expected_action_space: ActionSpace,
-    normalizer: Normalizer,
-    skill_vocab: SkillVocab,
-) -> Path:
-    """显式参数优先，其次分析专用环境变量，最后选择已有缓存。"""
-    path = resolve_env_path(MODEL_ANALYSIS_SCENE_JSON_ENV, explicit=explicit)
-    if path is not None:
-        return path
-    return find_prepared_scene_source(
-        raw_root, cache_dir=cache_dir, job_tag=job_tag,
-        cache_shard_size=cache_shard_size,
-        expected_action_space=expected_action_space,
-        normalizer=normalizer, expected_skill_vocab=skill_vocab,
-    )
 
 
 def _load_analysis_dataset(

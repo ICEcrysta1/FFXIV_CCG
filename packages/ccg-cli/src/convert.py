@@ -14,11 +14,10 @@ from ccg_contracts.policy import (
     resolve_policy_cache_dir,
     resolve_policy_model,
 )
-from ccg_contracts.training import parse_validation_files
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache.compiler import (
     precompile_raw_training_caches,
-    prepare_training_and_validation_caches,
+    prepare_training_caches,
 )
 from ccg_fflogs_convert.config import DEFAULT_DOWNTIME_GAP_SECONDS
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
@@ -29,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    """按配置选择训练与验证文件，或直接编译指定输入。"""
+    """按训练配额或指定输入编译缓存。"""
     by_quota = not args.inputs and args.source is None and args.encounter is None
     if args.max_files is not None:
         if args.max_files < 1:
@@ -40,7 +39,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     downtime_gap = DEFAULT_DOWNTIME_GAP_SECONDS if args.downtime_gap is None else args.downtime_gap
     load_root_dotenv()
     model_config_path, configured_job_tag, _ = resolve_policy_model()
-    training, data = parse_policy_data_settings(load_policy_config(model_config_path))
+    _, data = parse_policy_data_settings(load_policy_config(model_config_path))
     resolved_job_tag = configured_job_tag if args.job_tag is None else args.job_tag.strip()
     if configured_job_tag != resolved_job_tag:
         raise ValueError(
@@ -73,16 +72,14 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         "downtime_gap_seconds": downtime_gap,
     }
     if by_quota:
-        valid_paths, validation_paths = prepare_training_and_validation_caches(
+        valid_paths = prepare_training_caches(
             raw_root,
             max_files=data["max_files"] if args.max_files is None else args.max_files,
-            validation_files=parse_validation_files(training),
             **options,
         )
         if not valid_paths:
             raise FileNotFoundError(f"没有找到可编译的训练 JSON：{raw_root}")
         logger.info("训练文件转换完成: %d 个文件 -> %s", len(valid_paths), cache_dir)
-        logger.info("验证文件转换完成: %d 个文件 -> %s", len(validation_paths), cache_dir / "VAL")
         return
 
     input_paths = _resolve_input_files(args.inputs or [raw_root])

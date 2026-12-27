@@ -402,11 +402,6 @@ def resolve_policy_cache_dir(job_tag: str) -> Path:
     return resolve_project_path(raw_root) / str(job_tag) / ".cache"
 
 
-def resolve_policy_grpo_dir(job_tag: str) -> Path:
-    """解析按职业隔离的 GRPO rollout 持久化目录。"""
-    return resolve_policy_cache_dir(job_tag).parent / "grpo"
-
-
 def resolve_policy_checkpoint_path(
     output_dir: Path | None = None,
     explicit_name: str | None = None,

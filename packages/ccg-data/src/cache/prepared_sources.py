@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,13 +16,7 @@ from .compiled_cache import (
     CompiledShardCache,
     load_compiled_cache_for_source,
 )
-from .source_selection import (
-    evenly_spaced_paths,
-    select_training_raw_path_groups,
-    select_validation_raw_path_groups,
-)
-
-logger = logging.getLogger(__name__)
+from .source_selection import select_training_raw_path_groups
 
 
 def _cache_filter(
@@ -101,44 +94,4 @@ def select_prepared_training_sources(
             "训练缓存缺失或已过期（" + ", ".join(missing)
             + "）；请先运行训练文件转换：./ffxiv_ccg.sh --action convert"
         )
-    return selected
-
-
-def select_prepared_validation_sources(
-    cache_dir: Path,
-    *,
-    data_dir: Path,
-    max_files: int,
-    job_tag: str,
-    int_dtype,
-    float_dtype,
-    shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
-    max_shards: int = DEFAULT_CACHE_MAX_SHARDS,
-) -> list[Path]:
-    """按各副本固定配额读取 `.cache/VAL/<副本>` 的有效 PT；不足即报错。"""
-    groups = select_validation_raw_path_groups(data_dir, max_files)
-    validation_root = Path(cache_dir) / "VAL"
-    if not validation_root.is_dir():
-        raise FileNotFoundError(f"没有验证缓存目录：{validation_root}")
-    selected: list[Path] = []
-    shortages: list[str] = []
-    valid = _cache_filter(
-        job_tag=job_tag, int_dtype=int_dtype, float_dtype=float_dtype,
-        cache_dir=cache_dir, shard_size=shard_size, max_shards=max_shards,
-    )
-    for group in groups:
-        cached_paths = list(filter(valid, group.candidates))
-        if len(cached_paths) < group.target_count:
-            shortages.append(f"{group.directory_name}: {len(cached_paths)}/{group.target_count}")
-            continue
-        selected.extend(evenly_spaced_paths(cached_paths, group.target_count))
-    if shortages:
-        raise FileNotFoundError(
-            f"验证副本缓存不足：{validation_root} " + ", ".join(shortages)
-            + "；请先转换对应副本的 raw/VAL 日志"
-        )
-    logger.info(
-        "验证缓存按副本选择：%s",
-        ", ".join(f"{group.directory_name}={group.target_count}" for group in groups),
-    )
     return selected

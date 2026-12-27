@@ -1,7 +1,6 @@
 """按历史百分位配额编排批量下载，复用单份报告保存流程。"""
 
 import logging
-import math
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
@@ -14,7 +13,7 @@ from ccg_config.project import (
 )
 from ccg_config.versions import DOWNLOAD_SCHEMA_VERSION
 from ccg_contracts.policy import load_policy_config
-from ccg_fflogs_download.config import load_validation_ratio, resolve_download_encounter
+from ccg_fflogs_download.config import resolve_download_encounter
 from ccg_runtime.data.file_inventory import FileInventory
 from ccg_runtime.data.layout import find_source_stage, percentile_directory
 
@@ -50,42 +49,30 @@ def resolve_batch_target(alias: str) -> tuple[int, Path]:
 
 
 def download_batch(
-    training_client: FFLogsV2Client, validation_client: FFLogsV2Client, *,
+    client: FFLogsV2Client, *,
     encounter: int, output: Path, spec_name: str | None, count: int, metric: str,
     partition: int | None, bracket: int, max_pages: int, mode: str,
 ) -> None:
-    """国服训练均分十档，另取美服高分验证数据；失败只在同档补位。"""
-    if training_client.server_region != "CN" or validation_client.server_region != "NA":
-        raise ValueError("批量下载需要分别绑定 CN 训练与 NA 验证数据源")
+    """国服日志均分十个历史百分位档，失败只在同档补位。"""
+    if client.server_region != "CN":
+        raise ValueError("批量下载需要绑定国服数据源")
     if output.parent.name != "raw" or output.name == "VAL":
         raise ValueError("--output 必须指向 raw/<副本> 目录")
     if spec_name is None:
         job_tag = resolve_project_job_tag()
         spec_name = "".join(part.capitalize() for part in job_tag.split("_"))
     quotas = _allocate_percentile_quotas(count)
-    validation_count = math.ceil(count * load_validation_ratio())
-    validation_dir = output.parent / "VAL" / output.name
-    details = training_client.get_encounter_details(encounter)
-    print(f"\n{details['name']}（{spec_name}）：国服训练目标 {count} 份，按历史百分位分配：")
+    details = client.get_encounter_details(encounter)
+    print(f"\n{details['name']}（{spec_name}）：下载目标 {count} 份，按历史百分位分配：")
     for bucket, target in quotas.items():
         print(f"  {bucket}: {target}")
     selection = {
         "encounter_id": encounter, "spec_name": spec_name, "metric": metric,
         "partition": partition, "bracket": bracket,
     }
-    for client, targets, directory in (
-        (training_client, quotas, output),
-        (validation_client, {"90-100": validation_count}, validation_dir),
-    ):
-        if training_client._cancelled or validation_client._cancelled:
-            break
-        if client is validation_client:
-            print(f"\n美服验证目标 {validation_count} 份，仅取 90-100，保存到 {validation_dir}")
+    if not client._cancelled:
         reports = _iter_historical_reports(client, **selection, max_pages=max_pages)
-        _stratified_batch_download(
-            client, reports, targets, directory, mode, selection=selection,
-            bucket_directories=client is training_client,
-        )
+        _stratified_batch_download(client, reports, quotas, output, mode, selection=selection)
 
 
 def _read_local_download(path: Path, selection: dict) -> tuple[tuple[str, int, str], dict] | None:
@@ -203,18 +190,16 @@ def _indexed_download_identity(inventory, path, *, bucket, mode, selection):
 
 def _stratified_batch_download(
     client, reports, quotas, output_dir, mode="default", *, selection,
-    bucket_directories=True,
 ):
     """分档下载；失败不占配额，不挪用其他区间填补缺额。"""
     selection = {**selection, "server_region": client.server_region}
     statistics = {"success": 0, "existing": 0, "failed": 0, "anonymous": 0}
     output_dir = Path(output_dir)
-    directories = {
-        bucket: percentile_directory(output_dir, bucket) if bucket_directories else output_dir for bucket in quotas
-    }
+    directories = {bucket: percentile_directory(output_dir, bucket) for bucket in quotas}
+    # 保持分档下载的索引签名，已有文件无需重新解压验证。
     context = {
         "schema": DOWNLOAD_SCHEMA_VERSION, "mode": mode, "ranking": selection,
-        "buckets": None if bucket_directories else sorted(quotas),
+        "buckets": None,
     }
     with (
         FileInventory(output_dir / ".download-inventory.json", context=context) as inventory,
@@ -287,7 +272,7 @@ def _stratified_batch_download(
                     available[bucket] += 1
                     statistics["failed"] += 1
                     logger.warning("  下载失败，继续同档补位: %s f=%d name=%s，%s", *key, error)
-    print("\n历史分档下载结果：" if bucket_directories else "\n验证集下载结果：")
+    print("\n历史分档下载结果：")
     for bucket, target in quotas.items():
         missing = target - counts[bucket]
         print(f"  {bucket}: {counts[bucket]}/{target}" + (f"，缺 {missing} 份" if missing else ""))

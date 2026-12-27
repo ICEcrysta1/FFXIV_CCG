@@ -1,4 +1,4 @@
-"""自回放与 PPS 共用的绝对时间决策调度。"""
+"""状态机的绝对时间决策调度。"""
 
 from __future__ import annotations
 

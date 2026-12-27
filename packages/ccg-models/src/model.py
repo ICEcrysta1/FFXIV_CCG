@@ -141,7 +141,7 @@ class CausalPolicyModel(nn.Module):
             packed = (
                 self._training_graph is not None and self.training and torch.is_grad_enabled()
                 and batch["history_mask"].is_cuda and torch.is_autocast_enabled("cuda")
-                and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
+                and not torch.jit.is_tracing()
             )
             encoded = self.input_encoder(batch, packed=True) if packed else self.input_encoder(batch)
             if "decision_rows" in batch:
@@ -197,11 +197,6 @@ class CausalPolicyModel(nn.Module):
         return output
 
     @torch.no_grad()
-    def predict(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        output = self.forward(batch)
-        return output["logits"].argmax(dim=-1), output["logits"]
-
-    @torch.no_grad()
     def trace(self, batch: dict[str, torch.Tensor], *, collect_attention: bool = True) -> ModelTrace:
         """返回逐层隐藏状态，按需收集各注意力头的权重和可视化掩码。"""
         encoded = self.input_encoder(batch)
@@ -226,7 +221,7 @@ class CausalPolicyModel(nn.Module):
         return self._score_current_hidden(hidden[:, encoded["current_state_position"], :], batch)
 
     def compute_action_logits(self, current_hidden: torch.Tensor) -> torch.Tensor:
-        """训练、回放和 ONNX 共用独立动作头与 FP32 softcap，不含宿主后处理。"""
+        """计算独立动作头的分数并在 FP32 中执行 softcap。"""
         return softcap(self.output_head(current_hidden), self.config.logit_softcap)
 
     def _score_current_hidden(self, current_hidden, batch):

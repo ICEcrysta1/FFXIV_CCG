@@ -6,7 +6,6 @@ from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import Mock
 
-import ccg_training.bc.config as config_module
 import pytest
 from ccg_config.project import PROJECT_ROOT
 from ccg_config.yaml import read_yaml, write_yaml
@@ -219,7 +218,7 @@ def test_central_optimizer_stages_choose_algorithms_independently(tmp_path, bc_n
         tmp_path,
         {
             "training": {"batch_size": 8},
-            "grpo": {"group_size": 4},
+            "grpo": {"minibatch_size": 4},
             "optimizers": {
                 "bc": {
                     "name": bc_name,
@@ -254,7 +253,7 @@ def test_central_optimizer_stages_choose_algorithms_independently(tmp_path, bc_n
     assert (bc.learning_rate, bc.weight_decay, bc.warmup_steps) == (2e-4, 0.02, 7)
     assert (grpo.learning_rate, grpo.weight_decay, grpo.warmup_steps) == (3e-6, 0.03, 2)
     assert bc.batch_size == 8
-    assert grpo.group_size == 4
+    assert grpo.minibatch_size == 4
 
 
 def test_stage_defaults_and_missing_central_stage_preserve_legacy_behavior(tmp_path):
@@ -400,9 +399,8 @@ def test_artzip_optimizer_settings_are_centralized():
         ({"training": {"value_preference": {"margin_scale": float("inf")}}}, "margin_scale must be > 0"),
         ({"training": {"value_preference": {"loss_weight": -1}}}, "loss_weight must be >= 0"),
         ({"training": {"value_preference": {"margin_scale": 0}}}, "margin_scale must be > 0"),
-        ({"training": {"pps": [1]}}, "training.pps must be a mapping"),
-        ({"training": {"ppg": {"enabled": False}}}, "training.ppg 已移除"),
-        ({"training": {"pps": {"gcd_count": 128}}}, "training.pps.gcd_count 已移除"),
+        ({"training": {"pps": {"enabled": True}}}, "removed training options: pps"),
+        ({"training": {"ppg": {"enabled": False}}}, "removed training options: ppg"),
         ({"training": {"max_files": 0}}, "max_files must be >= 1 or null"),
         ({"training": {"max_files": -3}}, "max_files must be >= 1 or null"),
         (
@@ -425,9 +423,7 @@ def test_artzip_optimizer_settings_are_centralized():
             {"training": {"max_files": "12"}},
             "max_files must be a positive integer or null",
         ),
-        ({"training": {"validation_files": 0}}, "validation_files must be a positive integer"),
-        ({"training": {"validation_files": True}}, "validation_files must be a positive integer"),
-        ({"training": {"validation_files": 1.5}}, "validation_files must be a positive integer"),
+        ({"training": {"validation_files": 20}}, "removed training options: validation_files"),
         ({"training": {"precision": "int8"}}, "precision must be one of"),
     ],
 )
@@ -437,14 +433,13 @@ def test_load_run_config_rejects_invalid_values(tmp_path, payload, message):
         "model and training config sections must be mappings",
         "history_truncation must be a mapping",
         "value_preference must be a mapping",
-        "training.pps must be a mapping",
     } else ValueError
     with pytest.raises(error_type, match=message):
         load_run_config(_write_config(tmp_path, payload))
 
 
 def test_load_run_config_parses_max_files(tmp_path: Path):
-    """training.max_files 只限制训练文件数，验证文件数单独配置。"""
+    """training.max_files 可限制训练文件数或保留全部输入。"""
     unlimited = load_run_config(
         _write_config(tmp_path, {"training": {"max_files": None}})
     )
@@ -454,69 +449,6 @@ def test_load_run_config_parses_max_files(tmp_path: Path):
         _write_config(tmp_path, {"training": {"max_files": 12}})
     )
     assert limited.max_files == 12
-    assert limited.validation_files == 100
-    fixed_validation = load_run_config(
-        _write_config(tmp_path, {"training": {"max_files": 12, "validation_files": 20}})
-    )
-    assert fixed_validation.max_files == 12
-    assert fixed_validation.validation_files == 20
-
-
-def test_load_run_config_parses_pps_settings(tmp_path, monkeypatch):
-    monkeypatch.delenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, raising=False)
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
-    defaults = load_run_config(_write_config(tmp_path, {})).pps
-    assert defaults.duration_seconds == 300.0
-    assert defaults.normalization == 400.0
-    config = load_run_config(
-        _write_config(
-            tmp_path,
-            {"training": {"pps": {"enabled": False, "duration_seconds": 64.5, "normalization": 800}}},
-        )
-    )
-
-    assert config.pps.enabled is False
-    assert config.pps.duration_seconds == 64.5
-    assert config.pps.normalization == pytest.approx(800.0)
-    assert config.pps.use_kv_cache is True
-
-
-@pytest.mark.parametrize("field", ("duration_seconds", "normalization"))
-@pytest.mark.parametrize("value", (0, -1, float("nan"), float("inf"), True, "1"))
-def test_load_run_config_rejects_invalid_pps_values(tmp_path, field, value):
-    path = _write_config(tmp_path, {"training": {"pps": {field: value}}})
-    with pytest.raises(TypeError if isinstance(value, (bool, str)) else ValueError, match=field):
-        load_run_config(path)
-
-
-def test_load_run_config_reads_val_pps_kv_cache_from_dotenv(tmp_path, monkeypatch):
-    monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
-    monkeypatch.delenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, raising=False)
-    (tmp_path / ".env").write_text(
-        f"{config_module.VAL_PPS_USE_KV_CACHE_ENV}=true\n", encoding="utf-8", newline="\n"
-    )
-    path = _write_config(tmp_path, {})
-
-    assert load_run_config(path).pps.use_kv_cache is True
-
-    monkeypatch.setenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, "false")
-    assert load_run_config(path).pps.use_kv_cache is False
-    monkeypatch.delenv(config_module.VAL_PPS_USE_KV_CACHE_ENV)
-
-
-@pytest.mark.parametrize("value", ["TRUE", "yes", "1", "false", "No", "0"])
-def test_load_run_config_parses_val_pps_kv_cache_env(tmp_path, monkeypatch, value):
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
-    monkeypatch.setenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, value)
-    config = load_run_config(_write_config(tmp_path, {}))
-    assert config.pps.use_kv_cache is (value.lower() in {"true", "yes", "1"})
-
-
-def test_load_run_config_rejects_invalid_val_pps_kv_cache_env(tmp_path, monkeypatch):
-    monkeypatch.setattr(config_module, "load_root_dotenv", lambda: None)
-    monkeypatch.setenv(config_module.VAL_PPS_USE_KV_CACHE_ENV, "maybe")
-    with pytest.raises(ValueError, match=config_module.VAL_PPS_USE_KV_CACHE_ENV):
-        load_run_config(_write_config(tmp_path, {}))
 
 
 def test_job_model_config_loads_training_precision(tmp_path):
@@ -597,7 +529,7 @@ def test_black_mage_artzip_uses_manifest_model():
     assert config.model == load_model_config(directory / "model.yaml")
     assert config.model.transformer_norm_first is True
     assert config.model.transformer_activation == "swiglu"
-    assert config.model.context_capacity == 512
+    assert config.model.context_capacity == 2560
     assert "candidate_shuffle_enabled" not in config.__dict__
     assert "candidate_order_file" not in config.__dict__
 

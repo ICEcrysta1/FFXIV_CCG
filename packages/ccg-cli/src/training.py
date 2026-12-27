@@ -11,9 +11,7 @@ from ccg_contracts.policy import (
     resolve_policy_model,
 )
 from ccg_data.cache.prepared_sources import load_training_sources
-from ccg_runtime.engine.backend import decision_clock
 from ccg_training.bc.config import load_run_config
-from ccg_training.bc.dataloaders import load_validation_sources
 from ccg_training.bc.trainer import run_training
 
 logger = logging.getLogger(__name__)
@@ -31,8 +29,6 @@ def run(args: argparse.Namespace) -> None:
         raw_data_dir=args.raw_data_dir if args.raw_data_dir is not None else config.raw_data_dir,
         max_files=max_files,
     )
-    if config.pps.enabled:
-        decision_clock()
     logger.info(
         "输入 JSON 数量上限: %s（来源: %s）",
         "全部有效文件" if max_files is None else max_files,
@@ -41,7 +37,6 @@ def run(args: argparse.Namespace) -> None:
     result = run_training(
         config,
         raw_paths=load_training_sources(config),
-        validation_paths=load_validation_sources(config),
         output_dir=args.output_dir,
         max_epochs=args.epochs,
         batch_size=args.batch_size,

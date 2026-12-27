@@ -64,30 +64,19 @@ def test_cli_dispatch_preserves_arguments(monkeypatch, arguments, command, expec
     monkeypatch.setattr(cli.signal, "signal", lambda *args: None)
     calls = []
     monkeypatch.setattr(cli, "resolve_batch_target", lambda alias: (1079, Path("raw/FRU")))
-    for name, function in (("single", "download_single"), ("encounters", "_show_encounters")):
+    for name, function in (("single", "download_single"), ("batch", "download_batch"),
+                           ("encounters", "_show_encounters")):
         monkeypatch.setattr(
             cli, function,
             lambda actual_client, name=name, **args: calls.append((name, actual_client, args)),
         )
-    monkeypatch.setattr(
-        cli, "download_batch",
-        lambda training_client, validation_client, **args: calls.append(
-            ("batch", training_client, args, validation_client),
-        ),
-    )
     assert menu.main(["--action", "fflogs", *arguments]) == 0
-    expected_regions = ("CN", "NA") if command == "batch" else (None,)
-    assert credentials == [
-        (("test-id", "test-secret"), {"server_region": region} if region else {})
-        for region in expected_regions
-    ]
-    assert len(calls) == 1
-    actual_command, actual_client, args = calls[0][:3]
+    region = "CN" if command == "batch" else None
+    assert credentials == [(("test-id", "test-secret"), {"server_region": region})]
+    (actual_command, actual_client, args), = calls
     assert actual_command == command
     assert actual_client is clients[0]
-    if command == "batch":
-        assert calls[0][3] is clients[1]
-    assert closed == [True] * len(clients)
+    assert closed == [True]
     assert expected.items() <= args.items()
 
 
@@ -110,10 +99,10 @@ def test_cli_closes_http_session_when_download_fails(monkeypatch):
 
     with pytest.raises(RuntimeError, match="下载失败"):
         menu.run_download(arguments)
-    assert closed == [True, True]
+    assert closed == [True]
 
 
-def test_batch_interrupt_cancels_both_region_clients(monkeypatch):
+def test_batch_interrupt_cancels_download_client(monkeypatch):
     arguments = ["batch", "-e", "1079", "--output", "raw/FRU"]
     monkeypatch.setattr(cli, "load_root_dotenv", lambda: None)
     monkeypatch.setenv("FFLOGS_V2_CLIENT_ID", "test-id")
@@ -135,8 +124,8 @@ def test_batch_interrupt_cancels_both_region_clients(monkeypatch):
     monkeypatch.setattr(cli.signal, "signal", lambda _signal, callback: callbacks.append(callback))
     monkeypatch.setattr(cli, "download_batch", lambda *_args, **_kwargs: callbacks[0](None, None))
     menu.run_download(arguments)
-    assert [client.server_region for client in clients] == ["CN", "NA"]
-    assert cancelled == ["CN", "NA"]
+    assert [client.server_region for client in clients] == ["CN"]
+    assert cancelled == ["CN"]
 
 
 @pytest.mark.parametrize("option,value", [

@@ -12,10 +12,7 @@ MENU_ENTRIES = (
     ("convert", "训练文件转换"),
     ("train", "训练（BC 预训练）"),
     ("resume", "恢复训练（选择 BC checkpoint）"),
-    ("grpo", "GRPO 后训练"),
-    ("export", "ONNX 导出（导出、PT/ORT parity 门禁、发布校验）"),
     ("analysis", "模型分析图生成（不含损失地形图）"),
-    ("replay", "模型自回归回放"),
 )
 ACTIONS = ("menu", *(action for action, _ in MENU_ENTRIES), "tensorboard")
 CHECKPOINT_HELP = "可用 --checkpoint PATH 指定模型，省略时读取配置默认值。"
@@ -96,7 +93,7 @@ def interactive_checkpoint(*, resumable_only: bool) -> CheckpointCandidate | Non
     config = load_run_config(config_path)
     print(f"\n当前配置：FFXIV_JOB_TAG={job_tag}，FFXIV_MODEL_VARIANT={model_variant}")
     print(f"模型配置：{config_path}\nBC checkpoint 目录：{config.output_dir}")
-    print(f"训练数据上限为 {config.max_files}，验证数据份数为 {config.validation_files}（来自模型 YAML）")
+    print(f"训练数据上限为 {config.max_files}（来自模型 YAML）")
 
     directories = [config.output_dir]
     if not resumable_only:
@@ -159,7 +156,7 @@ def configured_checkpoint(requested: Path | None, *, config: Path | None = None)
     if not path.is_file():
         raise ValueError(f"checkpoint 不存在：{path}")
     if read_checkpoint_metadata(path).get("grpo_checkpoint"):
-        raise ValueError("恢复训练仅支持 BC checkpoint，GRPO checkpoint 可作为新的 GRPO 权重起点。")
+        raise ValueError("恢复训练仅支持 BC checkpoint。")
     return path
 
 
@@ -191,38 +188,8 @@ def run_bc(argv: list[str], *, resume: bool, checkpoint: Path | None, interactiv
     if resume and not interactive:
         checkpoint = configured_checkpoint(checkpoint, config=args.config)
     args.resume = checkpoint if resume else None
-    with training_monitor("bc", config=args.config):
+    with training_monitor(config=args.config):
         training.run(args)
-
-
-def run_grpo(argv: list[str], *, checkpoint: Path | None = None) -> None:
-    parser = _training_parser("grpo", "使用真实战斗场景和贪心基准进行 GRPO 后训练")
-    parser.epilog = CHECKPOINT_HELP + " 可从 BC 或 GRPO 权重开始新一轮训练。"
-    parser.add_argument("--precision", choices=("float32", "float16", "bf16"), help="回放和训练的前向精度")
-    parser.add_argument("--samples-per-scene", "--group-size", dest="group_size", type=int,
-                        help="每个场景采样的轨迹数，不含贪心基准")
-    parser.add_argument("--prompt-batch-size", type=int, help="每轮战斗场景数")
-    parser.add_argument("--iterations", dest="max_iterations", type=int, help="后训练迭代轮数")
-    parser.add_argument("--max-duration-seconds", type=float, help="每条轨迹的时间上限，单位为秒")
-    parser.add_argument("--temperature", type=float, help="采样温度")
-    parser.add_argument("--top-p", type=float, help="核采样累计概率阈值")
-    parser.add_argument("--inner-updates", type=int, help="每轮采样后遍历全部决策的次数")
-    parser.add_argument("--minibatch-size", type=int, help="每次更新使用的决策数")
-    parser.add_argument("--warmup-steps", type=int, help="学习率预热步数")
-    parser.add_argument("--clip-low", type=float, help="策略概率比的下界裁剪幅度")
-    parser.add_argument("--clip-high", type=float, help="策略概率比的上界裁剪幅度")
-    parser.add_argument("--kl-coefficient", type=float, help="KL 惩罚系数")
-    parser.add_argument("--greedy-guard-tolerance", type=float, help="回滚前允许的平均贪心 PPS 降幅")
-    parser.add_argument("--advantage-scale-floor-ratio", type=float, help="优势缩放的相对下限")
-    parser.add_argument("--advantage-clip", type=float, help="优势的对称裁剪上限")
-    args = parser.parse_args(argv)
-
-    from ccg_tensorboard.server import training_monitor
-
-    from . import grpo
-
-    with training_monitor("grpo", config=args.config):
-        grpo.run(checkpoint=checkpoint, **vars(args))
 
 
 def run_download(argv: list[str]) -> None:
@@ -261,13 +228,13 @@ def run_download(argv: list[str]) -> None:
     destination.add_argument("--output", "-o", help="输出文件路径")
     destination.add_argument("--output-dir", default="data", help="输出目录 (默认 data/)")
 
-    batch_cmd = sub.add_parser("batch", help="国服十档训练下载，并自动补充美服高分验证数据")
+    batch_cmd = sub.add_parser("batch", help="按十个百分位档批量下载国服日志")
     target = batch_cmd.add_mutually_exclusive_group(required=True)
     target.add_argument("target", nargs="?", help="配置中的副本代号，单战斗 Zone 也可输入 Zone ID")
     target.add_argument("--encounter", "-e", type=int, help="Encounter ID，需指定 --output")
     batch_cmd.add_argument("--spec-name", help="职业名，默认采用当前项目职业")
     batch_cmd.add_argument("--count", type=int, default=200,
-                            help="国服训练目标份数，自动均分十档；美服验证目标按 config/fflogs_scraper/batch.yaml 比例计算")
+                            help="国服日志目标份数，自动均分十档")
     batch_cmd.add_argument("--partition", type=int, default=None,
                            help="API 排名分区 ID；不指定时使用 API 默认分区")
     batch_cmd.add_argument("--bracket", "-b", type=int, default=0,
@@ -278,7 +245,7 @@ def run_download(argv: list[str]) -> None:
     batch_cmd.add_argument("--max-pages", type=int, default=10,
                            help="所选分区最多查询的角色榜单页数 (默认 10)")
     batch_cmd.add_argument("--output", "-o", type=Path,
-                            help="训练副本目录，必须指向 raw/<副本>；验证写入 raw/VAL/<副本>")
+                            help="下载输出目录，必须指向 raw/<副本>")
 
     for command in (single, batch_cmd):
         command.add_argument("--mode", "-m", choices=["default", "events-only", "damage-only"],
@@ -296,7 +263,7 @@ def run_download(argv: list[str]) -> None:
 def run_conversion(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh --action convert",
-        description="编译 FFLogs JSON 缓存。省略输入时按训练和验证配额选取文件。",
+        description="编译 FFLogs JSON 缓存。省略输入时按训练配额选取文件。",
     )
     parser.add_argument("inputs", nargs="*", help="FFLogs JSON 文件或目录，省略时读取模型 YAML 的 raw_data_dir")
     parser.add_argument("--job-tag", help="用于解析动作的职业标签")
@@ -314,41 +281,10 @@ def run_conversion(argv: list[str]) -> None:
     convert.run(args, parser)
 
 
-def run_graph_export(argv: list[str], *, checkpoint: Path | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action export graph", description="导出并验证固定容量 ONNX policy", epilog=CHECKPOINT_HELP)
-    parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--deployment-profile", type=Path, help="默认按 checkpoint 职业读取内置部署画像")
-    parser.add_argument("--opset", type=int)
-    parser.add_argument("--precision", help="导出精度（bf16、float32、float16）")
-    parser.add_argument("--ort-provider", help="临时覆盖根目录 .env 中的共用 ORT Provider")
-    parser.add_argument("--validation-devices", help="临时覆盖根目录 .env，例如 cpu,cuda")
-    parser.add_argument("--overwrite", action=argparse.BooleanOptionalAction)
-    args = parser.parse_args(argv)
-
-    from . import export
-
-    return export.run("graph", checkpoint=checkpoint, **vars(args))
-
-
-def run_export(argv: list[str], *, checkpoint: Path | None = None) -> int:
-    if argv and argv[0] == "graph":
-        return run_graph_export(argv[1:], checkpoint=checkpoint)
-    parser = argparse.ArgumentParser(
-        prog="./ffxiv_ccg.sh --action export", description="执行 ONNX 导出和发布校验",
-        epilog=CHECKPOINT_HELP + "单独导出 ONNX 图可运行 %(prog)s graph --help 查看参数。",
-    )
-    parser.add_argument("action", choices=("all", "env", "empty-parity", "scene-parity", "verify", "run"))
-    args = parser.parse_args(argv)
-
-    from . import export
-
-    return export.run(args.action, checkpoint=checkpoint)
-
-
 def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
     parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action analysis", description="生成模型科研分析 PNG", epilog=CHECKPOINT_HELP)
     parser.add_argument("--model-config", type=Path, default=None, help="模型 YAML，默认读取根目录 .env")
-    parser.add_argument("--raw-json", type=Path, default=None, help="参考 JSON，优先读取 MODEL_ANALYSIS_SCENE_JSON，否则选择已有有效缓存（优先 90-100）")
+    parser.add_argument("--raw-json", type=Path, required=True, help="调用方指定的参考战斗 JSON")
     parser.add_argument("--output", type=Path, default=Path("artifacts/model_analysis"))
     parser.add_argument("--max-samples", type=int, default=256, help="用于分析的样本数，<=0 表示整份 compiled cache")
     parser.add_argument("--max-tokens", type=int, default=20000, help="每层最多保留的有效 token 数")
@@ -401,67 +337,6 @@ def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
         print(path)
 
 
-def run_replay(argv: list[str], *, checkpoint: Path | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action replay", description="使用状态机和 checkpoint 执行模型自回归回放", epilog=CHECKPOINT_HELP)
-    parser.add_argument("--backend", choices=("pytorch", "onnxruntime"))
-    parser.add_argument("--onnx-package", type=Path)
-    parser.add_argument("--ort-provider")
-    parser.add_argument(
-        "--parity-onnx-package",
-        type=Path,
-        help="用同一状态机轨迹双跑 PyTorch/ORT，并输出 parity JSON",
-    )
-    parser.add_argument("--parity-output", type=Path)
-    parser.add_argument(
-        "--parity-tolerance",
-        type=float,
-        help="raw logits 最大绝对误差，默认按 manifest 精度选择",
-    )
-    parser.add_argument("--output", type=Path)
-    parser.add_argument("--scene-json", type=Path)
-    parser.add_argument("--scenes", type=Path, nargs="+", help="多个场景共用状态机引擎和模型，按输入顺序生成报告")
-    parser.add_argument("--workers", type=int, help="最大同时回放队列数，默认读取 .env")
-    parser.add_argument("--scene-mode", choices=("cache", "empty"))
-    parser.add_argument("--scene-sample", type=int)
-    parser.add_argument("--max-steps", type=int)
-    parser.add_argument("--max-gcds", type=int)
-    parser.add_argument("--top-k", type=int)
-    parser.add_argument("--top-p", type=float)
-    parser.add_argument("--temperature", type=float)
-    parser.add_argument("--max-history", type=int)
-    parser.add_argument(
-        "--history-ablation",
-        type=int,
-        nargs="+",
-        metavar="N",
-        help="先生成完整轨迹，再在相同决策点分别只保留最近 N 条历史",
-    )
-    parser.add_argument("--device", choices=("cpu", "cuda"))
-    parser.add_argument(
-        "--precision",
-        help=(
-            "PyTorch 回放权重精度（bf16、float32、float16），可用 --device cpu --precision float32 "
-            "显式分析 BF16 checkpoint，ONNX 精度仍以 manifest 为准"
-        ),
-    )
-    parser.add_argument(
-        "--use-kv-cache",
-        action=argparse.BooleanOptionalAction,
-        help="PyTorch 可开启模型内部 KV cache，ONNX Runtime v1 必须关闭",
-    )
-    args = parser.parse_args(argv)
-    if args.workers is not None and args.workers < 1:
-        parser.error("--workers 必须是正整数")
-    if args.scenes and args.scene_json:
-        parser.error("--scenes 不能与 --scene-json 一起使用")
-    if args.history_ablation and args.parity_onnx_package:
-        parser.error("parity 不能与历史消融一起使用")
-
-    from . import replay
-
-    replay.run(args, checkpoint=checkpoint)
-
-
 def run_tensorboard(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh --action tensorboard",
@@ -472,7 +347,6 @@ def run_tensorboard(argv: list[str]) -> int:
     parser.add_argument("--background", action="store_true", help="后台启动并等待网页就绪")
     parser.add_argument("--open-browser", action="store_true", help="后台启动就绪后打开浏览器")
     parser.add_argument("--if-enabled", action="store_true", help="仅在训练配置启用 TensorBoard 时启动")
-    parser.add_argument("--scope", choices=("bc", "grpo"), default="bc", help="选择 BC 或 GRPO 训练配置")
     args = parser.parse_args(argv)
 
     from ccg_tensorboard import server
@@ -507,21 +381,17 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             print("已取消操作。")
             return 0
         checkpoint = selected.path
-    if action == "export":
-        status = run_export(action_args or ["all"], checkpoint=checkpoint)
-        if status == 2:
-            raise RuntimeError("ONNX 图已导出，但 PT/ORT parity 门禁未通过，请检查 parity JSON 和 release_report.json。")
-        return status
-    if action in {"analysis", "replay"}:
-        run = run_analysis if action == "analysis" else run_replay
-        run(action_args or [], checkpoint=checkpoint)
+    if action == "analysis":
+        if interactive and not action_args:
+            source = input("请输入参考战斗 JSON 路径（直接回车取消）：").strip()
+            if not source:
+                return 0
+            action_args = ["--raw-json", source]
+        run_analysis(action_args or [], checkpoint=checkpoint)
         return 0
 
     if action in {"train", "resume"}:
         run_bc(action_args or [], resume=action == "resume", checkpoint=checkpoint, interactive=interactive)
-        return 0
-    if action == "grpo":
-        run_grpo(action_args or [], checkpoint=checkpoint)
         return 0
     raise ValueError(f"未知操作：{action}")
 
@@ -529,7 +399,7 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、convert、train、resume、grpo、export、analysis、replay 或 tensorboard 的参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、convert、train、resume、analysis 或 tensorboard 的参数。",
     )
     parser.add_argument("--action", default="menu", help=", ".join(ACTIONS))
     parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")

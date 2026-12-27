@@ -8,7 +8,7 @@ training:
   # ------------------------------
 
   # 只控制 BC 预训练；事件写入 output_dir 父目录/<model_variant>_tensorboard/<run_name>-<timestamp>/。
-  # 按记录区间写样本加权训练指标，验证 PPS 按轮记录。
+  # 按记录区间和逐轮写样本加权训练指标。
   tensorboard:
     enabled: true
     log_every_steps: 50
@@ -20,28 +20,20 @@ training:
     max_histogram_values: 4096
     # 输入技能 embedding 与独立输出头，排除 padding，初始和每 N 轮保存。
     embedding_every_epochs: 1
-    # 验证混淆矩阵覆盖全部样本；PR 曲线采用有界确定性采样。
-    pr_curves: true
-    pr_curve_max_samples: 4096
 
   # ------------------------------
   # 训练运行参数
   # ------------------------------
 
-  # 训练和验证每批的密集窗口数。训练打乱窗口，验证保留原始顺序，准确率按决策统计。
+  # 每批的密集窗口数，训练打乱窗口，准确率按决策统计。
   batch_size: 8
 
   # 最大训练轮数。
   max_epochs: 24
 
   # 训练输入 JSON 文件数上限；null 表示使用模型输入目录下全部有效文件。
-  # 训练与验证各自按副本均分，余数按副本名排序分配。训练再在副本内均分到已有百分位区间。
+  # 先按副本均分，余数按副本名排序分配，再在副本内均分到已有百分位区间。
   max_files: 6600
-
-  # 训练阶段：从 .cache/VAL/<副本>/ 的有效 compiled PT 中总共消费多少份验证数据。
-  # 与下载器 batch.yaml 的 validation_ratio 独立；该比例只决定每个副本准备多少 VAL。
-  # 各副本均分；某副本不足时只在该副本内补位，仍不足则拒绝启动训练。
-  validation_files: 110
 
   # 数据采样、历史增强和模型初始化使用的随机种子。
   seed: 42
@@ -49,10 +41,10 @@ training:
   # BC 使用 FP32 参数与梯度，前向仍按模型 precision 执行；切换后需开始新训练。
   fp32_gradients: true
 
-  # 训练时释放 FFN 中间激活，并在反向传播时重算；验证和推理不启用。
+  # 训练时释放 FFN 中间激活，并在反向传播时重算。
   activation_checkpoint_ffn: false
 
-  # 训练时释放 Attention 中间激活，并在反向传播时重算；验证和推理不启用。
+  # 训练时释放 Attention 中间激活，并在反向传播时重算。
   activation_checkpoint_attention: false
 
   # Attention 重算粒度：false 只重算 SDPA；true 整块 attention（含 Q/K/V 投影与
@@ -106,13 +98,6 @@ training:
     # 不预热时从峰值开始。两级预测按 2:1 分配总权重。
     peak_weight: 0.3
     final_weight: 0.1
-
-  # 按每秒平均威力（PPS）评估，真实副本按战斗时长回放，木桩按指定秒数回放。
-  pps:
-    enabled: true
-    duration_seconds: 300.0
-    # 验证 PPS 除以此值后，与 Top-1 准确率取均值作为主评分。
-    normalization: 400.0
 
   # 连续重复动作的 soft penalty；只降低动作 logit，不改变状态机合法性。
   repetition:

@@ -11,7 +11,7 @@ from ccg_kernels.pytorch.backend import Sampler
 
 
 class WindowBatchSampler(Sampler[list[range]]):
-    """按整场打乱自然窗口，跨分片凑齐训练批次；验证仍按原始决策顺序读取。"""
+    """按整场和场内窗口洗牌，跨分片凑齐训练批次。"""
 
     def __init__(
         self,
@@ -19,7 +19,6 @@ class WindowBatchSampler(Sampler[list[range]]):
         *,
         batch_size: int,
         seed: int = 0,
-        shuffle: bool = False,
     ):
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1")
@@ -30,7 +29,6 @@ class WindowBatchSampler(Sampler[list[range]]):
             raise ValueError("groups must not contain empty groups")
         self._batch_size = int(batch_size)
         self._seed = int(seed)
-        self._shuffle = bool(shuffle)
         self._iteration = 0
 
     def set_epoch(self, epoch: int) -> None:
@@ -41,15 +39,13 @@ class WindowBatchSampler(Sampler[list[range]]):
         rng = random.Random(self._seed + self._iteration)
         self._iteration += 1
         groups = list(self._groups)
-        if self._shuffle:
-            rng.shuffle(groups)
+        rng.shuffle(groups)
 
         def windows():
             for group in groups:
-                if self._shuffle:
-                    group = list(group)
-                    rng.shuffle(group)
-                yield from group
+                shuffled = list(group)
+                rng.shuffle(shuffled)
+                yield from shuffled
 
         yield from map(list, batched(windows(), self._batch_size))
 
@@ -62,7 +58,6 @@ def build_batch_sampler(
     *,
     batch_size: int,
     seed: int,
-    shuffle: bool,
 ):
     groups = dataset.supervision_windows()
     if not groups:
@@ -71,5 +66,4 @@ def build_batch_sampler(
         groups,
         batch_size=batch_size,
         seed=seed,
-        shuffle=shuffle,
     )

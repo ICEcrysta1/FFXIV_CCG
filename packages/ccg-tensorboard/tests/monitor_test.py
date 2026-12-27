@@ -11,7 +11,6 @@ from ccg_kernels.pytorch.tensorboard import resolve_summary_writer
 from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
 from ccg_models.repetition import prepare_repetition_penalty
-from ccg_tensorboard.labels import tensorboard_tag
 from ccg_tensorboard.monitor import TensorBoardMonitor
 from ccg_tensorboard.writer import write_scalar_metrics
 from google.protobuf import text_format
@@ -47,26 +46,19 @@ def test_real_event_files_activate_supported_panels_and_projector(tmp_path):
     logits.sum().backward()
     monitor.log_gradients(1, grad_norm=torch.tensor(0.3))
     monitor.log_step(logits, global_step=1, labels=batch["label_index"])
-    monitor.begin_validation()
-    monitor.update_validation(torch.tensor([[3., 1.], [2., 1.], [0., 4.]]), torch.tensor([0, 1, 1]))
-    monitor.end_validation(global_step=2)
     monitor.log_epoch(global_step=2)
-    monitor.finish({"validation/top1_accuracy": 2 / 3}, global_step=2)
-    monitor.finish({"validation/top1_accuracy": 0}, global_step=3)
+    monitor.finish({"train/epoch/top1_accuracy": 2 / 3}, global_step=2)
+    monitor.finish({"train/epoch/top1_accuracy": 0}, global_step=3)
     writer.close()
     events = EventAccumulator(str(tmp_path)).Reload()
     tags = events.Tags()
     assert tags["graph"] is True
     assert "参数/输出动作头/权重（output_head.weight）" in tags["histograms"]
     assert "梯度/输出动作头/权重（output_head.weight）" in tags["distributions"]
-    assert "验证/动作混淆矩阵（按真实动作归一化）" in tags["images"]
     assert "运行信息/配置/text_summary" in tags["tensors"]
-    assert "验证/动作/first/精确率与召回率曲线" in tags["tensors"]
     assert "custom_scalars__config__" in tags["tensors"]
-    assert events.Scalars("验证/动作/second/召回率")[0].value == pytest.approx(0.5)
-    assert events.Scalars("验证/动作/first/精确率")[0].value == pytest.approx(0.5)
-    assert len(events.Scalars("验证/Top-1准确率")) == 1
-    assert events.Scalars("验证/Top-1准确率")[0].step == 2
+    assert len(events.Scalars("训练/每轮/Top-1准确率")) == 1
+    assert events.Scalars("训练/每轮/Top-1准确率")[0].step == 2
     plugin_tags = {tag for tag, metadata in events.summary_metadata.items() if metadata.plugin_data.plugin_name == "hparams"}
     assert "_hparams_/experiment" in plugin_tags
     assert "_hparams_/session_start_info" in plugin_tags
@@ -85,29 +77,6 @@ def test_real_event_files_activate_supported_panels_and_projector(tmp_path):
     output_metadata = next(path for path in metadata_files if "输出动作头" in str(path) and "00000" in str(path)).read_text(encoding="utf-8").splitlines()
     assert output_metadata[1:] == ["first\t102\t2\tgcd", "second\t101\t1\togcd"]
     assert all(path.name.isdigit() for path in tmp_path.iterdir() if path.is_dir())
-
-
-@pytest.mark.filterwarnings("error:Glyph .* missing from font")
-def test_validation_figure_falls_back_without_cjk_fonts(tmp_path, monkeypatch):
-    from matplotlib import font_manager, rcParams
-
-    # 仅保留 Matplotlib 自带字体，稳定复现 Linux 未安装中文字体的环境。
-    monkeypatch.setattr(font_manager.fontManager, "ttflist", [
-        font for font in font_manager.fontManager.ttflist if font.name == "DejaVu Sans"
-    ])
-    font_family = list(rcParams["font.family"])
-    with SummaryWriter(str(tmp_path)) as writer:
-        monitor = TensorBoardMonitor(writer, TensorBoardConfig(enabled=True), model=_model())
-        monitor.update_validation(torch.tensor([[3., 1.], [0., 4.]]), torch.tensor([0, 1]))
-        monitor.end_validation(global_step=2)
-
-    events = EventAccumulator(str(tmp_path)).Reload()
-    image = events.Images(tensorboard_tag("validation/confusion_matrix"))[0]
-    assert image.step == 2
-    assert image.width > 0 and image.height > 0
-    assert image.encoded_image_string.startswith(b"\x89PNG\r\n\x1a\n")
-    assert tensorboard_tag("validation/actions/first") in events.Tags()["tensors"]
-    assert rcParams["font.family"] == font_family
 
 
 def test_histograms_are_bounded_finite_and_deterministic():
@@ -130,26 +99,6 @@ def test_histograms_are_bounded_finite_and_deterministic():
     torch.testing.assert_close(torch.get_rng_state(), rng)
 
 
-def test_validation_reservoir_is_bounded_batch_invariant_and_covers_all_confusion_samples():
-    config = TensorBoardConfig(enabled=True, pr_curve_max_samples=7)
-    model = _model()
-    one = TensorBoardMonitor(object(), config, model=model)
-    many = TensorBoardMonitor(object(), config, model=model)
-    logits = torch.arange(120).reshape(60, 2).float()
-    labels = torch.arange(60) % 2
-    rng = torch.get_rng_state().clone()
-    one.update_validation(logits, labels)
-    for start in range(0, 60, 3):
-        many.update_validation(logits[start:start + 3], labels[start:start + 3])
-        assert many._pr_labels.numel() <= 7
-    assert int(one._confusion.sum()) == int(many._confusion.sum()) == 60
-    torch.testing.assert_close(one._pr_priorities, many._pr_priorities)
-    torch.testing.assert_close(one._pr_labels, many._pr_labels)
-    torch.testing.assert_close(one._pr_probs, many._pr_probs)
-    torch.testing.assert_close(torch.get_rng_state(), rng)
-    assert one._pr_priorities.numel() == 7
-
-
 def test_disabled_monitor_does_not_forward_or_touch_writer():
     class Writer:
         def __getattr__(self, name):
@@ -162,31 +111,7 @@ def test_disabled_monitor_does_not_forward_or_touch_writer():
     monitor.log_step(torch.zeros(1, 2), global_step=1)
     monitor.log_gradients(1)
     monitor.log_epoch(global_step=1)
-    monitor.update_validation(torch.zeros(1, 2), torch.zeros(1, dtype=torch.long))
-    monitor.end_validation(global_step=1)
     monitor.finish({"loss": 1}, global_step=1)
-
-
-def test_validation_rejects_invalid_rows_explicitly_and_empty_round_is_visible():
-    class Writer:
-        def __init__(self):
-            self.scalars = {}
-
-        def add_scalar(self, tag, value, step):
-            self.scalars[tag] = value
-
-    writer = Writer()
-    monitor = TensorBoardMonitor(writer, TensorBoardConfig(enabled=True), model=_model())
-    monitor.update_validation(torch.tensor([[float("nan"), 0.], [0., 1.]]), torch.tensor([0, 5]))
-    monitor.end_validation(global_step=2)
-    assert writer.scalars["验证/有效诊断样本数"] == 0
-    assert writer.scalars["验证/拒绝诊断样本数"] == 2
-    assert not any(tag.endswith("/召回率") for tag in writer.scalars)
-    monitor.begin_validation()
-    monitor.update_validation(torch.tensor([[1., 0.]]), torch.tensor([0]))
-    monitor.end_validation(global_step=3)
-    assert writer.scalars["验证/有效诊断样本数"] == 1
-    assert writer.scalars["验证/拒绝诊断样本数"] == 0
 
 
 def test_resumed_embedding_uses_actual_step_and_skips_unchanged_step(tmp_path):
@@ -223,26 +148,21 @@ def test_layer_labels_follow_actual_model_and_keep_unique_parameter_paths(tmp_pa
     assert not any(f"编码器第{n_layers + 1}层/" in tag for tag in gradients)
 
 
-@pytest.mark.parametrize(("stage", "mtp_depth", "pps_enabled"), [
-    ("bc", 0, True), ("bc", 3, False), ("grpo", 0, True),
+@pytest.mark.parametrize(("stage", "mtp_depth"), [
+    ("bc", 0), ("bc", 3), ("grpo", 0),
 ])
-def test_custom_scalar_layout_references_real_chinese_events(tmp_path, stage, mtp_depth, pps_enabled):
+def test_custom_scalar_layout_references_real_chinese_events(tmp_path, stage, mtp_depth):
     groups = ({
         "grpo/update": {"loss": 1., "policy_loss": 0.5, "kl": 0.1, "learning_rate": 0.01, "next_learning_rate": 0.005},
-        "grpo/iteration": {"greedy_pps_before": 100., "greedy_pps_after": 110.},
     } if stage == "grpo" else {
-        "train/step": {"loss": 1., "top1_accuracy": 0.5, "learning_rate": 0.01},
-        "train/epoch": {"loss": 1.},
-        "validation": {"loss": 1., "top1_accuracy": 0.5, "top3_accuracy": 1.},
+        "train/step": {"loss": 1., "top1_accuracy": 0.5, "top3_accuracy": 1., "learning_rate": 0.01},
+        "train/epoch": {"loss": 1., "top1_accuracy": 0.5, "top3_accuracy": 1.},
     })
     metadata = {"stage": stage} if stage == "grpo" else {}
     if stage == "bc":
         metadata["training"] = {
             "mtp": {"enabled": bool(mtp_depth), "depth": mtp_depth or 2},
-            "pps": {"enabled": pps_enabled},
         }
-        if pps_enabled:
-            groups["validation"].update(val_pps=100., none_pps=110.)
         for metrics in groups.values():
             metrics.update(gcd_top1_accuracy=0.7, ogcd_top1_accuracy=0.5)
             for level in range(1, mtp_depth + 1):
@@ -257,7 +177,6 @@ def test_custom_scalar_layout_references_real_chinese_events(tmp_path, stage, mt
     assert layout.category[0].title == ("GRPO训练" if stage == "grpo" else "行为克隆训练")
     titles = {chart.title for chart in layout.category[0].chart}
     assert titles >= {"损失", "学习率"}
-    assert ("回放PPS" in titles) == pps_enabled
     if stage == "bc":
         assert titles >= {"GCD Top-1准确率", "oGCD Top-1准确率"}
     assert {title for title in titles if title.startswith("MTP")} == {
@@ -266,8 +185,7 @@ def test_custom_scalar_layout_references_real_chinese_events(tmp_path, stage, mt
     for category in layout.category:
         for chart in category.chart:
             if chart.title.startswith("MTP"):
-                assert len(chart.multiline.tag) == 6
-                assert sum(tag.startswith("验证/") for tag in chart.multiline.tag) == 2
+                assert len(chart.multiline.tag) == 4
             for tag in chart.multiline.tag:
                 assert tag in events.Tags()["scalars"]
                 assert events.Scalars(tag)[0].step == 17

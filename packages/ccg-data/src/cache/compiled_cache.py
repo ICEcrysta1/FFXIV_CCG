@@ -376,7 +376,7 @@ class CompiledCacheReader:
     def base_gcd(self) -> float:
         value = self._timeline.get("base_gcd")
         if type(value) is not float or not math.isfinite(value) or value <= 0.0:
-            raise ValueError("validation PPS requires a positive FP64 base GCD in the cache timeline")
+            raise ValueError("cache timeline requires a positive FP64 base GCD")
         return value
 
     def scene_tokens(self, sample_idx: int, *, float_dtype, int_dtype):
