@@ -58,6 +58,8 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 
 `ccg-models-inference` 通过 `ccg_models_inference.policy.PolicyInference` 加载一次 PyTorch checkpoint，反复接收已编码的张量批次并返回模型设备上的动作 logits。
 
+用 `./ffxiv_ccg.sh --action benchmark --checkpoint <权重路径>` 运行 `ccg-benchmark`。场景为包内 JSON，类别权重由包内 YAML 管理。综合 PPCD 先求各类别的场景均值，再按类别权重汇总。
+
 修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
 
 Windows 的 `.venv` 无法在 Linux 中复用，需要在 Linux 重新运行 `./setup.sh`。
@@ -73,7 +75,7 @@ Windows 的 `.venv` 无法在 Linux 中复用，需要在 Linux 重新运行 `./
 
 运行 `./ffxiv_ccg.sh --action convert` 按训练配额准备缓存。缓存按相对目录和文件名定位，可[整体迁移](./docs/命令行使用说明.md#2-训练文件转换)。BC 续训按当前配置选择数据，允许调整文件数。要转换指定目录下的全部 `.json.br` 文件，可运行 `./ffxiv_ccg.sh --action convert data/human/job/black_mage/raw`。
 
-BC 按每轮训练交叉熵最低更新 `best.pt`。算法、数据语义和训练参数以 YAML 为准，根目录 `.env` 管理本机配置。优化器由 `optimizer.yaml` 的 `optimizers.bc` 配置。
+BC 每轮训练后运行默认 Benchmark 中适用于当前职业的全部合成场景，按清单权重汇总 PPCD，保留最高分的权重为 `best.pt`。交叉熵仍用于训练并记录到 TensorBoard。算法、数据语义和训练参数以 YAML 为准，根目录 `.env` 管理本机配置。优化器由 `optimizer.yaml` 的 `optimizers.bc` 配置。
 
 `ccg-tensorboard` 提供本机 TensorBoard 服务。运行 `./ffxiv_ccg.sh --action tensorboard` 可手动启动，端口由 `.env` 的 `TENSORBOARD_PORT` 指定。手动启动的后台服务需自行关闭。
 
@@ -83,7 +85,7 @@ BC 训练和恢复训练按 `training.yaml` 中的 `training.tensorboard.enabled
 
 | 面板 | 数据与用途 |
 |---|---|
-| Scalars / Custom Scalars | 记录区间的样本加权损失、整体准确率、GCD 和 oGCD Top-1、启用的各级 MTP Top-1 和 Top-3、实际更新学习率、梯度范数。步号为累计优化器更新次数 |
+| Scalars / Custom Scalars | 记录区间的样本加权损失、整体准确率、GCD 和 oGCD Top-1、启用的各级 MTP Top-1 和 Top-3、实际更新学习率、梯度范数，以及每轮的 Benchmark 综合 PPCD。步号为累计优化器更新次数 |
 | Graphs | 首个真实编码样本的 eval 前向结构图，仅代表该样本的形状与分支 |
 | Histograms / Distributions | 权重、未缩放梯度、logits 与概率 |
 | Projector | 分别展示输入技能 embedding 和独立输出动作头，带动作名、raw id、vocab id 和 GCD 类型，排除 padding 行 |

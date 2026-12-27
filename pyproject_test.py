@@ -26,6 +26,7 @@ MODEL_BACKENDS = {"ccg_kernels"}
     "ccg_contracts.policy_actions",
     "ccg_contracts.repetition",
     "ccg_models_inference",
+    "ccg_benchmark",
     "ccg_contracts.tensorboard",
     "ccg_contracts.output",
     "ccg_contracts.scene",

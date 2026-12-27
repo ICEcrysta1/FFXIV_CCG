@@ -4,7 +4,11 @@
 
 `packages/ccg-training/` 负责行为克隆训练与续训，包括优化器装配和指标累积。
 
-BC 续训恢复 checkpoint 的优化器状态和调度步数。基础学习率默认沿用 checkpoint，显式传入 `--lr` 时使用指定值。权重衰减取当前训练配置的 `weight_decay`。每轮保存 checkpoint，并按当轮训练交叉熵最低更新 `best.pt`。
+BC 续训恢复 checkpoint 的优化器状态和调度步数。基础学习率默认沿用 checkpoint，显式传入 `--lr` 时使用指定值。权重衰减取当前训练配置的 `weight_decay`。
+
+每轮训练后运行 `ccg-benchmark` 默认套件中适用于当前职业的全部场景，按 YAML 的类别权重汇总 PPCD，并将最高分对应的权重保存为 `best.pt`。TensorBoard 同时记录训练交叉熵和每轮 `benchmark/ppcd`。续训沿用与当前套件、设备类型、推理精度和合批大小匹配的成绩，缺少匹配成绩时重新评分。更换输出目录时以续训来源建立首个最佳成绩。
+
+根目录 `.env` 的 `BENCHMARK_BATCH_SIZE` 控制同一模型每次前向合批的场景数，默认 1。各场景保持独立战斗队列，按清单顺序汇总评分。
 
 ## 目录与职责
 
@@ -22,7 +26,7 @@ FFXIV_CCG/
     │   │   ├── epochs.py                             训练单轮循环、批次编码、反向传播和优化器更新，累计交叉熵、各技能组准确率及 MTP 指标
     │   │   ├── loss.py                               计算等权交叉熵，组合可选技能价值偏好和按训练步加权的 MTP
     │   │   ├── progress.py                           异步展示每秒批次、有效决策数、剩余时间和训练指标
-    │   │   └── trainer.py                            初始化模型和分层精度，安排编译预热、监控和每轮 checkpoint 保存，装配或恢复 MTP，按已完成步数和剩余批次调度学习率与 MTP 权重
+    │   │   └── trainer.py                            初始化模型和分层精度，装配或恢复 MTP，调度学习率与 MTP 权重，每轮运行 Benchmark 并保存 checkpoint
     │   ├── diagnostics.py                            记录窗口与决策数量、输入编码、注意力、FFN、反向传播和优化器各阶段的显存与耗时
     │   ├── metrics.py                                在设备端累积按样本加权的指标和按各自分母统计的分组指标，汇报时集中读取
     │   └── optimizer.py                              按模型参数及共享关系划分 Muon 和 AdamW 参数组，调用算子包构建优化器

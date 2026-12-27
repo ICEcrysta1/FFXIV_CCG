@@ -5,10 +5,17 @@ from __future__ import annotations
 import logging
 import math
 import random
+from collections.abc import Mapping
 from dataclasses import asdict, replace
 from functools import partial
 from pathlib import Path
 
+from ccg_benchmark.evaluation import (
+    benchmark_fingerprint,
+    evaluate,
+    resolve_benchmark_batch_size,
+)
+from ccg_benchmark.suite import load_suite
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.game import resolve_registered_job_tags
 from ccg_contracts.training import MTPConfig, RunConfig
@@ -21,6 +28,7 @@ from ccg_kernels.pytorch.precision import load_tensor_dtypes, model_dtype
 from ccg_models.input_contract import ModelInputContract
 from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
+from ccg_models_inference.policy import PolicyInference
 from ccg_tensorboard.monitor import TensorBoardMonitor
 from ccg_tensorboard.writer import (
     close_tensorboard_writer,
@@ -33,7 +41,7 @@ from ..optimizer import build_optimizer
 from .checkpoint import (
     _TRAINING_SUPERVISION,
     _load_resume_checkpoint,
-    _restore_best_train_ce,
+    _restore_best_benchmark,
     _restore_rng_state,
     _save_checkpoint,
     _validate_resume_checkpoint,
@@ -128,6 +136,26 @@ def run_training(
     # 输入投影与 HC 保留 FP32；主干与输出头沿用既有参数和梯度精度。
     parameter_dtype = model_dtype(config.parameter_precision)
     set_parameter_dtype(model, parameter_dtype)
+    suite = load_suite()
+    benchmark_batch_size = resolve_benchmark_batch_size()
+    policy = PolicyInference.from_model(
+        model, data_spec=data_spec, input_contract=input_contract, precision=config.precision,
+    )
+    suite_fingerprint = benchmark_fingerprint(
+        suite, device=policy.input_device.type, precision=policy.precision, batch_size=benchmark_batch_size,
+    )
+
+    def score_benchmark() -> float:
+        was_training = model.training
+        model.eval()
+        try:
+            ppcd = evaluate(policy, suite, batch_size=benchmark_batch_size).ppcd
+        finally:
+            model.train(was_training)
+        if not math.isfinite(ppcd) or ppcd < 0:
+            raise ValueError(f"invalid Benchmark PPCD: {ppcd}")
+        return ppcd
+
     if resume_checkpoint is not None:
         model.load_state_dict(resume_checkpoint["model_state_dict"])
     if config.mtp.enabled:
@@ -217,14 +245,29 @@ def run_training(
     try:
         if tensorboard_writer is not None:
             logger.info("TensorBoard events: %s", tensorboard_writer.log_dir)
-        best_train_ce: float | None = None
+        best_benchmark_ppcd: float | None = None
         start_epoch = resume_epoch + 1
         if resume_checkpoint is not None:
             sampler = getattr(train_loader, "batch_sampler", None)
             if isinstance(sampler, WindowBatchSampler):
                 sampler.set_epoch(resume_epoch)
-            best_train_ce = _restore_best_train_ce(resume_checkpoint, resume_path, config.output_dir / "best.pt")
             _restore_rng_state(resume_checkpoint)
+
+            def score_previous_best(checkpoint: Mapping[str, object]) -> float:
+                # 策略权重已在续训校验中与当前模型对齐，MTP 权重单独保存。
+                strict = not config.mtp.enabled
+                try:
+                    model.load_state_dict(checkpoint["model_state_dict"], strict=strict)
+                    return score_benchmark()
+                finally:
+                    model.load_state_dict(resume_checkpoint["model_state_dict"], strict=strict)
+
+            best_benchmark_ppcd = _restore_best_benchmark(
+                resume_checkpoint, resume_path, config.output_dir / "best.pt",
+                suite_fingerprint=suite_fingerprint,
+                evaluate_resume=score_benchmark, evaluate_best=score_previous_best,
+            )
+            logger.info("续训 Benchmark 综合 PPCD 基线 %.2f", best_benchmark_ppcd)
             logger.info(
                 "从 checkpoint=%s 的第 %d 轮继续训练，下一轮为 %d",
                 resume_path,
@@ -277,10 +320,15 @@ def run_training(
             )
             global_step = scheduler.last_epoch
             last_train_metrics = train_metrics
-            train_ce = train_metrics["cross_entropy_loss"]
-            improves_best = math.isfinite(train_ce) and (best_train_ce is None or train_ce < best_train_ce)
+            logger.info("第 %d/%d 轮开始运行 Benchmark v%d", epoch, config.max_epochs, suite.version)
+            benchmark_ppcd = score_benchmark()
+            improves_best = best_benchmark_ppcd is None or benchmark_ppcd > best_benchmark_ppcd
             if improves_best:
-                best_train_ce = train_ce
+                best_benchmark_ppcd = benchmark_ppcd
+            logger.info(
+                "第 %d/%d 轮 Benchmark 综合 PPCD %.2f，当前最高 %.2f",
+                epoch, config.max_epochs, benchmark_ppcd, best_benchmark_ppcd,
+            )
             epoch_name = f"epoch_{epoch:03d}.pt"
             best_names = ("best.pt",) if improves_best else ()
             if epoch == config.max_epochs:
@@ -299,7 +347,8 @@ def run_training(
                     train_metrics,
                     input_contract=input_contract,
                     scheduler=scheduler,
-                    best_train_cross_entropy_loss=best_train_ce,
+                    benchmark_ppcd=benchmark_ppcd,
+                    benchmark_suite_fingerprint=suite_fingerprint,
                 )
             if tensorboard_monitor is not None:
                 write_scalar_metrics(
@@ -308,11 +357,15 @@ def run_training(
                 write_scalar_metrics(
                     tensorboard_writer, {"index": epoch}, prefix="epoch", global_step=global_step,
                 )
+                write_scalar_metrics(
+                    tensorboard_writer, {"ppcd": benchmark_ppcd}, prefix="benchmark", global_step=global_step,
+                )
                 tensorboard_monitor.log_epoch(global_step=global_step)
 
         if tensorboard_monitor is not None:
             tensorboard_monitor.finish(
-                {f"train/epoch/{key}": value for key, value in last_train_metrics.items()},
+                {f"train/epoch/{key}": value for key, value in last_train_metrics.items()}
+                | {"benchmark/ppcd": benchmark_ppcd},
                 global_step=global_step,
             )
     except BaseException as training_error:
@@ -324,7 +377,7 @@ def run_training(
     close_tensorboard_writer(tensorboard_writer)
     return {
         "data_spec": data_spec,
-        "best_train_cross_entropy_loss": best_train_ce,
+        "best_benchmark_ppcd": best_benchmark_ppcd,
         "last_train_metrics": last_train_metrics,
         "output_dir": config.output_dir,
     }

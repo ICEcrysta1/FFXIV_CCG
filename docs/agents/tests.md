@@ -9,6 +9,10 @@
 ```text
 FFXIV_CCG/
 ├── packages/
+│   ├── ccg-benchmark/tests/
+│   │   ├── evaluation_test.py                        JSON 场景加载、PPCD 计算和类别权重汇总
+│   │   ├── inputs_test.py                            原生观测、场景窗口、历史裁剪和死亡标记编码
+│   │   └── rollout_test.py                           截止时刻、动作选择和伤害威力结算
 │   ├── ccg-cli/tests/
 │   │   ├── menu_test.py                              菜单分发、checkpoint 选择、跨配额续训、TensorBoard 启停和 Bash 入口帮助
 │   │   ├── convert_test.py                           转换命令独立解析数据配置、输入路径与选项、并发上限和空编译结果处理
@@ -223,12 +227,12 @@ FFXIV_CCG/
 │   │   └── server_test.py                            进程生命周期、监控配置和浏览器启动
 │   └── ccg-training/tests/
 │       ├── bc/
-│       │   ├── checkpoint_test.py                    模型输入和优化器兼容性、跨配额续训、策略与 MTP 权重分离、指标和随机状态恢复
+│       │   ├── checkpoint_test.py                    模型输入和优化器兼容性、跨配额续训、策略与 MTP 权重分离、Benchmark 基线与随机状态恢复
 │       │   ├── config_test.py                        BC 参数、MTP 默认值和校验、技能价值偏好、优化器配置校验、训练精度和数据配额
 │       │   ├── dataloaders_test.py                   缓存装配、MTP 标签及跨战斗和历史重置的组批对照
 │       │   ├── epochs_test.py                        样本加权、梯度监控、GCD、oGCD 和 MTP 各级准确率及续训时的 MTP 权重和原始损失
 │       │   ├── loss_test.py                          交叉熵与技能价值偏好的加权和停用行为
-│       │   └── trainer_test.py                       训练与续训编排、续训首步学习率、MTP 权重调度端点、监控清理和训练交叉熵选优
+│       │   └── trainer_test.py                       训练与续训编排、续训首步学习率、MTP 权重调度端点、监控清理和 Benchmark 选优
 │       ├── diagnostics_test.py                       显存、耗时与批次诊断
 │       └── metrics_test.py                           设备端累积、集中读取和计算图释放
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import ccg_training.bc.checkpoint as checkpoint_module
 import pytest
+from ccg_benchmark.suite import BenchmarkSuite
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.optimizer import OptimizerConfig
 from ccg_contracts.policy import ModelConfig
@@ -25,6 +27,8 @@ from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.input_contract import ModelInputContract
 from ccg_training.bc import trainer
 from ccg_training.bc.checkpoint import _save_checkpoint, _validate_resume_checkpoint
+
+_BENCHMARK_SUITE = "test-suite-fingerprint"
 
 
 @pytest.fixture
@@ -377,6 +381,12 @@ def test_mtp_checkpoint_keeps_policy_loadable_and_resumes_training(
     dataset.skill_vocab = resume_context.dataset.skill_vocab
     metrics = resume_context.checkpoint["metrics"]
     monkeypatch.setattr(trainer, "build_dataloader", lambda *_a, **_kw: ([0], dataset))
+    monkeypatch.setattr(trainer, "load_suite", lambda: BenchmarkSuite(1, ()))
+    monkeypatch.setattr(trainer, "evaluate", lambda _policy, _suite, **_kwargs: SimpleNamespace(ppcd=650.0))
+    monkeypatch.setattr(
+        trainer.PolicyInference, "from_model",
+        lambda model, **_kwargs: SimpleNamespace(input_device=torch.device("cpu"), precision="float32"),
+    )
 
     def train_epoch(model, _loader, optimizer, scheduler, *_args, epoch, **_kwargs):
         if epoch == 1:
@@ -398,7 +408,9 @@ def test_mtp_checkpoint_keeps_policy_loadable_and_resumes_training(
     assert policy.state_dict().keys() == saved["model_state_dict"].keys()
     assert saved["mtp_state_dict"]
     assert saved["train_metrics"] == metrics
-    assert saved["best_train_cross_entropy_loss"] == metrics["cross_entropy_loss"]
+    assert saved["benchmark_ppcd"] == 650.0
+    assert saved["benchmark_suite_fingerprint"]
+    assert "best_train_cross_entropy_loss" not in saved
     trainer.run_training(
         replace(config, seed=config.seed + 1), **paths, device_name="cpu", max_epochs=2, resume_path=path,
     )
@@ -423,6 +435,8 @@ def test_checkpoint_records_forward_and_parameter_precision(
     _save_checkpoint(
         path, model, optimizer, 1, config, resume_context.data_spec, {},
         input_contract=resume_context.input_contract,
+        benchmark_ppcd=650.0,
+        benchmark_suite_fingerprint=_BENCHMARK_SUITE,
     )
     saved = safe_torch_load(path)
 
@@ -437,6 +451,8 @@ def test_checkpoint_records_forward_and_parameter_precision(
     assert saved["run_config"]["raw_data_dir"] == str(config.raw_data_dir)
     assert saved["run_config"]["output_dir"] == str(config.output_dir)
     assert saved["model_state_dict"]["weight"].dtype == dtype
+    assert saved["benchmark_ppcd"] == 650.0
+    assert saved["benchmark_suite_fingerprint"] == _BENCHMARK_SUITE
     assert "mtp_state_dict" not in saved
 
 
@@ -491,6 +507,8 @@ def test_checkpoint_exposes_job_tag_at_top_level(tmp_path):
         data_spec,
         {},
         input_contract=input_contract,
+        benchmark_ppcd=650.0,
+        benchmark_suite_fingerprint=_BENCHMARK_SUITE,
     )
     payload = safe_torch_load(checkpoint_path)
 
@@ -513,6 +531,8 @@ def test_checkpoint_save_rejects_missing_model_variant(tmp_path):
             None,
             {},
             input_contract=None,
+            benchmark_ppcd=650.0,
+            benchmark_suite_fingerprint=_BENCHMARK_SUITE,
         )
 
 
@@ -591,76 +611,114 @@ def test_run_training_rejects_resume_at_configured_epoch_limit(tmp_path, monkeyp
         )
 
 
-@pytest.mark.parametrize("previous", [None, True, -1, float("inf"), float("nan"), "0.3"])
-def test_restore_best_train_ce_requires_comparable_finite_metric(previous, tmp_path, resume_context):
-    checkpoint = {
-        **resume_context.checkpoint,
-        "model_state_dict": {"weight": torch.ones(2)},
-        "best_val_metrics": {"cross_entropy_loss": 0.01},
-        "best_train_cross_entropy_loss": previous,
-    }
-    best_path = tmp_path / "best.pt"
-    write_pt(best_path, {
-        **checkpoint,
-        "train_metrics": {"cross_entropy_loss": 0.3},
-        "best_train_cross_entropy_loss": 0.3,
-    })
-    resume_path = tmp_path / "epoch_001.pt"
-    assert checkpoint_module._restore_best_train_ce(checkpoint, resume_path, best_path) is None
-    checkpoint["best_train_cross_entropy_loss"] = 0.3
-    assert checkpoint_module._restore_best_train_ce(checkpoint, resume_path, best_path) == 0.3
-
-
-@pytest.mark.parametrize("payload", [
-    {"best_train_cross_entropy_loss": 0.3, "train_metrics": {"cross_entropy_loss": 0.5}},
-    {"best_train_cross_entropy_loss": 0.5, "train_metrics": {"cross_entropy_loss": 0.3}},
-    {"best_val_metrics": {"cross_entropy_loss": 0.3}},
-    None,
-])
-def test_restore_best_train_ce_rejects_invalid_best_checkpoint(payload, tmp_path, resume_context):
-    checkpoint = {
-        **resume_context.checkpoint,
-        "model_state_dict": {"weight": torch.ones(2)},
-        "best_train_cross_entropy_loss": 0.3,
-    }
-    best_path = tmp_path / "best.pt"
-    if payload is None:
-        best_path.write_bytes(b"incomplete checkpoint")
-    else:
-        write_pt(best_path, checkpoint | payload)
-    assert checkpoint_module._restore_best_train_ce(checkpoint, tmp_path / "epoch_001.pt", best_path) is None
-
-
-@pytest.mark.parametrize("same_output_directory", [True, False])
-@pytest.mark.parametrize("existing_best_ce", [0.2, 0.5])
-@pytest.mark.parametrize("resume_train_ce", [0.3, 0.4])
-def test_restore_best_train_ce_recovers_saved_best_epoch_only_in_its_output_directory(
-    tmp_path, resume_context, same_output_directory, existing_best_ce, resume_train_ce,
-):
-    output_dir = tmp_path if same_output_directory else tmp_path / "new-output"
-    resume_path = tmp_path / "epoch_002.pt"
-    best_path = output_dir / "best.pt"
-    checkpoint = {
+@pytest.fixture
+def benchmark_checkpoint(resume_context):
+    return {
         **resume_context.checkpoint,
         "epoch": 2,
         "model_state_dict": {"weight": torch.ones(2)},
-        "train_metrics": {"cross_entropy_loss": resume_train_ce},
-        "best_train_cross_entropy_loss": 0.3,
+        "train_metrics": {"cross_entropy_loss": 0.3},
+        "benchmark_ppcd": 650.0,
+        "benchmark_suite_fingerprint": _BENCHMARK_SUITE,
     }
-    write_pt(resume_path, checkpoint)
-    write_pt(best_path, {
-        **checkpoint,
+
+
+@pytest.mark.parametrize("incumbent_score", [640.0, 650.0, 660.0])
+def test_restore_best_benchmark_compares_scores_and_keeps_incumbent_on_ties(
+    tmp_path, benchmark_checkpoint, incumbent_score,
+):
+    best_path = tmp_path / "best.pt"
+    incumbent = benchmark_checkpoint | {
         "epoch": 1,
         "model_state_dict": {"weight": torch.zeros(2)},
-        "train_metrics": {"cross_entropy_loss": existing_best_ce},
-        "best_train_cross_entropy_loss": existing_best_ce,
-    })
+        "benchmark_ppcd": incumbent_score,
+    }
+    write_pt(best_path, incumbent)
+    no_evaluation = Mock(side_effect=AssertionError("已有同套件分数不应重复评估"))
 
-    restored = checkpoint_module._restore_best_train_ce(checkpoint, resume_path, best_path)
+    restored = checkpoint_module._restore_best_benchmark(
+        benchmark_checkpoint, tmp_path / "epoch_002.pt", best_path,
+        suite_fingerprint=_BENCHMARK_SUITE,
+        evaluate_resume=no_evaluation, evaluate_best=no_evaluation,
+    )
 
-    replaces_best = same_output_directory and resume_train_ce == 0.3 and existing_best_ce > 0.3
-    assert restored == (0.3 if replaces_best else existing_best_ce if same_output_directory else None)
-    assert safe_torch_load(best_path)["epoch"] == (2 if replaces_best else 1)
+    assert restored == max(650.0, incumbent_score)
+    saved = safe_torch_load(best_path)
+    assert saved["epoch"] == (2 if incumbent_score < 650.0 else 1)
+    assert saved["benchmark_ppcd"] == restored
+    no_evaluation.assert_not_called()
+
+
+@pytest.mark.parametrize("refreshed_best, expected_epoch", [(664.0, 1), (649.0, 2)])
+def test_restore_best_benchmark_recalculates_both_scores_when_suite_changes(
+    tmp_path, benchmark_checkpoint, refreshed_best, expected_epoch,
+):
+    best_path = tmp_path / "best.pt"
+    resume_path = tmp_path / "epoch_002.pt"
+    legacy_suite = {"benchmark_ppcd": 999.0, "benchmark_suite_fingerprint": "previous-suite"}
+    checkpoint = benchmark_checkpoint | legacy_suite
+    incumbent = checkpoint | {
+        "epoch": 1,
+        "model_state_dict": {"weight": torch.zeros(2)},
+        "optimizer_state_dict": {"state": torch.tensor([13])},
+        "train_metrics": {"cross_entropy_loss": 0.1},
+    }
+    write_pt(best_path, incumbent)
+    write_pt(resume_path, checkpoint)
+    evaluate_resume = Mock(return_value=653.0)
+
+    def evaluate_best(payload):
+        assert payload["epoch"] == 1
+        torch.testing.assert_close(payload["model_state_dict"]["weight"], torch.zeros(2))
+        return refreshed_best
+
+    incumbent_evaluation = Mock(side_effect=evaluate_best)
+    restored = checkpoint_module._restore_best_benchmark(
+        checkpoint, resume_path, best_path, suite_fingerprint=_BENCHMARK_SUITE,
+        evaluate_resume=evaluate_resume, evaluate_best=incumbent_evaluation,
+    )
+
+    assert restored == max(653.0, refreshed_best)
+    evaluate_resume.assert_called_once_with()
+    incumbent_evaluation.assert_called_once()
+    best = safe_torch_load(best_path)
+    assert best["epoch"] == expected_epoch
+    assert best["benchmark_suite_fingerprint"] == _BENCHMARK_SUITE
+    assert best["benchmark_ppcd"] == restored
+    if expected_epoch == 1:
+        torch.testing.assert_close(best["optimizer_state_dict"]["state"], torch.tensor([13]))
+        torch.testing.assert_close(best["model_state_dict"]["weight"], torch.zeros(2))
+        assert best["train_metrics"] == incumbent["train_metrics"]
+    assert safe_torch_load(resume_path)["benchmark_suite_fingerprint"] == "previous-suite"
+
+
+@pytest.mark.parametrize("previous", [None, True, -1, float("inf"), float("nan"), "650.0", 600.0])
+def test_restore_best_benchmark_scores_old_resume_best_only_once(tmp_path, benchmark_checkpoint, previous):
+    best_path = tmp_path / "best.pt"
+    checkpoint = benchmark_checkpoint | {"benchmark_ppcd": previous}
+    if previous is None:
+        del checkpoint["benchmark_ppcd"], checkpoint["benchmark_suite_fingerprint"]
+        checkpoint["best_train_cross_entropy_loss"] = 0.1
+    write_pt(best_path, checkpoint)
+    evaluate_resume = Mock(return_value=650.0)
+    evaluate_best = Mock(side_effect=AssertionError("恢复 best.pt 时不应重复评估同一个模型"))
+
+    restored = checkpoint_module._restore_best_benchmark(
+        checkpoint, best_path, best_path, suite_fingerprint=_BENCHMARK_SUITE,
+        evaluate_resume=evaluate_resume, evaluate_best=evaluate_best,
+    )
+
+    if previous == 600.0:
+        assert restored == 600.0
+        evaluate_resume.assert_not_called()
+    else:
+        assert restored == 650.0
+        evaluate_resume.assert_called_once_with()
+    evaluate_best.assert_not_called()
+    saved = safe_torch_load(best_path)
+    assert saved["benchmark_ppcd"] == restored
+    assert saved["benchmark_suite_fingerprint"] == _BENCHMARK_SUITE
+    assert "best_train_cross_entropy_loss" not in saved
 
 
 @pytest.mark.parametrize("incompatible", [
@@ -669,32 +727,46 @@ def test_restore_best_train_ce_recovers_saved_best_epoch_only_in_its_output_dire
     {"input_contract": {}},
     {"model_state_dict": {}},
     {"model_state_dict": {"weight": torch.zeros(3)}},
+    None,
 ])
-def test_restore_best_train_ce_replaces_incompatible_weights_even_with_lower_score(
-    tmp_path, resume_context, incompatible,
-):
-    checkpoint = {
-        **resume_context.checkpoint,
-        "epoch": 2,
-        "model_state_dict": {"weight": torch.ones(2)},
-        "train_metrics": {"cross_entropy_loss": 0.3},
-        "best_train_cross_entropy_loss": 0.3,
-    }
-    resume_path = tmp_path / "epoch_002.pt"
+def test_restore_best_benchmark_replaces_incompatible_or_unreadable_best(tmp_path, benchmark_checkpoint, incompatible):
     best_path = tmp_path / "best.pt"
-    write_pt(resume_path, checkpoint)
-    write_pt(best_path, {
-        **checkpoint,
-        "epoch": 1,
-        "train_metrics": {"cross_entropy_loss": 0.2},
-        "best_train_cross_entropy_loss": 0.2,
-        **incompatible,
-    })
+    if incompatible is None:
+        best_path.write_bytes(b"incomplete checkpoint")
+    else:
+        write_pt(best_path, benchmark_checkpoint | {"epoch": 1, "benchmark_ppcd": 900.0} | incompatible)
+    no_evaluation = Mock(side_effect=AssertionError("不能评估旧契约或损坏的 incumbent"))
 
-    assert checkpoint_module._restore_best_train_ce(checkpoint, resume_path, best_path) == 0.3
-    restored = safe_torch_load(best_path)
-    assert restored["epoch"] == 2
-    torch.testing.assert_close(restored["model_state_dict"]["weight"], torch.ones(2))
+    restored = checkpoint_module._restore_best_benchmark(
+        benchmark_checkpoint, tmp_path / "epoch_002.pt", best_path,
+        suite_fingerprint=_BENCHMARK_SUITE,
+        evaluate_resume=no_evaluation, evaluate_best=no_evaluation,
+    )
+
+    assert restored == 650.0
+    saved = safe_torch_load(best_path)
+    assert saved["epoch"] == 2
+    torch.testing.assert_close(saved["model_state_dict"]["weight"], torch.ones(2))
+    no_evaluation.assert_not_called()
+
+
+def test_restore_best_benchmark_imports_only_resume_when_changing_output_directory(tmp_path, benchmark_checkpoint):
+    best_path = tmp_path / "new-output" / "best.pt"
+    resume_path = tmp_path / "original" / "epoch_002.pt"
+    write_pt(best_path, benchmark_checkpoint | {"epoch": 1, "benchmark_ppcd": 999.0})
+    write_pt(resume_path, benchmark_checkpoint)
+    no_evaluation = Mock(side_effect=AssertionError("新目录继承续训来源，且同套件分数有效"))
+
+    restored = checkpoint_module._restore_best_benchmark(
+        benchmark_checkpoint, resume_path, best_path, suite_fingerprint=_BENCHMARK_SUITE,
+        evaluate_resume=no_evaluation, evaluate_best=no_evaluation,
+    )
+
+    assert restored == 650.0
+    saved = safe_torch_load(best_path)
+    assert saved["epoch"] == 2
+    assert saved["benchmark_ppcd"] == 650.0
+    no_evaluation.assert_not_called()
 
 
 def test_restore_rng_state_restores_matching_cuda_state_and_rejects_count_mismatch(monkeypatch):

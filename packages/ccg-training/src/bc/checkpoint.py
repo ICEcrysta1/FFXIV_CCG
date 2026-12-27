@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import pickle
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from pathlib import Path
 
@@ -14,7 +14,6 @@ from ccg_contracts.policy import ModelConfig, validate_policy_model_variant
 from ccg_contracts.training import RunConfig
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import (
-    read_checkpoint_metadata,
     safe_torch_load,
     stringify_paths,
     write_pt,
@@ -139,33 +138,56 @@ def _validate_resume_checkpoint(
     return checkpoint_epoch(checkpoint)
 
 
-def _restore_best_train_ce(
-    checkpoint: Mapping[str, object], resume_path: Path, best_path: Path,
-) -> float | None:
-    """续训沿用已落盘的最低训练交叉熵，必要时从同目录的最优轮次恢复 best。"""
-    saved = checkpoint.get("best_train_cross_entropy_loss")
-    if isinstance(saved, bool) or not isinstance(saved, (int, float)) or not math.isfinite(saved) or saved < 0:
+def _benchmark_score(value: object) -> float | None:
+    if type(value) not in (int, float):
         return None
+    try:
+        score = float(value)
+    except OverflowError:
+        return None
+    return score if math.isfinite(score) and score >= 0.0 else None
 
-    def best_checkpoint_ce(candidate: Mapping[str, object]) -> float | None:
-        best_ce = candidate.get("best_train_cross_entropy_loss")
-        train_metrics = candidate.get("train_metrics")
-        if (
-            type(best_ce) not in (int, float) or best_ce < 0 or not math.isfinite(best_ce)
-            or not isinstance(train_metrics, Mapping)
-        ):
-            return None
-        train_ce = train_metrics.get("cross_entropy_loss")
-        return float(best_ce) if type(train_ce) in (int, float) and train_ce == best_ce else None
 
-    best_ce = None
-    same_output_directory = Path(resume_path).resolve().parent == best_path.parent.resolve()
-    if best_path.is_file():
+def _restore_best_benchmark(
+    checkpoint: Mapping[str, object],
+    resume_path: Path,
+    best_path: Path,
+    *,
+    suite_fingerprint: str,
+    evaluate_resume: Callable[[], float],
+    evaluate_best: Callable[[Mapping[str, object]], float],
+) -> float:
+    """用当前 Benchmark 比较续训权重和同目录已有的最佳权重。"""
+    def score_checkpoint(candidate: Mapping[str, object], evaluate: Callable[[], float]) -> tuple[float, bool]:
+        if candidate.get("benchmark_suite_fingerprint") == suite_fingerprint:
+            existing = _benchmark_score(candidate.get("benchmark_ppcd"))
+            if existing is not None:
+                return existing, False
+        score = _benchmark_score(evaluate())
+        if score is None:
+            raise ValueError("benchmark_ppcd must be finite and non-negative")
+        return score, True
+
+    def publish(candidate: Mapping[str, object], score: float) -> None:
+        payload = dict(candidate)
+        payload.pop("best_train_cross_entropy_loss", None)
+        payload.update(benchmark_ppcd=score, benchmark_suite_fingerprint=suite_fingerprint)
+        write_pt(best_path, payload)
+
+    resume_score, resume_evaluated = score_checkpoint(checkpoint, evaluate_resume)
+    resume_file = Path(resume_path).resolve()
+    same_output_directory = resume_file.parent == best_path.parent.resolve()
+    if same_output_directory and resume_file == best_path.resolve():
+        if resume_evaluated:
+            publish(checkpoint, resume_score)
+        return resume_score
+
+    if same_output_directory and best_path.is_file():
         try:
-            best = read_checkpoint_metadata(best_path)
+            best = safe_torch_load(best_path, mmap=True)
         except (EOFError, OSError, RuntimeError, TypeError, ValueError, pickle.UnpicklingError):
-            pass
-        else:
+            best = None
+        if isinstance(best, Mapping):
             fields = (
                 "model_config", "data_spec", "input_contract", "model_variant",
                 "training_supervision", "training_precision", "training_parameter_precision",
@@ -178,14 +200,14 @@ def _restore_best_train_ce(
                 and all(isinstance(tensor, torch.Tensor) and tensor.shape == resume_weights[key].shape
                         for key, tensor in weights.items())
             ):
-                best_ce = best_checkpoint_ce(best)
-    if (
-        same_output_directory and best_checkpoint_ce(checkpoint) == saved
-        and (best_ce is None or saved < best_ce)
-    ):
-        write_pt(best_path, checkpoint)
-        return float(saved)
-    return best_ce if same_output_directory or best_ce == saved else None
+                best_score, best_evaluated = score_checkpoint(best, lambda: evaluate_best(best))
+                if best_score >= resume_score:
+                    if best_evaluated:
+                        publish(best, best_score)
+                    return best_score
+
+    publish(checkpoint, resume_score)
+    return resume_score
 
 
 def _capture_rng_state() -> dict[str, object]:
@@ -233,13 +255,17 @@ def _save_checkpoint(
     train_metrics,
     *,
     input_contract: ModelInputContract,
+    benchmark_ppcd: float,
+    benchmark_suite_fingerprint: str,
     scheduler=None,
-    best_train_cross_entropy_loss: float | None = None,
 ) -> None:
     model_variant = getattr(config, "model_variant", None)
     if not isinstance(model_variant, str) or not model_variant.strip():
         raise ValueError("checkpoint model_variant must be configured before saving")
     model_variant = model_variant.strip()
+    score = _benchmark_score(benchmark_ppcd)
+    if score is None:
+        raise ValueError("benchmark_ppcd must be finite and non-negative")
     model_state = model.state_dict()
     payload = {
         "epoch": epoch,
@@ -255,7 +281,8 @@ def _save_checkpoint(
         "training_parameter_precision": config.parameter_precision,
         "run_config": stringify_paths(asdict(config)),
         "train_metrics": train_metrics,
-        "best_train_cross_entropy_loss": best_train_cross_entropy_loss,
+        "benchmark_ppcd": score,
+        "benchmark_suite_fingerprint": benchmark_suite_fingerprint,
         "rng_state": _capture_rng_state(),
     }
     if config.mtp.enabled:

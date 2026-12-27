@@ -3,6 +3,7 @@ name = "ffxiv-ccg"
 version = "0.2.0"
 requires-python = ">=3.12"
 dependencies = [
+    "ccg-benchmark",
     "ccg-cli",
     "ccg-config",
     "ccg-contracts",
@@ -28,6 +29,7 @@ environments = ["sys_platform == 'linux'"]
 
 [tool.uv.workspace]
 members = [
+    "packages/ccg-benchmark",
     "packages/ccg-cli",
     "packages/ccg-config",
     "packages/ccg-contracts",
@@ -45,6 +47,7 @@ members = [
 ]
 
 [tool.uv.sources]
+ccg-benchmark = { workspace = true }
 ccg-cli = { workspace = true }
 ccg-config = { workspace = true }
 ccg-contracts = { workspace = true }

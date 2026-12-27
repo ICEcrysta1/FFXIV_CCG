@@ -4,6 +4,7 @@ import logging
 import random
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from ccg_contracts.data_spec import DataSpec
@@ -21,6 +22,14 @@ from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models.input_contract import ModelInputContract
 from ccg_models.precision import set_parameter_dtype
 from ccg_training.bc import trainer
+
+
+@pytest.fixture
+def mock_benchmark_policy(monkeypatch):
+    monkeypatch.setattr(
+        trainer.PolicyInference, "from_model",
+        lambda model, **_kwargs: SimpleNamespace(input_device=model.output_head.weight.device, precision="float32"),
+    )
 
 
 @pytest.mark.parametrize("seed", (0, 42, -7))
@@ -132,7 +141,8 @@ def test_run_training_rejects_missing_model_variant_before_loading_data(
     ("float16", False), ("float16", True),
 ])
 def test_run_training_orchestrates_checkpoint_saving(
-    tmp_path, monkeypatch, caplog, saved_scheduler_step, resume_lr, has_matching_best, precision, fp32_gradients,
+    tmp_path, monkeypatch, caplog, mock_benchmark_policy,
+    saved_scheduler_step, resume_lr, has_matching_best, precision, fp32_gradients,
 ):
     caplog.set_level(logging.INFO)
     dataset = make_training_dataset()
@@ -164,12 +174,14 @@ def test_run_training_orchestrates_checkpoint_saving(
             self.encoder = nn.Sequential(nn.Linear(1, 1, bias=False))
             self.output_head = nn.Linear(1, 1, bias=False)
             calls["model_args"] = (data_spec, model_config, vocab_size, repetition)
+            calls["model"] = self
 
     def fake_build_dataloader(*args, **kwargs):
         calls["dataloader_args"] = (args, kwargs)
         return ([0], dataset)
 
     def fake_train_epoch(*args, **kwargs):
+        assert args[0].training
         assert kwargs["tensorboard_monitor"] is not None
         expected_dtype = torch.float32 if fp32_gradients else model_dtype(precision)
         assert all(parameter.dtype == (
@@ -214,23 +226,32 @@ def test_run_training_orchestrates_checkpoint_saving(
         *,
         input_contract,
         scheduler=None,
-        best_train_cross_entropy_loss=None,
+        benchmark_ppcd,
+        benchmark_suite_fingerprint,
     ):
         assert input_contract.job_tag == "black_mage"
         assert scheduler is not None
-        assert best_train_cross_entropy_loss is not None
-        calls["checkpoints"].append((Path(path), epoch, metrics["cross_entropy_loss"]))
+        calls["suite_fingerprint"] = benchmark_suite_fingerprint
+        calls["checkpoints"].append((Path(path), epoch, metrics["cross_entropy_loss"], benchmark_ppcd))
         if path.name == "best.pt":
             write_pt(path, {
                 "train_metrics": metrics,
-                "best_train_cross_entropy_loss": best_train_cross_entropy_loss,
+                "benchmark_ppcd": benchmark_ppcd,
+                "benchmark_suite_fingerprint": benchmark_suite_fingerprint,
             })
+
+    scores = iter((250.0, 200.0))
+
+    def fake_evaluate(_policy, _suite, **_kwargs):
+        assert not calls["model"].training
+        return SimpleNamespace(ppcd=next(scores))
 
     monkeypatch.setattr(trainer, "build_dataloader", fake_build_dataloader)
     monkeypatch.setattr(trainer, "resolve_registered_job_tags", lambda: ("black_mage",))
     monkeypatch.setattr(trainer, "CausalPolicyModel", FakeModel)
     monkeypatch.setattr(trainer, "train_epoch", fake_train_epoch)
     monkeypatch.setattr(trainer, "_save_checkpoint", fake_save_checkpoint)
+    monkeypatch.setattr(trainer, "evaluate", fake_evaluate)
     monkeypatch.setattr(
         trainer,
         "create_tensorboard_writer",
@@ -261,7 +282,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         device_name="cpu",
     )
 
-    assert result["best_train_cross_entropy_loss"] == pytest.approx(1.0)
+    assert result["best_benchmark_ppcd"] == pytest.approx(250.0)
     assert result["last_train_metrics"]["top1_accuracy"] == pytest.approx(0.6)
     assert result["output_dir"] == tmp_path / "override-output"
     assert calls["train_step_offsets"] == [0, 1]
@@ -271,6 +292,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         tag == "训练/每轮/Top-1准确率" and step == 1
         for tag, _value, step in tensorboard_writer.values
     )
+    assert ("benchmark/ppcd", 200.0, 2) in tensorboard_writer.values
     assert calls["model_args"][2] == dataset.skill_vocab.size()
     model_log = next(
         record.getMessage() for record in caplog.records
@@ -285,13 +307,10 @@ def test_run_training_orchestrates_checkpoint_saving(
         "epoch_001.pt",
         "best.pt",
         "final.pt",
-        "best.pt",
         "epoch_002.pt",
     ]
-    assert calls["checkpoints"][0][1] == 1
-    assert calls["checkpoints"][1][1] == 1
-    assert calls["checkpoints"][2][1] == 2
-    assert calls["checkpoints"][3][1:] == (2, 1.0)
+    assert calls["checkpoints"][1][1:] == (1, 2.0, 250.0)
+    assert calls["checkpoints"][3][1:] == (2, 1.0, 200.0)
 
     resume_model = FakeModel(
         DataSpec.from_dataset(dataset),
@@ -320,7 +339,9 @@ def test_run_training_orchestrates_checkpoint_saving(
         schema=dataset.schema,
         normalizer=dataset.normalizer,
     )
-    resume_checkpoint = tmp_path / "epoch_001_val_pps_240.00.pt"
+    resume_output = tmp_path / "resume-output"
+    resume_directory = resume_output if has_matching_best else tmp_path
+    resume_checkpoint = resume_directory / "epoch_001_val_pps_240.00.pt"
     resume_payload = {
         "epoch": 1,
         "model_state_dict": resume_model.state_dict(),
@@ -341,13 +362,15 @@ def test_run_training_orchestrates_checkpoint_saving(
     }
     if saved_scheduler_step is not None:
         resume_payload["best_train_cross_entropy_loss"] = 0.8
+    if has_matching_best:
+        resume_payload.update(benchmark_suite_fingerprint=calls["suite_fingerprint"], benchmark_ppcd=250.0)
     write_pt(resume_checkpoint, resume_payload)
-    resume_output = tmp_path / "resume-output"
     if has_matching_best:
         write_pt(resume_output / "best.pt", {
             **resume_payload,
-            "train_metrics": {"cross_entropy_loss": 0.8},
+            "benchmark_ppcd": 270.0,
         })
+    scores = iter((260.0,) if has_matching_best else (230.0, 260.0))
     calls["checkpoints"] = []
     calls["train_step_offsets"] = []
     calls["resume_optimizer"] = resume_optimizer
@@ -363,8 +386,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         resume_path=resume_checkpoint,
     )
 
-    expected_ce = 0.8 if has_matching_best else 1.0
-    assert resumed["best_train_cross_entropy_loss"] == pytest.approx(expected_ce)
+    assert resumed["best_benchmark_ppcd"] == pytest.approx(270.0 if has_matching_best else 260.0)
     assert (resume_output / "best.pt").is_file()
     assert resumed["last_train_metrics"]["top1_accuracy"] == pytest.approx(0.6)
     assert calls["train_step_offsets"] == [saved_scheduler_step if saved_scheduler_step is not None else 1]
@@ -375,10 +397,13 @@ def test_run_training_orchestrates_checkpoint_saving(
     ]
 
 
-@pytest.mark.parametrize("failure_stage", ("training", "training_with_close", "epoch_summary", "final", "best", "hparams"))
+@pytest.mark.parametrize(
+    "failure_stage", ("training", "training_with_close", "benchmark", "epoch_summary", "final", "best", "hparams"),
+)
 def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_raises(
     tmp_path,
     monkeypatch,
+    mock_benchmark_policy,
     failure_stage,
 ):
     dataset = make_training_dataset()
@@ -454,6 +479,13 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
         return metrics | {"cross_entropy_loss": 1.0 / epoch}
 
     saved_names = []
+    scores = iter((250.0, 260.0))
+
+    def evaluate_epoch(_policy, _suite, **_kwargs):
+        score = next(scores)
+        if score == 260.0 and failure_stage == "benchmark":
+            raise RuntimeError("benchmark failed")
+        return SimpleNamespace(ppcd=score)
 
     def save_checkpoint(path, _model, _optimizer, epoch, *_args, **_kwargs):
         if epoch == 2 and path.name == f"{failure_stage}.pt":
@@ -461,6 +493,7 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
         saved_names.append(path.name)
 
     monkeypatch.setattr(trainer, "train_epoch", train_one_step)
+    monkeypatch.setattr(trainer, "evaluate", evaluate_epoch)
     monkeypatch.setattr(trainer, "resolve_registered_job_tags", lambda: ("black_mage",))
     monkeypatch.setattr(trainer, "CausalPolicyModel", FakeModel)
     monkeypatch.setattr(trainer, "_save_checkpoint", save_checkpoint)

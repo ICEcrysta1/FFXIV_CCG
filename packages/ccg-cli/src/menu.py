@@ -14,7 +14,7 @@ MENU_ENTRIES = (
     ("resume", "恢复训练（选择 BC checkpoint）"),
     ("analysis", "模型分析图生成（不含损失地形图）"),
 )
-ACTIONS = ("menu", *(action for action, _ in MENU_ENTRIES), "tensorboard")
+ACTIONS = ("menu", *(action for action, _ in MENU_ENTRIES), "benchmark", "tensorboard")
 CHECKPOINT_HELP = "可用 --checkpoint PATH 指定模型，省略时读取配置默认值。"
 
 
@@ -328,10 +328,43 @@ def run_tensorboard(argv: list[str]) -> int:
     return server.start(**vars(args))
 
 
+def run_benchmark(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="./ffxiv_ccg.sh --action benchmark",
+        description="按 YAML 清单运行合成场景并输出综合 PPCD。",
+    )
+    parser.add_argument("--checkpoint", type=Path, action="append", required=True, help="模型权重，可重复传入")
+    parser.add_argument("--suite", type=Path, help="用例与权重 YAML，默认使用基准包内清单")
+    args = parser.parse_args(argv)
+
+    import json
+    from dataclasses import asdict
+
+    from ccg_benchmark.evaluation import evaluate
+    from ccg_benchmark.suite import load_suite
+    from ccg_models_inference.policy import PolicyInference
+
+    suite = load_suite() if args.suite is None else load_suite(args.suite)
+    results = []
+    for checkpoint in args.checkpoint:
+        policy = PolicyInference(checkpoint)
+        results.append({
+            "checkpoint": str(checkpoint),
+            "device": str(policy.input_device),
+            "precision": policy.precision,
+            **asdict(evaluate(policy, suite)),
+        })
+        del policy
+    print(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False))
+
+
 def invoke_tool(action: str, *, interactive: bool = False, action_args: list[str] | None = None) -> int:
     action_args = action_args or []
     if action == "tensorboard":
         return run_tensorboard(action_args)
+    if action == "benchmark":
+        run_benchmark(action_args)
+        return 0
     if action == "fflogs":
         if interactive:
             target = input("请输入副本代号（如 FRU、M1s）或 Zone ID（直接回车取消）：").strip()
@@ -370,7 +403,7 @@ def invoke_tool(action: str, *, interactive: bool = False, action_args: list[str
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="./ffxiv_ccg.sh", description="FFXIV_CCG 项目操作入口", allow_abbrev=False, add_help=False,
-        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、convert、train、resume、analysis 或 tensorboard 的参数。",
+        epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、convert、train、resume、analysis、benchmark 或 tensorboard 的参数。",
     )
     parser.add_argument("--action", default="menu", help=", ".join(ACTIONS))
     args, extra = parser.parse_known_args(argv)

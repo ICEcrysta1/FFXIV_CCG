@@ -103,8 +103,17 @@ FFXIV_CCG/
 │   ├── pyproject.toml                                将 ccg_models_inference 映射到 src/
 │   ├── src/
 │   │   ├── __init__.py                               轻量包入口
-│   │   └── policy.py                                 加载 PyTorch checkpoint，优先使用 CUDA，公开批量张量前向
+│   │   └── policy.py                                 加载 PyTorch checkpoint 或复用训练中的策略模型，提供批量张量前向
 │   └── tests/                                        checkpoint 加载、设备回退、张量前向和输入结构校验
+├── packages/ccg-benchmark/                           在合成场景中统一评估策略模型
+│   ├── pyproject.toml                                声明评估依赖及随包发布的场景文件
+│   ├── src/
+│   │   ├── cases/                                    YAML 记录测试目录、用途和权重，各目录内保存 JSON 场景
+│   │   ├── suite.py                                  读取清单、时间窗口和基础 GCD
+│   │   ├── inputs.py                                 将场景与引擎观测编码成模型张量
+│   │   ├── rollout.py                                在原生状态机逐步执行合法 Top-1 动作并统计已结算威力
+│   │   └── evaluation.py                             计算每场 PPCD 与类别加权综合分
+│   └── tests/                                        张量输入、场景执行和权重汇总
 ├── packages/ccg-runtime/                             数据处理、训练和分析共享的运行工具
 │   ├── pyproject.toml                                声明配置、契约和原生引擎依赖
 │   ├── src/
@@ -140,5 +149,7 @@ FFXIV_CCG/
 ## 张量推理与转换
 
 用 `ccg_models_inference.policy.PolicyInference` 加载 checkpoint，并反复调用 `raw_logits(batch)`。模型按 checkpoint 的 `data_spec.action_keys` 排列输出列，调用方也用相同顺序编码输入中的技能状态。输出是模型设备上的 FP32 `[batch, action]` 张量。调用方负责场景 token、上下文裁剪、合法动作掩码、Top-K、采样和停止条件。
+
+训练后的 Benchmark 通过 `PolicyInference.from_model` 复用当前模型的权重和设备，训练编排负责切换并恢复模型模式。
 
 显式日志回放属于 FFLogs 转换。转换入口以序列提交输入，按 `CONVERT_FFLOGS_WORKERS` 或 `--workers` 分配引擎队列，已有有效缓存时复用。

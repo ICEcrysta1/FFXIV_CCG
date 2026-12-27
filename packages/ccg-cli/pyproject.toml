@@ -3,6 +3,7 @@ name = "ccg-cli"
 version = "0.2.0"
 requires-python = ">=3.12"
 dependencies = [
+    "ccg-benchmark",
     "ccg-config",
     "ccg-contracts",
     "ccg-data",
@@ -11,12 +12,14 @@ dependencies = [
     "ccg-kernels",
     "ccg-models",
     "ccg-models-analysis",
+    "ccg-models-inference",
     "ccg-runtime",
     "ccg-tensorboard",
     "ccg-training",
 ]
 
 [tool.uv.sources]
+ccg-benchmark = { workspace = true }
 ccg-config = { workspace = true }
 ccg-contracts = { workspace = true }
 ccg-data = { workspace = true }
@@ -25,6 +28,7 @@ ccg-fflogs-download = { workspace = true }
 ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }
 ccg-models-analysis = { workspace = true }
+ccg-models-inference = { workspace = true }
 ccg-runtime = { workspace = true }
 ccg-tensorboard = { workspace = true }
 ccg-training = { workspace = true }

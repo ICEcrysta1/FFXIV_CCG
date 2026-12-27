@@ -2,12 +2,62 @@
 
 import pytest
 from ccg_contracts.context_fields import MODEL_INPUT_NAMES
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_fixtures.model import make_batch, write_small_checkpoint
+from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import autocast_context, move_batch
 from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
+from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.model import CausalPolicyModel
 from ccg_models_inference import policy as inference
 from ccg_models_inference.policy import PolicyInference
+
+
+@pytest.mark.parametrize(("device_type", "precision"), [
+    ("cpu", "bf16"),
+    pytest.param("cuda", "bf16", marks=pytest.mark.skipif(
+        not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False),
+        reason="需要支持原生 BF16 的 CUDA 设备",
+    )),
+])
+def test_shared_model_reuses_live_weights_and_skips_training_auxiliaries(tmp_path, monkeypatch, device_type, precision):
+    device = torch.device("cpu") if device_type == "cpu" else torch.device("cuda", torch.cuda.current_device())
+    monkeypatch.setattr(inference, "preferred_torch_device", lambda: device)
+    checkpoint = tmp_path / "model.pt"
+    spec, contract = write_small_checkpoint(checkpoint)
+    payload = safe_torch_load(checkpoint)
+    payload.update(training_precision=precision, training_parameter_precision="float32")
+    payload["model_config"]["dropout"] = 0.2
+    write_pt(checkpoint, payload)
+    saved = ModelCheckpoint.from_mapping(payload)
+    repetition = RepetitionConfig(mode="blacklist", skills=(spec.action_keys[0],), penalty=3.0)
+    model = saved.load_model(parameter_dtype=torch.float32, repetition=repetition).to(device=device)
+    model.mtp = MultiTokenPrediction(saved.config, depth=1).to(device=device)
+    model.mtp.register_forward_pre_hook(lambda *_args: pytest.fail("张量推理不得执行训练 MTP"))
+    model.train()
+    policy = PolicyInference.from_model(model, data_spec=spec, input_contract=contract, precision=precision)
+    assert policy._model is model
+    assert policy.input_device == device
+    assert policy.precision == ("float32" if device_type == "cpu" else "bf16")
+    assert model.training and model.mtp.training
+
+    batch = make_batch(spec, history_length=1)
+    with pytest.raises(RuntimeError, match="evaluation mode"):
+        policy.raw_logits(batch)
+    assert model.training and model.mtp.training
+
+    model.eval()
+    expected = PolicyInference(checkpoint).raw_logits(batch)
+    actual = policy.raw_logits({**batch, "mtp_targets": torch.zeros((1, 1), dtype=torch.long)})
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert actual.device == device and not actual.requires_grad
+    assert model.output_head.weight.dtype == torch.float32 and model.repetition is repetition
+
+    with torch.inference_mode(), autocast_context(device, policy.precision):
+        analysis_logits = model(move_batch(batch, device))["logits"]
+    torch.testing.assert_close(analysis_logits[:, 0], actual[:, 0] - repetition.penalty, rtol=0, atol=0)
+    torch.testing.assert_close(analysis_logits[:, 1:], actual[:, 1:], rtol=0, atol=0)
 
 
 def test_checkpoint_runs_encoded_batch_on_cpu_when_cuda_is_unavailable(tmp_path, monkeypatch):
