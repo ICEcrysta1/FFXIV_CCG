@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
 from ccg_config.project import parse_positive_number
+from ccg_config.yaml import reject_unknown_keys
 
 
 @dataclass(frozen=True)
@@ -44,15 +45,7 @@ class OptimizerConfig:
     @classmethod
     def from_mapping(cls, raw: object) -> OptimizerConfig:
         """严格读取算法配置，避免拼错字段后静默使用默认值。"""
-        if not isinstance(raw, Mapping):
-            raise TypeError("optimizer must be a mapping")
-        allowed = {item.name for item in fields(cls)}
-        unknown = set(raw) - allowed
-        if unknown:
-            raise ValueError(
-                "optimizer contains unknown fields: "
-                + ", ".join(sorted(str(key) for key in unknown))
-            )
+        reject_unknown_keys(raw, cls.__dataclass_fields__.keys(), section="optimizers.bc")
         return cls(**raw)
 
 
@@ -65,14 +58,7 @@ def parse_optimizer_settings(
 ) -> dict[str, object]:
     """读取 optimizers.bc 中的优化器和学习率调度参数。"""
     optimizers = policy_config.get("optimizers", {})
-    if not isinstance(optimizers, Mapping):
-        raise TypeError("optimizers must be a mapping")
-    unknown_stages = set(optimizers) - {"bc"}
-    if unknown_stages:
-        raise ValueError(
-            "optimizers contains unknown stages: "
-            + ", ".join(sorted(str(key) for key in unknown_stages))
-        )
+    reject_unknown_keys(optimizers, {"bc"}, section="optimizers")
     shared_fields = {"learning_rate", "weight_decay", "warmup_steps"}
     values = optimizers.get("bc", {})
     if not isinstance(values, Mapping):

@@ -18,7 +18,7 @@ from ccg_config.project import (
     resolve_project_model_variant,
     resolve_project_path,
 )
-from ccg_config.yaml import read_yaml
+from ccg_config.yaml import read_yaml, reject_unknown_keys
 from ccg_contracts.precision import (
     FP32_MAX,
     FP32_MIN_NORMAL,
@@ -36,6 +36,14 @@ DEFAULT_CACHE_MAX_SHARDS = 8
 # Transformer 主干 FFN 的激活选项；独立输入编码只使用线性投影与归一化。
 TRANSFORMER_ACTIVATIONS = ("gelu", "relu", "swiglu")
 HYPER_CONNECTION_CONFIG_FIELDS = ("hc_mult", "hc_sinkhorn_iters", "hc_eps")
+
+_POLICY_FIELDS = {"raw_data_dir", "output_dir", "precision", "model", "training", "optimizers"}
+_TRAINING_FIELDS = {
+    "activation_checkpoint_attention", "activation_checkpoint_attention_block", "activation_checkpoint_ffn",
+    "batch_size", "compiled_cache_max_shards", "compiled_cache_shard_size", "fp32_gradients",
+    "history_truncation", "max_epochs", "max_files", "mtp", "num_workers", "persistent_workers",
+    "pin_memory", "prefetch_factor", "repetition", "runtime_debug", "seed", "tensorboard", "value_preference",
+}
 
 
 def _parse_qk_norm_scale(value: object) -> float:
@@ -147,11 +155,7 @@ class ModelConfig:
     def from_mapping(cls, raw: Mapping[str, object] | None = None) -> ModelConfig:
         """从 YAML 的 ``model`` mapping 解析共享架构配置。"""
         values = {} if raw is None else raw
-        if not isinstance(values, Mapping):
-            raise TypeError("model config section must be a mapping")
-        unknown = values.keys() - cls.__dataclass_fields__.keys()
-        if unknown:
-            raise ValueError("unknown model options: " + ", ".join(sorted(map(str, unknown))))
+        reject_unknown_keys(values, cls.__dataclass_fields__.keys(), section="model")
         options = dict(values)
         for key in ("d_model", "n_layers", "n_heads", "num_kv_heads", "ff_dim"):
             if key in options:
@@ -186,11 +190,7 @@ def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, 
 
 def policy_training_section(raw: Mapping[str, object]) -> dict[str, object]:
     training = raw.get("training")
-    if training is None:
-        return {}
-    if not isinstance(training, dict):
-        raise TypeError("model and training config sections must be mappings")
-    return training
+    return {} if training is None else training
 
 
 def resolve_policy_precision(raw: Mapping[str, object]) -> str:
@@ -250,6 +250,8 @@ def load_policy_config(
                 + ", ".join(sorted(map(str, duplicates)))
             )
         merged.update(child)
+    reject_unknown_keys(merged, _POLICY_FIELDS, section="policy")
+    reject_unknown_keys(policy_training_section(merged), _TRAINING_FIELDS, section="training")
     return merged
 
 

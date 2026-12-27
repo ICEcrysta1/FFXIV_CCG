@@ -136,7 +136,7 @@ def test_bc_optimizer_rejects_unknown_fields(tmp_path):
         tmp_path,
         {"optimizers": {"bc": {"name": "muon", "momentun": 0.9}}},
     )
-    with pytest.raises(ValueError, match="unknown fields: momentun"):
+    with pytest.raises(ValueError, match=r"unknown optimizers\.bc options: momentun"):
         load_run_config(path)
 
 
@@ -229,7 +229,7 @@ def test_central_optimizer_selects_algorithm_and_hyperparameters(tmp_path, name)
         ({"warmup_steps": -1}, "warmup_steps", ValueError),
         ({"warmup_steps": 1.5}, "warmup_steps", ValueError),
         ({"warmup_steps": True}, "warmup_steps", ValueError),
-        ({"momentun": 0.9}, "unknown fields", ValueError),
+        ({"momentun": 0.9}, "unknown optimizers", ValueError),
     ],
 )
 def test_central_optimizer_rejects_invalid_values(tmp_path, values, field, error_type):
@@ -264,8 +264,18 @@ def test_artzip_optimizer_settings_are_centralized():
     ("payload", "message"),
     [
         (["invalid"], "training config must be a mapping"),
-        ({"model": [1]}, "model config section must be a mapping"),
-        ({"training": [1]}, "model and training config sections must be mappings"),
+        ({"model": [1]}, "model must be a mapping"),
+        ({"training": [1]}, "training must be a mapping"),
+        ({"job_tag": "black_mage"}, "unknown policy options: job_tag"),
+        ({"training": {"precision": "bf16"}}, "unknown training options: precision"),
+        ({"training": {"optimizer": "adamw"}}, "unknown training options: optimizer"),
+        ({"training": {"validation_files": 10}}, "unknown training options: validation_files"),
+        ({"training": {"history_truncation": {"min_history": 1}}}, "unknown training.history_truncation options"),
+        ({"training": {"mtp": {"hidden_depth": 1}}}, "unknown training.mtp options"),
+        ({"training": {"value_preference": {"loss_wieght": 0.05}}}, "unknown training.value_preference options"),
+        ({"training": {"runtime_debug": {"output_path": "trace.jsonl"}}}, "unknown training.runtime_debug options"),
+        ({"training": {"repetition": {"weight": 1}}}, "unknown training.repetition options"),
+        ({"training": {"tensorboard": {"log_steps": 5}}}, "unknown training.tensorboard options"),
         ({"model": {"state_dim": 1}}, "state_dim"),
         ({"model": {"pair_embedding_dim": 0}}, "pair_embedding_dim"),
         (
@@ -341,8 +351,8 @@ def test_artzip_optimizer_settings_are_centralized():
 def test_load_run_config_rejects_invalid_values(tmp_path, payload, message):
     error_type = TypeError if message in {
         "training config must be a mapping",
-        "model config section must be a mapping",
-        "model and training config sections must be mappings",
+        "model must be a mapping",
+        "training must be a mapping",
         "history_truncation must be a mapping",
         "value_preference must be a mapping",
     } else ValueError

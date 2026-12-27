@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import pytest
 from ccg_config.versions import NORMALIZER_CONTRACT_VERSION
+from ccg_config.yaml import write_yaml
 from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_data.encoding.normalization import NormalizerConfig
+from ccg_data.encoding.normalization import NormalizerConfig, load_normalizer_config
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fixtures.model import make_state_groups
 from ccg_kernels.normalization.state import raw_state_delta
@@ -72,7 +73,7 @@ def test_normalizer_contract_rejects_previous_gcd_time_unit_config():
     (("time_scale", "mp_max"), {"unknown": 1},
      "normalizer contract config is missing: mp_max, time_scale"),
     ((), {"unknown": 1, "removed": 2},
-     "normalizer contract config has removed or unknown fields: removed, unknown"),
+     "unknown normalizer contract config options: removed, unknown"),
 ])
 def test_normalizer_contract_preserves_config_field_validation(missing, extra, message):
     """缺失字段按声明顺序报告，且优先于多余字段检查。"""
@@ -83,6 +84,13 @@ def test_normalizer_contract_preserves_config_field_validation(missing, extra, m
     with pytest.raises(ValueError) as exc:
         Normalizer.from_contract(contract)
     assert str(exc.value) == message
+
+
+def test_normalizer_config_rejects_a_scale_at_the_wrong_level(tmp_path):
+    path = tmp_path / "normalizer.yaml"
+    write_yaml(path, {"time_scale": 480.0, "normalizer": {}})
+    with pytest.raises(ValueError, match="unknown normalizer config options: time_scale"):
+        load_normalizer_config(path)
 
 
 def test_state_encoder_only_scales_declared_time_fields():

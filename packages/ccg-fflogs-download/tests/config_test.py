@@ -48,3 +48,12 @@ def test_invalid_or_duplicate_config_is_rejected(tmp_path: Path):
     })
     with pytest.raises(ValueError, match="duplicate"):
         load_download_encounters(path)
+
+
+def test_encounter_config_rejects_unknown_entry_field(tmp_path: Path):
+    path = tmp_path / "encounters.yaml"
+    write_yaml(path, {
+        "encounters": {"FRU": {"zone_id": 65, "encounter_id": 1079, "group": "ultimate", "boss_id": 1079}},
+    })
+    with pytest.raises(ValueError, match=r"encounters\.FRU options: boss_id"):
+        load_download_encounters(path)

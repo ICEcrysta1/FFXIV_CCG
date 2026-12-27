@@ -21,8 +21,9 @@ pub(super) fn load_mapping(path: &Path) -> Result<Mapping, String> {
     let parse = || {
         let mut parser = Parser::new(&text)?;
         let first = parser.next()?;
-        // 整个输入都须语法正确，但只装配第一份文档。
-        while parser.next()?.is_some() {}
+        if parser.next()?.is_some() {
+            return Err("YAML config must contain a single document".to_owned());
+        }
         match first {
             None => Ok(Mapping::new()),
             Some(document) => match document.value(1, &mut BTreeSet::new())? {

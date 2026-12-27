@@ -15,7 +15,7 @@ from ccg_config.project import (
     resolve_project_job_tag,
     resolve_project_path,
 )
-from ccg_config.yaml import read_yaml
+from ccg_config.yaml import read_yaml, reject_unknown_keys
 
 from .policy_actions import PolicyActionDefinition, parse_policy_actions
 
@@ -259,6 +259,7 @@ class SkillBook:
 
 
 def _job_paths(runtime: dict) -> dict[str, str]:
+    reject_unknown_keys(runtime, {"strict_validation", "system_config", "job_configs"}, section="runtime")
     paths = runtime.get("job_configs", {})
     if not isinstance(paths, dict):
         raise TypeError("runtime.job_configs must be a mapping")
@@ -279,10 +280,18 @@ class DecisionTiming:
     weave_reserve_seconds: float
 
 
+def _load_timing_settings(path: Path) -> dict[str, object]:
+    timing = read_yaml(path)
+    reject_unknown_keys(timing, {"engine_timing", "decision_timing", "policy_actions"}, section="gcd-ogcd")
+    reject_unknown_keys(timing["engine_timing"], EngineTimingConfig.__dataclass_fields__, section="engine_timing")
+    reject_unknown_keys(timing.get("decision_timing", {}), DecisionTiming.__dataclass_fields__, section="decision_timing")
+    return timing
+
+
 @cache
 def decision_timing() -> DecisionTiming:
     """读取引擎和在线调度共用的决策时钟。"""
-    ogcd = read_yaml(DEFAULT_CONFIG_PATH.with_name("gcd-ogcd.yaml"))
+    ogcd = _load_timing_settings(DEFAULT_CONFIG_PATH.with_name("gcd-ogcd.yaml"))
     values = ogcd["decision_timing"]
     timing = DecisionTiming(
         post_gcd_delay_seconds=float(values["post_gcd_delay_seconds"]),
@@ -308,7 +317,10 @@ def load_project_config(
     """按总配置的注册路径加载系统和职业数据。"""
     path = path or DEFAULT_CONFIG_PATH
     payload = read_yaml(path)
-    windows = read_yaml(path.with_name("gcd-ogcd.yaml"))
+    reject_unknown_keys(payload, {"project", "runtime", "engine_resources"}, section="project config")
+    reject_unknown_keys(payload["project"], {"name", "version"}, section="project")
+    reject_unknown_keys(payload["engine_resources"], EngineResourceConfig.__dataclass_fields__, section="engine_resources")
+    windows = _load_timing_settings(path.with_name("gcd-ogcd.yaml"))
     runtime = payload["runtime"]
     tag = resolve_project_job_tag(explicit=job_tag)
     paths = _job_paths(runtime)
@@ -346,10 +358,18 @@ def load_project_config(
 
 
 def _build_system_config(payload: dict) -> SystemConfig:
+    reject_unknown_keys(
+        payload, {"timing", "potency", "raid_buff_window", "mp_recovery", "statuses", "skills", "description"},
+        section="system",
+    )
     timing = payload["timing"]
     potency = payload.get("potency", {})
     buffs = payload["raid_buff_window"]
     recovery = payload["mp_recovery"]
+    reject_unknown_keys(timing, {"base_gcd", "skill_table_base_gcd"}, section="system.timing")
+    reject_unknown_keys(potency, SystemPotencyConfig.__dataclass_fields__, section="system.potency")
+    reject_unknown_keys(buffs, {"marker_skills", "duration_seconds"}, section="system.raid_buff_window")
+    reject_unknown_keys(recovery, SystemMpRecoveryConfig.__dataclass_fields__, section="system.mp_recovery")
     try:
         revival_ratio = float(recovery["revival_ratio"])
     except (KeyError, TypeError, ValueError, OverflowError) as error:
@@ -384,6 +404,8 @@ def _build_system_config(payload: dict) -> SystemConfig:
 
 
 def _build_job_config(payload: dict) -> JobConfig:
+    reject_unknown_keys(payload, {"job", "timing", "resources", "statuses", "skills", "description"}, section="job config")
+    reject_unknown_keys(payload["job"], {"key", "name"}, section="job")
     resources = payload.get("resources")
     if resources is None:
         resources = {}
@@ -392,8 +414,7 @@ def _build_job_config(payload: dict) -> JobConfig:
     limits = {}
     time_fields = []
     for key, resource in resources.items():
-        if not isinstance(resource, dict):
-            raise TypeError(f"job resource {key!r} must be a mapping")
+        reject_unknown_keys(resource, {"max_value", "unit"}, section=f"job resource {key!r}")
         if "max_value" not in resource:
             raise ValueError(f"job resource {key!r} is missing max_value")
         maximum = float(resource["max_value"])
@@ -419,20 +440,23 @@ def _build_job_config(payload: dict) -> JobConfig:
 
 
 def _build_status_definitions(raw_statuses: dict) -> dict[str, StatusDefinition]:
-    return {
-        key: StatusDefinition(
+    statuses = {}
+    for key, payload in raw_statuses.items():
+        reject_unknown_keys(payload, StatusDefinition.__dataclass_fields__.keys() - {"key"}, section=f"status {key!r}")
+        statuses[key] = StatusDefinition(
             key=key,
             game_id=int(payload["game_id"]),
             duration=float(payload["duration"]),
             max_stacks=int(payload.get("max_stacks", 1)),
         )
-        for key, payload in raw_statuses.items()
-    }
+    return statuses
 
 
 def _build_skill_definitions(raw_skills: dict) -> tuple[SkillDefinition, ...]:
+    fields = SkillDefinition.__dataclass_fields__.keys() - {"key"}
     skills = []
     for key, payload in raw_skills.items():
+        reject_unknown_keys(payload, fields, section=f"skill {key!r}")
         raw_mp_cost = payload.get("mp_cost", 0)
         mp_cost = raw_mp_cost if isinstance(raw_mp_cost, str) else int(raw_mp_cost)
         potency = int(payload.get("potency", 0))

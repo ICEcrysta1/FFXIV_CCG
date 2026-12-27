@@ -73,7 +73,7 @@ FFXIV_CCG/
 │   │   │   ├── project.py                            解析项目路径和根目录 .env，读取职业、模型变体、并发与端口设置，提供共享数值解析和 schema 缓存
 │   │   │   ├── pt.py                                 按路径读取 PT 文件以支持 mmap，通过临时文件流原子写入权重、缓存与训练状态
 │   │   │   ├── versions.py                           集中定义文件格式、引擎、数据和模型契约版本，校验版本与缓存格式
-│   │   │   └── yaml.py                               安全读写 UTF-8 YAML，校验根节点为映射并将空文档转为空字典
+│   │   │   └── yaml.py                               安全读写 UTF-8 YAML，拒绝重复键，提供配置字段校验
 │   │   └── tests/                                    项目环境、配置文件与日志文件读写测试
 │   ├── ccg-contracts/                                游戏、训练、模型参数及输入输出的共享数据结构与校验
 │   │   ├── pyproject.toml                            将 ccg_contracts 映射到 src/，依赖 ccg-config 读取配置文件和共享 schema

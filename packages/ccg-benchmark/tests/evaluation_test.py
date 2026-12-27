@@ -25,11 +25,12 @@ def _case_result(case, potency):
     )
 
 
-def test_evaluate_weights_category_means_with_each_cases_base_gcd(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scene_context", [{}, {"forced_movement_context": None}])
+def test_evaluate_weights_category_means_with_each_cases_base_gcd(tmp_path, monkeypatch, scene_context):
     inputs = [("a/01", 10.0, 2.5, 120.0), ("a/02", 20.0, 2.0, 120.0), ("b/01", 20.0, 4.0, 80.0)]
     for relative, duration, base_gcd, _ in inputs:
         write_json(tmp_path / f"{relative}.json", {
-            "duration_seconds": duration, "base_gcd_seconds": base_gcd, "scene_context": {},
+            "duration_seconds": duration, "base_gcd_seconds": base_gcd, "scene_context": scene_context,
         })
     manifest = tmp_path / "suite.yaml"
     write_yaml(manifest, {"version": 7, "categories": [
@@ -39,7 +40,7 @@ def test_evaluate_weights_category_means_with_each_cases_base_gcd(tmp_path, monk
 
     def rollout_requests(_policy, _engine, case, *, encoder):
         assert encoder is None
-        assert case.scene_context == {}
+        assert case.scene_context == scene_context
         assert case.opening_actions == () and case.prepull_seconds == 0.0
         _, duration, base_gcd, potency = next(pending)
         assert (case.duration_seconds, case.base_gcd_seconds) == (duration, base_gcd)

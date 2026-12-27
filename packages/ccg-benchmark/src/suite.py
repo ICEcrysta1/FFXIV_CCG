@@ -7,7 +7,8 @@ from pathlib import Path
 
 from ccg_config.json import read_json
 from ccg_config.project import parse_positive_number
-from ccg_config.yaml import read_yaml
+from ccg_config.yaml import read_yaml, reject_unknown_keys
+from ccg_contracts.schema import SCENE_WINDOW_ORDER
 
 DEFAULT_SUITE = Path(__file__).parent / "cases" / "suite.yaml"
 
@@ -57,13 +58,18 @@ def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
     """按清单顺序读入场景，供多个模型在同一批数据上评分。"""
     manifest = Path(path).resolve()
     raw = read_yaml(manifest, description="benchmark suite")
+    reject_unknown_keys(raw, {"version", "categories"}, section=f"{manifest} benchmark suite")
     version = raw.get("version")
     if type(version) is not int or version < 1:
         raise ValueError("benchmark version must be a positive integer")
     categories = []
     category_ids: set[str] = set()
+    window_keys = {key for key, _ in SCENE_WINDOW_ORDER}
     for category in _entries(raw.get("categories"), "benchmark categories"):
         category_id = _text(category, "id")
+        reject_unknown_keys(
+            category, {"id", "description", "weight", "folder", "job_tag"}, section=f"{manifest} category {category_id}",
+        )
         if category_id in category_ids:
             raise ValueError(f"duplicate benchmark category: {category_id}")
         category_ids.add(category_id)
@@ -78,6 +84,15 @@ def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
             scene = read_json(scene_path)
             if not isinstance(scene, dict) or not isinstance(scene.get("scene_context"), dict):
                 raise TypeError(f"benchmark scene requires a scene_context mapping: {scene_path}")
+            reject_unknown_keys(
+                scene, {"duration_seconds", "base_gcd_seconds", "scene_context", "opening_actions", "prepull_seconds"},
+                section=str(scene_path),
+            )
+            scene_context = scene["scene_context"]
+            reject_unknown_keys(scene_context, window_keys, section=f"{scene_path} scene_context")
+            for key, window in scene_context.items():
+                if window is not None:
+                    reject_unknown_keys(window, {"feature_keys", "tokens"}, section=f"{scene_path} scene_context.{key}")
             opening_actions = scene.get("opening_actions", [])
             if not isinstance(opening_actions, list) or not all(
                 isinstance(action, str) and action.strip() for action in opening_actions
@@ -92,7 +107,7 @@ def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
                 id=scene_path.stem,
                 duration_seconds=parse_positive_number(scene.get("duration_seconds"), f"{scene_path} duration_seconds"),
                 base_gcd_seconds=parse_positive_number(scene.get("base_gcd_seconds"), f"{scene_path} base_gcd_seconds"),
-                scene_context=scene["scene_context"],
+                scene_context=scene_context,
                 opening_actions=tuple(action.strip() for action in opening_actions),
                 prepull_seconds=prepull_seconds,
             ))

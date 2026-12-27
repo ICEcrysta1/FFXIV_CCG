@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ccg_config.project import PROJECT_ROOT
-from ccg_config.yaml import read_yaml
+from ccg_config.yaml import read_yaml, reject_unknown_keys
 
 DOWNLOAD_CONFIG_ROOT = PROJECT_ROOT / "config" / "ccg-fflogs-download"
 ENCOUNTERS_PATH = DOWNLOAD_CONFIG_ROOT / "encounters.yaml"
@@ -23,6 +23,7 @@ class DownloadEncounter:
 def load_download_encounters(path: Path = ENCOUNTERS_PATH) -> dict[str, DownloadEncounter]:
     """验证可输入代号、目录名称和 ID，避免静默写入错误副本。"""
     raw = read_yaml(path, description="FFLogs encounter config")
+    reject_unknown_keys(raw, {"encounters"}, section=f"{path} FFLogs encounter config")
     entries = raw.get("encounters")
     if not isinstance(entries, dict) or not entries:
         raise ValueError("FFLogs encounter config requires a nonempty encounters mapping")
@@ -34,6 +35,7 @@ def load_download_encounters(path: Path = ENCOUNTERS_PATH) -> dict[str, Download
             raise ValueError(f"invalid FFLogs encounter alias: {alias!r}")
         if not isinstance(value, dict):
             raise TypeError(f"invalid FFLogs encounter entry: {alias}")
+        reject_unknown_keys(value, {"zone_id", "encounter_id", "group"}, section=f"{path} encounters.{alias}")
         zone_id = value.get("zone_id")
         encounter_id = value.get("encounter_id")
         group = value.get("group")

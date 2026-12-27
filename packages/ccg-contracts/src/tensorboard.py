@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from pathlib import Path
 
 from ccg_config.project import resolve_project_model_variant
+from ccg_config.yaml import reject_unknown_keys
 
 
 @dataclass(frozen=True)
@@ -42,10 +43,8 @@ class TensorBoardConfig:
     ) -> TensorBoardConfig:
         """从 YAML mapping 构造配置并校验类型与范围。"""
         values = {} if raw is None else raw
-        if not isinstance(values, Mapping):
-            raise TypeError("training.tensorboard must be a mapping")
-
-        return cls(**{item.name: values[item.name] for item in fields(cls) if item.name in values})
+        reject_unknown_keys(values, cls.__dataclass_fields__.keys(), section="training.tensorboard")
+        return cls(**values)
 
 
 def resolve_tensorboard_root(output_dir: Path, model_variant: str | None) -> Path:

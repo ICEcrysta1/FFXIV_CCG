@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
 
 from ccg_config.project import (
@@ -10,6 +9,7 @@ from ccg_config.project import (
     parse_positive_number,
     parse_strict_bool,
 )
+from ccg_config.yaml import reject_unknown_keys
 from ccg_contracts.optimizer import parse_optimizer_settings
 from ccg_contracts.policy import (
     ModelConfig,
@@ -31,8 +31,7 @@ from ccg_contracts.training import (
 def _parse_value_preference_config(training: dict[str, object]) -> ValuePreferenceConfig:
     """读取技能价值辅助排序项。"""
     raw = training.get("value_preference", {})
-    if not isinstance(raw, Mapping):
-        raise TypeError("training.value_preference must be a mapping")
+    reject_unknown_keys(raw, ValuePreferenceConfig.__dataclass_fields__.keys(), section="training.value_preference")
     return ValuePreferenceConfig(
         enabled=parse_strict_bool(
             raw.get("enabled", ValuePreferenceConfig.enabled), field_name="training.value_preference.enabled"
@@ -48,8 +47,7 @@ def _parse_value_preference_config(training: dict[str, object]) -> ValuePreferen
 
 def _parse_mtp_config(training: dict[str, object]) -> MTPConfig:
     raw = training.get("mtp", {})
-    if not isinstance(raw, Mapping):
-        raise TypeError("training.mtp must be a mapping")
+    reject_unknown_keys(raw, MTPConfig.__dataclass_fields__.keys(), section="training.mtp")
     enabled = raw.get("enabled", MTPConfig.enabled)
     if not isinstance(enabled, bool):
         raise TypeError("training.mtp.enabled must be a boolean")
@@ -72,8 +70,7 @@ def _parse_mtp_config(training: dict[str, object]) -> MTPConfig:
 def _parse_runtime_debug_config(training: dict[str, object]) -> RuntimeDebugConfig:
     """读取运行时调试参数，不改变未启用时的配置校验。"""
     raw = training.get("runtime_debug", {})
-    if not isinstance(raw, dict):
-        raise TypeError("training.runtime_debug must be a mapping")
+    reject_unknown_keys(raw, RuntimeDebugConfig.__dataclass_fields__.keys(), section="training.runtime_debug")
     config = RuntimeDebugConfig(
         enabled=parse_strict_bool(
             raw.get("enabled", RuntimeDebugConfig.enabled), field_name="training.runtime_debug.enabled"
@@ -111,8 +108,9 @@ def load_run_config(path: Path) -> RunConfig:
     if prefetch_factor < 1:
         raise ValueError("training.prefetch_factor must be >= 1")
     history_truncation_raw = training_raw.get("history_truncation", {})
-    if not isinstance(history_truncation_raw, dict):
-        raise TypeError("training.history_truncation must be a mapping")
+    reject_unknown_keys(
+        history_truncation_raw, {"enabled", "probability", "min_recent"}, section="training.history_truncation",
+    )
     history_truncation_enabled = parse_strict_bool(
         history_truncation_raw.get("enabled", RunConfig.history_truncation_enabled),
         field_name="training.history_truncation.enabled",
@@ -128,7 +126,7 @@ def load_run_config(path: Path) -> RunConfig:
     return RunConfig(
         **settings,
         output_dir=resolve_policy_output_dir(raw),
-        job_tag=None if raw.get("job_tag") is None else str(raw["job_tag"]),
+        job_tag=None,
         seed=int(training_raw.get("seed", RunConfig.seed)),
         precision=resolve_policy_precision(raw),
         model=ModelConfig.from_mapping(raw.get("model")),

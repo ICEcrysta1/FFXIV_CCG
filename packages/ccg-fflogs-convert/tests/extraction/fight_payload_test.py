@@ -13,6 +13,7 @@ def test_build_fight_payload_uses_new_scene_context_shell(cs_backend, cs_skill_b
     fight_actions = [
         {
             "timestamp": 100.0,
+            "request_timestamp": 100.0,
             "action_key": "fire_iii",
             "skill_id": 152,
             "skill_name": "爆炎",
@@ -20,6 +21,7 @@ def test_build_fight_payload_uses_new_scene_context_shell(cs_backend, cs_skill_b
         },
         {
             "timestamp": 104.0,
+            "request_timestamp": 104.0,
             "action_key": "amplifier",
             "skill_id": 25796,
             "skill_name": "详述",
@@ -27,6 +29,7 @@ def test_build_fight_payload_uses_new_scene_context_shell(cs_backend, cs_skill_b
         },
         {
             "timestamp": 111.5,
+            "request_timestamp": 111.5,
             "action_key": "xenoglossy",
             "skill_id": 16507,
             "skill_name": "异言",

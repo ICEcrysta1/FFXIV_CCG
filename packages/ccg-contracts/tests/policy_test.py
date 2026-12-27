@@ -89,6 +89,15 @@ def test_optimizer_reference_rejects_non_mapping_file(tmp_path):
         load_policy_config(manifest)
 
 
+def test_manifest_rejects_unknown_training_fields_from_referenced_config(tmp_path):
+    manifest = tmp_path / "config.yaml"
+    write_yaml(manifest, {"training_config": "training.yaml"})
+    write_yaml(tmp_path / "training.yaml", {"training": {"precision": "bf16"}})
+
+    with pytest.raises(ValueError, match="unknown training options: precision"):
+        load_policy_config(manifest)
+
+
 def test_manifest_rejects_sections_overwritten_by_a_reference(tmp_path):
     manifest = tmp_path / "config.yaml"
     write_yaml(manifest, {

@@ -1,6 +1,6 @@
 """项目 YAML 文件的 UTF-8 读写。"""
 
-from collections.abc import Hashable
+from collections.abc import Collection, Hashable, Mapping
 from pathlib import Path
 
 from yaml.constructor import ConstructorError
@@ -11,6 +11,15 @@ import yaml
 from . import atomic_path
 
 _MERGE_KEY = object()
+
+
+def reject_unknown_keys(values: object, allowed: Collection[str], *, section: str) -> None:
+    """在配置所属的层级拒绝未声明字段。"""
+    if not isinstance(values, Mapping):
+        raise TypeError(f"{section} must be a mapping")
+    unknown = values.keys() - allowed
+    if unknown:
+        raise ValueError(f"unknown {section} options: " + ", ".join(sorted(map(str, unknown))))
 
 
 class _ConfigLoader(yaml.SafeLoader):

@@ -12,7 +12,8 @@ FFXIV_CCG/
 │   ├── ccg-benchmark/tests/
 │   │   ├── evaluation_test.py                        JSON 场景加载、PPCD 计算和类别权重汇总
 │   │   ├── inputs_test.py                            原生观测、场景窗口、历史裁剪和死亡标记编码
-│   │   └── rollout_test.py                           截止时刻、动作选择和伤害威力结算
+│   │   ├── rollout_test.py                           截止时刻、动作选择和伤害威力结算
+│   │   └── suite_test.py                             清单、场景及窗口的未知字段校验
 │   ├── ccg-cli/tests/
 │   │   ├── menu_test.py                              菜单分发、checkpoint 选择、跨配额续训、TensorBoard 启停和 Bash 入口帮助
 │   │   ├── convert_test.py                           转换命令独立解析数据配置、输入路径与选项、并发上限和空编译结果处理
@@ -100,7 +101,7 @@ FFXIV_CCG/
 │   │   │   ├── mod.rs                               声明配置测试模块
 │   │   │   ├── project_test.rs                      读取 foundation.json，验证配置装配和技能查询
 │   │   │   ├── foundation.json                      配置和战斗状态共用基线
-│   │   │   ├── yaml_test.rs                         YAML 标量、别名和多文档解析
+│   │   │   ├── yaml_test.rs                         YAML 标量、锚点及未知字段和多文档拒绝
 │   │   │   └── yaml.json                            YAML 解析基线
 │   │   ├── engine/
 │   │   │   ├── mod.rs                               声明核心模拟器、队列和回放测试模块

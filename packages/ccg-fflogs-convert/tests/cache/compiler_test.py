@@ -160,6 +160,7 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
         "actions": [
             {
                 "time_offset": 0.0,
+                "request_time_offset": 0.0,
                 "time_gap": 0.0,
                 "action_key": "fire_iii",
                 "fight_remaining": 10.0,

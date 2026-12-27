@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ccg_config.project import PROJECT_ROOT
-from ccg_config.yaml import read_yaml
+from ccg_config.yaml import read_yaml, reject_unknown_keys
 from ccg_contracts.precision import FP32_MAX, FP32_MIN_NORMAL
 
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "policy" / "normalizer.yaml"
@@ -71,10 +71,7 @@ def load_normalizer_config(path: Path | None = None) -> NormalizerConfig:
     """读取策略输入归一化配置，不依赖预训练配置模块。"""
     config_path = path or DEFAULT_CONFIG_PATH
     raw = read_yaml(config_path, description="policy normalization config")
-    values = raw.get("normalizer", {}) or {}
-    if not isinstance(values, dict):
-        raise TypeError("normalizer config section must be a mapping")
-    unknown = values.keys() - NormalizerConfig.__dataclass_fields__.keys()
-    if unknown:
-        raise ValueError("unknown or removed normalizer options: " + ", ".join(sorted(unknown)))
+    reject_unknown_keys(raw, {"normalizer"}, section="normalizer config")
+    values = raw.get("normalizer", {})
+    reject_unknown_keys(values, NormalizerConfig.__dataclass_fields__, section="normalizer")
     return NormalizerConfig(**values)

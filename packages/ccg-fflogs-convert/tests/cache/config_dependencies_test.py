@@ -159,6 +159,13 @@ def test_display_and_unused_metadata_are_excluded(config_root, filename, keys):
     assert dependencies() == saved
 
 
+@pytest.mark.parametrize("filename", ["system.yaml", "skills/black_mage.yaml"])
+def test_conversion_preflight_rejects_unknown_config_fields(config_root, filename):
+    rewrite(config_root / "config" / filename, ("unknown_option",), "未声明的配置项")
+    with pytest.raises(ValueError, match=r"unknown .* options: unknown_option"):
+        dependencies()
+
+
 @pytest.mark.parametrize("job_tag", ["black_mage", "machinist"])
 def test_dependencies_follow_the_selected_job(config_root, job_tag):
     snapshot = dependencies(job_tag)

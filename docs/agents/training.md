@@ -4,6 +4,8 @@
 
 `packages/ccg-training/` 负责行为克隆训练与续训，包括优化器装配和指标累积。
 
+模型清单使用顶层 `precision` 选择计算精度，`optimizers.bc` 提供优化器和调度参数。训练配置及其子节遇到未知字段时立即报错。
+
 BC 续训使用保存有当前训练状态与 Benchmark 成绩的 checkpoint。优化器状态、调度步数和随机数状态从该文件恢复。基础学习率默认沿用 checkpoint，显式传入 `--lr` 时使用指定值，权重衰减取当前 `optimizers.bc.weight_decay`。
 
 每轮训练后运行 `ccg-benchmark` 默认套件中适用于当前职业的全部场景，按 YAML 的类别权重汇总 PPCD，并将最高分对应的权重保存为 `best.pt`。TensorBoard 的 Benchmark 图组记录每轮 `benchmark/ppcd`、`benchmark/best_ppcd` 和各类别 PPCD。续训沿用与当前套件、设备类型、推理精度、合批大小和缓存执行方式匹配的成绩，评估设置改变时重新评分。更换输出目录时以续训来源建立首个最佳成绩。

@@ -120,7 +120,7 @@ impl OutputFormatter {
 
 pub fn scene_context(schema: &SchemaConfig) -> Result<Value, String> {
     let mut context = Map::new();
-    for window in ["targetable", "forced_movement", "raid_buff", "target_count"] {
+    for window in SchemaConfig::SCENE_WINDOW_TYPES {
         let key = schema
             .scene_context_keys
             .get(window)

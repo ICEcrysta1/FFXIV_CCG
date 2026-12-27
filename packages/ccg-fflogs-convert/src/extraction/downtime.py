@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from .actions import (
     _collect_begincasts,
-    _request_timestamp,
     _take_begincast,
     get_ability_id,
 )
@@ -100,7 +99,7 @@ def detect_downtime_windows(
     for phase in phases:
         # 恢复段第一发完成的动作未必最早起读。即使只有一次攻击，也必须保留它两侧的可选中区间。
         if float(phase[0]["timestamp"]) - previous > gap_seconds:
-            add_window(previous, min(map(_request_timestamp, phase)))
+            add_window(previous, min(float(action["request_timestamp"]) for action in phase))
         previous = float(phase[-1]["timestamp"])
     if not phases or fight_end - previous > gap_seconds:
         add_window(previous, fight_end)

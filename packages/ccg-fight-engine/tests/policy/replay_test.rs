@@ -136,6 +136,9 @@ fn early_observation_only_sees_deaths_through_its_timestamp() {
         {"timestamp":0.6,"event_kind":"player_death"},
         {"timestamp":0.9,"event_kind":"player_revived_lb3"}
     ]"#;
+    let old_facts = facts.replace("event_kind", "kind");
+    let error = replay::run(&mut sim, &mut policy, requests, &old_facts, false).unwrap_err();
+    assert!(error.contains("unknown field `kind`"));
     let frames = replay::run(&mut sim, &mut policy, requests, facts, false).unwrap();
     assert_eq!(frames[0]["timestamp"], 0.5);
     assert!(frames[0].get("history_markers").is_none());

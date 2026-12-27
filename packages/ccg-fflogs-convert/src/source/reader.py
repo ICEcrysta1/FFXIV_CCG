@@ -135,10 +135,10 @@ class TrainingSourceReader:
         return {
             "fight_id": self.fight_id,
             "job_tag": self.job_tag,
-            "step": int(sample.get("step", 0)),
-            "source_step": int(sample.get("source_step", sample.get("step", 0))),
-            "time_offset": float(sample.get("time_offset", 0.0)),
-            "request_time_offset": float(sample.get("request_time_offset", sample.get("time_offset", 0.0))),
+            "step": int(sample["step"]),
+            "source_step": int(sample["source_step"]),
+            "time_offset": float(sample["time_offset"]),
+            "request_time_offset": float(sample["request_time_offset"]),
         }
 
     def label(self, sample_idx: int) -> dict[str, object]:
@@ -162,7 +162,7 @@ class TrainingSourceReader:
         """返回当前样本已发生的独立标记，保留同长度历史之间的事件边界。"""
         return visible_history_markers(
             self._history_markers, sample_idx,
-            step=self._sample(sample_idx).get("step"), history_length=self.history_length(sample_idx),
+            step=self._sample(sample_idx)["step"], history_length=self.history_length(sample_idx),
         )
 
     def action_legal_mask_batch(self, start: int, end: int):

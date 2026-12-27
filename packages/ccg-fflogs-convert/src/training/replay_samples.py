@@ -38,7 +38,7 @@ def build_training_samples(
             raise TypeError(f"action at source step {source_step} must be an object")
         cast_seconds = action.get("actual_cast_seconds")
         requests.append({
-            "timestamp": float(action.get("request_time_offset", action.get("time_offset", 0.0))),
+            "timestamp": float(action["request_time_offset"]),
             "skill_key": str(action["action_key"]),
             "actual_cast_seconds": None if cast_seconds is None else float(cast_seconds),
         })

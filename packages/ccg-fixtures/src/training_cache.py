@@ -270,6 +270,9 @@ def make_causal_source(*, history_length=0):
                     "available_charges": 1, "max_charges": 1} for _ in range(step)]
         samples.append({
             "step": step + 1,
+            "source_step": step + 1,
+            "time_offset": 0.0,
+            "request_time_offset": 0.0,
             "context": {
                 "job_tag": "black_mage", "schema_version": CANONICAL_CONTEXT_SCHEMA_VERSION,
                 "history_cursor": len(history),

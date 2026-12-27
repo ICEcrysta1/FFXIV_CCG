@@ -30,11 +30,6 @@ def get_ability_id(event: dict[str, object]) -> int:
     return int(ability.get("guid", 0)) if isinstance(ability, dict) else 0
 
 
-def _request_timestamp(action: dict[str, object]) -> float:
-    """手工构造的动作可能只记录生效时刻。"""
-    return float(action["request_timestamp"] if "request_timestamp" in action else action["timestamp"])
-
-
 def extract_supported_actions(
     report_payload: dict[str, object],
     source_id: int,
@@ -86,7 +81,7 @@ def extract_gcd_cast_windows(
 ) -> list[tuple[float, float]]:
     """保留含滑步的实际 GCD 读条和开怪预读。取消时刻未知时以下次起读为上界。"""
     prepulls = (
-        (_request_timestamp(action), int(action["skill_id"]), float(action["actual_cast_seconds"]))
+        (float(action["request_timestamp"]), int(action["skill_id"]), float(action["actual_cast_seconds"]))
         for action in actions if action.get("cast_timing_source") == "prepull_estimated"
     )
     windows = sorted(

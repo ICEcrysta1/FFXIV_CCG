@@ -39,7 +39,7 @@ def _party_report(events):
 
 def test_single_attack_separates_adjacent_downtime_windows():
     windows = detect_downtime_windows(
-        [{"timestamp": t, "is_damaging": True} for t in (0, 10, 20)],
+        [{"timestamp": t, "request_timestamp": t, "is_damaging": True} for t in (0, 10, 20)],
         fight_start=0, fight_end=20, gap_seconds=6, boundary_margin=0.6,
     )
     assert [(window["start"], window["end"]) for window in windows] == [(0.6, 9.4), (10.6, 19.4)]

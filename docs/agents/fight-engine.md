@@ -31,7 +31,7 @@ packages/ccg-fight-engine/
 │   ├── config/
 │   │   ├── mod.rs                                   声明配置子模块，导出配置类型
 │   │   ├── project.rs                               配置装配、通用定义、技能索引、策略配置与输出 schema
-│   │   └── yaml.rs                                  保留标量样式、别名和多文档校验的 YAML 读取
+│   │   └── yaml.rs                                  保留标量样式和锚点引用的单文档 YAML 读取
 │   ├── contracts.rs                                 职业接口、惰性注册、职业状态装配与死亡清理、计时回调与资源投影
 │   ├── engine/
 │   │   ├── mod.rs                                   声明引擎子模块，导出规则和动作请求

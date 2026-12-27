@@ -20,6 +20,7 @@ from ccg_config.json import read_json, write_json
 from ccg_config.project import resolve_project_path, resolve_tensorboard_port
 from ccg_contracts.policy import (
     load_policy_config,
+    policy_training_section,
     resolve_policy_model,
     resolve_policy_output_dir,
 )
@@ -171,10 +172,7 @@ def _standalone_log_dir(
     config_path, _, model_variant = resolve_policy_model(config)
     raw = load_policy_config(config_path)
     if if_enabled:
-        training = raw.get("training")
-        if training is not None and not isinstance(training, dict):
-            raise TypeError("training must be a mapping")
-        settings = TensorBoardConfig.from_mapping(training.get("tensorboard") if training else None)
+        settings = TensorBoardConfig.from_mapping(policy_training_section(raw).get("tensorboard"))
         if not settings.enabled:
             print("当前模型未启用训练 TensorBoard，跳过 Web 监控。", flush=True)
             return None

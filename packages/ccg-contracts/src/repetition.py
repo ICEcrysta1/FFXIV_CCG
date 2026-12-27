@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
+
+from ccg_config.yaml import reject_unknown_keys
 
 
 @dataclass(frozen=True)
@@ -23,8 +24,7 @@ def parse_repetition_config(raw: object) -> RepetitionConfig:
     """从 YAML 或 checkpoint 的 mapping 解析重复动作策略。"""
     if raw is None:
         raw = {}
-    if not isinstance(raw, Mapping):
-        raise TypeError("training.repetition must be a mapping")
+    reject_unknown_keys(raw, RepetitionConfig.__dataclass_fields__.keys(), section="training.repetition")
     mode = str(raw.get("mode", "none")).strip().lower()
     if mode not in {"none", "whitelist", "blacklist"}:
         raise ValueError("training.repetition.mode must be none, whitelist, or blacklist")

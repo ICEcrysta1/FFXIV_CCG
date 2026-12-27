@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ccg_config.project import PROJECT_ROOT
-from ccg_config.yaml import read_yaml
+from ccg_config.yaml import read_yaml, reject_unknown_keys
 
 DEFAULT_DOWNTIME_GAP_SECONDS = 6.0
 
@@ -68,21 +68,19 @@ class ConvertFflogsJobConfig:
 def load_convert_fflogs_config(path: Path | None = None) -> ConvertFflogsConfig:
     config_path = path or CONVERT_DEFAULT_CONFIG_PATH
     payload = read_yaml(config_path, description="convert_fflogs config")
+    reject_unknown_keys(payload, {"convert_fflogs"}, section=str(config_path))
     section = _require_mapping(payload, "convert_fflogs", source=str(config_path))
-    if "default_worker_count" in section:
-        raise ValueError(f"{config_path}: default_worker_count is removed; set CONVERT_FFLOGS_WORKERS in .env")
+    reject_unknown_keys(section, ConvertFflogsConfig.__dataclass_fields__, section=f"{config_path} convert_fflogs")
     gcd_defaults = _require_mapping(section, "gcd_detection_defaults", source=str(config_path))
     movement = _require_mapping(section, "movement_detection", source=str(config_path))
-    unknown = movement.keys() - MovementDetectionConfig.__dataclass_fields__.keys()
-    if unknown:
-        raise ValueError(f"{config_path}: movement_detection unknown fields: {sorted(unknown)}")
+    reject_unknown_keys(movement, MovementDetectionConfig.__dataclass_fields__, section=f"{config_path} movement_detection")
     missing = MovementDetectionConfig.__dataclass_fields__.keys() - movement.keys()
     if missing:
         raise ValueError(f"{config_path}: movement_detection missing fields: {sorted(missing)}")
     return ConvertFflogsConfig(
         gcd_detection_defaults=_build_gcd_detection_config(
             gcd_defaults,
-            source=str(config_path),
+            section=f"{config_path} gcd_detection_defaults",
         ),
         movement_detection=MovementDetectionConfig(
             **{name: float(movement[name]) for name in MovementDetectionConfig.__dataclass_fields__},
@@ -99,7 +97,9 @@ def load_convert_fflogs_job_config(
     default_config = load_convert_fflogs_config(default_path)
     job_path = (job_dir or CONVERT_JOB_CONFIG_DIR) / f"{job_tag}.yaml"
     payload = read_yaml(job_path, description="convert_fflogs config")
+    reject_unknown_keys(payload, {"job", "gcd_detection"}, section=str(job_path))
     job_section = _require_mapping(payload, "job", source=str(job_path))
+    reject_unknown_keys(job_section, {"key"}, section=f"{job_path} job")
     configured_job_tag = str(job_section.get("key", ""))
     if configured_job_tag != job_tag:
         raise ValueError(
@@ -107,7 +107,7 @@ def load_convert_fflogs_job_config(
         )
     overrides = _require_mapping(payload, "gcd_detection", source=str(job_path))
     gcd_detection = _build_gcd_detection_config(
-        {**asdict(default_config.gcd_detection_defaults), **overrides}, source=str(job_path),
+        {**asdict(default_config.gcd_detection_defaults), **overrides}, section=f"{job_path} gcd_detection",
     )
     if gcd_detection.probe_skill_game_id <= 0:
         raise ValueError(f"{job_path}: gcd_detection.probe_skill_game_id must be > 0")
@@ -128,21 +128,22 @@ def _require_mapping(payload: dict[str, object], key: str, *, source: str) -> di
 def _build_gcd_detection_config(
     payload: dict[str, object],
     *,
-    source: str,
+    section: str,
 ) -> GcdDetectionConfig:
+    reject_unknown_keys(payload, GcdDetectionConfig.__dataclass_fields__, section=section)
     if "probe_skill_game_id" not in payload:
-        raise ValueError(f"{source}: gcd_detection.probe_skill_game_id is required")
+        raise ValueError(f"{section}.probe_skill_game_id is required")
     excluded_ids = payload.get("haste_excluded_buff_game_ids", ())
     if not isinstance(excluded_ids, (list, tuple)):
         raise TypeError(
-            f"{source}: gcd_detection.haste_excluded_buff_game_ids must be a list"
+            f"{section}.haste_excluded_buff_game_ids must be a list"
         )
     probe_cast_time = payload.get("probe_skill_cast_time_seconds")
     if probe_cast_time is not None:
         probe_cast_time = float(probe_cast_time)
         if probe_cast_time <= 0.0:
             raise ValueError(
-                f"{source}: gcd_detection.probe_skill_cast_time_seconds must be > 0"
+                f"{section}.probe_skill_cast_time_seconds must be > 0"
             )
     return GcdDetectionConfig(
         probe_skill_game_id=int(payload["probe_skill_game_id"]),
