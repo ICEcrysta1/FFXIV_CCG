@@ -27,7 +27,7 @@ FFXIV_CCG/
 │   │   └── default.yaml                              FFLogs 转换全局 GCD 检测与连续速度阈值/采样参数；职业标签及转换 worker 分别读取根目录 `.env` 的 `FFXIV_JOB_TAG` 和 `CONVERT_FFLOGS_WORKERS`
 │   ├── fflogs_scraper/                               ccg-fflogs-download 使用的批量下载比例与副本目标配置
 │   │   ├── batch.yaml                                批量下载时验证集目标占训练集目标的比例
-│   │   └── encounters.yaml                           副本代号到 Zone/Encounter ID 的映射：FRU、M1s～M11s、M12sI/II 与 DancingMad
+│   │   └── encounters.yaml                           副本代号到 Zone/Encounter ID 的映射，涵盖 FRU、M1s～M11s、M12sI/II、EX4～EX8 与 DancingMad
 │   ├── models/                                       训练与推理共用的策略模型配置，按 `.env` 的 `FFXIV_JOB_TAG` 与 `FFXIV_MODEL_VARIANT` 选择职业目录下的模型变体
 │   │   └── <job_tag>/<variant>/                      模型变体配置目录；`config.yaml` 是清单，`model.yaml` 提供模型架构、输入数据阶段/output 与统一 precision，`training.yaml` 提供训练文件上限、预训练/DataLoader/增强，`optimizer.yaml` 由清单的 `optimizer_config` 引用，通过 `optimizers.bc` / `optimizers.grpo` 独立选择方法并集中维护学习率、权重衰减、warmup 和 Muon 参数；`grpo.yaml` 提供 GRPO rollout 与更新参数（当前 Artzip 每场 16 条样本、仅按 1200 秒时间上限终止），固定动作顺序由启用技能和 policy 配置生成并写入 cache/checkpoint
 │   ├── policy/                                       跨训练与策略运行时共享的策略输入配置
