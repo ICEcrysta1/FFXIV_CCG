@@ -15,7 +15,7 @@ TRAINING_SAMPLE_SCHEMA_VERSION = 13
 # 布局决定分片如何解码，转换语义决定是否需要从日志重建缓存。
 CACHE_FORMAT = "raw_json_compiled_samples_v27"
 COLUMN_SHARD_LAYOUT = "columns_v2"
-CONVERSION_VERSION = "raw_json_to_compiled_v30"
+CONVERSION_VERSION = "raw_json_to_compiled_v31"
 CACHE_VALIDATOR_VERSION = 2
 
 NORMALIZER_CONTRACT_VERSION = 4
