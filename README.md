@@ -56,7 +56,7 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 
 统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、转换库 `ccg-fflogs-convert` 和分析库 `ccg-models-analysis` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。副本下载代号由 `config/ccg-fflogs-download/` 配置，日志转换参数位于 `config/ccg-fflogs-convert/`。训练、分析和推理通过 `ccg-kernels` 共用 PyTorch、Triton 算子和 checkpoint 读取逻辑。
 
-`ccg-models-inference` 使用调用方指定的 PyTorch checkpoint 执行张量前向。
+`ccg-models-inference` 通过 `ccg_models_inference.policy.PolicyInference` 加载一次 PyTorch checkpoint，反复接收已编码的张量批次并返回模型设备上的动作 logits。
 
 修改 Rust 源码或 `config/schema.yaml` 后，运行 `uv sync --locked --reinstall-package fight-engine-native`，再重启已加载扩展的进程。
 

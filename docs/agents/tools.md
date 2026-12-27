@@ -103,8 +103,8 @@ FFXIV_CCG/
 │   ├── pyproject.toml                                将 ccg_models_inference 映射到 src/
 │   ├── src/
 │   │   ├── __init__.py                               轻量包入口
-│   │   └── backends.py                               加载调用方指定的 PyTorch checkpoint，优先使用 CUDA，返回动作分数张量
-│   └── tests/                                        checkpoint 加载、动作顺序、张量前向和容量检查
+│   │   └── policy.py                                 加载 PyTorch checkpoint，优先使用 CUDA，公开批量张量前向
+│   └── tests/                                        checkpoint 加载、设备回退、张量前向和输入结构校验
 ├── packages/ccg-runtime/                             数据处理、训练和分析共享的运行工具
 │   ├── pyproject.toml                                声明配置、契约和原生引擎依赖
 │   ├── src/
@@ -139,6 +139,6 @@ FFXIV_CCG/
 
 ## 张量推理与转换
 
-使用 `ccg_models_inference.backends.load_backend` 加载显式模型路径，以 `raw_logits(batch, action_keys)` 执行前向。调用方负责准备符合契约的张量、确定历史窗口和执行动作后处理。模型校验张量形状和数据类型。
+用 `ccg_models_inference.policy.PolicyInference` 加载 checkpoint，并反复调用 `raw_logits(batch)`。模型按 checkpoint 的 `data_spec.action_keys` 排列输出列，调用方也用相同顺序编码输入中的技能状态。输出是模型设备上的 FP32 `[batch, action]` 张量。调用方负责场景 token、上下文裁剪、合法动作掩码、Top-K、采样和停止条件。
 
 显式日志回放属于 FFLogs 转换。转换入口以序列提交输入，按 `CONVERT_FFLOGS_WORKERS` 或 `--workers` 分配引擎队列，已有有效缓存时复用。

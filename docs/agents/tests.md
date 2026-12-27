@@ -206,7 +206,7 @@ FFXIV_CCG/
 │   │   ├── conftest.py                               分析 schema、绘图上下文和历史编码夹具
 │   │   └── token_metadata_test.py                    决策标签、原始绝对状态与历史图所用技能身份
 │   ├── ccg-models-inference/tests/                   模型张量推理测试
-│   │   └── backends_test.py                          加载真实小模型 checkpoint、张量合批和输入契约
+│   │   └── policy_test.py                            加载真实小模型 checkpoint、设备回退、批量 logits 和输入契约
 │   ├── ccg-runtime/tests/                            共享运行工具测试
 │   │   ├── data/                                     数据文件与目录测试
 │   │   │   ├── file_inventory_test.py                持久校验复用、依赖变化、索引损坏回退和增量校验

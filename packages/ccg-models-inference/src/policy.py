@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 
 from ccg_contracts.context_fields import MODEL_INPUT_NAMES
@@ -22,16 +22,11 @@ from ccg_models.precision import checkpoint_parameter_dtype
 logger = logging.getLogger(__name__)
 
 
-def load_backend(model: str | Path) -> _PolicyBackend:
-    """加载调用方指定的 PyTorch checkpoint。"""
-    return _PolicyBackend(Path(model).expanduser().resolve(strict=True))
+class PolicyInference:
+    """加载一次策略 checkpoint，供调用方反复执行张量前向。"""
 
-
-class _PolicyBackend:
-    """加载 checkpoint 并按设备能力执行策略前向。"""
-
-    def __init__(self, checkpoint_path: Path):
-        checkpoint = safe_torch_load(checkpoint_path)
+    def __init__(self, checkpoint_path: str | Path):
+        checkpoint = safe_torch_load(Path(checkpoint_path).expanduser().resolve(strict=True))
         if not isinstance(checkpoint, Mapping):
             raise TypeError("model checkpoint must be a mapping")
         saved = ModelCheckpoint.from_mapping(checkpoint)
@@ -63,11 +58,8 @@ class _PolicyBackend:
     def raw_logits(
         self,
         batch: Mapping[str, torch.Tensor],
-        action_keys: Sequence[str],
     ) -> torch.Tensor:
-        """接收符合输入契约的张量，返回动作后处理前的 FP32 分数。"""
-        if tuple(action_keys) != self.data_spec.action_keys:
-            raise ValueError("action order differs from policy DataSpec")
+        """返回模型设备上的 [batch, action] FP32 分数，列顺序见 data_spec.action_keys。"""
         inputs = {name: batch[name] for name in MODEL_INPUT_NAMES if name in batch}
         with torch.inference_mode(), autocast_context(self.input_device, self.precision):
             inputs = move_batch(inputs, self.input_device, non_blocking=self.input_device.type == "cuda")
