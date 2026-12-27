@@ -42,7 +42,6 @@ def show_menu() -> str:
 class CheckpointCandidate:
     path: Path
     epoch: int
-    is_grpo: bool
 
 
 @dataclass(frozen=True)
@@ -74,9 +73,7 @@ def collect_checkpoint_candidates(
     for path in sorted(Path(output_dir).glob("*.pt")):
         try:
             payload = read_checkpoint_metadata(path)
-            candidate = CheckpointCandidate(
-                path, checkpoint_epoch(payload), is_grpo=bool(payload.get("grpo_checkpoint")),
-            )
+            candidate = CheckpointCandidate(path, checkpoint_epoch(payload))
         except Exception as exc:  # noqa: BLE001 -- 单个损坏的文件不应中断扫描
             skipped.append(SkippedCheckpoint(path=path, error=str(exc)))
             continue
@@ -95,54 +92,37 @@ def interactive_checkpoint(*, resumable_only: bool) -> CheckpointCandidate | Non
     print(f"模型配置：{config_path}\nBC checkpoint 目录：{config.output_dir}")
     print(f"训练数据上限为 {config.max_files}（来自模型 YAML）")
 
-    directories = [config.output_dir]
-    if not resumable_only:
-        for directory in sorted(config.output_dir.parent.glob(f"{config.output_dir.name}_grpo*")):
-            if directory.is_dir():
-                print(f"GRPO checkpoint 目录：{directory}")
-                directories.append(directory)
-    candidates = []
-    for directory in directories:
-        allowed, completed, invalid = collect_checkpoint_candidates(directory, max_epochs=config.max_epochs)
-        for item in invalid:
-            print(f"跳过无法读取的 checkpoint：{item.path.name}（{item.error}）", file=sys.stderr)
-        if resumable_only:
-            candidates.extend(item for item in allowed if not item.is_grpo)
-            for item in completed:
-                if not item.is_grpo:
-                    print(f"已跳过不可续训的 checkpoint：{item.path.name}（epoch {item.epoch} 已达 training.max_epochs）")
-        else:
-            candidates.extend(allowed)
-            candidates.extend(completed)
-    if resumable_only and not candidates:
-        raise ValueError(f"没有可恢复的 BC checkpoint，需检查文件或提高 training.max_epochs={config.max_epochs}。")
-    return select_checkpoint(candidates)
+    allowed, completed, invalid = collect_checkpoint_candidates(config.output_dir, max_epochs=config.max_epochs)
+    for item in invalid:
+        print(f"跳过无法读取的 checkpoint：{item.path.name}（{item.error}）", file=sys.stderr)
+    if resumable_only:
+        for item in completed:
+            print(f"已跳过不可续训的 checkpoint：{item.path.name}（epoch {item.epoch} 已达 training.max_epochs）")
+        if not allowed:
+            raise ValueError(f"没有可恢复的 BC checkpoint，需检查文件或提高 training.max_epochs={config.max_epochs}。")
+        return select_checkpoint(allowed)
+    return select_checkpoint(allowed + completed)
 
 
-def select_checkpoint(candidates: list[CheckpointCandidate]) -> CheckpointCandidate | None:
+def select_checkpoint(candidates: tuple[CheckpointCandidate, ...]) -> CheckpointCandidate | None:
     if not candidates:
         raise ValueError("checkpoint 目录中没有可选择的 .pt 文件")
-    entries = {}
+    ordered = sorted(candidates, key=lambda item: (item.path.name == "best.pt", item.path.name))
     print("\n可用 checkpoint：")
-    for is_grpo, source, prefix, progress in ((False, "BC", "", "epoch"), (True, "GRPO", "a", "iteration")):
-        ordered = sorted((item for item in candidates if item.is_grpo == is_grpo),
-                         key=lambda item: (item.path.name == "best.pt", item.path.name))
-        for index, item in enumerate(ordered, 1):
-            key = f"{prefix}{index}"
-            entries[key] = item
-            print(f"  {key:>3}. {item.path.name}（{source}，{progress} {item.epoch}，目录 {item.path.parent.name}）")
-    choice = input("请输入 checkpoint 编号（如 1 或 a1，直接回车取消）：").strip().lower()
+    entries = {str(index): item for index, item in enumerate(ordered, 1)}
+    for key, item in entries.items():
+        print(f"  {key:>3}. {item.path.name}（epoch {item.epoch}）")
+    choice = input("请输入 checkpoint 编号（直接回车取消）：").strip()
     if not choice:
         return None
     if choice not in entries:
-        raise ValueError(f"无效的 checkpoint 编号：{choice}（BC 使用 1、2、3，GRPO 使用 a1、a2、a3）")
+        raise ValueError(f"无效的 checkpoint 编号：{choice}")
     return entries[choice]
 
 
 def configured_checkpoint(requested: Path | None, *, config: Path | None = None) -> Path:
     from ccg_config.project import resolve_project_path
     from ccg_contracts.policy import resolve_policy_checkpoint_path
-    from ccg_kernels.pytorch.serialization import read_checkpoint_metadata
 
     if requested is not None:
         path = resolve_project_path(requested)
@@ -155,14 +135,15 @@ def configured_checkpoint(requested: Path | None, *, config: Path | None = None)
         path = resolve_policy_checkpoint_path()
     if not path.is_file():
         raise ValueError(f"checkpoint 不存在：{path}")
-    if read_checkpoint_metadata(path).get("grpo_checkpoint"):
-        raise ValueError("恢复训练仅支持 BC checkpoint。")
     return path
 
 
-def _training_parser(action: str, description: str) -> argparse.ArgumentParser:
+def run_bc(argv: list[str], *, resume: bool, checkpoint: Path | None) -> None:
+    action = "resume" if resume else "train"
     parser = argparse.ArgumentParser(
-        prog=f"./ffxiv_ccg.sh --action {action}", description=description, allow_abbrev=False,
+        prog=f"./ffxiv_ccg.sh --action {action}",
+        description="训练职业行为克隆模型",
+        allow_abbrev=False,
     )
     parser.add_argument("--config", type=Path, help="职业 YAML 配置，默认按根目录 .env 选择")
     parser.add_argument("--raw-data-dir", type=Path, help="覆盖 YAML 中的输入 JSON 目录")
@@ -170,23 +151,18 @@ def _training_parser(action: str, description: str) -> argparse.ArgumentParser:
     parser.add_argument("--lr", type=float, dest="learning_rate", help="覆盖学习率")
     parser.add_argument("--max-files", type=int, help="覆盖 training.max_files，将 N 份训练 JSON 均分给各副本")
     parser.add_argument("--device", help="覆盖根目录 .env 中的训练设备，可选 cuda 或 cpu")
-    return parser
-
-
-def run_bc(argv: list[str], *, resume: bool, checkpoint: Path | None, interactive: bool) -> None:
-    parser = _training_parser("resume" if resume else "train", "训练职业行为克隆模型")
     parser.add_argument("--epochs", type=int, help="覆盖训练轮数")
     parser.add_argument("--batch-size", type=int, help="覆盖 batch size")
     if resume:
-        parser.epilog = CHECKPOINT_HELP
+        parser.add_argument("--checkpoint", type=Path, help=CHECKPOINT_HELP)
     args = parser.parse_args(argv)
 
     from ccg_tensorboard.server import training_monitor
 
     from . import training
 
-    if resume and not interactive:
-        checkpoint = configured_checkpoint(checkpoint, config=args.config)
+    if resume and checkpoint is None:
+        checkpoint = configured_checkpoint(args.checkpoint, config=args.config)
     args.resume = checkpoint if resume else None
     with training_monitor(config=args.config):
         training.run(args)
@@ -282,7 +258,8 @@ def run_conversion(argv: list[str]) -> None:
 
 
 def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action analysis", description="生成模型科研分析 PNG", epilog=CHECKPOINT_HELP)
+    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action analysis", description="生成模型科研分析 PNG")
+    parser.add_argument("--checkpoint", type=Path, help=CHECKPOINT_HELP)
     parser.add_argument("--model-config", type=Path, default=None, help="模型 YAML，默认读取根目录 .env")
     parser.add_argument("--raw-json", type=Path, required=True, help="调用方指定的参考战斗 JSON")
     parser.add_argument("--output", type=Path, default=Path("artifacts/model_analysis"))
@@ -332,8 +309,10 @@ def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
     from ccg_models_analysis.analysis import generate_analysis
 
     args.output = resolve_project_path(args.output)
+    options = vars(args)
+    requested_checkpoint = options.pop("checkpoint")
 
-    for path in generate_analysis(checkpoint=checkpoint, **vars(args)):
+    for path in generate_analysis(checkpoint=checkpoint or requested_checkpoint, **options):
         print(path)
 
 
@@ -354,8 +333,7 @@ def run_tensorboard(argv: list[str]) -> int:
     return server.start(**vars(args))
 
 
-def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: bool = False,
-                action_args: list[str] | None = None) -> int:
+def invoke_tool(action: str, *, interactive: bool = False, action_args: list[str] | None = None) -> int:
     if action == "tensorboard":
         return run_tensorboard(action_args or [])
     if action == "fflogs":
@@ -363,7 +341,7 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
             target = input("请输入副本代号（如 FRU、M1s）或 Zone ID（直接回车取消）：").strip()
             if not target:
                 return 0
-            value = input("请输入训练集目标份数（验证集按下载器配置计算，直接回车取消）：").strip()
+            value = input("请输入目标下载份数（直接回车取消）：").strip()
             if not value:
                 return 0
             count = int(value)
@@ -375,7 +353,8 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
     if action == "convert":
         run_conversion(action_args or [])
         return 0
-    if interactive and action != "train":
+    checkpoint = None
+    if interactive and action in {"resume", "analysis"}:
         selected = interactive_checkpoint(resumable_only=action == "resume")
         if selected is None:
             print("已取消操作。")
@@ -391,7 +370,7 @@ def invoke_tool(action: str, *, checkpoint: Path | None = None, interactive: boo
         return 0
 
     if action in {"train", "resume"}:
-        run_bc(action_args or [], resume=action == "resume", checkpoint=checkpoint, interactive=interactive)
+        run_bc(action_args or [], resume=action == "resume", checkpoint=checkpoint)
         return 0
     raise ValueError(f"未知操作：{action}")
 
@@ -402,7 +381,6 @@ def main(argv: list[str] | None = None) -> int:
         epilog="运行 ./ffxiv_ccg.sh --action <操作名> --help 查看 fflogs、convert、train、resume、analysis 或 tensorboard 的参数。",
     )
     parser.add_argument("--action", default="menu", help=", ".join(ACTIONS))
-    parser.add_argument("--checkpoint", type=Path, help="非交互操作的 checkpoint；省略时读取模型配置默认值")
     args, extra = parser.parse_known_args(argv)
     if args.action.strip().lower() == "menu":
         if "-h" in extra or "--help" in extra:
@@ -417,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
             action = show_menu()
         if action == "exit":
             return 0
-        return invoke_tool(action, checkpoint=args.checkpoint, interactive=interactive, action_args=extra)
+        return invoke_tool(action, interactive=interactive, action_args=extra)
     except Exception as error:  # noqa: BLE001 -- 各命令失败时统一返回非零退出码
         print(f"执行失败：{error}", file=sys.stderr)
         return 1

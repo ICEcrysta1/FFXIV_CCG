@@ -135,7 +135,9 @@ class CausalPolicyModel(nn.Module):
             return nullcontext()
         return self._runtime_debug.stage(name)
 
-    def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    def forward(
+        self, batch: dict[str, torch.Tensor], *, validate_context: bool = False,
+    ) -> dict[str, torch.Tensor]:
         """执行前向传播；没有 label 时只返回 logits。"""
         with self._debug_stage("input_encoder"):
             packed = (
@@ -143,32 +145,32 @@ class CausalPolicyModel(nn.Module):
                 and batch["history_mask"].is_cuda and torch.is_autocast_enabled("cuda")
                 and not torch.jit.is_tracing()
             )
-            encoded = self.input_encoder(batch, packed=True) if packed else self.input_encoder(batch)
+            encoded = self.input_encoder(batch, packed=packed, validate_context=validate_context)
             if "decision_rows" in batch:
                 encoded["decision_rows"] = batch["decision_rows"]
                 encoded["decision_offsets"] = batch["decision_offsets"]
         mtp = self.mtp if self.training or "mtp_targets" in batch else None
         with self._debug_stage("encoder"):
-            if self.training or mtp is not None or "decision_rows" in batch or not self._kv_cache_enabled:
+            if (self.training or torch.is_grad_enabled() or mtp is not None
+                    or "decision_rows" in batch or not self._kv_cache_enabled):
                 result = run_causal_encoder(
                     self.encoder, encoded, current_only=True, training_graph=self._training_graph,
                     return_prefix=mtp is not None,
                 )
                 current_hidden = result.hidden
             else:
-                with torch.no_grad():
-                    slots = batch.get("_kv_cache_slots")
-                    hidden, cache = encode_with_kv_cache(
-                        self.encoder,
-                        encoded,
-                        self._kv_cache if slots is None else TransformerKVCache.from_slots(slots),
-                        capacity=self.config.context_capacity - 1,
-                    )
-                    if slots is None:
-                        self._kv_cache = cache
-                    else:
-                        for i, slot in enumerate(slots):
-                            slot.batch, slot.row = cache, i
+                slots = batch.get("_kv_cache_slots")
+                hidden, cache = encode_with_kv_cache(
+                    self.encoder,
+                    encoded,
+                    self._kv_cache if slots is None else TransformerKVCache.from_slots(slots),
+                    capacity=self.config.context_capacity - 1,
+                )
+                if slots is None:
+                    self._kv_cache = cache
+                else:
+                    for i, slot in enumerate(slots):
+                        slot.batch, slot.row = cache, i
                 current_hidden = hidden[:, 0, :]
         with self._debug_stage("lm_head"):
             logits = self._score_current_hidden(current_hidden, batch)
@@ -201,15 +203,6 @@ class CausalPolicyModel(nn.Module):
         """返回逐层隐藏状态，按需收集各注意力头的权重和可视化掩码。"""
         encoded = self.input_encoder(batch)
         return trace_encoder(self.encoder, encoded, collect_attention=collect_attention)
-
-    @torch.no_grad()
-    def encode_with_attention(
-        self,
-        batch: dict[str, torch.Tensor],
-    ) -> tuple[dict[str, torch.Tensor], torch.Tensor, list[torch.Tensor]]:
-        """返回编码结果、最终 hidden 和逐 head attention。"""
-        trace = self.trace(batch)
-        return trace.encoded, trace.hidden, list(trace.attentions)
 
     def score_hidden(
         self,

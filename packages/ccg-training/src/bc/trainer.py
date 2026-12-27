@@ -209,7 +209,6 @@ def run_training(
     tensorboard_writer = create_tensorboard_writer(
         config.tensorboard,
         tensorboard_output_dir,
-        run_name="bc",
         model_variant=config.model_variant,
     )
     tensorboard_monitor = None
@@ -223,7 +222,7 @@ def run_training(
             sampler = getattr(train_loader, "batch_sampler", None)
             if isinstance(sampler, WindowBatchSampler):
                 sampler.set_epoch(resume_epoch)
-            best_train_ce = _restore_best_train_ce(resume_checkpoint, config.output_dir / "best.pt")
+            best_train_ce = _restore_best_train_ce(resume_checkpoint, resume_path, config.output_dir / "best.pt")
             _restore_rng_state(resume_checkpoint)
             logger.info(
                 "从 checkpoint=%s 的第 %d 轮继续训练，下一轮为 %d",

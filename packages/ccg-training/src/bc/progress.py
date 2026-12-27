@@ -1,4 +1,4 @@
-"""按累计指标自动生成单轮训练与验证的进度表。"""
+"""按累计指标展示单轮训练进度。"""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ class EpochProgress:
     ):
         self.totals, self.device, self.total = totals, device, total
         self.epoch = f"{epoch}/{max_epochs}" if max_epochs is not None else str(epoch)
-        self.labels = ("Epoch", "GPU_mem", *(_label(name) for name in totals.display_names))
+        self.labels = ("Epoch", "GPU_mem", *(_label(name) for name in totals.names))
         self.widths = tuple(max(8, len(label)) for label in self.labels)
         self.widths = (max(self.widths[0], len(self.epoch)), *self.widths[1:])
         self.stream = sys.stderr
@@ -69,6 +69,7 @@ class EpochProgress:
         if self.interactive and self.device.type == "cuda":
             self.snapshot = copy(self.totals)
             self.snapshot.totals = torch.empty_like(self.totals.totals, device="cpu", pin_memory=True)
+            self.snapshot.count_names = ()
             self.snapshot.counts = None
             self.ready = torch.cuda.Event()
         self.started = self.last_display = time.monotonic()
@@ -101,13 +102,6 @@ class EpochProgress:
         # 同一流上先拷贝累计值再记录事件；直到拷贝完成才读或复用锁页内存。
         self.snapshot.totals.copy_(self.totals.totals, non_blocking=True)
         self.snapshot.weight = self.totals.weight
-        if self.totals.counts is not None and any(
-            name in self.totals.display_names for name in self.totals.count_names
-        ):
-            if self.snapshot.counts is None:
-                self.snapshot.count_names = self.totals.count_names
-                self.snapshot.counts = torch.empty_like(self.totals.counts, device="cpu", pin_memory=True)
-            self.snapshot.counts.copy_(self.totals.counts, non_blocking=True)
         self.ready.record(torch.cuda.current_stream(self.device))
         self.pending = self.n, now, rate
 
@@ -155,7 +149,7 @@ class EpochProgress:
         )
         columns = _columns((
             self.epoch, memory,
-            *(f"{metrics[name]:.4g}" if name in metrics else "-" for name in self.totals.display_names),
+            *(f"{metrics[name]:.4g}" if name in metrics else "-" for name in self.totals.names),
         ), self.widths)
         if snapshot is None:
             now = time.monotonic()
@@ -175,7 +169,7 @@ class EpochProgress:
             # 分组结果只在轮末另起一行，窄终端仍能看到实时训练速度。
             details = "  ".join(
                 f"{_label(name)} {metrics[name]:.2%}" if name in metrics else f"{_label(name)} -"
-                for name in totals.count_names if name not in totals.display_names
+                for name in totals.count_names
             )
             if details:
                 self.stream.write(f"{self.labels[0]:>8} {self.epoch:>8}  {details}\n")

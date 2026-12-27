@@ -1,4 +1,4 @@
-"""BC 与 GRPO 共用的 TensorBoard 中文展示标签，不改动训练指标键。"""
+"""将行为克隆训练指标和模型参数路径映射为 TensorBoard 中文标签。"""
 
 from __future__ import annotations
 
@@ -7,16 +7,10 @@ import re
 _PREFIX_LABELS = {
     "train/step": "训练/记录区间",
     "train/epoch": "训练/每轮",
-    "grpo/update": "GRPO/优化更新",
-    "grpo/iteration": "GRPO/每轮迭代",
-    "grpo/rollout": "GRPO/回放",
-    "grpo/model": "GRPO/模型输出",
     "train": "训练",
-    "rollout": "回放",
     "diagnostics": "诊断",
     "run": "运行信息",
     "embeddings": "嵌入向量",
-    "grpo": "GRPO",
 }
 
 _METRIC_LABELS = {
@@ -30,7 +24,6 @@ _METRIC_LABELS = {
     "gcd_top1_accuracy": "GCD Top-1准确率",
     "ogcd_top1_accuracy": "oGCD Top-1准确率",
     "learning_rate": "本次更新学习率",
-    "next_learning_rate": "下次更新学习率",
     "gradient_norm": "裁剪前梯度范数",
     "grad_norm": "裁剪前梯度范数",
     "logits": "动作原始得分",
@@ -44,31 +37,6 @@ _METRIC_LABELS = {
     "configuration": "配置",
     "model": "模型结构",
     "metric_semantics": "指标说明",
-    "iteration": "迭代轮次",
-    "policy": "策略",
-    "policy_loss": "策略损失",
-    "kl": "KL散度",
-    "entropy": "策略熵",
-    "clip_fraction": "概率比裁剪占比",
-    "ratio": "新旧策略概率比",
-    "mean_ratio": "平均概率比",
-    "legal_logits": "合法动作原始得分",
-    "legal_probabilities": "合法动作概率",
-    "selected_probability": "已选动作概率",
-    "sample_pps": "采样PPS",
-    "sample_pps_mean": "采样PPS均值",
-    "reward_delta": "相对基准奖励差",
-    "reward_delta_mean": "相对基准奖励差均值",
-    "reward_delta_std": "相对基准奖励差标准差",
-    "trajectory_advantage": "轨迹优势值",
-    "advantages": "优势值",
-    "advantage_mean": "优势值均值",
-    "advantage_std": "优势值标准差",
-    "advantage_abs_max": "优势值绝对值最大值",
-    "old_logprob": "旧策略已选动作对数概率",
-    "action_index": "已选动作编号",
-    "actions": "总决策数",
-    "decision_count": "轨迹决策数",
 }
 
 _PARAMETER_LABELS = {
@@ -135,9 +103,5 @@ def tensorboard_tag(tag: str) -> str:
         return f"诊断/非有限值采样数/{tensorboard_tag(source)}"
     for prefix, label in _PREFIX_LABELS.items():
         if tag.startswith(prefix + "/"):
-            suffix = tag[len(prefix) + 1:]
-            return label + "/" + "/".join(
-                _PREFIX_LABELS.get(part, _metric_label(part))
-                for part in suffix.split("/")
-            )
+            return f"{label}/{_metric_label(tag[len(prefix) + 1:])}"
     return _metric_label(tag)

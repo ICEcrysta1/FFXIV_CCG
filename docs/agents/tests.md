@@ -13,7 +13,6 @@ FFXIV_CCG/
 │   │   ├── menu_test.py                              菜单分发、checkpoint 选择、跨配额续训、TensorBoard 启停和 Bash 入口帮助
 │   │   ├── convert_test.py                           转换命令独立解析数据配置、输入路径与选项、并发上限和空编译结果处理
 │   │   ├── download_test.py                          下载命令帮助、参数校验与分发、认证和中断后的客户端回收
-│   │   ├── grpo_test.py                              后训练命令的场景配额、参数覆盖和起始 checkpoint 转发
 │   │   └── training_test.py                          BC 与续训命令帮助、配置覆盖、数据配额和设备参数
 │   ├── ccg-config/tests/                             文件读写和项目环境测试
 │   │   ├── json_br_test.py                           Brotli 数据集往返、扩展名与写入失败保护
@@ -27,7 +26,7 @@ FFXIV_CCG/
 │   │   ├── game_test.py                              黑魔技能字段一致性及显式耗蓝、DoT、Buff、充能配置回归
 │   │   ├── optimizer_test.py                         Muon 动量与 Newton-Schulz 迭代次数边界
 │   │   ├── policy_actions_test.py                    职业技能和策略动作的价值读取
-│   │   ├── policy_test.py                            策略清单合并、模型参数与保存的残差字段校验、职业与变体选择、设备、checkpoint、缓存和 GRPO 路径解析
+│   │   ├── policy_test.py                            策略清单合并、模型参数与保存的残差字段校验、职业与变体选择、设备、checkpoint 和缓存路径解析
 │   │   ├── repetition_test.py                        重复动作惩罚模式、技能列表与惩罚值校验
 │   │   ├── schema_test.py                            场景时间列与状态特征布局
 │   │   ├── skill_vocab_test.py                       词表编号、元数据与完整映射比较
@@ -140,7 +139,6 @@ FFXIV_CCG/
 │   │   ├── pyproject.toml                            将 ccg_fixtures 映射到 src/，声明测试夹具依赖
 │   │   └── src/
 │   │       ├── __init__.py                           夹具包入口
-│   │       ├── grpo.py                               GRPO 决策、输入契约和微型策略模型
 │   │       ├── model.py                              微型因果模型、输入契约、批次和权重
 │   │       ├── scene.py                              场景窗口与历史上下文构造、历史向量取值和原生扩展可用性检查
 │   │       ├── scene_cache.py                        转换与回放测试共用的场景缓存、最小样本和分片
@@ -158,7 +156,6 @@ FFXIV_CCG/
 │   │   ├── kv_cache/
 │   │   │   └── prefix_test.py                        按轨迹增量追加、合批重排、独立重置、当前状态变化、上下文重建、残差与分组注意力、训练模式和参数稳定性
 │   │   ├── losses/
-│   │   │   ├── grpo_test.py                          贪心基线与低方差组的优势缩放
 │   │   │   ├── primary_test.py                       FP32 交叉熵与梯度
 │   │   │   └── value_preference_test.py              价值排序的合法动作边界与缺失字段
 │   │   ├── master_weights/
@@ -177,15 +174,13 @@ FFXIV_CCG/
 │   │   ├── preln/
 │   │   │   └── transformer_test.py                   RMSNorm 的 epsilon 和无仿射参数约束，阻止 LayerNorm 融合路径
 │   │   ├── pytorch/
-│   │   │   ├── execution_test.py                     批次设备迁移和 autocast 精度
+│   │   │   ├── execution_test.py                     设备选择、批次迁移和 autocast 精度
 │   │   │   ├── precision_test.py                     缓存及索引类型映射和非法配置拒绝
 │   │   │   └── serialization_test.py                 不安全反序列化拒绝、跨平台路径及元数据读取
 │   │   ├── relu/
 │   │   │   └── activation_test.py                    非门控前馈网络与原生实现的初始化、输出和梯度对照
 │   │   ├── rope/
 │   │   │   └── position_encoding_test.py             旋转公式、位置编号和多设备精度
-│   │   ├── sampling/
-│   │   │   └── top_p_test.py                         单行和批量截断、已采样动作保留与梯度
 │   │   └── swiglu/
 │   │       └── activation_test.py                    门控、合并投影、非对齐宽度的融合反向、重算和参数预算
 │   ├── ccg-models/tests/
@@ -229,18 +224,11 @@ FFXIV_CCG/
 │   └── ccg-training/tests/
 │       ├── bc/
 │       │   ├── checkpoint_test.py                    模型输入和优化器兼容性、跨配额续训、策略与 MTP 权重分离、指标和随机状态恢复
-│       │   ├── config_test.py                        BC 参数、MTP 默认值和校验、技能价值偏好、优化器与 GRPO 隔离、训练精度和数据配额
+│       │   ├── config_test.py                        BC 参数、MTP 默认值和校验、技能价值偏好、优化器配置校验、训练精度和数据配额
 │       │   ├── dataloaders_test.py                   缓存装配、MTP 标签及跨战斗和历史重置的组批对照
 │       │   ├── epochs_test.py                        样本加权、梯度监控、GCD、oGCD 和 MTP 各级准确率及续训时的 MTP 权重和原始损失
 │       │   ├── loss_test.py                          交叉熵与技能价值偏好的加权和停用行为
 │       │   └── trainer_test.py                       训练与续训编排、续训首步学习率、MTP 权重调度端点、监控清理和训练交叉熵选优
-│       ├── grpo/
-│       │   ├── checkpoint_test.py                    输入词表与模型变体、CPU 快照与磁盘回滚、FP32 主权重、优化器和调度器恢复
-│       │   ├── config_test.py                        GRPO 参数、共享训练文件上限、离线动作采样分布参数校验
-│       │   ├── rollout_test.py                       采样决策的 CPU 副本可供训练前向使用
-│       │   ├── storage_test.py                       轨迹持久化与流式读取、输入契约、死亡边界、窗口元数据和动作顺序
-│       │   ├── trainer_test.py                       热启动输出目录、独立优化器、回放会话与监控资源回收
-│       │   └── update_test.py                        变长决策合批、策略损失与梯度、KL、样本加权和监控
 │       ├── diagnostics_test.py                       显存、耗时与批次诊断
 │       └── metrics_test.py                           设备端累积、集中读取和计算图释放
 ├── .tmp/pytest_cache/                                根目录与工作区包共用的 pytest 缓存目录

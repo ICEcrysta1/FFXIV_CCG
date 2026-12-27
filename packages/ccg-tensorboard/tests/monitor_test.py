@@ -91,8 +91,9 @@ def test_histograms_are_bounded_finite_and_deterministic():
     model = _model()
     monitor = TensorBoardMonitor(writer, TensorBoardConfig(enabled=True, max_histogram_values=4), model=model)
     rng = torch.get_rng_state().clone()
-    monitor.log_distributions({"values": torch.tensor([0., 1., float("inf"), 3., float("nan"), 5., 6., 7., 8.])}, global_step=4)
-    assert writer.values[0][0] == "回放/values"
+    logits = torch.tensor([[0., 1., float("inf"), 3., float("nan"), 5., 6., 7., 8.]])
+    monitor.log_step(logits, global_step=1)
+    assert writer.values[0][0] == "训练/动作原始得分"
     assert writer.values[0][1].numel() <= 4
     assert torch.isfinite(writer.values[0][1]).all()
     torch.testing.assert_close(writer.values[0][1], torch.tensor([0., 3., 6.]))
@@ -148,37 +149,27 @@ def test_layer_labels_follow_actual_model_and_keep_unique_parameter_paths(tmp_pa
     assert not any(f"编码器第{n_layers + 1}层/" in tag for tag in gradients)
 
 
-@pytest.mark.parametrize(("stage", "mtp_depth"), [
-    ("bc", 0), ("bc", 3), ("grpo", 0),
-])
-def test_custom_scalar_layout_references_real_chinese_events(tmp_path, stage, mtp_depth):
-    groups = ({
-        "grpo/update": {"loss": 1., "policy_loss": 0.5, "kl": 0.1, "learning_rate": 0.01, "next_learning_rate": 0.005},
-    } if stage == "grpo" else {
+@pytest.mark.parametrize("mtp_depth", [0, 3])
+def test_custom_scalar_layout_references_real_chinese_events(tmp_path, mtp_depth):
+    groups = {
         "train/step": {"loss": 1., "top1_accuracy": 0.5, "top3_accuracy": 1., "learning_rate": 0.01},
         "train/epoch": {"loss": 1., "top1_accuracy": 0.5, "top3_accuracy": 1.},
-    })
-    metadata = {"stage": stage} if stage == "grpo" else {}
-    if stage == "bc":
-        metadata["training"] = {
-            "mtp": {"enabled": bool(mtp_depth), "depth": mtp_depth or 2},
-        }
-        for metrics in groups.values():
-            metrics.update(gcd_top1_accuracy=0.7, ogcd_top1_accuracy=0.5)
-            for level in range(1, mtp_depth + 1):
-                metrics[f"mtp_{level}_top1_accuracy"] = 0.5
-                metrics[f"mtp_{level}_top3_accuracy"] = 0.8
+    }
+    metadata = {"training": {"mtp": {"enabled": bool(mtp_depth), "depth": mtp_depth or 2}}}
+    for metrics in groups.values():
+        metrics.update(gcd_top1_accuracy=0.7, ogcd_top1_accuracy=0.5)
+        for level in range(1, mtp_depth + 1):
+            metrics[f"mtp_{level}_top1_accuracy"] = 0.5
+            metrics[f"mtp_{level}_top3_accuracy"] = 0.8
     with SummaryWriter(str(tmp_path)) as writer:
         TensorBoardMonitor(writer, TensorBoardConfig(enabled=True), model=_model(), metadata=metadata)
         for prefix, metrics in groups.items():
             write_scalar_metrics(writer, metrics, prefix=prefix, global_step=17)
     events = EventAccumulator(str(tmp_path)).Reload()
     layout = Layout.FromString(events.Tensors("custom_scalars__config__")[0].tensor_proto.string_val[0])
-    assert layout.category[0].title == ("GRPO训练" if stage == "grpo" else "行为克隆训练")
+    assert layout.category[0].title == "行为克隆训练"
     titles = {chart.title for chart in layout.category[0].chart}
-    assert titles >= {"损失", "学习率"}
-    if stage == "bc":
-        assert titles >= {"GCD Top-1准确率", "oGCD Top-1准确率"}
+    assert titles >= {"损失", "学习率", "GCD Top-1准确率", "oGCD Top-1准确率"}
     assert {title for title in titles if title.startswith("MTP")} == {
         f"MTP第{level}级准确率" for level in range(1, mtp_depth + 1)
     }
@@ -205,9 +196,9 @@ def test_nonfinite_histogram_diagnostics_use_the_same_chinese_source_label():
 
     writer = Writer()
     monitor = TensorBoardMonitor(writer, TensorBoardConfig(enabled=True), model=_model())
-    monitor.log_distributions({"policy/ratio": torch.tensor([1., float("inf")])}, global_step=1, prefix="grpo/update")
-    assert writer.scalars == {"诊断/非有限值采样数/GRPO/优化更新/策略/新旧策略概率比": 1}
-    torch.testing.assert_close(writer.histograms["GRPO/优化更新/策略/新旧策略概率比"], torch.tensor([1.]))
+    monitor.log_step(torch.tensor([[1., float("inf")]]), global_step=1)
+    assert writer.scalars["诊断/非有限值采样数/训练/动作原始得分"] == 1
+    torch.testing.assert_close(writer.histograms["训练/动作原始得分"], torch.tensor([1.]))
 
 
 @pytest.mark.parametrize(

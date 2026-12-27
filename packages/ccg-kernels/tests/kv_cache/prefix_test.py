@@ -30,6 +30,7 @@ def _record_query_widths(model):
     return widths
 
 
+@torch.no_grad()
 def test_shared_context_reanchor_and_scene_clip_rebuild_kv():
     """分块重置重新选择 ABS 锚点和 scene view，完整前向与 KV 前向保持一致。"""
     from ccg_contracts.schema import SceneWindowSchema, TrainingSchema
@@ -121,6 +122,7 @@ def test_shared_context_reanchor_and_scene_clip_rebuild_kv():
 
 
 @pytest.mark.parametrize("num_kv_heads", (4, 2, 1))
+@torch.no_grad()
 def test_qk_normalized_kv_reuses_old_keys_once_and_matches_dense_trace(monkeypatch, num_kv_heads):
     """缓存保存已归一化 K，仅归一化新增块；非默认尺度下仍与 dense/trace 一致。"""
     from ccg_kernels.normalization import qk
@@ -172,6 +174,7 @@ def test_qk_normalized_kv_reuses_old_keys_once_and_matches_dense_trace(monkeypat
 
 
 @pytest.mark.parametrize("activation", ("gelu", "swiglu"))
+@torch.no_grad()
 def test_kv_cache_matches_full_forward_when_history_appends(activation: str):
     model, full_model = _make_model_pair(activation=activation)
     model.enable_kv_cache(True)
@@ -287,6 +290,7 @@ def test_independent_slots_survive_regrouping_reordering_and_one_fight_reset():
     check(1, (second, 2.0, 2))
 
 
+@torch.no_grad()
 def test_kv_cache_keeps_frozen_request_state_before_the_appended_skill():
     """上次最新状态进入历史后仍是同一 token，后续技能不能反向改变该状态。"""
     torch.manual_seed(914)
@@ -328,6 +332,7 @@ def test_kv_cache_keeps_frozen_request_state_before_the_appended_skill():
     )
 
 
+@torch.no_grad()
 def test_kv_cache_recomputes_current_state_without_rebuilding_prefix():
     model, full_model = _make_model_pair()
     prefix_batch = make_kv_batch(2)
@@ -348,6 +353,7 @@ def test_kv_cache_recomputes_current_state_without_rebuilding_prefix():
 
 
 @pytest.mark.parametrize("precision", ("float32", "bf16"))
+@torch.no_grad()
 def test_kv_hyper_connections_match_dense_for_prefix_append_current_and_rebuild(precision):
     """训练后的非均匀四路混合在构建、追加、当前重算及失效重建中保持一致。"""
     model, full_model = _make_model_pair(activation="swiglu")
@@ -412,6 +418,7 @@ def test_kv_cache_handles_empty_prefix_then_append_reuse_and_rebuild():
         "sliding_history",
     ),
 )
+@torch.no_grad()
 def test_kv_cache_rebuilds_for_state_masks_and_sliding_window(changed_field: str):
     """历史状态、逻辑位置或固定窗口改变时，不沿用旧前缀。"""
     model, full_model = _make_model_pair()
@@ -442,6 +449,7 @@ def test_kv_cache_rebuilds_for_state_masks_and_sliding_window(changed_field: str
     )
 
 
+@torch.no_grad()
 def test_kv_cache_rebuilds_when_history_is_not_an_append():
     model, full_model = _make_model_pair()
     model.enable_kv_cache(True)
@@ -457,13 +465,21 @@ def test_kv_cache_rebuilds_when_history_is_not_an_append():
     assert model._kv_cache.prefix_tokens.shape[1] == 6
 
 
-def test_kv_cache_is_eval_only_and_does_not_add_checkpoint_parameters():
+def test_kv_cache_requires_eval_without_gradients_and_does_not_add_checkpoint_parameters():
     model = make_kv_model()
     state_keys = set(model.state_dict())
     model.train()
     model.enable_kv_cache(True)
-    model(make_kv_batch(0))
+    batch = make_kv_batch(1)
+    model(batch)
     assert model._kv_cache is None
+    model.eval()
+    model(batch)["logits"].square().sum().backward()
+    assert model._kv_cache is None
+    assert all(parameter.grad is not None for parameter in model.encoder.parameters())
+    with torch.no_grad():
+        model(batch)
+    assert model._kv_cache is not None
     assert set(model.state_dict()) == state_keys
 
 

@@ -18,7 +18,12 @@ from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.execution import autocast_context, move_batch
+from ccg_kernels.pytorch.execution import (
+    autocast_context,
+    inference_precision,
+    move_batch,
+    preferred_torch_device,
+)
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.checkpoint import ModelCheckpoint
@@ -48,7 +53,7 @@ class ModelAnalysisContext:
         return self.context_encoder.encode(move_batch(batch, self.device))
 
     def autocast(self):
-        """按模型 YAML 的 precision 控制前向计算。"""
+        """按设备实际采用的精度执行前向计算。"""
         return autocast_context(self.device, self.precision)
 
 
@@ -84,18 +89,15 @@ def load_model_analysis_context(
 ) -> ModelAnalysisContext:
     """同训练计算精度时恢复参数精度；覆盖计算精度时同步转换参数。"""
     checkpoint_path = Path(checkpoint_path)
-    device = _resolve_device(device_name)
-    if precision != "float32" and device.type != "cuda":
-        raise RuntimeError(f"model analysis precision {precision} requires CUDA")
+    device = preferred_torch_device() if device_name in ("auto", "cuda") else torch.device(device_name)
+    precision = inference_precision(device, precision)
     checkpoint = safe_torch_load(checkpoint_path)
     if not isinstance(checkpoint, dict):
         raise TypeError(f"checkpoint must be a mapping: {checkpoint_path}")
     validate_policy_model_variant(checkpoint, model_variant, artifact_name="checkpoint")
     saved = ModelCheckpoint.from_mapping(checkpoint)
     data_spec, input_contract, model_config = saved.data_spec, saved.input_contract, saved.config
-    parameter_dtype = checkpoint_parameter_dtype(
-        checkpoint, precision=precision, use_saved=checkpoint.get("training_precision", precision) == precision,
-    )
+    parameter_dtype = checkpoint_parameter_dtype(checkpoint, precision=precision)
     job_tag = resolve_project_job_tag()
     if job_tag != data_spec.job_tag:
         raise ValueError(
@@ -141,8 +143,6 @@ def load_model_analysis_context(
         context_encoder=ContextEncoder(normalizer, input_contract.schema,
                                        layout=input_contract.schema.state_layout(data_spec.action_keys)).to(device=device),
     )
-
-
 
 
 def _load_analysis_dataset(
@@ -192,11 +192,3 @@ def _load_analysis_dataset(
         ):
             raise RuntimeError(f"failed to compile cache for raw source: {source_path}") from None
         return load()
-
-
-def _resolve_device(device_name: str) -> torch.device:
-    if device_name == "cuda" and torch.cuda.is_available():
-        return torch.device("cuda")
-    if device_name == "cuda":
-        return torch.device("cpu")
-    return torch.device(device_name)

@@ -1,4 +1,4 @@
-"""BC 运行与优化器配置的默认值、严格校验和 GRPO 隔离测试。"""
+"""BC 运行与优化器配置的默认值和严格校验。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from ccg_contracts.optimizer import OptimizerConfig
 from ccg_contracts.policy import ModelConfig, load_model_config
 from ccg_contracts.training import MTPConfig, RunConfig
 from ccg_training.bc.config import load_run_config
-from ccg_training.grpo.config import load_grpo_run_config
 
 
 def _write_config(tmp_path: Path, payload: object) -> Path:
@@ -186,42 +185,15 @@ def test_bc_optimizer_rejects_invalid_parameters_in_yaml_and_direct_construction
         OptimizerConfig(**values)
 
 
-def test_bc_optimizer_does_not_change_grpo_configuration(tmp_path):
-    payload = {
-        "training": {"learning_rate": 2e-4, "weight_decay": 0.02},
-        "grpo": {
-            "optimizer": {"name": "muon", "momentum": 0.8},
-            "learning_rate": 3e-6,
-            "weight_decay": 0.0,
-            "warmup_steps": 6,
-        },
-    }
-    path = _write_config(tmp_path, payload)
-    previous_run, previous_grpo = load_grpo_run_config(path)
-
-    payload["training"]["optimizer"] = {"name": "muon"}
-    payload["training"]["fp32_gradients"] = True
-    _write_config(tmp_path, payload)
-
-    assert load_run_config(path).optimizer.name == "muon"
-    assert load_run_config(path).fp32_gradients is True
-    assert load_grpo_run_config(path) == (previous_run, previous_grpo)
-    assert previous_grpo.optimizer == OptimizerConfig(name="muon", momentum=0.8)
-    assert previous_grpo.learning_rate == 3e-6
-    assert previous_grpo.weight_decay == 0.0
-    assert previous_grpo.warmup_steps == 6
-
-
-@pytest.mark.parametrize("bc_name,grpo_name", [("muon", "adamw"), ("adamw", "muon")])
-def test_central_optimizer_stages_choose_algorithms_independently(tmp_path, bc_name, grpo_name):
+@pytest.mark.parametrize("name", ["muon", "adamw"])
+def test_central_optimizer_selects_algorithm_and_hyperparameters(tmp_path, name):
     path = _write_config(
         tmp_path,
         {
             "training": {"batch_size": 8},
-            "grpo": {"minibatch_size": 4},
             "optimizers": {
                 "bc": {
-                    "name": bc_name,
+                    "name": name,
                     "learning_rate": 2e-4,
                     "weight_decay": 0.02,
                     "warmup_steps": 7,
@@ -230,60 +202,38 @@ def test_central_optimizer_stages_choose_algorithms_independently(tmp_path, bc_n
                     "ns_steps": 3,
                     "adjust_lr_fn": "original",
                 },
-                "grpo": {
-                    "name": grpo_name,
-                    "learning_rate": 3e-6,
-                    "weight_decay": 0.03,
-                    "warmup_steps": 2,
-                    "momentum": 0.8,
-                    "nesterov": True,
-                    "ns_steps": 6,
-                    "adjust_lr_fn": "match_rms_adamw",
-                },
             },
         },
     )
     bc = load_run_config(path)
-    _, grpo = load_grpo_run_config(path)
-
     assert bc.optimizer == OptimizerConfig(
-        name=bc_name, momentum=0.9, nesterov=False, ns_steps=3, adjust_lr_fn="original"
+        name=name, momentum=0.9, nesterov=False, ns_steps=3, adjust_lr_fn="original"
     )
-    assert grpo.optimizer == OptimizerConfig(name=grpo_name, momentum=0.8, ns_steps=6)
     assert (bc.learning_rate, bc.weight_decay, bc.warmup_steps) == (2e-4, 0.02, 7)
-    assert (grpo.learning_rate, grpo.weight_decay, grpo.warmup_steps) == (3e-6, 0.03, 2)
     assert bc.batch_size == 8
-    assert grpo.minibatch_size == 4
 
 
-def test_stage_defaults_and_missing_central_stage_preserve_legacy_behavior(tmp_path):
-    path = _write_config(tmp_path, {"optimizers": {"bc": {"name": "muon"}}})
-    _, grpo = load_grpo_run_config(path)
-    assert grpo.optimizer == OptimizerConfig()
-    assert (grpo.learning_rate, grpo.weight_decay, grpo.warmup_steps) == (1e-6, 0.0, 20)
+def test_empty_central_optimizer_preserves_legacy_settings(tmp_path):
     path = _write_config(
         tmp_path,
-        {"optimizers": {"grpo": {"name": "muon"}}, "training": {"learning_rate": 0.003}},
+        {"optimizers": {}, "training": {"learning_rate": 0.003}},
     )
     bc = load_run_config(path)
     assert bc.optimizer == OptimizerConfig()
     assert (bc.learning_rate, bc.weight_decay, bc.warmup_steps) == (0.003, 0.01, 500)
 
 
-@pytest.mark.parametrize("stage,legacy_section", [("bc", "training"), ("grpo", "grpo")])
 @pytest.mark.parametrize("field", ["optimizer", "learning_rate", "weight_decay", "warmup_steps"])
-def test_central_optimizer_rejects_duplicate_legacy_authority(tmp_path, stage, legacy_section, field):
+def test_central_optimizer_rejects_duplicate_legacy_authority(tmp_path, field):
     duplicate = {"optimizer": {"name": "muon"}, "learning_rate": 0.01, "weight_decay": 0.0, "warmup_steps": 0}
     path = _write_config(
         tmp_path,
-        {"optimizers": {stage: {"name": "muon"}}, legacy_section: {field: duplicate[field]}},
+        {"optimizers": {"bc": {"name": "muon"}}, "training": {field: duplicate[field]}},
     )
-    loader = load_run_config if stage == "bc" else load_grpo_run_config
-    with pytest.raises(ValueError, match=f"optimizers.{stage} conflicts with {legacy_section}"):
-        loader(path)
+    with pytest.raises(ValueError, match="optimizers.bc conflicts with training"):
+        load_run_config(path)
 
 
-@pytest.mark.parametrize("stage", ["bc", "grpo"])
 @pytest.mark.parametrize(
     "values,field,error_type",
     [
@@ -303,11 +253,10 @@ def test_central_optimizer_rejects_duplicate_legacy_authority(tmp_path, stage, l
         ({"momentun": 0.9}, "unknown fields", ValueError),
     ],
 )
-def test_central_optimizer_rejects_invalid_values(tmp_path, stage, values, field, error_type):
-    path = _write_config(tmp_path, {"optimizers": {stage: values}})
-    loader = load_run_config if stage == "bc" else load_grpo_run_config
+def test_central_optimizer_rejects_invalid_values(tmp_path, values, field, error_type):
+    path = _write_config(tmp_path, {"optimizers": {"bc": values}})
     with pytest.raises(error_type, match=field):
-        loader(path)
+        load_run_config(path)
 
 
 @pytest.mark.parametrize(
@@ -324,17 +273,12 @@ def test_central_optimizer_rejects_invalid_structure(tmp_path, optimizers, error
 def test_artzip_optimizer_settings_are_centralized():
     model_dir = PROJECT_ROOT / "config/models/black_mage/artzip"
     raw_training = read_yaml(model_dir / "training.yaml")["training"]
-    raw_grpo = read_yaml(model_dir / "grpo.yaml")["grpo"]
     fields = {"optimizer", "learning_rate", "weight_decay", "warmup_steps"}
     assert not fields.intersection(raw_training)
-    assert not fields.intersection(raw_grpo)
 
     bc = load_run_config(model_dir / "config.yaml")
-    _, grpo = load_grpo_run_config(model_dir / "config.yaml")
     assert bc.optimizer == OptimizerConfig(name="muon")
-    assert grpo.optimizer == OptimizerConfig(name="adamw")
     assert (bc.learning_rate, bc.weight_decay, bc.warmup_steps) == (5e-4, 0.125, 48)
-    assert (grpo.learning_rate, grpo.weight_decay, grpo.warmup_steps) == (1e-6, 0.0, 20)
 
 
 @pytest.mark.parametrize(

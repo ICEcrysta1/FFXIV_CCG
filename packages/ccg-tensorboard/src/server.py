@@ -172,10 +172,10 @@ def _settings(
     port = resolve_tensorboard_port()
     config_path, _, model_variant = resolve_policy_model(config)
     raw = load_policy_config(config_path)
-    stage = raw.get("training")
-    if stage is not None and not isinstance(stage, dict):
+    training = raw.get("training")
+    if training is not None and not isinstance(training, dict):
         raise TypeError("training must be a mapping")
-    settings = TensorBoardConfig.from_mapping(stage.get("tensorboard") if stage else None)
+    settings = TensorBoardConfig.from_mapping(training.get("tensorboard") if training else None)
     if if_enabled and not settings.enabled:
         print("当前模型未启用训练 TensorBoard，跳过 Web 监控。", flush=True)
         return None

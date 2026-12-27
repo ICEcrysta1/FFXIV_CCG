@@ -141,7 +141,6 @@ def load_run_config(path: Path) -> RunConfig:
         history_min_recent=history_min_recent,
         **parse_optimizer_settings(
             raw,
-            stage="bc",
             legacy=training_raw,
             default_learning_rate=RunConfig.learning_rate,
             default_weight_decay=RunConfig.weight_decay,

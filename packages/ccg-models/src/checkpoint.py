@@ -61,7 +61,7 @@ class ModelCheckpoint:
     ) -> CausalPolicyModel:
         model = CausalPolicyModel(self.data_spec, self.config, self.vocab_size, repetition=repetition)
         model.load_state_dict(self.state_dict, strict=True)
+        set_parameter_dtype(model, parameter_dtype)
         if device is not None:
             model.to(device=device)
-        set_parameter_dtype(model, parameter_dtype)
         return model.eval()

@@ -19,14 +19,11 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
     model_root = tmp_path / "config" / "models"
     model_config = model_root / "black_mage" / "artzip" / "config.yaml"
     training_config = model_config.with_name("training.yaml")
-    grpo_config = model_config.with_name("grpo.yaml")
     write_yaml(model_config, {
         "output_dir": "artifacts/checkpoints/black_mage/artzip_bc",
         "training_config": training_config.name,
-        "grpo_config": grpo_config.name,
     })
     write_yaml(training_config, {"training": {"tensorboard": {"enabled": True}}})
-    write_yaml(grpo_config, {"grpo": {"tensorboard": {"enabled": False}}})
     (tmp_path / ".env").write_text(
         "FFXIV_JOB_TAG=black_mage\n"
         "FFXIV_MODEL_VARIANT=artzip\n"
@@ -79,25 +76,23 @@ def test_server_uses_dotenv_selected_model_tensorboard_root(
     assert len(started) == 1
 
 
-
-def test_server_ignores_grpo_training_settings(monkeypatch, tmp_path):
-    """另一阶段的无效监控参数不影响本阶段，服务也不依赖训练包。"""
+def test_server_does_not_import_training_package(monkeypatch, tmp_path):
     import builtins
     import importlib.util
 
     original_import = builtins.__import__
 
-    def stage_import(name, *args, **kwargs):
+    def check_import(name, *args, **kwargs):
         assert name.partition(".")[0] != "ccg_training", f"unexpected training dependency: {name}"
         return original_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", stage_import)
+    monkeypatch.setattr(builtins, "__import__", check_import)
     spec = importlib.util.spec_from_file_location("_tensorboard_scope_test", tensorboard_server.__file__)
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
     monkeypatch.setattr(policy_config, "POLICY_MODEL_ROOT", tmp_path)
     config = tmp_path / "black_mage" / "artzip" / "config.yaml"
-    write_yaml(config, {"grpo": {"tensorboard": {"enabled": "invalid"}}})
+    write_yaml(config, {"training": {"tensorboard": {"enabled": False}}})
     monkeypatch.setattr(server, "resolve_tensorboard_port", lambda: 6017)
     assert server.start(config=config, if_enabled=True) == 0
 

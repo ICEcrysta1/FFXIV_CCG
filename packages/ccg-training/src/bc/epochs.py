@@ -20,8 +20,6 @@ from ..metrics import MetricAccumulator
 from .loss import compose_training_loss
 from .progress import EpochProgress
 
-_DECISION_METRICS = ("cross_entropy_loss", "top1_accuracy", "top3_accuracy")
-
 
 def _accuracy_counts(output, batch) -> dict[str, torch.Tensor]:
     counts = {}
@@ -37,14 +35,6 @@ def _accuracy_counts(output, batch) -> dict[str, torch.Tensor]:
             counts[f"mtp_{depth}_top1_accuracy"] = first
             counts[f"mtp_{depth}_top3_accuracy"] = third
     return counts
-
-
-def _decision_metrics(output, primary: torch.Tensor) -> dict[str, torch.Tensor]:
-    return {
-        "cross_entropy_loss": primary,
-        "top1_accuracy": output["top1_accuracy"],
-        "top3_accuracy": output["top3_accuracy"],
-    }
 
 
 def _debug_stage(recorder: RuntimeDebugRecorder | None, name: str):
@@ -76,7 +66,7 @@ def train_epoch(
     model.train()
     mtp_metrics = ("mtp_loss", "mtp_weight") if mtp_schedule is not None else ()
     totals = MetricAccumulator(
-        ("loss", *_DECISION_METRICS, "value_preference_loss", *mtp_metrics),
+        ("loss", "cross_entropy_loss", "top1_accuracy", "top3_accuracy", "value_preference_loss", *mtp_metrics),
         device=device,
     )
     if tensorboard_writer is not None and tensorboard_log_every_steps < 1:
@@ -131,7 +121,13 @@ def train_epoch(
                 if runtime_debug is not None:
                     runtime_debug.end_step()
             count = batch["label_index"].shape[0]
-            step_metrics = {"loss": losses.total, **_decision_metrics(output, losses.primary), **losses.auxiliary}
+            step_metrics = {
+                "loss": losses.total,
+                "cross_entropy_loss": losses.primary,
+                "top1_accuracy": output["top1_accuracy"],
+                "top3_accuracy": output["top3_accuracy"],
+                **losses.auxiliary,
+            }
             counts = _accuracy_counts(output, batch)
             if mtp_weight is not None:
                 step_metrics["mtp_weight"] = torch.full((), mtp_weight, dtype=torch.float64, device=device)

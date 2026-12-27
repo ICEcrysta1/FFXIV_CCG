@@ -1,4 +1,4 @@
-"""BC 与 GRPO 共用的模型诊断；只观察已有训练数据，不参与优化。"""
+"""记录行为克隆训练的模型诊断。"""
 
 from __future__ import annotations
 
@@ -95,33 +95,24 @@ class TensorBoardMonitor:
                 initial_step,
             )
         if self._supports("add_custom_scalars"):
-            run = self._run_config["run"]
-            if run.get("stage") == "grpo":
-                category = "GRPO训练"
-                panels = {
-                    "损失": ["grpo/update/loss", "grpo/update/policy_loss", "grpo/update/kl"],
-                    "学习率": ["grpo/update/learning_rate", "grpo/update/next_learning_rate"],
-                }
-            else:
-                category = "行为克隆训练"
-                training = run.get("training", {})
-                prefixes = ("train/step", "train/epoch")
-                panels = {
-                    "损失": [f"{prefix}/loss" for prefix in prefixes],
-                    "准确率": [f"{prefix}/{name}" for prefix in prefixes for name in ("top1_accuracy", "top3_accuracy")],
-                    "学习率": ["train/step/learning_rate"],
-                }
-                for name in ("gcd_top1_accuracy", "ogcd_top1_accuracy"):
-                    panels[tensorboard_tag(name)] = [f"{prefix}/{name}" for prefix in prefixes]
-                mtp = training.get("mtp", {})
-                if mtp.get("enabled"):
-                    for level in range(1, mtp["depth"] + 1):
-                        panels[f"MTP第{level}级准确率"] = [
-                            f"{prefix}/mtp_{level}_top{k}_accuracy"
-                            for prefix in prefixes for k in (1, 3)
-                        ]
+            training = self._run_config["run"].get("training", {})
+            prefixes = ("train/step", "train/epoch")
+            panels = {
+                "损失": [f"{prefix}/loss" for prefix in prefixes],
+                "准确率": [f"{prefix}/{name}" for prefix in prefixes for name in ("top1_accuracy", "top3_accuracy")],
+                "学习率": ["train/step/learning_rate"],
+            }
+            for name in ("gcd_top1_accuracy", "ogcd_top1_accuracy"):
+                panels[tensorboard_tag(name)] = [f"{prefix}/{name}" for prefix in prefixes]
+            mtp = training.get("mtp", {})
+            if mtp.get("enabled"):
+                for level in range(1, mtp["depth"] + 1):
+                    panels[f"MTP第{level}级准确率"] = [
+                        f"{prefix}/mtp_{level}_top{k}_accuracy"
+                        for prefix in prefixes for k in (1, 3)
+                    ]
             self.writer.add_custom_scalars({
-                category: {
+                "行为克隆训练": {
                     title: ["Multiline", [tensorboard_tag(tag) for tag in tags]]
                     for title, tags in panels.items()
                 },
@@ -219,25 +210,17 @@ class TensorBoardMonitor:
             if parameter.grad is not None:
                 self._histogram(f"gradients/{name}", parameter.grad, global_step)
 
-    def log_step(self, logits, *, global_step: int, prefix="train", labels=None) -> None:
+    def log_step(self, logits, *, global_step: int, labels=None) -> None:
         if not self.should_log_histograms(global_step):
             return
         logits = logits.detach().float()
-        self.log_distributions({
-            "logits": logits,
-            "probabilities": logits.softmax(dim=-1),
-            "predicted_action": logits.argmax(dim=-1),
-            **({"label_action": labels} if labels is not None else {}),
-        }, global_step=global_step, prefix=prefix)
+        self._histogram("train/logits", logits, global_step)
+        self._histogram("train/probabilities", logits.softmax(dim=-1), global_step)
+        self._histogram("train/predicted_action", logits.argmax(dim=-1), global_step)
+        if labels is not None:
+            self._histogram("train/label_action", labels, global_step)
         for name, parameter in self.model.named_parameters():
             self._histogram(f"parameters/{name}", parameter, global_step)
-
-    def log_distributions(self, metrics: Mapping, *, global_step: int, prefix="rollout") -> None:
-        if not self.enabled:
-            return
-        for name, values in metrics.items():
-            if values is not None:
-                self._histogram(f"{prefix}/{name}", values, global_step)
 
     def _log_embeddings(self, *, global_step):
         if not self._supports("add_embedding") or self._last_embedding_step == global_step:

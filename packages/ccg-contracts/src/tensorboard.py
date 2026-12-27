@@ -1,4 +1,4 @@
-"""BC 与 GRPO 共用的 TensorBoard 参数和事件目录。"""
+"""TensorBoard 参数和事件目录。"""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ class TensorBoardConfig:
 
 
 def resolve_tensorboard_root(output_dir: Path, model_variant: str | None) -> Path:
-    """同一模型变体的 BC 与 GRPO 共用事件根目录。"""
+    """定位模型变体的训练事件根目录。"""
     if not isinstance(model_variant, str) or not model_variant.strip():
         raise ValueError("TensorBoard requires a configured model_variant")
     variant = resolve_project_model_variant(explicit=model_variant)

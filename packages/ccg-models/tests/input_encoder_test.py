@@ -241,6 +241,7 @@ def test_complementary_batch_padding_is_compacted_within_shared_budget():
     torch.testing.assert_close(masked["tokens"], encoded["tokens"], atol=0, rtol=0)
 
 
+@torch.no_grad()
 def test_packed_shared_budget_matches_full_forward_with_kv_cache():
     torch.manual_seed(916)
     model = _model(context_capacity=8)
@@ -341,6 +342,7 @@ def test_death_embedding_only_affects_its_token_and_later_context():
                               model.score_hidden(changed.encoded, changed.hidden, batch))
 
 
+@torch.no_grad()
 def test_death_prefix_append_and_insertion_match_uncached_forward():
     model = _model()
     batch = make_batch(model.data_spec)
@@ -698,4 +700,4 @@ def test_input_encoder_handles_null_state_and_rejects_bad_shapes():
         batch["history_state_reset_mask"] = torch.zeros_like(batch["history_state_reset_mask"])
         batch[key] = value
         with pytest.raises(ValueError, match=message):
-            encoder._validate_batch(batch)
+            encoder(batch)

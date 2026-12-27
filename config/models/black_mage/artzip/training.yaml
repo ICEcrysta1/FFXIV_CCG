@@ -7,7 +7,7 @@ training:
   # TensorBoard 监控
   # ------------------------------
 
-  # 只控制 BC 预训练；事件写入 output_dir 父目录/<model_variant>_tensorboard/<run_name>-<timestamp>/。
+  # 事件写入 output_dir 的同级目录 <model_variant>_tensorboard/bc-<timestamp>/。
   # 按记录区间和逐轮写样本加权训练指标。
   tensorboard:
     enabled: true

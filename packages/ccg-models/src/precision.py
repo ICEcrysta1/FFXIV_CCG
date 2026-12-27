@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from ccg_contracts.precision import checkpoint_parameter_precision
+from ccg_contracts.precision import PRECISION_FLOAT32, checkpoint_parameter_precision
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.precision import model_dtype
 
@@ -13,13 +13,13 @@ if TYPE_CHECKING:
     from .model import CausalPolicyModel
 
 
-def checkpoint_parameter_dtype(
-    checkpoint: Mapping[str, object], *, precision: str, use_saved: bool,
-) -> torch.dtype:
-    """显式覆盖权重精度时也检查 checkpoint 的原始精度字段。"""
+def checkpoint_parameter_dtype(checkpoint: Mapping[str, object], *, precision: str) -> torch.dtype:
+    """同训练计算精度时保留其 FP32 权重设置。"""
     requested = model_dtype(precision)
     saved = checkpoint_parameter_precision(checkpoint)
-    return model_dtype(saved) if use_saved and saved is not None else requested
+    if saved == PRECISION_FLOAT32 and checkpoint.get("training_precision", precision) == precision:
+        return torch.float32
+    return requested
 
 
 def set_parameter_dtype(model: CausalPolicyModel, dtype: torch.dtype) -> None:

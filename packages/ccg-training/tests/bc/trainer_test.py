@@ -234,7 +234,7 @@ def test_run_training_orchestrates_checkpoint_saving(
     monkeypatch.setattr(
         trainer,
         "create_tensorboard_writer",
-        lambda _config, output_dir, **_kwargs: (
+        lambda _config, output_dir, *, model_variant: (
             tensorboard_output_dirs.append(Path(output_dir)) or tensorboard_writer
         ),
     )
@@ -414,7 +414,7 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
     monkeypatch.setattr(
         trainer,
         "create_tensorboard_writer",
-        lambda *_args, **_kwargs: writer,
+        lambda _config, _output_dir, *, model_variant: writer,
     )
 
     config = RunConfig(

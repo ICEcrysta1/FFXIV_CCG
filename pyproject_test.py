@@ -51,8 +51,6 @@ MODEL_BACKENDS = {"ccg_kernels"}
     "ccg_kernels.pytorch.serialization",
     "ccg_training",
     "ccg_training.bc",
-    "ccg_training.grpo",
-    "ccg_training.grpo.config",
     "ccg_contracts.optimizer",
     "ccg_tensorboard.writer",
 ])
@@ -63,7 +61,7 @@ import importlib
 import sys
 
 importlib.import_module(sys.argv[1])
-forbidden = {'ccg_cli', 'ccg_tensorboard', 'ccg_training', 'grpo', 'torch'}
+forbidden = {'ccg_cli', 'ccg_tensorboard', 'ccg_training', 'torch'}
 if sys.argv[1].startswith('ccg_config.'):
     forbidden.update({'ccg_kernels', 'triton'})
 unexpected = sorted(
@@ -169,7 +167,7 @@ def test_shared_dependencies_and_file_io():
     sources = set(ROOT.glob("packages/*/src/**/*.py"))
     files = sources.union(ROOT.glob("*.py"), ROOT.glob("packages/*/*.py"), ROOT.glob("packages/*/tests/**/*.py"))
     for path in sorted(files):
-        forbidden = {"common", "training", "grpo"}
+        forbidden = {"common", "training"}
         in_config = path.is_relative_to(CONFIG)
         if not path.is_relative_to(KERNELS):
             forbidden.update(KERNEL_DEPENDENCIES)

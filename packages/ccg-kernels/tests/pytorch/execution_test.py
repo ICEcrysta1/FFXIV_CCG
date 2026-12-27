@@ -1,10 +1,43 @@
 """张量搬运与自动混合精度的设备约束。"""
 
 from contextlib import nullcontext
+from unittest.mock import Mock
 
 import pytest
 import torch
-from ccg_kernels.pytorch.execution import autocast_context, move_batch
+from ccg_kernels.pytorch.execution import (
+    autocast_context,
+    inference_precision,
+    move_batch,
+    preferred_torch_device,
+)
+
+
+@pytest.mark.parametrize(("available", "current_index", "expected"), [
+    (False, 2, "cpu"),
+    (True, RuntimeError("CUDA initialization failed"), "cpu"),
+    (True, 2, "cuda:2"),
+])
+def test_preferred_torch_device_fixes_device_at_initialization(monkeypatch, available, current_index, expected):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: available)
+    current_device = Mock(return_value=current_index, side_effect=current_index if isinstance(current_index, RuntimeError) else None)
+    monkeypatch.setattr(torch.cuda, "current_device", current_device)
+
+    assert preferred_torch_device() == torch.device(expected)
+    assert current_device.call_count == int(available)
+
+
+@pytest.mark.parametrize(("native_bf16", "expected"), [(True, "bf16"), (False, "float32")])
+def test_inference_precision_checks_native_bf16_on_the_selected_cuda_device(monkeypatch, native_bf16, expected):
+    select_device = Mock(return_value=nullcontext())
+    supports_bf16 = Mock(return_value=native_bf16)
+    monkeypatch.setattr(torch.cuda, "device", select_device)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", supports_bf16)
+    device = torch.device("cuda:2")
+
+    assert inference_precision(device, "bf16") == expected
+    select_device.assert_called_once_with(device)
+    supports_bf16.assert_called_once_with(including_emulation=False)
 
 
 def test_move_batch_preserves_metadata():

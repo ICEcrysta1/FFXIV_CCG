@@ -38,10 +38,3 @@ def model_dtype(precision: object) -> torch.dtype:
     from .backend import torch
 
     return getattr(torch, MODEL_DTYPES[name])
-
-
-def require_native_bf16() -> None:
-    from .backend import torch
-
-    if not torch.cuda.is_bf16_supported():
-        raise RuntimeError("current CUDA device does not support native BF16")

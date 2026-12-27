@@ -139,24 +139,53 @@ def _validate_resume_checkpoint(
     return checkpoint_epoch(checkpoint)
 
 
-def _restore_best_train_ce(checkpoint: Mapping[str, object], best_path: Path) -> float | None:
-    """目标目录拥有与续训基线匹配的 best 权重时才沿用该分数。"""
+def _restore_best_train_ce(
+    checkpoint: Mapping[str, object], resume_path: Path, best_path: Path,
+) -> float | None:
+    """续训沿用已落盘的最低训练交叉熵，必要时从同目录的最优轮次恢复 best。"""
     saved = checkpoint.get("best_train_cross_entropy_loss")
     if isinstance(saved, bool) or not isinstance(saved, (int, float)) or not math.isfinite(saved) or saved < 0:
         return None
-    if not best_path.is_file():
-        return None
-    try:
-        best = read_checkpoint_metadata(best_path)
-    except (EOFError, OSError, RuntimeError, TypeError, ValueError, pickle.UnpicklingError):
-        return None
-    train_metrics = best.get("train_metrics")
-    if not isinstance(train_metrics, Mapping):
-        return None
-    for value in (best.get("best_train_cross_entropy_loss"), train_metrics.get("cross_entropy_loss")):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != saved:
+
+    def best_checkpoint_ce(candidate: Mapping[str, object]) -> float | None:
+        best_ce = candidate.get("best_train_cross_entropy_loss")
+        train_metrics = candidate.get("train_metrics")
+        if (
+            type(best_ce) not in (int, float) or best_ce < 0 or not math.isfinite(best_ce)
+            or not isinstance(train_metrics, Mapping)
+        ):
             return None
-    return float(saved)
+        train_ce = train_metrics.get("cross_entropy_loss")
+        return float(best_ce) if type(train_ce) in (int, float) and train_ce == best_ce else None
+
+    best_ce = None
+    same_output_directory = Path(resume_path).resolve().parent == best_path.parent.resolve()
+    if best_path.is_file():
+        try:
+            best = read_checkpoint_metadata(best_path)
+        except (EOFError, OSError, RuntimeError, TypeError, ValueError, pickle.UnpicklingError):
+            pass
+        else:
+            fields = (
+                "model_config", "data_spec", "input_contract", "model_variant",
+                "training_supervision", "training_precision", "training_parameter_precision",
+            )
+            weights, resume_weights = best.get("model_state_dict"), checkpoint.get("model_state_dict")
+            if (
+                all(best.get(field) == checkpoint.get(field) for field in fields)
+                and isinstance(weights, Mapping) and isinstance(resume_weights, Mapping)
+                and weights and weights.keys() == resume_weights.keys()
+                and all(isinstance(tensor, torch.Tensor) and tensor.shape == resume_weights[key].shape
+                        for key, tensor in weights.items())
+            ):
+                best_ce = best_checkpoint_ce(best)
+    if (
+        same_output_directory and best_checkpoint_ce(checkpoint) == saved
+        and (best_ce is None or saved < best_ce)
+    ):
+        write_pt(best_path, checkpoint)
+        return float(saved)
+    return best_ce if same_output_directory or best_ce == saved else None
 
 
 def _capture_rng_state() -> dict[str, object]:
@@ -230,7 +259,7 @@ def _save_checkpoint(
         "rng_state": _capture_rng_state(),
     }
     if config.mtp.enabled:
-        # 推理和导出严格加载不含训练辅助模块的策略权重。
+        # 推理严格加载不含训练辅助模块的策略权重。
         payload["model_state_dict"] = {
             key: value for key, value in model_state.items() if not key.startswith("mtp.")
         }

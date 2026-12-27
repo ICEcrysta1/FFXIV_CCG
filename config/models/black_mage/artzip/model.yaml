@@ -5,13 +5,13 @@
 # 数据与输出
 # ------------------------------
 
-# 转换、训练及回放从该目录选择原始战斗日志。
+# 转换和训练从该目录选择原始战斗日志。
 raw_data_dir: data/human/job/black_mage/raw
 
 # checkpoint、训练日志和最终模型的主线输出目录；所有当前模型变体共用该目录。
 output_dir: artifacts/checkpoints/black_mage/artzip_bc
 
-# 模型权重精度；分析、回放、GRPO 和导出共用这一项，不允许按输出拆分。
+# 训练前向使用的计算精度，分析在设备支持时沿用。
 # 黑魔当前使用 bf16，要求 CUDA 设备；输入 cache 仍保持 float32。
 precision: bf16
 

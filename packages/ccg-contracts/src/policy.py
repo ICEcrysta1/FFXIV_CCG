@@ -212,7 +212,7 @@ def load_model_config(path: Path | None = None) -> ModelConfig:
 
 @dataclass(frozen=True)
 class PolicyRunConfig:
-    """BC 与 GRPO 共用的运行参数。"""
+    """策略模型和训练的运行参数。"""
 
     raw_data_dir: Path
     output_dir: Path
@@ -233,7 +233,7 @@ def resolve_policy_output_dir(raw: Mapping[str, object]) -> Path:
 
 
 def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, int]:
-    """训练与回放共用分片大小和内存缓存上限。"""
+    """读取训练分片大小和内存缓存上限。"""
     if "compiled_cache_workers" in training:
         raise ValueError("training.compiled_cache_workers is removed; set CONVERT_FFLOGS_WORKERS in .env")
     shard_size = int(training.get("compiled_cache_shard_size", PolicyRunConfig.compiled_cache_shard_size))
@@ -248,7 +248,7 @@ def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, 
 def parse_policy_data_settings(
     raw: Mapping[str, object],
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """转换、BC 和 GRPO 共用数据目录、训练配额和分片配置。"""
+    """转换和训练共用数据目录、配额和分片配置。"""
     training = raw.get("training")
     if training is None:
         training = {}
@@ -296,7 +296,7 @@ def _merge_policy_config(
     base: Mapping[str, object],
     overlay: Mapping[str, object],
 ) -> dict[str, object]:
-    """递归合并拆分后的模型、训练与 GRPO 配置。"""
+    """递归合并模型、训练和优化器配置。"""
     merged = dict(base)
     for key, value in overlay.items():
         previous = merged.get(key)
@@ -319,7 +319,6 @@ def load_policy_config(
         "model_config",
         "training_config",
         "optimizer_config",
-        "grpo_config",
     )
     merged = {key: value for key, value in raw.items() if key not in references}
     for reference_key in references:

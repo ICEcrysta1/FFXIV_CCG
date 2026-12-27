@@ -68,21 +68,6 @@ def optional_text(value: object) -> str | None:
     return str(value).strip() or None
 
 
-def resolve_env_bool(
-    env_name: str, *, explicit: bool | None = None, default: bool
-) -> bool:
-    """命令入口统一加载 .env，显式参数优先于环境变量。"""
-    if explicit is not None:
-        return explicit
-    raw = optional_text(os.environ.get(env_name))
-    if raw is None:
-        return default
-    normalized = raw.lower()
-    if normalized in {"on", "off"}:
-        return normalized == "on"
-    return parse_strict_bool(raw, field_name=env_name)
-
-
 def resolve_env_int(
     env_name: str,
     *,
@@ -100,40 +85,6 @@ def resolve_env_int(
     if value < minimum:
         raise ValueError(f"{env_name} must be >= {minimum}, got {value}")
     return value
-
-
-def resolve_env_float(
-    env_name: str,
-    *,
-    explicit: float | None = None,
-    default: float | None = None,
-    nonnegative: bool = False,
-) -> float | None:
-    raw = explicit if explicit is not None else optional_text(os.environ.get(env_name))
-    if raw is None:
-        return default
-    try:
-        value = float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{env_name} must be a number, got {raw!r}") from exc
-    if not math.isfinite(value) or (nonnegative and value < 0):
-        constraint = "finite and >= 0" if nonnegative else "finite"
-        raise ValueError(f"{env_name} must be {constraint}, got {value}")
-    return value
-
-
-def resolve_env_path(
-    env_name: str,
-    *,
-    explicit: Path | None = None,
-    default: str | None = None,
-) -> Path | None:
-    raw = (
-        explicit
-        if explicit is not None
-        else optional_text(os.environ.get(env_name)) or default
-    )
-    return None if raw is None else resolve_project_path(raw)
 
 
 def resolve_project_path(value: object) -> Path:

@@ -592,20 +592,23 @@ def test_run_training_rejects_resume_at_configured_epoch_limit(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("previous", [None, True, -1, float("inf"), float("nan"), "0.3"])
-def test_restore_best_train_ce_requires_comparable_finite_metric(previous, tmp_path):
+def test_restore_best_train_ce_requires_comparable_finite_metric(previous, tmp_path, resume_context):
     checkpoint = {
-        "metrics": {"cross_entropy_loss": 0.01},
+        **resume_context.checkpoint,
+        "model_state_dict": {"weight": torch.ones(2)},
         "best_val_metrics": {"cross_entropy_loss": 0.01},
         "best_train_cross_entropy_loss": previous,
     }
     best_path = tmp_path / "best.pt"
     write_pt(best_path, {
+        **checkpoint,
         "train_metrics": {"cross_entropy_loss": 0.3},
         "best_train_cross_entropy_loss": 0.3,
     })
-    assert checkpoint_module._restore_best_train_ce(checkpoint, best_path) is None
+    resume_path = tmp_path / "epoch_001.pt"
+    assert checkpoint_module._restore_best_train_ce(checkpoint, resume_path, best_path) is None
     checkpoint["best_train_cross_entropy_loss"] = 0.3
-    assert checkpoint_module._restore_best_train_ce(checkpoint, best_path) == 0.3
+    assert checkpoint_module._restore_best_train_ce(checkpoint, resume_path, best_path) == 0.3
 
 
 @pytest.mark.parametrize("payload", [
@@ -614,14 +617,84 @@ def test_restore_best_train_ce_requires_comparable_finite_metric(previous, tmp_p
     {"best_val_metrics": {"cross_entropy_loss": 0.3}},
     None,
 ])
-def test_restore_best_train_ce_rejects_invalid_best_checkpoint(payload, tmp_path):
-    checkpoint = {"best_train_cross_entropy_loss": 0.3}
+def test_restore_best_train_ce_rejects_invalid_best_checkpoint(payload, tmp_path, resume_context):
+    checkpoint = {
+        **resume_context.checkpoint,
+        "model_state_dict": {"weight": torch.ones(2)},
+        "best_train_cross_entropy_loss": 0.3,
+    }
     best_path = tmp_path / "best.pt"
     if payload is None:
         best_path.write_bytes(b"incomplete checkpoint")
     else:
-        write_pt(best_path, payload)
-    assert checkpoint_module._restore_best_train_ce(checkpoint, best_path) is None
+        write_pt(best_path, checkpoint | payload)
+    assert checkpoint_module._restore_best_train_ce(checkpoint, tmp_path / "epoch_001.pt", best_path) is None
+
+
+@pytest.mark.parametrize("same_output_directory", [True, False])
+@pytest.mark.parametrize("existing_best_ce", [0.2, 0.5])
+@pytest.mark.parametrize("resume_train_ce", [0.3, 0.4])
+def test_restore_best_train_ce_recovers_saved_best_epoch_only_in_its_output_directory(
+    tmp_path, resume_context, same_output_directory, existing_best_ce, resume_train_ce,
+):
+    output_dir = tmp_path if same_output_directory else tmp_path / "new-output"
+    resume_path = tmp_path / "epoch_002.pt"
+    best_path = output_dir / "best.pt"
+    checkpoint = {
+        **resume_context.checkpoint,
+        "epoch": 2,
+        "model_state_dict": {"weight": torch.ones(2)},
+        "train_metrics": {"cross_entropy_loss": resume_train_ce},
+        "best_train_cross_entropy_loss": 0.3,
+    }
+    write_pt(resume_path, checkpoint)
+    write_pt(best_path, {
+        **checkpoint,
+        "epoch": 1,
+        "model_state_dict": {"weight": torch.zeros(2)},
+        "train_metrics": {"cross_entropy_loss": existing_best_ce},
+        "best_train_cross_entropy_loss": existing_best_ce,
+    })
+
+    restored = checkpoint_module._restore_best_train_ce(checkpoint, resume_path, best_path)
+
+    replaces_best = same_output_directory and resume_train_ce == 0.3 and existing_best_ce > 0.3
+    assert restored == (0.3 if replaces_best else existing_best_ce if same_output_directory else None)
+    assert safe_torch_load(best_path)["epoch"] == (2 if replaces_best else 1)
+
+
+@pytest.mark.parametrize("incompatible", [
+    {"training_supervision": None},
+    {"model_config": {"d_model": 32}},
+    {"input_contract": {}},
+    {"model_state_dict": {}},
+    {"model_state_dict": {"weight": torch.zeros(3)}},
+])
+def test_restore_best_train_ce_replaces_incompatible_weights_even_with_lower_score(
+    tmp_path, resume_context, incompatible,
+):
+    checkpoint = {
+        **resume_context.checkpoint,
+        "epoch": 2,
+        "model_state_dict": {"weight": torch.ones(2)},
+        "train_metrics": {"cross_entropy_loss": 0.3},
+        "best_train_cross_entropy_loss": 0.3,
+    }
+    resume_path = tmp_path / "epoch_002.pt"
+    best_path = tmp_path / "best.pt"
+    write_pt(resume_path, checkpoint)
+    write_pt(best_path, {
+        **checkpoint,
+        "epoch": 1,
+        "train_metrics": {"cross_entropy_loss": 0.2},
+        "best_train_cross_entropy_loss": 0.2,
+        **incompatible,
+    })
+
+    assert checkpoint_module._restore_best_train_ce(checkpoint, resume_path, best_path) == 0.3
+    restored = safe_torch_load(best_path)
+    assert restored["epoch"] == 2
+    torch.testing.assert_close(restored["model_state_dict"]["weight"], torch.ones(2))
 
 
 def test_restore_rng_state_restores_matching_cuda_state_and_rejects_count_mismatch(monkeypatch):

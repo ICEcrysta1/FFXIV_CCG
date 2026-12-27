@@ -1,4 +1,4 @@
-"""跨 BC 与 GRPO 训练流程共用的 TensorBoard 写入工具。"""
+"""写入行为克隆训练的 TensorBoard 事件。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ def create_tensorboard_writer(
     config: TensorBoardConfig,
     output_dir: Path,
     *,
-    run_name: str,
     model_variant: str | None = None,
 ):
     """为一次训练创建独立事件目录；禁用时不导入 TensorBoard。"""
@@ -37,8 +36,7 @@ def create_tensorboard_writer(
         ) from exc
 
     root.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
-    base_name = f"{run_name}-{timestamp}"
+    base_name = datetime.now().astimezone().strftime("bc-%Y%m%d-%H%M%S-%f")
     log_dir = root / base_name
     suffix = 1
     while log_dir.exists():

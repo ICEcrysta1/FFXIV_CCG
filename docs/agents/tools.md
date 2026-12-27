@@ -123,7 +123,7 @@ FFXIV_CCG/
 │   │       ├── __init__.py                           场景工具包入口
 │   │       └── state.py                              合并场景时间区间，按时间排列场景事件，实时同步与批量回放共用事件、起始状态和冻结状态字段
 │   └── tests/                                        按 data、engine 和 scene 分类的运行工具测试
-├── packages/ccg-tensorboard/                         BC 与 GRPO 共用的事件写入、训练监控与 TensorBoard 服务
+├── packages/ccg-tensorboard/                         BC 事件写入、训练监控与 TensorBoard 服务
 │   ├── pyproject.toml                                uv 工作区成员 ccg-tensorboard 的包配置，setuptools 将 ccg_tensorboard 映射到 src/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_tensorboard 包入口

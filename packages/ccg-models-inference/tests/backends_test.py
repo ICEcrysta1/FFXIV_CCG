@@ -2,7 +2,6 @@
 
 import pytest
 from ccg_contracts.context_fields import MODEL_INPUT_NAMES
-from ccg_data.collator import collate_model_inputs
 from ccg_fixtures.model import make_batch, write_small_checkpoint
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
@@ -21,7 +20,8 @@ def test_checkpoint_runs_encoded_batch_on_cpu_when_cuda_is_unavailable(tmp_path,
     inputs = make_batch(spec, scene_length=1, history_length=1)
     batch = {name: inputs[name] for name in MODEL_INPUT_NAMES}
     expected = backend.raw_logits(batch, spec.action_keys)
-    logits = backend.raw_logits(collate_model_inputs([batch, batch]), spec.action_keys)
+    inputs = make_batch(spec, batch_size=2, scene_length=1, history_length=1)
+    logits = backend.raw_logits({name: inputs[name] for name in MODEL_INPUT_NAMES}, spec.action_keys)
     torch.testing.assert_close(logits, expected.expand(2, -1))
     assert backend.input_device.type == "cpu"
     assert backend.precision == "float32"
@@ -33,10 +33,14 @@ def test_checkpoint_runs_encoded_batch_on_cpu_when_cuda_is_unavailable(tmp_path,
     torch.testing.assert_close(backend.raw_logits({**batch, **dense_fields}, spec.action_keys), expected)
     with pytest.raises(ValueError, match="action order"):
         backend.raw_logits(batch, tuple(reversed(spec.action_keys)))
-    with pytest.raises(ValueError, match="rank-2 boolean tensors"):
-        backend.raw_logits({**batch, "scene_mask": batch["scene_mask"][0]}, spec.action_keys)
+    for field in ("scene_mask", "scene_vectors", "history_skill_ids"):
+        with pytest.raises(ValueError, match=f"{field} must have shape"):
+            backend.raw_logits({**batch, field: batch[field].flatten()}, spec.action_keys)
+    for field in ("scene_types", "history_skill_ids"):
+        with pytest.raises(ValueError, match=f"{field} out of range"):
+            backend.raw_logits({**batch, field: torch.full_like(batch[field], 5000)}, spec.action_keys)
     over_capacity = make_batch(spec, scene_length=12, history_length=1)
-    with pytest.raises(ValueError, match="exceeds model capacity 12"):
+    with pytest.raises(ValueError, match="exceeds model.context_capacity=12"):
         backend.raw_logits(over_capacity, spec.action_keys)
 
 

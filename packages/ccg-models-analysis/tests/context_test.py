@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import pytest
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
@@ -11,24 +13,20 @@ from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models_analysis import context as analysis_context
 
 
-def test_analysis_device_falls_back_to_cpu(monkeypatch):
-    assert analysis_context._resolve_device("cpu") == torch.device("cpu")
-    monkeypatch.setattr(analysis_context.torch.cuda, "is_available", lambda: False)
-    assert analysis_context._resolve_device("cuda") == torch.device("cpu")
-
-
-@pytest.mark.parametrize("reordered_schema,precision,metadata,expected_dtype", [
-    (False, "float32", {}, torch.float32),
-    (False, "bf16", {}, torch.bfloat16),
-    (False, "bf16", {"training_precision": "bf16", "training_parameter_precision": "float32"}, torch.float32),
-    (False, "bf16", {"training_parameter_precision": "float32"}, torch.float32),
-    (False, "float32", {"training_precision": "bf16", "training_parameter_precision": "float32"}, torch.float32),
-    (False, "float32", {"training_precision": "bf16", "training_parameter_precision": "bf16"}, torch.float32),
-    (False, "bf16", {"training_precision": "float32", "training_parameter_precision": "float32"}, torch.bfloat16),
-    (True, "float32", {}, torch.float32),
+@pytest.mark.parametrize("reordered_schema,device_name,precision,metadata,expected_precision,expected_dtype", [
+    (False, "cpu", "float32", {}, "float32", torch.float32),
+    (False, "cuda", "bf16", {}, "bf16", torch.bfloat16),
+    (False, "auto", "bf16", {"training_precision": "bf16", "training_parameter_precision": "float32"}, "bf16", torch.float32),
+    (False, "cuda", "bf16", {"training_parameter_precision": "float32"}, "bf16", torch.float32),
+    (False, "cpu", "float32", {"training_precision": "bf16", "training_parameter_precision": "bf16"}, "float32", torch.float32),
+    (False, "cuda", "bf16", {"training_precision": "float32", "training_parameter_precision": "float32"}, "bf16", torch.bfloat16),
+    (False, "cpu", "bf16", {"training_precision": "bf16", "training_parameter_precision": "bf16"}, "float32", torch.float32),
+    (False, "auto", "bf16", {"training_parameter_precision": "bf16"}, "float32", torch.float32),
+    (False, "cuda", "bf16", {}, "float32", torch.float32),
+    (True, "cpu", "float32", {}, "float32", torch.float32),
 ])
 def test_analysis_restores_saved_input_contract_without_current_yaml(
-    monkeypatch, tmp_path, reordered_schema, precision, metadata, expected_dtype,
+    monkeypatch, tmp_path, reordered_schema, device_name, precision, metadata, expected_precision, expected_dtype,
 ):
     from dataclasses import asdict, replace
 
@@ -41,20 +39,24 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     write_pt(checkpoint, payload)
     seen = {}
 
-    if precision == "bf16":
-        # 真实 CPU BF16 前向验证两种精度，只替换生产路径的 CUDA 设备要求。
-        monkeypatch.setattr(analysis_context, "_resolve_device", lambda _name: torch.device("cuda"))
+    expected_device = torch.device("cuda:2" if expected_precision == "bf16" else "cpu")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: expected_device.type == "cuda")
+    if expected_device.type == "cuda":
+        # 模拟 CUDA 设备选择，用 CPU BF16 实际执行前向。
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: expected_device.index)
+        monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
+        monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *, including_emulation: not including_emulation)
         original_to = torch.nn.Module.to
 
         def to_cpu(module, *, device, **kwargs):
-            assert device.type == "cuda"
+            assert device == expected_device
             return original_to(module, device="cpu", **kwargs)
 
         monkeypatch.setattr(analysis_context.CausalPolicyModel, "to", to_cpu)
         monkeypatch.setattr(analysis_context.ContextEncoder, "to", to_cpu)
 
         def cpu_autocast(device, compute_precision):
-            assert device.type == "cuda"
+            assert device == expected_device
             seen["compute_precision"] = compute_precision
             return torch.autocast(device_type="cpu", dtype=torch.bfloat16)
 
@@ -82,7 +84,7 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     monkeypatch.setattr(SkillVocab, "build_from_job_tag", lambda *_a, **_kw: pytest.fail("分析不得重建当前技能词表"))
     kwargs = {"checkpoint_path": checkpoint, "model_variant": "artzip", "source_path": tmp_path / "source.json.br",
               "cache_dir": tmp_path / ".cache", "max_history": 4, "cache_shard_size": 512,
-              "cache_max_shards": 2, "output_dir": tmp_path / "analysis", "device_name": "cpu", "precision": precision}
+              "cache_max_shards": 2, "output_dir": tmp_path / "analysis", "device_name": device_name, "precision": precision}
     if reordered_schema:
         with pytest.raises(ValueError, match="training state feature keys mismatch"):
             analysis_context.load_model_analysis_context(**kwargs)
@@ -95,7 +97,8 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     assert context.context_encoder.state_divisors[time_index] == pytest.approx(normalizer.time_scale)
     assert tuple(seen["dataset"]["skill_vocab"]) == tuple(context.vocab)
     assert context.model.input_encoder.skill_embed.weight.shape[0] == 8
-    assert context.precision == precision
+    assert context.device == expected_device
+    assert context.precision == expected_precision
     for name, parameter in context.model.named_parameters():
         parameter_dtype = torch.float32 if name.startswith(('input_encoder.', 'encoder.residual_mix.')) else expected_dtype
         assert parameter.dtype == parameter_dtype, name
@@ -109,9 +112,9 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     with torch.no_grad(), context.autocast():
         logits = context.model(inputs)["logits"]
     hook.remove()
-    assert forward_dtypes == [torch.bfloat16 if precision == "bf16" else torch.float32]
+    assert forward_dtypes == [torch.bfloat16 if expected_precision == "bf16" else torch.float32]
     assert logits.dtype == torch.float32 and torch.isfinite(logits).all()
-    if precision == "bf16":
+    if expected_precision == "bf16":
         assert seen["compute_precision"] == "bf16"
 
 
@@ -187,21 +190,6 @@ def test_model_analysis_retries_after_compiling_missing_cache(monkeypatch, tmp_p
         "expected_action_space": action_space, "normalizer": normalizer, "expected_skill_vocab": vocab,
         "int_dtype": dataset_calls[0][1]["int_dtype"], "float_dtype": dataset_calls[0][1]["float_dtype"],
     }
-
-
-def test_model_analysis_rejects_bf16_without_cuda(tmp_path):
-    with pytest.raises(RuntimeError, match="bf16 requires CUDA"):
-        analysis_context.load_model_analysis_context(
-            model_variant="artzip", checkpoint_path=tmp_path / "unused.pt",
-            source_path=tmp_path / "unused.json",
-            cache_dir=tmp_path / "cache",
-            max_history=1,
-            cache_shard_size=1,
-            cache_max_shards=1,
-            output_dir=tmp_path / "output",
-            device_name="cpu",
-            precision="bf16",
-        )
 
 
 def test_model_analysis_rejects_old_checkpoint_contract_before_old_fields(monkeypatch, tmp_path):

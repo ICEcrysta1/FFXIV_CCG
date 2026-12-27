@@ -102,30 +102,42 @@ def test_cli_closes_http_session_when_download_fails(monkeypatch):
     assert closed == [True]
 
 
-def test_batch_interrupt_cancels_download_client(monkeypatch):
+@pytest.mark.parametrize("download_raises", [False, True])
+def test_batch_interrupt_exits_with_130_after_closing_client(monkeypatch, download_raises):
     arguments = ["batch", "-e", "1079", "--output", "raw/FRU"]
     monkeypatch.setattr(cli, "load_root_dotenv", lambda: None)
     monkeypatch.setenv("FFLOGS_V2_CLIENT_ID", "test-id")
     monkeypatch.setenv("FFLOGS_V2_CLIENT_SECRET", "test-secret")
-    cancelled = []
+    lifecycle = []
     clients = []
     callbacks = []
+    previous_handler = object()
 
     def make_client(*_args, server_region):
         client = SimpleNamespace(
             server_region=server_region,
-            cancel=lambda region=server_region: cancelled.append(region),
-            close=lambda: None,
+            cancel=lambda: lifecycle.append("cancel"),
+            close=lambda: lifecycle.append("close"),
         )
         clients.append(client)
         return client
 
+    def set_handler(_signal, callback):
+        callbacks.append(callback)
+        return previous_handler
+
+    def interrupt_download(*_args, **_kwargs):
+        callbacks[0](None, None)
+        if download_raises:
+            raise RuntimeError("下载已取消")
+
     monkeypatch.setattr(cli, "FFLogsV2Client", make_client)
-    monkeypatch.setattr(cli.signal, "signal", lambda _signal, callback: callbacks.append(callback))
-    monkeypatch.setattr(cli, "download_batch", lambda *_args, **_kwargs: callbacks[0](None, None))
-    menu.run_download(arguments)
+    monkeypatch.setattr(cli.signal, "signal", set_handler)
+    monkeypatch.setattr(cli, "download_batch", interrupt_download)
+    assert menu.main(["--action", "fflogs", *arguments]) == 130
     assert [client.server_region for client in clients] == ["CN"]
-    assert cancelled == ["CN"]
+    assert lifecycle == ["cancel", "close"]
+    assert callbacks[1:] == [previous_handler]
 
 
 @pytest.mark.parametrize("option,value", [

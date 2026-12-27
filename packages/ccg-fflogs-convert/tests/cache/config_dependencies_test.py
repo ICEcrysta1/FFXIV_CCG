@@ -25,7 +25,6 @@ def config_root(tmp_path, monkeypatch):
         "skills/machinist.yaml", "precision.yaml", "policy/normalizer.yaml",
         "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
         "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
-        "models/black_mage/artzip/grpo.yaml",
         "fflogs_scraper/encounters.yaml",
     )
     for name in paths:
@@ -134,7 +133,6 @@ def test_read_side_training_settings_and_other_job_routing_are_excluded(config_r
 @pytest.mark.parametrize("filename", [
     "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
     "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
-    "models/black_mage/artzip/grpo.yaml",
     "fflogs_scraper/encounters.yaml",
     "skills/machinist.yaml", "convert_fflogs/jobs/machinist.yaml",
 ])

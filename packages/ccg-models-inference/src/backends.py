@@ -7,14 +7,15 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from ccg_contracts.context_fields import MODEL_INPUT_NAMES
-from ccg_contracts.precision import (
-    PRECISION_BF16,
-    PRECISION_FLOAT32,
-    require_model_precision,
-)
+from ccg_contracts.precision import PRECISION_FLOAT32, require_model_precision
 from ccg_contracts.repetition import repetition_config_from_checkpoint
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.execution import autocast_context, move_batch
+from ccg_kernels.pytorch.execution import (
+    autocast_context,
+    inference_precision,
+    move_batch,
+    preferred_torch_device,
+)
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.precision import checkpoint_parameter_dtype
@@ -46,20 +47,11 @@ class _PolicyBackend:
             checkpoint.get("training_precision", PRECISION_FLOAT32),
             field_name="checkpoint training_precision",
         )
-        self.input_device = _preferred_torch_device()
-        self.precision = trained_precision if self.input_device.type == "cuda" else PRECISION_FLOAT32
-        if self.precision == PRECISION_BF16 and not torch.cuda.is_bf16_supported():
-            self.precision = PRECISION_FLOAT32
-        dtype = checkpoint_parameter_dtype(
-            checkpoint,
-            precision=self.precision,
-            use_saved=self.input_device.type == "cuda" and self.precision == trained_precision,
-        )
-        if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
-            dtype = torch.float32
-        self._model = saved.load_model(parameter_dtype=dtype)
+        self.input_device = preferred_torch_device()
+        self.precision = inference_precision(self.input_device, trained_precision)
+        dtype = checkpoint_parameter_dtype(checkpoint, precision=self.precision)
         try:
-            self._model.to(device=self.input_device)
+            self._model = saved.load_model(parameter_dtype=dtype, device=self.input_device)
         except torch.cuda.OutOfMemoryError:
             if self.input_device.type != "cuda":
                 raise
@@ -76,39 +68,10 @@ class _PolicyBackend:
         """返回动作掩码和重复惩罚前的 [batch, action] 分数。"""
         if tuple(action_keys) != self.data_spec.action_keys:
             raise ValueError("action order differs from policy DataSpec")
-        scene = _require_tensor(batch, "scene_mask")
-        history = _require_tensor(batch, "history_mask")
-        deaths = _require_tensor(batch, "history_dead_mask")
-        if any(mask.ndim != 2 or mask.dtype != torch.bool for mask in (scene, history, deaths)):
-            raise ValueError("context masks must be rank-2 boolean tensors")
-        capacity = self.model_config.context_capacity
-        physical_width = scene.shape[1] + 2 * history.shape[1] + deaths.shape[1] + 1
-        if physical_width > capacity:
-            visible = scene.sum(dim=1) + 2 * history.sum(dim=1) + deaths.sum(dim=1) + 1
-            if bool((visible > capacity).any()):
-                raise ValueError(f"caller context exceeds model capacity {capacity}")
         with torch.inference_mode(), autocast_context(self.input_device, self.precision):
             inputs = move_batch(
-                {name: _require_tensor(batch, name) for name in MODEL_INPUT_NAMES},
+                {name: batch[name] for name in MODEL_INPUT_NAMES if name in batch},
                 self.input_device,
                 non_blocking=True,
             )
-            return self._model(inputs)["logits"].float()
-
-
-def _require_tensor(batch: Mapping[str, object], name: str) -> torch.Tensor:
-    value = batch.get(name)
-    if not isinstance(value, torch.Tensor):
-        raise TypeError(f"batch missing tensor {name}")
-    return value
-
-
-def _preferred_torch_device() -> torch.device:
-    if torch.cuda.is_available():
-        try:
-            torch.empty(0, device="cuda")
-        except RuntimeError:
-            logger.warning("CUDA 设备无法初始化，改用 CPU", exc_info=True)
-        else:
-            return torch.device("cuda")
-    return _CPU_DEVICE
+            return self._model(inputs, validate_context=True)["logits"].float()

@@ -410,7 +410,7 @@ def test_causal_attention_mask_allows_only_current_and_earlier_tokens():
     assert not mask[-1].any()
 
 
-def test_model_encode_with_attention_returns_per_head_weights():
+def test_model_trace_returns_per_head_weights():
     data_spec = make_data_spec(
         base_state_dim=3, scene_dim=2, skill_feature_dim=1,
         action_keys=("fire_iii", "fire_iv"),
@@ -431,7 +431,8 @@ def test_model_encode_with_attention_returns_per_head_weights():
     batch["history_state_reset_mask"] = torch.zeros_like(batch["history_state_reset_mask"])
     batch.pop("label_index")
 
-    encoded, hidden, attentions = model.encode_with_attention(batch)
+    trace = model.trace(batch)
+    encoded, hidden, attentions = trace.encoded, trace.hidden, trace.attentions
 
     assert hidden.shape == encoded["tokens"].shape
     assert len(attentions) == 2

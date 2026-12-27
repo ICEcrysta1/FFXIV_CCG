@@ -52,7 +52,7 @@ uv run --locked python3 main.py smoke --job-tag black_mage
 
 在仓库根目录运行 `uv sync --locked` 即可安装工作区的全部 Python 包。`ccg-config` 统一读取 YAML 和根目录 `.env`，提供共享的游戏、模型与训练配置。`ccg-contracts` 根据 `config/schema.yaml` 定义引擎输出和场景窗口字段，并维护训练样本、动作词表与模型输入规格。
 
-`ccg-data` 负责训练缓存、数据集、采样、合批与输入编码。`ccg-models` 负责组装策略模型、分配各层参数精度、校验输入契约和加载权重。`ccg-training` 负责 BC 训练、续训和离线 GRPO 更新，并提供共用的优化器装配和指标累积。`ccg-tensorboard` 负责训练事件写入和监控服务。
+`ccg-data` 负责训练缓存、数据集、采样、合批与输入编码。`ccg-models` 负责组装策略模型、分配各层参数精度、校验输入契约和加载权重。`ccg-training` 负责 BC 训练与续训，包括优化器装配和指标累积。`ccg-tensorboard` 负责训练事件写入和监控服务。
 
 统一入口 `ccg-cli`、下载库 `ccg-fflogs-download`、转换库 `ccg-fflogs-convert`和分析库 `ccg-models-analysis` 共用 `ccg-runtime` 提供的文件读写、场景处理和战斗引擎接口。训练、分析和推理通过 `ccg-kernels` 共用 PyTorch、Triton 算子和 checkpoint 读取逻辑。
 
@@ -73,7 +73,7 @@ Windows 的 `.venv` 无法在 Linux 中复用，需要在 Linux 重新运行 `./
 
 运行 `./ffxiv_ccg.sh --action convert` 按训练配额准备缓存。缓存按相对目录和文件名定位，可[整体迁移](./docs/命令行使用说明.md#2-训练文件转换)。BC 续训按当前配置选择数据，允许调整文件数。要转换指定目录下的全部 `.json.br` 文件，可运行 `./ffxiv_ccg.sh --action convert data/human/job/black_mage/raw`。
 
-BC 按每轮训练交叉熵最低更新 `best.pt`。算法、数据语义和训练参数以 YAML 为准，根目录 `.env` 管理本机配置；BC 与 GRPO 的优化器分别由 `optimizer.yaml` 的 `optimizers.bc` / `optimizers.grpo` 配置。
+BC 按每轮训练交叉熵最低更新 `best.pt`。算法、数据语义和训练参数以 YAML 为准，根目录 `.env` 管理本机配置。优化器由 `optimizer.yaml` 的 `optimizers.bc` 配置。
 
 `ccg-tensorboard` 提供本机 TensorBoard 服务。运行 `./ffxiv_ccg.sh --action tensorboard` 可手动启动，端口由 `.env` 的 `TENSORBOARD_PORT` 指定。手动启动的后台服务需自行关闭。
 
@@ -85,11 +85,11 @@ BC 训练和恢复训练按 `training.yaml` 中的 `training.tensorboard.enabled
 |---|---|
 | Scalars / Custom Scalars | 记录区间的样本加权损失、整体准确率、GCD 和 oGCD Top-1、启用的各级 MTP Top-1 和 Top-3、实际更新学习率、梯度范数。步号为累计优化器更新次数 |
 | Graphs | 首个真实编码样本的 eval 前向结构图，仅代表该样本的形状与分支 |
-| Histograms / Distributions | 权重、未缩放梯度、logits 与概率；GRPO 另记录奖励、优势、ratio、KL 等已有轨迹与更新数据 |
+| Histograms / Distributions | 权重、未缩放梯度、logits 与概率 |
 | Projector | 分别展示输入技能 embedding 和独立输出动作头，带动作名、raw id、vocab id 和 GCD 类型，排除 padding 行 |
 | Text / HParams | 模型结构、实际运行配置、指标语义和本次运行的最终指标，供跨 run 对比 |
 
-`tensorboard.graph` 控制结构图，`histogram_every_steps` 控制分布频率，`max_histogram_values` 限制每项分布的确定性采样量；`embedding_every_epochs` 控制向量快照频率，初始状态也会保存。这些设置分别位于 BC / GRPO 的 YAML；诊断复用已有前向结果，不消耗训练随机数。HParams 在训练退出时写入最近一次完成的指标；训练中可先查看 Text 中的配置。
+`tensorboard.graph` 控制结构图，`histogram_every_steps` 控制分布频率，`max_histogram_values` 限制每项分布的确定性采样量；`embedding_every_epochs` 控制向量快照频率，初始状态也会保存。这些设置位于 `training.yaml`。诊断复用已有前向结果，不消耗训练随机数。HParams 在训练退出时写入最近一次完成的指标；训练中可先查看 Text 中的配置。
 
 转换通过 PyO3 在当前 Python 进程内调用 Rust 状态机。核心与各职业为独立 crate，Python 原生扩展负责注册职业；执行和观测编码释放 GIL，各队列使用独立锁。观测通过基础值 pickle 包由 Python 标准库还原为独立字典和列表，转换子进程继续复用父进程中的引擎。
 

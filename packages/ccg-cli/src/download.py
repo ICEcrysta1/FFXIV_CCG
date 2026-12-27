@@ -68,8 +68,11 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         sys.exit(1)
 
     client = FFLogsV2Client(client_id, client_secret, server_region="CN" if batch else None)
+    interrupted = False
 
-    def _on_interrupt(signum, frame):
+    def _on_interrupt(_signum, _frame):
+        nonlocal interrupted
+        interrupted = True
         logger.info("收到 Ctrl+C，正在停止...")
         client.cancel()
 
@@ -92,3 +95,5 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     finally:
         signal.signal(signal.SIGINT, previous_handler)
         client.close()
+        if interrupted:
+            raise KeyboardInterrupt

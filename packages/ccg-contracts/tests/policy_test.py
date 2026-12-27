@@ -36,12 +36,11 @@ def test_artzip_manifest_loads_raw_training_quota():
     root = PROJECT_ROOT
     config = load_policy_config(root / "config/models/black_mage/artzip/config.yaml")
 
-    assert {"model", "training", "grpo"} <= config.keys()
+    assert {"model", "training"} <= config.keys()
     assert "optimizer_config" not in config
     assert config["raw_data_dir"] == "data/human/job/black_mage/raw"
     assert config["training"]["max_files"] == 6600
     assert config["optimizers"]["bc"]["name"] == "muon"
-    assert config["optimizers"]["grpo"]["name"] == "adamw"
 
 
 def test_optimizer_reference_resolves_relative_to_manifest_and_merges_training(tmp_path, monkeypatch):
@@ -52,7 +51,6 @@ def test_optimizer_reference_resolves_relative_to_manifest_and_merges_training(t
     write_yaml(config_dir / "optimizer.yaml", {
         "optimizers": {
             "bc": {"name": "muon", "learning_rate": 0.0002},
-            "grpo": {"name": "adamw", "learning_rate": 0.000003},
         },
     })
     monkeypatch.chdir(tmp_path)
@@ -61,7 +59,6 @@ def test_optimizer_reference_resolves_relative_to_manifest_and_merges_training(t
         "training": {"batch_size": 4},
         "optimizers": {
             "bc": {"name": "muon", "learning_rate": 0.0002},
-            "grpo": {"name": "adamw", "learning_rate": 0.000003},
         },
     }
 

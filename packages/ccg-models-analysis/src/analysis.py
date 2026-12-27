@@ -60,7 +60,7 @@ def generate_analysis(
         cache_shard_size=run_config.compiled_cache_shard_size,
         cache_max_shards=run_config.compiled_cache_max_shards,
         output_dir=output,
-        device_name="cuda" if device == "auto" else device,
+        device_name=device,
         precision=run_config.precision,
     )
     landscape_samples = max_samples if loss_landscape_max_samples is None else loss_landscape_max_samples

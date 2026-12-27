@@ -27,7 +27,7 @@ FFXIV_CCG/
 │   ├── fflogs_scraper/                               ccg-fflogs-download 使用的批量下载比例与副本目标配置
 │   │   └── encounters.yaml                           副本代号到 Zone/Encounter ID 的映射，涵盖 FRU、M1s～M11s、M12sI/II、EX4～EX8 与 DancingMad
 │   ├── models/                                       训练与推理共用的策略模型配置，按 `.env` 的 `FFXIV_JOB_TAG` 与 `FFXIV_MODEL_VARIANT` 选择职业目录下的模型变体
-│   │   └── <job_tag>/<variant>/                      模型变体配置目录；`config.yaml` 是清单，`model.yaml` 提供模型架构、输入数据阶段/output 与统一 precision，`training.yaml` 提供训练文件上限、预训练/DataLoader/增强，`optimizer.yaml` 由清单的 `optimizer_config` 引用，通过 `optimizers.bc` / `optimizers.grpo` 独立选择方法并集中维护学习率、权重衰减、warmup 和 Muon 参数；`grpo.yaml` 提供 离线 GRPO 更新参数，固定动作顺序由启用技能和 policy 配置生成并写入 cache/checkpoint
+│   │   └── <job_tag>/<variant>/                      模型变体配置目录；`config.yaml` 是清单，`model.yaml` 提供模型架构、输入数据阶段/output 与统一 precision，`training.yaml` 提供训练文件上限、预训练/DataLoader/增强，`optimizer.yaml` 由清单的 `optimizer_config` 引用，通过 `optimizers.bc` 选择算法并维护学习率、权重衰减、warmup 和 Muon 参数。固定动作顺序由启用技能和 policy 配置生成并写入 cache 和 checkpoint
 │   ├── policy/                                       跨训练与策略运行时共享的策略输入配置
 │   │   └── normalizer.yaml                           训练、回放和部署共用的归一化尺度：MP 10000、相对时间与绝对时长分别为 270 秒、目标数 5、单次威力 2000
 │   ├── skills/                                       职业配置目录，每个职业一个 YAML，只写该职业自己的静态定义
@@ -43,17 +43,15 @@ FFXIV_CCG/
 │       └── job/                                      按职业目录名存放训练数据
 │           └── {job}/                                具体职业训练数据目录，转换输出与训练缓存按职业隔离
 │               ├── .cache/                           按 <副本>/<区间>/ 保存 compiled manifest 与列式分片
-│               ├── grpo/                             已有 GRPO 轨迹目录，按 run/iteration 保存 manifest 与轨迹 tensor，不纳入版本控制
 │               └── raw/                              FFLogs 原始 `.json.br` 输入，只读，不接收转换输出
 │                   └── .../                          各个副本原始日志目录
 ├── docs/                                             项目文档目录；agents/ 面向智能体，其他文件保留使用说明与时间戳分析记录
 │   ├── agents/                                       智能体按任务查阅的项目目录与职责说明
-│   │   ├── grpo.md                                   GRPO 后训练目录与职责
 │   │   ├── tests.md                                  Rust 和 Python 测试目录及覆盖职责
 │   │   ├── common.md                                 共享组件、配置、数据目录及仓库公共文件
 │   │   ├── fight-engine.md                           Rust 核心、职业和原生绑定及状态机运行边界
 │   │   ├── tools.md                                  统一命令行、数据下载、转换、回放、模型分析、导出、TensorBoard 服务及共享运行工具
-│   │   ├── training.md                               BC 和 GRPO 共享训练组件、BC 数据加载、损失与训练循环
+│   │   ├── training.md                               BC 数据加载、损失、训练与续训
 │   │   └── index.md                                  类索引，按任务定位相关文档
 │   ├── fflogs-timestamp-semantics-2026-09-14.md      FFLogs raw JSON 时间戳真实语义实测：begincast=读条开始+实际读条时长、cast=服务器提前结算、damage=落地按技能固定偏移、DoT 3s 节拍与 prepull 裁剪无负时间戳；转换层正常硬读条直接取 begincast，瞬发取 cast，仅开怪首个预读按配置 0.5s 滑步窗口恢复请求，随后统一归零
 │   └── 命令行使用说明.md                               统一菜单及 FFLogs 下载、转换、BC 训练、模型分析和 TensorBoard 服务的命令参数
@@ -85,7 +83,7 @@ FFXIV_CCG/
 │   │   │   ├── context_fields.py                     数据读取、合批和编码共用的张量字段、类型、逻辑轴及填充值
 │   │   │   ├── data_spec.py                          从保存的 StateFeatureLayout 推导并核验基础/合并宽度和动作规格
 │   │   │   ├── game.py                               装配系统、职业、技能和策略控制动作配置，校验职业资源和决策时序，构建 SkillBook 索引
-│   │   │   ├── optimizer.py                          BC 和 GRPO 优化器选择、超参数解析与重复配置校验
+│   │   │   ├── optimizer.py                          BC 优化器选择、超参数解析与重复配置校验
 │   │   │   ├── output.py                             canonical 输出字段、状态快照和向量分组元数据
 │   │   │   ├── policy.py                             合并模型清单，独立解析数据目录、训练配额和分片参数，提供模型、设备与产物目录配置
 │   │   │   ├── policy_actions.py                     解析并校验策略控制动作定义
@@ -94,7 +92,7 @@ FFXIV_CCG/
 │   │   │   ├── scene.py                              场景窗口键、滑步时长、字段模板、团辅来源和时间列索引校验
 │   │   │   ├── schema.py                             训练样本、场景窗口、状态字段与快照顺序，按决策步确定死亡标记的可见范围，恢复缓存和 checkpoint 中的训练结构
 │   │   │   ├── skill_vocab.py                        正式技能与 policy 动作组成的模型技能词表
-│   │   │   ├── tensorboard.py                        BC 和 GRPO 的监控参数，按模型变体确定共享的事件根目录
+│   │   │   ├── tensorboard.py                        训练监控参数，按模型变体确定事件根目录
 │   │   │   └── training.py                           定义 BC 运行参数，管理 MTP、价值偏好与诊断配置，按梯度精度确定权重精度
 │   │   └── tests/                                    职业、策略、优化器、监控与输入输出契约测试
 │   ├── ccg-data/                                     uv 工作区成员，负责训练数据选择、缓存读写格式、样本合批和模型输入编码
@@ -153,7 +151,6 @@ FFXIV_CCG/
 │   │   │   │   └── prefix.py                         按轨迹保存 K/V，重组批次时逐行匹配有效前缀，合并计算新增历史与当前状态
 │   │   │   ├── losses/
 │   │   │   │   ├── __init__.py                       子包入口
-│   │   │   │   ├── grpo.py                           相对贪心基线的组内优势、裁剪策略损失、KL 和熵
 │   │   │   │   ├── primary.py                        FP32 等权交叉熵
 │   │   │   │   └── value_preference.py               计算高价值目标相对低价值合法动作的排序损失，返回损失总和及有效动作对数量供跨批汇总
 │   │   │   ├── master_weights/
@@ -198,8 +195,7 @@ FFXIV_CCG/
 │   │   │   │   └── position_encoding.py              旋转位置编码与层间共享的 FP32 三角函数表
 │   │   │   ├── sampling/
 │   │   │   │   ├── __init__.py                       子包入口
-│   │   │   │   ├── logits.py                         动作分数的 FP32 softcap、逐标签 Top-1、Top-3 命中判断、合法性过滤、排序与采样
-│   │   │   │   └── top_p.py                          回放与策略更新共用的概率截断和归一化，更新时保留已采样动作
+│   │   │   │   └── logits.py                         动作分数的 FP32 softcap 及逐标签 Top-1、Top-3 命中判断
 │   │   │   └── swiglu/
 │   │   │       ├── __init__.py                       子包入口
 │   │   │       ├── activation.py                     FP32 门控裁剪、双投影合并、编译激活与 dropout 自动求导
@@ -220,7 +216,7 @@ FFXIV_CCG/
 │   ├── ccg-models-inference/                         加载指定 PyTorch checkpoint，对调用方提供的张量执行推理
 │   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、战斗引擎适配及场景调度
 │   ├── ccg-tensorboard/                              训练事件写入、监控和 TensorBoard 服务
-│   └── ccg-training/                                 BC 训练与续训、离线 GRPO 更新及共用的优化器与指标
+│   └── ccg-training/                                 BC 训练与续训、优化器和指标
 ├── preview/                                          README 和项目展示使用的预览资源目录，不承载业务代码
 ├── target/                                           Cargo 工作区共享构建产物，不提交
 ├── .env                                              本机环境变量覆盖文件，维护 FFLogs 路由、职业与模型变体、TensorBoard Web 端口、raw 数据根目录、compiled cache、模型 checkpoint、训练设备和回放解码参数等本地默认值，默认不提交
@@ -243,17 +239,17 @@ FFXIV_CCG/
 
 ## 上下文与缓存契约
 
-内部推进与公开 `AdvanceTo` 共用同一个事件内核。阶段 3 的历史和最新状态统一为上一动作后与当前请求快照，按请求身份关联并冻结；wait 的动作后状态来自决策落实时，历史裁剪不丢失已知前序快照。真实动作前后统计与模型状态独立保存。阶段 4 已删除技能绝对时间 `time_seconds`，技能数值特征为 16 维，两段基础状态继续保留时间，移除两段累计威力及冗余 mp_ratio 后共 80 维；独立技能状态注册表按两段快照、固定动作顺序、可用性／当前层数／恢复时间展开，使当前黑魔 25 个动作的状态值为 80 + 25 × 2 × 3 = 230 维，null/reset 为 80 维；在线历史身份从当前请求状态获取时间，并逐字段确认复用。阶段 5 编码顺序为场景、状态、技能交错、最新状态，所有有效场景、历史状态/动作、死亡事件及最新状态共用 model.context_capacity token 总预算，黑魔 Artzip 当前配置为 2560；每条死亡标记占一个 token，各样本有效前缀压紧后统一补齐，物理序列也不超过预算。窗口重置和额外裁剪保留所选动作窗口首尾边界的死亡标记，同边界多次死亡保持原顺序，零动作历史也可包含死亡 token；历史游标仍只统计动作。当前 canonical 17、桥接 22、checkpoint 输入 27、样本 schema 13、cache v27/转换 v30、GRPO rollout 8；字段归一化契约为 4。
+内部推进与公开 `AdvanceTo` 共用同一个事件内核。阶段 3 的历史和最新状态统一为上一动作后与当前请求快照，按请求身份关联并冻结；wait 的动作后状态来自决策落实时，历史裁剪不丢失已知前序快照。真实动作前后统计与模型状态独立保存。阶段 4 已删除技能绝对时间 `time_seconds`，技能数值特征为 16 维，两段基础状态继续保留时间，移除两段累计威力及冗余 mp_ratio 后共 80 维；独立技能状态注册表按两段快照、固定动作顺序、可用性／当前层数／恢复时间展开，使当前黑魔 25 个动作的状态值为 80 + 25 × 2 × 3 = 230 维，null/reset 为 80 维；在线历史身份从当前请求状态获取时间，并逐字段确认复用。阶段 5 编码顺序为场景、状态、技能交错、最新状态，所有有效场景、历史状态/动作、死亡事件及最新状态共用 model.context_capacity token 总预算，黑魔 Artzip 当前配置为 2560；每条死亡标记占一个 token，各样本有效前缀压紧后统一补齐，物理序列也不超过预算。窗口重置和额外裁剪保留所选动作窗口首尾边界的死亡标记，同边界多次死亡保持原顺序，零动作历史也可包含死亡 token；历史游标仍只统计动作。当前 canonical 17、桥接 22、checkpoint 输入 27、样本 schema 13、cache v27/转换 v30；字段归一化契约为 4。
 
 完整历史 bank 保存原始 FP32 ABS、相邻 DELTA、null 和 reset；当前状态也保存 raw ABS/DELTA，场景保存完整绝对时间。ContextEncoder 在模型外统一进行窗口 gather、ABS 重锚、场景裁剪排序及有符号归一化，数值输入保持 FP32。基础状态只有 time_seconds 以首个可见 request_state.time_seconds 为原点，首条使用偏移、后续使用 DELTA，缺失恢复和重锚仅为时间列设置 ABS reset；MP、布尔、层数、量谱和有上限的剩余时长逐步使用归一化绝对值，技能三元组也保持绝对值。战斗时间和场景起止坐标使用保存的 normalizer 契约 time_scale，GCD、冷却、Buff/DoT 剩余时间、明确声明秒单位的量谱及场景持续时长使用 duration_scale，两者默认均为 270 秒；时间坐标和场景持续时长不 clipping。MP/耗蓝除以 10000，计数资源和已注册 Buff 层数除以各自上限；场景目标数截断到 0～5 后除以 5，单次威力截断到 0～2000 后除以 2000。状态中的当前层数除以保存的技能注册上限，可用性保持 0/1，下一层恢复秒数除以 duration_scale；历史技能移除充能与恢复时间两列，保留的 max_charges 仍除以冻结记录中的自身原值，累计威力不进入模型，只在真实执行 metadata 中用于 PPS。模型新增零初始化的 state_reset_proj；超过共享 token 预算时保留 K=8 条完整状态/动作记录并重新累积；每次重置按新历史锚点重新计算有效场景，训练数据按该分块窗口规则读取。推理端接收调用方准备的模型张量。
 
-上下文字段声明集中于 context_fields.py；raw batch 的场景使用 scene_abs_values，编码后只保留 scene_vectors。dataset 在读取边界显式映射现有 cache 磁盘场景字段，本次模型字段、技能归一化和绝望 MP 门槛变化必须一次性重建旧产物，后续读取参数调整仍复用同一 raw cache。Normalizer 只提供正式状态编码元数据与技能归一化，不再保留旧状态 normalize/inverse 接口。保存的 GRPO 轨迹以格式 8 独立记录输入契约、动作顺序、死亡位置和 mask。推理端张量由调用方按模型输入契约准备。
+上下文字段声明集中于 context_fields.py；raw batch 的场景使用 scene_abs_values，编码后只保留 scene_vectors。dataset 在读取边界显式映射现有 cache 磁盘场景字段，本次模型字段、技能归一化和绝望 MP 门槛变化必须一次性重建旧产物，后续读取参数调整仍复用同一 raw cache。Normalizer 只提供正式状态编码元数据与技能归一化，不再保留旧状态 normalize/inverse 接口。推理端张量由调用方按模型输入契约准备。
 
 ## 模型结构与产物兼容性
 
 输入编码取消各类独立 LayerNorm，在 content 与 role 相加后统一执行一次无参数 RMSNorm，epsilon 为 1e-5；Transformer 主干统一要求 PreNorm，两处子层归一化及最终读出也采用无参数 RMSNorm，epsilon 为 1e-5。主干使用 Hyper-Connections。初始 token 复制成 `hc_mult` 路（当前 4 路），每层 attention 与 FFN 各有一组 `fn/base/scale`，在 FP32 中由展平残差流动态计算 pre、post 与残差混合矩阵；混合投影的 RMS 统计固定使用 1e-20，pre 为 sigmoid 加 `hc_eps`，post 为两倍 sigmoid，矩阵先逐行 softmax 再按列及交替行列做 Sinkhorn 归一化，当前 `hc_sinkhorn_iters=20`、`hc_eps=1e-6`。首个 attention 选择第一路，之后每个子层使用前一子层给出的 pre，末端按最后 FFN 的 pre 加权求和后执行最终 RMSNorm；四个旧 `residual_mix_*` 配置已删除。新训练的 fn 使用 Xavier 随机初始化，scale 为 0.01，pre base 为 logit(1/hc_mult)，post base 为 0，残差混合 base 对角为 4、其余为 0；这些是本项目从头训练的初始化选择。Q/K 在 RoPE 后逐 head 执行无参数 RMSNorm（`eps=None`），各自乘以保存的 `model.qk_norm_scale`（黑魔 Artzip 当前为 1.2）；KV-cache 只对新 K 归一化一次，缓存仍为单组 MQA K/V。
 
-SwiGLU 的 up 与 gate 投影在 FP32 中裁剪：up 限制在 `[-swiglu_limit, swiglu_limit]`，gate 在 SiLU 前仅限制上界 `swiglu_limit`，再执行 `SiLU(gate)*up` 并恢复投影精度进入 down；当前阈值为 10.0。`ff_dim=1536` 仍按三投影参数预算折算为实际 1024 维隐藏层，GELU/ReLU 不执行该裁剪。SwiGLU 阈值、HC 路数、Sinkhorn 迭代数及 epsilon 均保存在模型配置与 checkpoint 中，不从本机 YAML 覆盖已保存的执行契约。checkpoint 输入契约 27 直接描述 mHC。旧检查点和 GRPO 轨迹按其保存的模型输入契约加载。本次主干变化不改变输入数值、raw bank 或 compiled cache，既有数据缓存可继续复用。
+SwiGLU 的 up 与 gate 投影在 FP32 中裁剪：up 限制在 `[-swiglu_limit, swiglu_limit]`，gate 在 SiLU 前仅限制上界 `swiglu_limit`，再执行 `SiLU(gate)*up` 并恢复投影精度进入 down；当前阈值为 10.0。`ff_dim=1536` 仍按三投影参数预算折算为实际 1024 维隐藏层，GELU/ReLU 不执行该裁剪。SwiGLU 阈值、HC 路数、Sinkhorn 迭代数及 epsilon 均保存在模型配置与 checkpoint 中，不从本机 YAML 覆盖已保存的执行契约。checkpoint 输入契约 27 直接描述 mHC。按 checkpoint 保存的模型输入契约加载权重。本次主干变化不改变输入数值、raw bank 或 compiled cache，既有数据缓存可继续复用。
 
 CUDA 训练且启用梯度时，HC 的系数生成、读流及残差合成使用独立的 `torch.compile` 入口，将局部 checkpoint 与反向一起编译；系数与 Sinkhorn 使用延迟导入的 Triton 核，在片上迭代小矩阵，前向不保存逐轮中间量，反向临时重算后解析求导。编译入口显式关闭 autocast，保证 HC 投影及反向矩阵乘仍为 FP32。加权读流与紧随的 RMSNorm 合并编译，保留读流转回原 dtype 的舍入及 CUDA AMP 的归一化精度。残差合成融合乘加、归约与精度转换，不物化五维广播乘积。RoPE 每次编码只计算一份 FP32 cos/sin，供 Q/K、所有层及重算共用；KV-cache 只计算本次新增位置的三角函数。SwiGLU 使用融合前后向，只保存原始 up/gate，不再叠加 CUDA 门控局部 checkpoint；CPU 保留 HC 与 SwiGLU 局部 checkpoint，整 FFN 重算启用时不再嵌套 CPU 门控重算。局部重算均使用 `use_reentrant=False`、`preserve_rng_state=False`，确定性计算内部没有 dropout；dropout 保留在外层，推理直接执行原公式。编译对象不替换模型模块，参数名称、身份、state_dict、YAML 和契约版本保持不变。
 

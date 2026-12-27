@@ -196,7 +196,6 @@ dependencies = [
     { name = "ccg-kernels" },
     { name = "ccg-models" },
     { name = "ccg-runtime" },
-    { name = "ccg-training" },
     { name = "pytest" },
 ]
 
@@ -209,7 +208,6 @@ requires-dist = [
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },
     { name = "ccg-models", editable = "packages/ccg-models" },
     { name = "ccg-runtime", editable = "packages/ccg-runtime" },
-    { name = "ccg-training", editable = "packages/ccg-training" },
     { name = "pytest", specifier = ">=8.0" },
 ]
 

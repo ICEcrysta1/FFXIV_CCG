@@ -10,7 +10,6 @@ dependencies = [
     "ccg-kernels",
     "ccg-models",
     "ccg-runtime",
-    "ccg-training",
     "pytest>=8.0",
 ]
 
@@ -22,7 +21,6 @@ ccg-fflogs-convert = { workspace = true }
 ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }
 ccg-runtime = { workspace = true }
-ccg-training = { workspace = true }
 
 [build-system]
 requires = ["setuptools>=64"]
