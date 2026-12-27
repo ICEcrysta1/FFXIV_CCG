@@ -12,7 +12,7 @@ from ccg_fflogs_download.config import (
 
 def test_all_configured_encounters_have_unique_ids_and_expected_zones():
     entries = load_download_encounters()
-    assert len(entries) == 20
+    assert len(entries) == 19
     assert resolve_download_encounter("fru").encounter_id == 1079
     assert resolve_download_encounter("65").alias == "FRU"
     assert [resolve_download_encounter(f"M{index}s").zone_id for index in range(1, 12)] == (
@@ -20,13 +20,12 @@ def test_all_configured_encounters_have_unique_ids_and_expected_zones():
     )
     assert resolve_download_encounter("M12sI").encounter_id == 104
     assert resolve_download_encounter("M12sII").encounter_id == 105
-    extremes = [resolve_download_encounter(f"ex{index}") for index in range(4, 9)]
+    extremes = [resolve_download_encounter(f"ex{index}") for index in range(4, 8)]
     assert [(entry.alias, entry.zone_id, entry.encounter_id) for entry in extremes] == [
         ("EX4", 67, 1080),
         ("EX5", 67, 1081),
-        ("EX6", 67, 1082),
-        ("EX7", 72, 1083),
-        ("EX8", 72, 1084),
+        ("EX6", 72, 1083),
+        ("EX7", 72, 1084),
     ]
     assert resolve_download_encounter("DancingMad").encounter_id == 1085
     assert resolve_download_encounter("DancingMad").zone_id == 76

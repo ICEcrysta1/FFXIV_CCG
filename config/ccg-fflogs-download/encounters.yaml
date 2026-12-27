@@ -70,14 +70,10 @@ encounters:
     encounter_id: 1081
     group: 高难度 II
   EX6:
-    zone_id: 67
-    encounter_id: 1082
-    group: 高难度 II
-  EX7:
     zone_id: 72
     encounter_id: 1083
     group: 高难度 III
-  EX8:
+  EX7:
     zone_id: 72
     encounter_id: 1084
     group: 高难度 III
