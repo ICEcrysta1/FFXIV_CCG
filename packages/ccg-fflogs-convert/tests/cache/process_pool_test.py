@@ -27,18 +27,12 @@ class _FakeBackend:
         self.close_count = 0
         self.calls = []
 
-    def init(self, **kwargs):
-        self.calls.append(("init", kwargs))
-        if kwargs.get("initial_timestamp") == -1:
-            raise ValueError("invalid initial timestamp", -1)
-        return kwargs.get("initial_timestamp", 0.0)
-
     def replay_policy_sequence_packet(self, requests_json, facts_json, **kwargs):
         self.calls.append(("replay", requests_json, facts_json, kwargs))
         return pickle.dumps([{
             "context": {"value": -0.0},
             "history_markers": [{
-                "token": "<dead/>", "timestamp": 1.0, "after_history_length": 0, "step": 1,
+                "token": "<dead/>", "timestamp": 1.0, "after_history_length": 0,
             }],
         }])
 
@@ -101,32 +95,30 @@ def test_process_proxy_transfers_packed_context_and_releases_only_its_queue():
         proxy = process_pool._ProcessEngineProxy(connection, "black_mage")
         backend = proxy.create_backend(max_history=None)
         assert backend.queue_id == 1 and engine.active_count == 1
-        assert backend.init(initial_timestamp=1.0) == 1.0
         frames = replay_policy_sequence(
             backend, [{"timestamp": 1.0, "action": "fire"}], [],
-            fight_duration=10.0, policy_action_key="fire",
         )
         assert copysign(1.0, frames[0]["context"]["value"]) == -1.0
         assert frames[0]["history_markers"] == [{
-            "token": "<dead/>", "timestamp": 1.0, "after_history_length": 0, "step": 1,
+            "token": "<dead/>", "timestamp": 1.0, "after_history_length": 0,
         }]
         replay = engine.backends[0].calls[-1]
         assert replay == (
             "replay", '[{"timestamp":1.0,"action":"fire"}]', '[]',
-            {"fight_duration": 10.0, "policy_action_key": "fire"},
+            {"windows_only": False},
         )
         proxy.close()
         proxy.close()
         assert engine.active_count == 0 and engine.backends[0].close_count == 1
         with pytest.raises(RuntimeError, match="backend is closed"):
-            backend.init()
+            replay_policy_sequence(backend, [], [])
 
 
 @pytest.mark.parametrize("rpc_request,exception,message", [
     ([], TypeError, "must be a mapping"),
     ({"operation": "unknown"}, ValueError, "unsupported simulation bridge operation"),
     ({"operation": "create"}, KeyError, "kwargs"),
-    ({"operation": "init", "kwargs": {}}, RuntimeError, "does not own a simulation queue"),
+    ({"operation": "replay"}, RuntimeError, "does not own a simulation queue"),
 ])
 def test_invalid_rpc_request_preserves_exception_and_allows_next_queue(rpc_request, exception, message):
     with _fake_bridge() as (engine, connection, _thread):
@@ -142,7 +134,6 @@ def test_invalid_rpc_request_preserves_exception_and_allows_next_queue(rpc_reque
 
 @pytest.mark.parametrize("operation,kwargs,exception,message", [
     ("create", {"kwargs": {"max_history": None}}, RuntimeError, "already owns"),
-    ("init", {"kwargs": {"initial_timestamp": -1}}, ValueError, "invalid initial timestamp"),
     ("replay", {}, KeyError, "requests_json"),
 ])
 def test_failed_rpc_releases_existing_queue(operation, kwargs, exception, message):
@@ -308,7 +299,6 @@ def test_process_failures_match_serial_and_preserve_borrowed_engine(
     empty = _write_source(tmp_path / "empty.json.br", events=[])
     bad_brotli = tmp_path / "bad_brotli.json.br"
     bad_brotli.write_bytes(b"invalid brotli")
-    # 此错误发生在申请队列之后，覆盖 convert_raw_file 的队列释放路径。
     bad_events = tmp_path / "bad_events.json.br"
     write_json_br(bad_events, {"source_id": 10, "events": None})
     sources = [bad_brotli, bad_events, empty, good]

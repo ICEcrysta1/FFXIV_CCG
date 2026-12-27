@@ -1,28 +1,34 @@
 """统一入口的转换配额、并发限制和失败处理。"""
 
-from types import SimpleNamespace
-
 import pytest
 from ccg_cli import convert as convert_cli
 from ccg_cli import menu
 from ccg_config.json_br import write_json_br
+from ccg_config.yaml import write_yaml
+
+
+@pytest.fixture
+def raw_root(tmp_path, monkeypatch):
+    """模型、MTP 和优化器配置无效时，转换仍可读取同一清单中的数据参数。"""
+    manifest = tmp_path / "config.yaml"
+    write_yaml(manifest, {
+        "raw_data_dir": str(tmp_path / "raw"), "training_config": "training.yaml",
+        "model": {"d_model": "invalid"}, "optimizers": {"bc": {"name": "invalid"}},
+    })
+    write_yaml(tmp_path / "training.yaml", {"training": {
+        "max_files": 8, "validation_files": 4, "mtp": {"depth": 0},
+        "compiled_cache_shard_size": 16, "compiled_cache_max_shards": 4,
+    }})
+    monkeypatch.setattr(convert_cli, "resolve_policy_model", lambda: (manifest, "black_mage", "artzip"))
+    monkeypatch.setattr(convert_cli, "resolve_policy_cache_dir", lambda _tag: tmp_path / ".cache")
+    return tmp_path / "raw"
 
 
 @pytest.mark.parametrize("workers", [2, 4, 17, 100])
-def test_cli_training_selection_uses_model_quota(tmp_path, monkeypatch, workers):
+def test_cli_training_selection_uses_model_quota(tmp_path, monkeypatch, workers, raw_root):
     """统一入口按训练配置选择文件，训练入口不参与编译。"""
-    run_config = SimpleNamespace(
-        raw_data_dir=tmp_path / "annotated",
-        max_files=8,
-        validation_files=4,
-        compiled_cache_shard_size=16,
-        compiled_cache_max_shards=4,
-    )
     calls = {}
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", str(workers))
-    monkeypatch.setattr(convert_cli, "resolve_policy_model", lambda: (tmp_path / "config.yaml", "black_mage", "artzip"))
-    monkeypatch.setattr(convert_cli, "load_run_config", lambda _path: run_config)
-    monkeypatch.setattr(convert_cli, "resolve_policy_cache_dir", lambda _tag: tmp_path / ".cache")
 
     def prepare_both(path, **kwargs):
         calls.update(path=path, **kwargs)
@@ -30,31 +36,26 @@ def test_cli_training_selection_uses_model_quota(tmp_path, monkeypatch, workers)
 
     monkeypatch.setattr(convert_cli, "prepare_training_and_validation_caches", prepare_both)
     assert menu.main(["--action", "convert"]) == 0
-    assert calls["path"] == run_config.raw_data_dir
+    assert calls["path"] == raw_root
     assert calls["max_files"] == 8
     assert calls["max_workers"] == workers
     assert calls["validation_files"] == 4
+    assert calls["shard_size"] == 16
+    assert calls["max_shards"] == 4
 
 
 @pytest.mark.parametrize("worker_source", ["env", "cli"])
 @pytest.mark.parametrize("training_selection", [False, True])
 def test_cli_rejects_workers_above_engine_capacity_before_compilation(
-    tmp_path, monkeypatch, capsys, worker_source, training_selection,
+    raw_root, monkeypatch, capsys, worker_source, training_selection,
 ):
     """环境和命令行的越界值均在选择文件或启动编译前失败。"""
-    run_config = SimpleNamespace(
-        raw_data_dir=tmp_path / "annotated", max_files=8, validation_files=4,
-        compiled_cache_shard_size=16, compiled_cache_max_shards=4,
-    )
     argv = ["--action", "convert"]
     if not training_selection:
-        argv.append(str(tmp_path / "input.json.br"))
+        argv.append(str(raw_root / "input.json.br"))
     if worker_source == "cli":
         argv.extend(["--workers", "101"])
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", "101" if worker_source == "env" else "4")
-    monkeypatch.setattr(convert_cli, "resolve_policy_model", lambda: (tmp_path / "config.yaml", "black_mage", "artzip"))
-    monkeypatch.setattr(convert_cli, "load_run_config", lambda _path: run_config)
-    monkeypatch.setattr(convert_cli, "resolve_policy_cache_dir", lambda _tag: tmp_path / ".cache")
 
     def reject_work(*_args, **_kwargs):
         pytest.fail("越界并发数不得进入文件选择或缓存编译")
@@ -70,19 +71,12 @@ def test_cli_rejects_workers_above_engine_capacity_before_compilation(
     assert "100" in message
 
 
-def test_cli_fails_when_annotated_inputs_produce_no_compiled_cache(tmp_path, monkeypatch):
-    source = tmp_path / "annotated" / "FRU" / "00-10" / "old_schema.json.br"
+def test_cli_fails_when_raw_inputs_produce_no_compiled_cache(tmp_path, monkeypatch, raw_root):
+    source = raw_root / "FRU" / "00-10" / "old_schema.json.br"
     source.parent.mkdir(parents=True)
     write_json_br(source, {})
-    run_config = SimpleNamespace(
-        raw_data_dir=source.parent.parent.parent,
-        compiled_cache_shard_size=16,
-        compiled_cache_max_shards=16,
-    )
-    argv = [str(run_config.raw_data_dir), "--cache-root", str(tmp_path / ".cache")]
+    argv = [str(raw_root), "--cache-root", str(tmp_path / ".cache")]
     monkeypatch.setenv("CONVERT_FFLOGS_WORKERS", "3")
-    monkeypatch.setattr(convert_cli, "resolve_policy_model", lambda: (tmp_path / "config.yaml", "black_mage", "artzip"))
-    monkeypatch.setattr(convert_cli, "load_run_config", lambda _path: run_config)
     calls = {}
     monkeypatch.setattr(
         convert_cli, "precompile_raw_training_caches",

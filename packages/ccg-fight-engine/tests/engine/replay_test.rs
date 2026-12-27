@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use fight_engine::config::{PolicyActionRegistry, ResourceValue, SkillBook};
+use fight_engine::config::{PolicyActionRegistry, ResourceValue};
 use fight_engine::engine::ActionRequest;
 use fight_engine::engine::replay::{ReplayStateCache, run_action_sequence, run_random_sequence};
 use fight_engine::engine::sessions::{SimulationEngine, SimulationSession};
@@ -22,7 +22,9 @@ use crate::{assert_equivalent, project_root};
 type Snapshot = SimulationSnapshot<EnginePayload>;
 
 fn fixture() -> Value {
-    legacy_model_state(serde_json::from_str(include_str!("replays.json")).unwrap())
+    legacy_model_state(crate::lib_test::window_fixture(include_str!(
+        "replays.json"
+    )))
 }
 
 fn state(state: &CombatState) -> Value {
@@ -38,9 +40,9 @@ fn state(state: &CombatState) -> Value {
             .collect::<BTreeMap<_, _>>()
     };
     json!({
-        "time":state.time(),"mp":state.mp,"gcd_index":state.gcd_index,
-        "cast_ends_at":state.cast_ends_at,"gcd_ready_at":state.gcd_ready_at,
-        "weave_ends_at":state.weave_ends_at,"ogcds_weaved":state.ogcds_weaved,
+        "time":state.time(),"mp":state.mp,"gcd_index":state.window.gcd_index(),
+        "cast_ends_at":state.window.cast_ends_at(),"gcd_ready_at":state.window.gcd_ready_at(),
+        "ogcds_weaved":state.window.ogcds_weaved(),
         "cumulative_potency":state.cumulative_potency,"current_potency":state.current_potency,
         "cumulative_dot_potency":state.cumulative_dot_potency,"current_gcd_dot_potency":state.current_gcd_dot_potency,
         "resources":state.job.resources,"history_cursor":state.last_history_sequence,
@@ -84,9 +86,7 @@ fn snapshot(snapshot: &Snapshot) -> Value {
 
 fn session_state(session: &SimulationSession) -> Value {
     let stats = session.statistics().unwrap();
-    let observed = session
-        .observe_at(stats.timestamp, "seconds", None)
-        .unwrap();
+    let observed = session.observe_at(stats.timestamp, "seconds").unwrap();
     json!({"stats":{"timestamp":stats.timestamp,"action_history_count":stats.action_history_count,
         "policy_history_count":stats.policy_history_count,"pending_event_count":stats.pending_event_count,
         "pending_settlement_count":stats.pending_settlement_count},"seconds":observed.value,
@@ -95,10 +95,9 @@ fn session_state(session: &SimulationSession) -> Value {
 
 fn create_engine(baseline: &Value, capacity: usize) -> Arc<SimulationEngine> {
     let rules = rules(baseline, None);
-    let book = SkillBook::from_project_config(rules.project()).unwrap();
-    let root = project_root();
-    let registry = Arc::new(PolicyActionRegistry::load(root, &book).unwrap());
-    SimulationEngine::new(rules, registry, capacity).unwrap()
+    let registry =
+        Arc::new(PolicyActionRegistry::load(project_root(), rules.skill_book()).unwrap());
+    SimulationEngine::new(rules, registry, crate::policy::timing(), capacity).unwrap()
 }
 
 // 绝对时钟、截止时刻和请求时刻逐值相等；不以时间容差放宽派发结果。
@@ -207,12 +206,42 @@ fn absolute_sequences_and_seeded_random_traces_match_csharp() {
             "chosen_index":step.chosen_index,"action":step.action,"timestamp":step.timestamp,
             "result":step.result.as_ref().map(|result|submission(result,&step.state_after)),"state_after":state(&step.state_after)})).collect::<Vec<_>>();
         let path = case["name"].as_str().unwrap();
-        assert_parity(&case["steps"], &json!(output), path);
-        assert_parity(
-            &case["state"],
-            &session_state(&session),
-            &format!("{path}.state"),
-        );
+        // 旧随机轨迹未给排队插入留名额，首次第四插入之前仍严格对照完整快照。
+        let saved = case["steps"].as_array().unwrap();
+        let prefix = saved
+            .iter()
+            .position(|row| row["state_after"]["ogcds_weaved"] == 4)
+            .map_or(saved.len(), |i| i - 1);
+        assert_eq!(saved.len(), output.len(), "{path}");
+        assert_parity(&json!(&saved[..prefix]), &json!(&output[..prefix]), path);
+        if prefix == saved.len() {
+            assert_parity(
+                &case["state"],
+                &session_state(&session),
+                &format!("{path}.state"),
+            );
+        } else {
+            assert!(steps[prefix].legal_keys.is_empty());
+            assert!(
+                steps
+                    .iter()
+                    .all(|step| step.state_after.window.ogcds_weaved() <= 3)
+            );
+            session
+                .reset(serde_json::from_value(case["session_options"].clone()).unwrap())
+                .unwrap();
+            let repeated =
+                run_random_sequence(&session, case["seed"].as_i64().unwrap(), steps.len() as i32)
+                    .unwrap();
+            for (step, replayed) in steps.iter().zip(repeated) {
+                assert_eq!(step.action, replayed.action);
+                assert_parity(
+                    &state(&step.state_after),
+                    &state(&replayed.state_after),
+                    path,
+                );
+            }
+        }
     }
 }
 
@@ -312,7 +341,7 @@ fn replay_cache_snapshots_are_isolated_and_restore_queued_lifecycle() {
     let mut source =
         Simulator::from_state(rules.clone(), initial_state(&rules, &case["initial"])).unwrap();
     for request in serde_json::from_value::<Vec<ActionRequest>>(case["prepare"].clone()).unwrap() {
-        assert!(source.submit_action(request, None).unwrap().accepted);
+        assert!(source.submit_action(request, None, None).unwrap().accepted);
     }
     let mut cache = ReplayStateCache::new(&source);
     let mut saved = BTreeMap::new();
@@ -377,5 +406,9 @@ fn parallel_replays_keep_sessions_independent() {
         .iter()
         .map(|session| session_state(session))
         .collect::<Vec<_>>();
-    assert_parity(&expected["states"], &json!(actual), "sessions.parallel");
+    let mut states = expected["states"].clone();
+    // 第一队已插入三次，第二队排队了 0.6 秒，插入窗口随实际 GCD 截止。
+    states[0]["seconds"]["weave_window_seconds"] = json!(0.0);
+    states[1]["seconds"]["weave_window_seconds"] = json!(2.4);
+    assert_parity(&states, &json!(actual), "sessions.parallel");
 }

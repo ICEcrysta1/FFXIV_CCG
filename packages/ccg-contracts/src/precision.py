@@ -67,7 +67,9 @@ class PrecisionConfig:
         if self.index_dtype != "int64":
             raise ValueError(f"precision.index_dtype must be int64, got {self.index_dtype!r}")
         precision = normalize_model_precision(self.float_dtype, field_name="precision.float_dtype")
-        object.__setattr__(self, "float_dtype", MODEL_DTYPES[precision])
+        if precision != PRECISION_FLOAT32:
+            raise ValueError("precision.float_dtype must be float32 for training caches")
+        object.__setattr__(self, "float_dtype", precision)
 
 
 def load_precision_config(path: Path | None = None) -> PrecisionConfig:

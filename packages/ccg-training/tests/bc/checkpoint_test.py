@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-from contextlib import nullcontext
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
@@ -21,7 +19,7 @@ from ccg_fixtures.model import (
     make_training_dataset,
 )
 from ccg_kernels.adamw.optimizer import build_adamw
-from ccg_kernels.pytorch.backend import nn, torch
+from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.input_contract import ModelInputContract
@@ -98,27 +96,22 @@ def resume_context(tmp_path):
     )
 
 
-def _validate(context, *, optimizer=None, force=False):
+def _validate(context, *, optimizer=None):
     config = context.config
     if optimizer is not None:
         config = replace(config, optimizer=optimizer)
-    epoch, _ = _validate_resume_checkpoint(
+    return _validate_resume_checkpoint(
         context.checkpoint,
         data_spec=context.data_spec,
-        dataset=context.dataset,
         config=config,
         input_contract=context.input_contract,
-        force_resume_data_mismatch=force,
     )
-    return epoch
 
 
-@pytest.mark.parametrize("force", [False, True])
 @pytest.mark.parametrize("legacy_encoding", ["version_15", "content_layernorm"])
-def test_resume_rejects_legacy_input_encoding_even_when_forcing_data_mismatch(
-    resume_context, force, legacy_encoding
+def test_resume_rejects_legacy_input_encoding(
+    resume_context, legacy_encoding
 ):
-    """数据规模豁免不能绕过输入归一化架构契约。"""
     payload = resume_context.checkpoint["input_contract"]
     if legacy_encoding == "version_15":
         payload["version"] = 15
@@ -131,18 +124,14 @@ def test_resume_rejects_legacy_input_encoding_even_when_forcing_data_mismatch(
         })
         payload["token_encoding"].pop("token_normalization")
         message = "token_encoding"
-    # 同时制造数据规模差异；即使请求豁免，也必须先拒绝旧输入架构。
-    resume_context.checkpoint["run_config"]["max_files"] = 10
     with pytest.raises(ValueError, match=message):
-        _validate(resume_context, force=force)
+        _validate(resume_context)
 
 
-@pytest.mark.parametrize("force", [False, True])
 @pytest.mark.parametrize("legacy_backbone", ["version_16", "missing", "layernorm", "gamma_rms"])
-def test_resume_rejects_legacy_backbone_even_when_forcing_data_mismatch(
-    resume_context, force, legacy_backbone
+def test_resume_rejects_legacy_backbone(
+    resume_context, legacy_backbone
 ):
-    """输入字段相同时，数据规模豁免仍不能跳过主干归一化契约。"""
     payload = resume_context.checkpoint["input_contract"]
     if legacy_backbone == "version_16":
         payload["version"] = 16
@@ -157,15 +146,12 @@ def test_resume_rejects_legacy_backbone_even_when_forcing_data_mismatch(
         if legacy_backbone == "layernorm":
             backbone["type"] = "LayerNorm"
         message = "token_encoding"
-    resume_context.checkpoint["run_config"]["max_files"] = 10
     with pytest.raises(ValueError, match=message):
-        _validate(resume_context, force=force)
+        _validate(resume_context)
 
 
-@pytest.mark.parametrize("force", [False, True])
 @pytest.mark.parametrize("incompatible", ["version_18", "missing_scale", "scale_mismatch"])
-def test_resume_cannot_bypass_qk_normalization_contract(resume_context, force, incompatible):
-    """数据规模豁免不能绕过 Q/K 算法版本、已保存尺度或架构一致性。"""
+def test_resume_cannot_bypass_qk_normalization_contract(resume_context, incompatible):
     if incompatible == "version_18":
         resume_context.checkpoint["input_contract"]["version"] = 18
         message = "unsupported input contract version"
@@ -175,9 +161,8 @@ def test_resume_cannot_bypass_qk_normalization_contract(resume_context, force, i
     else:
         resume_context.checkpoint["model_config"]["qk_norm_scale"] = 0.7
         message = "model config mismatch"
-    resume_context.checkpoint["run_config"]["max_files"] = 10
     with pytest.raises(ValueError, match=message):
-        _validate(resume_context, force=force)
+        _validate(resume_context)
 
 
 def test_resume_preserves_matching_nondefault_qk_scale(resume_context):
@@ -188,10 +173,8 @@ def test_resume_preserves_matching_nondefault_qk_scale(resume_context):
     assert _validate(resume_context) == 1
 
 
-@pytest.mark.parametrize("force", [False, True])
 @pytest.mark.parametrize("incompatible", ["version_19", "shared_projection", "missing_cap", "cap_mismatch"])
-def test_resume_cannot_bypass_independent_head_and_softcap_contract(resume_context, force, incompatible):
-    """数据规模豁免不能把旧共享头或不同 softcap 配置当作同一训练恢复。"""
+def test_resume_cannot_bypass_independent_head_and_softcap_contract(resume_context, incompatible):
     if incompatible == "version_19":
         resume_context.checkpoint["input_contract"]["version"] = 19
         message = "unsupported input contract version"
@@ -206,9 +189,8 @@ def test_resume_cannot_bypass_independent_head_and_softcap_contract(resume_conte
     else:
         resume_context.checkpoint["model_config"]["logit_softcap"] = 20.0
         message = "model config mismatch"
-    resume_context.checkpoint["run_config"]["max_files"] = 10
     with pytest.raises(ValueError, match=message):
-        _validate(resume_context, force=force)
+        _validate(resume_context)
 
 
 def test_resume_preserves_matching_nondefault_logit_softcap(resume_context):
@@ -219,21 +201,19 @@ def test_resume_preserves_matching_nondefault_logit_softcap(resume_context):
     assert _validate(resume_context) == 1
 
 
-@pytest.mark.parametrize("force", [False, True])
-def test_resume_rejects_inactive_vocab_row_drift_even_when_outputs_match(resume_context, force):
+def test_resume_rejects_inactive_vocab_row_drift_even_when_outputs_match(resume_context):
     resume_context.input_contract = replace(
         resume_context.input_contract,
         skill_vocab_entries=((1001, 1), (1002, 2), (900001, 4), (900002, 3)),
     )
     with pytest.raises(ValueError, match="resume checkpoint skill vocab mismatch.*raw_skill_id=900001"):
-        _validate(resume_context, force=force)
+        _validate(resume_context)
 
 
-@pytest.mark.parametrize("force", [False, True])
-def test_resume_rejects_checkpoint_without_dense_supervision(resume_context, force):
+def test_resume_rejects_checkpoint_without_dense_supervision(resume_context):
     resume_context.checkpoint.pop("training_supervision")
     with pytest.raises(ValueError, match="training_supervision mismatch.*新训练"):
-        _validate(resume_context, force=force)
+        _validate(resume_context)
 
 
 @pytest.mark.parametrize("missing_run_config", [False, True])
@@ -243,28 +223,24 @@ def test_legacy_adamw_checkpoint_remains_resumable(resume_context, missing_run_c
     else:
         resume_context.checkpoint["run_config"].pop("optimizer")
 
-    assert _validate(resume_context, force=missing_run_config) == 1
+    assert _validate(resume_context) == 1
 
 
-@pytest.mark.parametrize("force", [False, True])
-def test_legacy_adamw_checkpoint_cannot_resume_as_muon(resume_context, force):
+def test_legacy_adamw_checkpoint_cannot_resume_as_muon(resume_context):
     resume_context.checkpoint["run_config"].pop("optimizer")
 
     with pytest.raises(ValueError, match="optimizer mismatch.*新训练"):
-        _validate(resume_context, optimizer=OptimizerConfig(name="muon"), force=force)
+        _validate(resume_context, optimizer=OptimizerConfig(name="muon"))
 
 
 @pytest.mark.parametrize("saved_name,current_name", [("adamw", "muon"), ("muon", "adamw")])
-@pytest.mark.parametrize("force", [False, True])
-def test_optimizer_switch_cannot_be_forced_as_data_mismatch(
-    resume_context, saved_name, current_name, force
+def test_optimizer_switch_requires_new_training(
+    resume_context, saved_name, current_name
 ):
     saved_config = resume_context.checkpoint["run_config"]
     saved_config["optimizer"] = asdict(OptimizerConfig(name=saved_name))
-    # 同时存在数据差异时，强制续训也不能绕过优化器契约。
-    saved_config["max_files"] = 10
     with pytest.raises(ValueError, match="optimizer mismatch.*新训练"):
-        _validate(resume_context, optimizer=OptimizerConfig(name=current_name), force=force)
+        _validate(resume_context, optimizer=OptimizerConfig(name=current_name))
 
 
 def test_muon_checkpoint_accepts_identical_optimizer_config(resume_context):
@@ -288,7 +264,7 @@ def test_muon_checkpoint_rejects_changed_hyperparameters(resume_context, changed
     resume_context.checkpoint["run_config"]["optimizer"] = asdict(optimizer)
 
     with pytest.raises(ValueError, match="optimizer config mismatch.*新训练"):
-        _validate(resume_context, optimizer=replace(optimizer, **changed), force=True)
+        _validate(resume_context, optimizer=replace(optimizer, **changed))
 
 
 @pytest.mark.parametrize("missing_field", ["momentum", "nesterov", "ns_steps", "adjust_lr_fn"])
@@ -320,19 +296,16 @@ def test_optimizer_metadata_must_explicitly_describe_supported_optimizer(
     resume_context.checkpoint["run_config"]["optimizer"] = saved_optimizer
 
     with pytest.raises(error_type, match="run_config.optimizer"):
-        _validate(resume_context, force=True)
+        _validate(resume_context)
 
 
 @pytest.mark.parametrize("saved,current", [(False, True), (True, False)])
-@pytest.mark.parametrize("force", [False, True])
-def test_gradient_precision_switch_requires_new_training(resume_context, saved, current, force):
-    """数据规模豁免不能绕过参数与梯度精度的训练模式切换。"""
+def test_gradient_precision_switch_requires_new_training(resume_context, saved, current):
     resume_context.checkpoint["run_config"]["fp32_gradients"] = saved
-    resume_context.checkpoint["run_config"]["max_files"] = 10
     resume_context.config = replace(resume_context.config, fp32_gradients=current)
 
     with pytest.raises(ValueError, match="fp32_gradients mismatch.*新训练"):
-        _validate(resume_context, force=force)
+        _validate(resume_context)
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -350,7 +323,7 @@ def test_missing_gradient_precision_flag_preserves_legacy_mode(resume_context, c
 
     if current:
         with pytest.raises(ValueError, match="fp32_gradients mismatch.*新训练"):
-            _validate(resume_context, force=True)
+            _validate(resume_context)
     else:
         assert _validate(resume_context) == 1
 
@@ -360,7 +333,7 @@ def test_resume_rejects_non_boolean_gradient_precision(resume_context, value):
     resume_context.checkpoint["run_config"]["fp32_gradients"] = value
 
     with pytest.raises(TypeError, match="run_config.fp32_gradients must be a boolean"):
-        _validate(resume_context, force=True)
+        _validate(resume_context)
 
 
 @pytest.mark.parametrize("value", [None, 0, "invalid", []])
@@ -368,7 +341,7 @@ def test_resume_rejects_non_mapping_run_configuration(resume_context, value):
     resume_context.checkpoint["run_config"] = value
 
     with pytest.raises(TypeError, match="run_config must be a mapping"):
-        _validate(resume_context, force=True)
+        _validate(resume_context)
 
 
 def test_legacy_checkpoint_only_resumes_without_mtp(resume_context):
@@ -376,20 +349,20 @@ def test_legacy_checkpoint_only_resumes_without_mtp(resume_context):
     assert _validate(resume_context) == 1
     resume_context.config = replace(resume_context.config, mtp=MTPConfig(enabled=True))
     with pytest.raises(ValueError, match="mtp.enabled"):
-        _validate(resume_context, force=True)
+        _validate(resume_context)
 
 
 def test_resume_requires_matching_mtp_structure_and_weights(resume_context):
     mtp = MTPConfig(enabled=True)
     resume_context.checkpoint["run_config"]["mtp"] = asdict(mtp)
     with pytest.raises(ValueError, match="mtp.enabled"):
-        _validate(resume_context, force=True)
+        _validate(resume_context)
     resume_context.config = replace(resume_context.config, mtp=replace(mtp, depth=1))
     with pytest.raises(ValueError, match="mtp.depth"):
-        _validate(resume_context, force=True)
+        _validate(resume_context)
     resume_context.config = replace(resume_context.config, mtp=mtp)
     with pytest.raises(TypeError, match="mtp_state_dict"):
-        _validate(resume_context, force=True)
+        _validate(resume_context)
 
 
 @pytest.mark.parametrize("fp32_gradients", [False, True])
@@ -583,7 +556,7 @@ def test_load_resume_checkpoint_rejects_missing_and_non_mapping(tmp_path):
         ("training_precision", "bf16", "resume checkpoint training precision mismatch", ValueError),
         ("training_supervision", "single", "resume checkpoint training_supervision mismatch", ValueError),
         ("model_variant", None, "resume checkpoint missing model_variant", ValueError),
-        ("model_variant", "other_variant", "resume checkpoint model variant mismatch", ValueError),
+        ("model_variant", "other_variant", "resume checkpoint model_variant .* does not match", ValueError),
         ("model_config", {"scorer_use_raw_projection": False, "scorer_use_candidate_hidden": True}, "removed model options", ValueError),
         ("model_config", {"position_id_semantics": "candidate_block_shared"}, "removed model options", ValueError),
         ("epoch", None, "resume checkpoint epoch must be an integer", ValueError),
@@ -607,62 +580,17 @@ def test_validate_resume_checkpoint_rejects_contract_mismatches(
         checkpoint_module._validate_resume_checkpoint(
             checkpoint,
             data_spec=resume_context.data_spec,
-            dataset=resume_context.dataset,
             config=resume_context.config,
             input_contract=resume_context.input_contract,
         )
 
 
-@pytest.mark.parametrize(
-    ("run_config", "max_files", "force", "field"),
-    [
-        pytest.param({"max_files": 1280}, None, False, "max_files", id="limited-to-unlimited"),
-        pytest.param({"max_files": None}, 1280, False, "max_files", id="unlimited-to-limited"),
-        pytest.param(None, None, False, "max_files", id="legacy-unknown"),
-        pytest.param({"validation_files": 101}, None, False, "validation_files", id="validation-count"),
-        pytest.param({"max_files": 1280}, None, True, "max_files", id="force-limited-to-unlimited"),
-        pytest.param(None, None, True, "max_files", id="force-legacy-unknown"),
-    ],
-)
-def test_validate_resume_checkpoint_checks_saved_data_counts(
-    resume_context, caplog, run_config, max_files, force, field,
-):
-    checkpoint = dict(resume_context.checkpoint)
-    if run_config is None:
-        checkpoint.pop("run_config")
-    else:
-        checkpoint["run_config"] = {**checkpoint["run_config"], **run_config}
-    config = replace(resume_context.config, max_files=max_files)
-    message = f"resume checkpoint {field} mismatch"
-
-    with caplog.at_level(logging.WARNING), (nullcontext() if force else pytest.raises(ValueError, match=message)):
-        checkpoint_module._validate_resume_checkpoint(
-            checkpoint,
-            data_spec=resume_context.data_spec,
-            dataset=resume_context.dataset,
-            config=config,
-            input_contract=resume_context.input_contract,
-            force_resume_data_mismatch=force,
-        )
-
-    if force:
-        assert any(message in record.getMessage() for record in caplog.records)
-
-
-def test_validate_resume_checkpoint_accepts_explicit_unlimited_max_files(resume_context):
-    checkpoint = dict(resume_context.checkpoint)
-    checkpoint["run_config"] = {
-        "max_files": None,
-        "validation_files": resume_context.config.validation_files,
-    }
-
-    checkpoint_module._validate_resume_checkpoint(
-        checkpoint,
-        data_spec=resume_context.data_spec,
-        dataset=resume_context.dataset,
-        config=resume_context.config,
-        input_contract=resume_context.input_contract,
+def test_resume_uses_current_data_selection(resume_context):
+    resume_context.checkpoint["run_config"].update(
+        raw_data_dir="/old/raw", max_files=1280, validation_files=101,
     )
+    resume_context.config = replace(resume_context.config, max_files=None, validation_files=44)
+    assert _validate(resume_context) == 1
 
 
 def test_run_training_rejects_resume_at_configured_epoch_limit(tmp_path, monkeypatch, resume_context):
@@ -734,29 +662,6 @@ def test_resume_ignores_previous_ppg_scores_even_with_saved_best_key(tmp_path, r
     assert checkpoint_module._restore_best_state(
         {"metrics": old_metrics}, resume_path, pps_enabled=True,
     ) == (None, {})
-
-
-def test_restore_scheduler_state_loads_saved_state():
-    model = nn.Linear(1, 1)
-    optimizer = build_adamw(model, learning_rate=0.01, weight_decay=0.01)
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1.0 / (step + 1))
-    optimizer.step()
-    scheduler.step()
-    saved_state = scheduler.state_dict()
-
-    restored_model = nn.Linear(1, 1)
-    restored_optimizer = build_adamw(restored_model, learning_rate=0.01, weight_decay=0.01)
-    restored_scheduler = torch.optim.lr_scheduler.LambdaLR(
-        restored_optimizer,
-        lambda step: 1.0 / (step + 1),
-    )
-    checkpoint_module._restore_scheduler_state(
-        restored_scheduler,
-        {"scheduler_state_dict": saved_state},
-        completed_steps=99,
-    )
-
-    assert restored_scheduler.state_dict() == saved_state
 
 
 def test_restore_rng_state_restores_matching_cuda_state_and_rejects_count_mismatch(monkeypatch):

@@ -9,7 +9,6 @@ import pytest
 from ccg_config import project
 from ccg_config.yaml import read_yaml, write_yaml
 from ccg_contracts import game as project_config
-from ccg_contracts import policy_actions
 from ccg_data.cache.compiled_cache import changed_config_dependencies
 from ccg_fflogs_convert import config as convert_config
 from ccg_fflogs_convert.cache import config_dependencies
@@ -20,14 +19,14 @@ def config_root(tmp_path, monkeypatch):
     root = tmp_path / "project"
     paths = (
         "default.yaml", "system.yaml", "skills/black_mage.yaml", "schema.yaml",
-        "policy_actions.yaml", "convert_fflogs/default.yaml",
-        "convert_fflogs/jobs/black_mage.yaml", "convert_fflogs/action_quality/black_mage.yaml",
-        "convert_fflogs/jobs/machinist.yaml", "convert_fflogs/action_quality/machinist.yaml",
+        "gcd-ogcd.yaml", "convert_fflogs/default.yaml",
+        "convert_fflogs/jobs/black_mage.yaml",
+        "convert_fflogs/jobs/machinist.yaml",
         "skills/machinist.yaml", "precision.yaml", "policy/normalizer.yaml",
         "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
         "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
-        "models/black_mage/artzip/grpo.yaml", "models/black_mage/artzip/action_quality.yaml",
-        "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml", "action_quality.yaml",
+        "models/black_mage/artzip/grpo.yaml",
+        "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml",
     )
     for name in paths:
         target = root / "config" / name
@@ -35,11 +34,9 @@ def config_root(tmp_path, monkeypatch):
         copyfile(project_config.PROJECT_ROOT / "config" / name, target)
     monkeypatch.setattr(project, "PROJECT_ROOT", root)
     monkeypatch.setattr(project_config, "DEFAULT_CONFIG_PATH", root / "config/default.yaml")
-    monkeypatch.setattr(policy_actions, "PROJECT_ROOT", root)
     monkeypatch.setattr(config_dependencies, "SCHEMA_CONFIG_PATH", root / "config/schema.yaml")
     monkeypatch.setattr(convert_config, "CONVERT_DEFAULT_CONFIG_PATH", root / "config/convert_fflogs/default.yaml")
     monkeypatch.setattr(convert_config, "CONVERT_JOB_CONFIG_DIR", root / "config/convert_fflogs/jobs")
-    monkeypatch.setattr(convert_config, "CONVERT_ACTION_QUALITY_CONFIG_DIR", root / "config/convert_fflogs/action_quality")
     return root
 
 
@@ -62,13 +59,12 @@ def rewrite(path: Path, keys: tuple[str, ...], value: object):
     ("convert_fflogs/default.yaml", ("convert_fflogs", "movement_detection", "speed_threshold"), 0.5, "convert_fflogs.movement_detection"),
     ("convert_fflogs/default.yaml", ("convert_fflogs", "gcd_detection_defaults", "min_probe_casts"), 5, "convert_fflogs.gcd_detection"),
     ("convert_fflogs/jobs/black_mage.yaml", ("gcd_detection", "probe_skill_cast_time_seconds"), 2.2, "convert_fflogs.gcd_detection"),
-    ("convert_fflogs/action_quality/black_mage.yaml", ("action_quality", "skill_label_enabled", "fight_suggestions", "aoe_usages", "core.aoeusages.suggestion.content"), False, "convert_fflogs.action_quality"),
-    ("default.yaml", ("engine_timing", "action_queue_window_seconds"), 0.7, "engine"),
+    ("gcd-ogcd.yaml", ("engine_timing", "action_queue_window_seconds"), 0.7, "engine"),
     ("system.yaml", ("potency", "burst_potion_multiplier"), 1.09, "system"),
     ("system.yaml", ("mp_recovery", "revival_ratio"), 0.3, "system"),
     ("skills/black_mage.yaml", ("skills", "fire_iv", "potency"), 301, "job.black_mage"),
     ("schema.yaml", ("contracts", "slidecast_window_seconds"), 0.4, "schema"),
-    ("policy_actions.yaml", ("policy_actions", "ogcd_wait", "value"), 1.1, "policy_actions"),
+    ("gcd-ogcd.yaml", ("policy_actions", "ogcd_wait", "value"), 1.1, "policy_actions"),
     ("skills/black_mage.yaml", ("skills", "fire_iv", "value"), 1.2, "job.black_mage"),
 ])
 def test_semantic_yaml_changes_require_rebuild(config_root, filename, keys, value, dependency):
@@ -124,7 +120,6 @@ def test_read_side_training_settings_and_other_job_routing_are_excluded(config_r
     saved = dependencies()
     path = config_root / "config/default.yaml"
     rewrite(path, ("project", "version"), "9.9.9")
-    rewrite(path, ("decision_timing", "post_gcd_delay_seconds"), 0.9)
     rewrite(path, ("runtime", "job_configs", "machinist"), "missing-other-job.yaml")
     model_path = config_root / "config/models/black_mage/artzip/model.yaml"
     rewrite(model_path, ("model", "context_capacity"), 17)
@@ -139,10 +134,9 @@ def test_read_side_training_settings_and_other_job_routing_are_excluded(config_r
 @pytest.mark.parametrize("filename", [
     "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
     "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
-    "models/black_mage/artzip/grpo.yaml", "models/black_mage/artzip/action_quality.yaml",
-    "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml", "action_quality.yaml",
+    "models/black_mage/artzip/grpo.yaml",
+    "fflogs_scraper/batch.yaml", "fflogs_scraper/encounters.yaml",
     "skills/machinist.yaml", "convert_fflogs/jobs/machinist.yaml",
-    "convert_fflogs/action_quality/machinist.yaml",
 ])
 def test_unrelated_yaml_is_not_loaded(config_root, filename):
     """真正破坏现有文件，确认白名单之外的 YAML 不影响转换依赖收集。"""
@@ -156,7 +150,7 @@ def test_unrelated_yaml_is_not_loaded(config_root, filename):
     ("system.yaml", ("skills", "potion", "name")),
     ("skills/black_mage.yaml", ("job", "name")),
     ("skills/black_mage.yaml", ("skills", "fire_iv", "name")),
-    ("policy_actions.yaml", ("policy_actions", "ogcd_wait", "name")),
+    ("gcd-ogcd.yaml", ("policy_actions", "ogcd_wait", "name")),
     ("schema.yaml", ("description",)),
     ("system.yaml", ("description",)),
     ("skills/black_mage.yaml", ("description",)),
@@ -192,7 +186,7 @@ def test_schema_state_group_order_requires_rebuild(config_root):
 
 
 def test_policy_action_order_requires_rebuild(config_root):
-    path = config_root / "config/policy_actions.yaml"
+    path = config_root / "config/gcd-ogcd.yaml"
     payload = read_yaml(path)
     actions = payload["policy_actions"]
     actions["other_wait"] = {**actions["ogcd_wait"], "raw_id": -1}
@@ -227,7 +221,19 @@ def test_normalizer_and_precision_are_checked_by_existing_cache_signature(config
     normalized = signature()
     assert normalized != initial
     rewrite(precision_path, ("precision", "float_dtype"), "float16")
+    with pytest.raises(ValueError, match="must be float32"):
+        signature()
+    rewrite(precision_path, ("precision", "float_dtype"), "float32")
+    rewrite(precision_path, ("precision", "int_dtype"), "int64")
     assert signature() != normalized
+    rewrite(precision_path, ("precision", "int_dtype"), "int32")
+    clocks = config_root / "config/gcd-ogcd.yaml"
+    try:
+        rewrite(clocks, ("decision_timing", "instant_gcd_delay_seconds"), 0.75)
+        project_config.decision_timing.cache_clear()
+        assert changed_config_dependencies(normalized, signature()) == ("decision_timing",)
+    finally:
+        project_config.decision_timing.cache_clear()
     assert dependencies() == saved
 
 

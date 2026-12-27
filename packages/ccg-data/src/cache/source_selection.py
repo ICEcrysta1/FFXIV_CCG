@@ -1,15 +1,18 @@
-"""按副本比例选择训练数据来源，并保留失败文件的补位顺序。"""
+"""按副本均分训练和验证配额，并保留失败文件的补位顺序。"""
 
 from __future__ import annotations
 
 import logging
-import math
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
+from ccg_config.json_br import JSON_BROTLI_SUFFIX
 from ccg_runtime.data.layout import (
     DATASET_STAGES,
     PERCENTILE_BUCKETS,
+    equal_quotas,
     find_dataset_json_files,
     find_source_stage,
 )
@@ -30,6 +33,10 @@ class RawTrainingPathGroup:
         """返回首轮文件，剩余候选用于失败补位。"""
         return self.candidates[: self.target_count]
 
+    def select(self, valid: Callable[[Path], bool]) -> list[Path]:
+        """只校验到本组配额满足为止。"""
+        return list(islice(filter(valid, self.candidates), self.target_count))
+
 
 def _encounter_and_bucket(root: Path, source: Path) -> tuple[str, str | None]:
     relative = source.relative_to(root).parts
@@ -44,19 +51,14 @@ def _encounter_and_bucket(root: Path, source: Path) -> tuple[str, str | None]:
     return encounter, bucket
 
 
-def _proportional_allocations(sizes: list[int], names: list[str], target: int) -> list[int]:
-    total = sum(sizes)
-    if target >= total:
-        return sizes[:]
-    allocations = []
-    remainders = []
-    for index, (size, name) in enumerate(zip(sizes, names)):
-        quotient, remainder = divmod(target * size, total)
-        allocations.append(quotient)
-        remainders.append((remainder, name, index))
-    for _, _, index in sorted(remainders, key=lambda item: (-item[0], item[1]))[:target - sum(allocations)]:
-        allocations[index] += 1
-    return allocations
+def _group_files(paths: Iterable[Path]) -> list[Path]:
+    """根目录已解析，只计入本组的真实文件，避免软链接跨组或重复占用配额。"""
+    return [path for path in paths if path.is_file() and path.resolve() == path]
+
+
+def evenly_spaced_paths(files: list[Path], count: int) -> tuple[Path, ...]:
+    """把有序候选分成等长区间，各取中点。"""
+    return tuple(files[(2 * index + 1) * len(files) // (2 * count)] for index in range(count))
 
 
 def _balanced_allocations(sizes: list[int], target: int) -> list[int]:
@@ -89,62 +91,47 @@ def select_training_raw_path_groups(
     data_dir: Path,
     max_files: int | None = None,
 ) -> tuple[RawTrainingPathGroup, ...]:
-    """先按副本分配总额，再按其已有区间均分；失败只在同区间补位。"""
-    data_dir = Path(data_dir)
+    """先按副本均分总额，再按已有区间均分。失败只在同区间补位。"""
+    data_dir = Path(data_dir).resolve()
+    stage = find_source_stage(data_dir)
+    if stage is not None and data_dir.is_relative_to(stage / "VAL"):
+        raise ValueError(f"训练输入不能指向验证目录：{data_dir}")
     discovered = find_dataset_json_files(data_dir)
     if data_dir.name in DATASET_STAGES:
         discovered = [
             source for source in discovered
             if source.relative_to(data_dir).parts[0] != "VAL"
         ]
-    if not discovered:
-        return ()
     by_encounter: dict[str, dict[str | None, list[Path]]] = {}
-    for source in discovered:
+    for source in _group_files(discovered):
         encounter, bucket = _encounter_and_bucket(data_dir, source)
         by_encounter.setdefault(encounter, {}).setdefault(bucket, []).append(source)
 
+    if not by_encounter:
+        return ()
     encounters = sorted(by_encounter)
-    total_files = len(discovered)
-    target_files = total_files if max_files is None or max_files <= 0 else min(int(max_files), total_files)
-    encounter_sizes = [sum(len(files) for files in by_encounter[name].values()) for name in encounters]
-    encounter_targets = _proportional_allocations(encounter_sizes, encounters, target_files)
-    directory_groups: list[tuple[str, list[Path], int]] = []
-    for encounter, encounter_target in zip(encounters, encounter_targets):
+    quotas = equal_quotas(encounters, max_files) if max_files is not None and max_files > 0 else {}
+    groups = []
+    for encounter in encounters:
         buckets = by_encounter[encounter]
         ordered_buckets = sorted(
             buckets,
             key=lambda bucket: (bucket is None, PERCENTILE_BUCKETS.index(bucket) if bucket is not None else 0),
         )
         bucket_sizes = [len(buckets[bucket]) for bucket in ordered_buckets]
+        available = sum(bucket_sizes)
+        encounter_target = quotas.get(encounter, available)
+        if encounter_target > available:
+            raise FileNotFoundError(f"训练副本原始日志不足：{encounter}: {available}/{encounter_target}")
         bucket_targets = _balanced_allocations(bucket_sizes, encounter_target)
-        for bucket, allocation in zip(ordered_buckets, bucket_targets):
+        for bucket, allocation in zip(ordered_buckets, bucket_targets, strict=True):
             name = encounter if bucket is None else f"{encounter}/{bucket}"
-            directory_groups.append((name, buckets[bucket], allocation))
-
-    selected_by_group = [
-        [
-            files[min(len(files) - 1, math.floor((index + 0.5) * len(files) / allocation))]
-            for index in range(allocation)
-        ]
-        for _, files, allocation in directory_groups
-    ]
-    selected = [path for paths in selected_by_group for path in paths]
-    if len(selected) != target_files:
-        raise RuntimeError(
-            f"proportional raw selection mismatch: selected={len(selected)} target={target_files}"
-        )
-
-    groups = []
-    for (directory_name, files, allocation), selected_paths in zip(directory_groups, selected_by_group):
-        selected_set = set(selected_paths)
-        groups.append(RawTrainingPathGroup(
-            directory_name, allocation,
-            tuple(selected_paths) + tuple(path for path in files if path not in selected_set),
-        ))
+            files = buckets[bucket]
+            primary = evenly_spaced_paths(files, allocation)
+            groups.append(RawTrainingPathGroup(name, allocation, tuple(dict.fromkeys((*primary, *files)))))
     logger.info(
         "按副本/区间选择 JSON: %s",
-        ", ".join(f"{name}={allocation}" for name, _, allocation in directory_groups),
+        ", ".join(f"{group.directory_name}={group.target_count}" for group in groups),
     )
     return tuple(groups)
 
@@ -164,33 +151,20 @@ def select_validation_raw_path_groups(
     """按验证副本固定均分配额；只从各自 VAL 目录补位，不跨副本。"""
     if isinstance(max_files, bool) or not isinstance(max_files, int) or max_files < 1:
         raise ValueError("validation max_files must be a positive integer")
-    data_dir = validation_stage_root(data_dir)
-    validation_root = data_dir / "VAL"
-    encounter_names = {path.name for path in validation_root.iterdir() if path.is_dir()} if validation_root.is_dir() else set()
-    if data_dir.name == "annotated":
-        raw_validation_root = data_dir.parent / "raw" / "VAL"
-        if raw_validation_root.is_dir():
-            encounter_names.update(path.name for path in raw_validation_root.iterdir() if path.is_dir())
-    if not encounter_names:
-        raise FileNotFoundError(f"没有验证副本目录：{validation_root}")
-    encounters = sorted(encounter_names)
-    if max_files < len(encounters):
-        raise ValueError(f"validation_files={max_files} 小于验证副本数 {len(encounters)}")
-    base, remainder = divmod(max_files, len(encounters))
-    return tuple(
-        RawTrainingPathGroup(
-            encounter,
-            base + (index < remainder),
-            tuple(sorted((validation_root / encounter).glob("*.json.br"))),
-        )
-        for index, encounter in enumerate(encounters)
-    )
-
-
-def validation_stage_root(data_dir: Path) -> Path:
-    """从阶段根或其副本/区间子目录定位独立 VAL 的同级阶段根。"""
     source = Path(data_dir).resolve()
     stage = find_source_stage(source)
     if stage is None:
-        raise ValueError(f"validation source must be under raw or annotated: {source}")
-    return stage
+        raise ValueError(f"validation source must be under raw: {source}")
+    validation_root = stage / "VAL"
+    by_encounter: dict[str, list[Path]] = {}
+    for path in _group_files(sorted(validation_root.glob(f"*/*{JSON_BROTLI_SUFFIX}"))):
+        by_encounter.setdefault(path.parent.name, []).append(path)
+    if not by_encounter:
+        raise FileNotFoundError(f"没有验证副本日志：{validation_root}")
+    if max_files < len(by_encounter):
+        raise ValueError(f"validation_files={max_files} 小于验证副本数 {len(by_encounter)}")
+    quotas = equal_quotas(sorted(by_encounter), max_files)
+    return tuple(
+        RawTrainingPathGroup(f"VAL/{encounter}", target, tuple(by_encounter[encounter]))
+        for encounter, target in quotas.items()
+    )

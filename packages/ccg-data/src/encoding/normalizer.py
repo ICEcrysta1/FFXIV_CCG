@@ -9,7 +9,6 @@ from pathlib import Path
 
 from ccg_config.versions import NORMALIZER_CONTRACT_VERSION, require_version
 from ccg_contracts import game
-from ccg_contracts.policy_actions import load_policy_actions
 from ccg_contracts.precision import FP32_MAX, FP32_MIN_NORMAL
 from ccg_data.encoding.normalization import (
     FIELD_UNITS,
@@ -81,7 +80,7 @@ class Normalizer:
             for skill in (*project_config.system.skills, *project_config.job.skills)
             if skill.enabled
         }
-        self._skill_charge_limits.update({action.key: 1.0 for action in load_policy_actions()})
+        self._skill_charge_limits.update({action.key: 1.0 for action in project_config.policy_actions})
         if any(not 1 <= value <= FP32_MAX or not value.is_integer()
                for value in self._skill_charge_limits.values()):
             raise ValueError("skill charges must be positive integers within the FP32 normal range")

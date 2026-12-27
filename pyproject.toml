@@ -7,7 +7,6 @@ dependencies = [
     "ccg-config",
     "ccg-contracts",
     "ccg-data",
-    "ccg-fflogs-action-quality",
     "ccg-fflogs-convert",
     "ccg-fflogs-download",
     "ccg-kernels",
@@ -39,7 +38,6 @@ members = [
     "packages/ccg-config",
     "packages/ccg-contracts",
     "packages/ccg-data",
-    "packages/ccg-fflogs-action-quality",
     "packages/ccg-fflogs-convert",
     "packages/ccg-fflogs-download",
     "packages/ccg-fixtures",
@@ -58,7 +56,6 @@ ccg-cli = { workspace = true }
 ccg-config = { workspace = true }
 ccg-contracts = { workspace = true }
 ccg-data = { workspace = true }
-ccg-fflogs-action-quality = { workspace = true }
 ccg-fflogs-convert = { workspace = true }
 ccg-fflogs-download = { workspace = true }
 ccg-fixtures = { workspace = true }

@@ -1,4 +1,4 @@
-"""按训练缓存 shard 组织 batch 的采样器。"""
+"""按战斗分组、按监督窗口合批。"""
 
 from __future__ import annotations
 
@@ -10,12 +10,12 @@ from itertools import batched
 from ccg_kernels.pytorch.backend import Sampler
 
 
-class ShardBatchSampler(Sampler[list[int | range]]):
-    """按分片打乱自然窗口，跨分片凑齐训练批次；验证仍按原始决策顺序读取。"""
+class WindowBatchSampler(Sampler[list[range]]):
+    """按整场打乱自然窗口，跨分片凑齐训练批次；验证仍按原始决策顺序读取。"""
 
     def __init__(
         self,
-        shard_indices: Sequence[Sequence[int | range]],
+        groups: Sequence[Sequence[range]],
         *,
         batch_size: int,
         seed: int = 0,
@@ -23,47 +23,38 @@ class ShardBatchSampler(Sampler[list[int | range]]):
     ):
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1")
-        if not shard_indices:
-            raise ValueError("shard_indices must not be empty")
-        self._shard_indices = tuple(indices if isinstance(indices, range) else tuple(indices) for indices in shard_indices)
-        if any(not indices for indices in self._shard_indices):
-            raise ValueError("shard_indices must not contain empty shards")
+        if not groups:
+            raise ValueError("groups must not be empty")
+        self._groups = tuple(tuple(indices) for indices in groups)
+        if any(not indices for indices in self._groups):
+            raise ValueError("groups must not contain empty groups")
         self._batch_size = int(batch_size)
         self._seed = int(seed)
         self._shuffle = bool(shuffle)
         self._iteration = 0
-        self._windows = isinstance(self._shard_indices[0][0], range)
 
     def set_epoch(self, epoch: int) -> None:
         """在续训时按已完成的轮数恢复下一轮的洗牌顺序。"""
         self._iteration = epoch
 
-    def __iter__(self) -> Iterator[list[int | range]]:
+    def __iter__(self) -> Iterator[list[range]]:
         rng = random.Random(self._seed + self._iteration)
         self._iteration += 1
-        shard_order = list(range(len(self._shard_indices)))
+        groups = list(self._groups)
         if self._shuffle:
-            rng.shuffle(shard_order)
+            rng.shuffle(groups)
 
-        pending = []
-        for shard_index in shard_order:
-            indices = list(self._shard_indices[shard_index])
-            if self._shuffle:
-                rng.shuffle(indices)
-            if self._windows:
-                pending.extend(indices)
-            else:
-                yield from map(list, batched(indices, self._batch_size))
-        if pending:
-            yield from map(list, batched(pending, self._batch_size))
+        def windows():
+            for group in groups:
+                if self._shuffle:
+                    group = list(group)
+                    rng.shuffle(group)
+                yield from group
+
+        yield from map(list, batched(windows(), self._batch_size))
 
     def __len__(self) -> int:
-        if self._windows:
-            return math.ceil(sum(map(len, self._shard_indices)) / self._batch_size)
-        return sum(
-            math.ceil(len(indices) / self._batch_size)
-            for indices in self._shard_indices
-        )
+        return math.ceil(sum(map(len, self._groups)) / self._batch_size)
 
 
 def build_batch_sampler(
@@ -72,15 +63,12 @@ def build_batch_sampler(
     batch_size: int,
     seed: int,
     shuffle: bool,
-    dense_supervision: bool = False,
 ):
-    shard_indices = dataset.compiled_shard_indices()
-    if not shard_indices:
+    groups = dataset.supervision_windows()
+    if not groups:
         return None
-    if dense_supervision:
-        shard_indices = tuple(dataset.supervision_windows(shard) for shard in shard_indices)
-    return ShardBatchSampler(
-        shard_indices,
+    return WindowBatchSampler(
+        groups,
         batch_size=batch_size,
         seed=seed,
         shuffle=shuffle,

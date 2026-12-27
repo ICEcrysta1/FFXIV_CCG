@@ -5,10 +5,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ccg_gcd_ogcd::DecisionTiming;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{PolicyActionDefinition, PolicyActionRegistry};
+use crate::config::{ActionKind, PolicyActionDefinition, PolicyActionRegistry};
 use crate::engine::EngineRules;
 use crate::engine::simulator::{Simulator, reserve_decision_id};
 use crate::outputs::{ModelHistoryRow, OutputContextBuilder, SkillTokenInput, build_skill_token};
@@ -45,12 +46,57 @@ struct ContextCache {
     rules: Arc<EngineRules>,
     output: OutputContextBuilder,
     action_keys: Vec<String>,
+    action_kinds: Vec<ActionKind>,
+    policy_values: Vec<(usize, f64)>,
     real_rows: BTreeMap<usize, (Arc<ModelHistoryRow>, Arc<ModelHistoryRow>)>,
     wait_rows: BTreeMap<usize, (Arc<PolicyDecision>, Arc<ModelHistoryRow>)>,
 }
 
+impl ContextCache {
+    fn new(rules: &Arc<EngineRules>, registry: &PolicyActionRegistry) -> Result<Self, String> {
+        let mut actions = BTreeMap::new();
+        for key in rules.action_keys() {
+            actions.insert(key.clone(), (rules.resolve_skill(key)?.kind, None));
+        }
+        for action in registry.actions() {
+            if actions
+                .insert(action.key.clone(), (action.kind, Some(action.value)))
+                .is_some()
+            {
+                return Err("policy and real action keys must be unique".into());
+            }
+        }
+        let mut action_keys = Vec::with_capacity(actions.len());
+        let mut action_kinds = Vec::with_capacity(actions.len());
+        let mut policy_values = Vec::new();
+        for (key, (kind, value)) in actions {
+            if let Some(value) = value {
+                policy_values.push((action_keys.len(), value));
+            }
+            action_keys.push(key);
+            action_kinds.push(kind);
+        }
+        Ok(Self {
+            rules: rules.clone(),
+            output: OutputContextBuilder::new(
+                rules.project().clone(),
+                rules.system().clone(),
+                rules.job().clone(),
+                rules.schema.clone(),
+                // 真实历史已由模拟器裁剪，合并控制动作后再应用策略历史上限。
+                None,
+            )?,
+            action_keys,
+            action_kinds,
+            policy_values,
+            real_rows: BTreeMap::new(),
+            wait_rows: BTreeMap::new(),
+        })
+    }
+}
+
 // 队列和批量回放独占模拟器与策略，已校验的两段历史只会追加。队列重置时一并重建。
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ReplayCursor {
     actions: usize,
     waits: usize,
@@ -68,16 +114,22 @@ pub(crate) enum HistoryWindow<'a> {
 }
 
 pub struct PolicySession {
-    registry: Arc<PolicyActionRegistry>,
+    pub(super) registry: Arc<PolicyActionRegistry>,
+    pub(super) timing: DecisionTiming,
     entries: Vec<Arc<PolicyDecision>>,
     history_limit: Option<usize>,
     context: Option<ContextCache>,
 }
 
 impl PolicySession {
-    pub fn new(registry: Arc<PolicyActionRegistry>, history_limit: Option<usize>) -> Self {
+    pub fn new(
+        registry: Arc<PolicyActionRegistry>,
+        history_limit: Option<usize>,
+        timing: DecisionTiming,
+    ) -> Self {
         Self {
             registry,
+            timing,
             entries: Vec::new(),
             history_limit,
             context: None,
@@ -97,28 +149,41 @@ impl PolicySession {
         simulator: &mut Simulator,
         timestamp: f64,
         action_key: &str,
-        next_observation_timestamp: f64,
     ) -> Result<PolicyDecision, String> {
-        let action = self.registry.get(action_key)?.clone();
         if !timestamp.is_finite() || (simulator.time() - timestamp).abs() > TIME_EPSILON {
             return Err(format!(
                 "policy decision timestamp must equal current observation time: {timestamp} != {}",
                 simulator.time()
             ));
         }
-        if !next_observation_timestamp.is_finite() || next_observation_timestamp < timestamp {
-            return Err(
-                "next observation timestamp must be finite and at or after the decision".into(),
-            );
+        let model_state = simulator.capture_model_state()?;
+        self.record_observed(simulator, action_key, model_state)
+    }
+
+    pub(super) fn record_observed(
+        &mut self,
+        simulator: &mut Simulator,
+        action_key: &str,
+        model_state: ModelStateSnapshot,
+    ) -> Result<PolicyDecision, String> {
+        let action = self.registry.get(action_key)?;
+        if simulator.decision_kind(self.timing) != Some(action.kind) {
+            return Err(format!(
+                "{action_key} is unavailable in the current action window"
+            ));
         }
         let before = simulator.get_state_without_history();
-        let (model_state, history_sequence) =
-            simulator.record_model_decision(reserve_decision_id()?, &before, true)?;
+        let timestamp = before.time();
+        let history_sequence = simulator.record_policy_decision(
+            reserve_decision_id()?,
+            &model_state,
+            &action.behavior,
+        )?;
         let decision = PolicyDecision {
-            action,
+            action: action.clone(),
             timestamp,
-            gcd_index: before.gcd_index,
-            state_after: before.clone_without_history(),
+            gcd_index: before.window.gcd_index(),
+            state_after: simulator.get_state_without_history(),
             state_before: before,
             model_state,
             history_sequence,
@@ -144,44 +209,42 @@ impl PolicySession {
     }
 
     pub fn fork(&self) -> Self {
-        let mut fork = Self::new(self.registry.clone(), self.history_limit);
-        fork.restore_snapshot(&self.create_snapshot());
+        let mut fork = Self::new(self.registry.clone(), self.history_limit, self.timing);
+        fork.entries = self.entries.clone();
         fork
     }
 
-    pub fn build_vector_context(
-        &mut self,
-        simulator: &Simulator,
-        next_observation_timestamp: f64,
-    ) -> Result<Value, String> {
-        self.build_context(simulator, next_observation_timestamp, HistoryWindow::Full)
+    pub fn build_vector_context(&mut self, simulator: &Simulator) -> Result<Value, String> {
+        self.build_live_context(simulator, HistoryWindow::Full)
     }
 
     pub fn build_vector_delta_context(
         &mut self,
         simulator: &Simulator,
-        next_observation_timestamp: f64,
         after_sequence: u64,
     ) -> Result<Value, String> {
-        self.build_context(
-            simulator,
-            next_observation_timestamp,
-            HistoryWindow::Delta(after_sequence, None),
-        )
+        self.build_live_context(simulator, HistoryWindow::Delta(after_sequence, None))
     }
 
-    pub(crate) fn build_context(
+    pub(crate) fn build_live_context(
         &mut self,
         simulator: &Simulator,
-        next_observation_timestamp: f64,
         history: HistoryWindow<'_>,
     ) -> Result<Value, String> {
-        let state = simulator.get_state();
-        if !next_observation_timestamp.is_finite() || next_observation_timestamp < state.time() {
-            return Err(
-                "next observation timestamp must be finite and at or after current time".into(),
-            );
+        let (mut context, _) = self.build_context(simulator, history)?;
+        let deaths = simulator.window().deaths();
+        if !deaths.is_empty() {
+            context["history_markers"] = json!(deaths);
         }
+        Ok(context)
+    }
+
+    pub(super) fn build_context(
+        &mut self,
+        simulator: &Simulator,
+        history: HistoryWindow<'_>,
+    ) -> Result<(Value, ModelStateSnapshot), String> {
+        let state = simulator.get_state();
         let (after_sequence, first_action, first_wait) = match &history {
             HistoryWindow::Full => (None, 0, 0),
             HistoryWindow::Delta(after, Some(cursor)) if *after >= cursor.sequence() => {
@@ -200,53 +263,20 @@ impl PolicySession {
                 return Err("history start must be at or before history_cursor".into());
             }
         }
-        if self
-            .context
-            .as_ref()
-            .is_none_or(|cache| !Arc::ptr_eq(&cache.rules, simulator.rules()))
-        {
-            let rules = simulator.rules();
-            let mut action_keys = rules.action_keys().to_vec();
-            action_keys.extend(
-                self.registry
-                    .actions()
-                    .iter()
-                    .map(|action| action.key.clone()),
-            );
-            action_keys.sort();
-            if action_keys.windows(2).any(|pair| pair[0] == pair[1]) {
-                return Err("policy and real action keys must be unique".into());
-            }
-            self.context = Some(ContextCache {
-                rules: rules.clone(),
-                output: OutputContextBuilder::new(
-                    rules.project().clone(),
-                    rules.system().clone(),
-                    rules.job().clone(),
-                    rules.schema.clone(),
-                    // 实际历史已由所属模拟器裁剪，合并后再应用策略历史上限。
-                    None,
-                )?,
-                action_keys,
-                real_rows: BTreeMap::new(),
-                wait_rows: BTreeMap::new(),
-            });
+        let rules = simulator.rules();
+        let cache = match self.context {
+            Some(ref mut cache) if Arc::ptr_eq(&cache.rules, rules) => cache,
+            _ => self
+                .context
+                .insert(ContextCache::new(rules, &self.registry)?),
+        };
+        let mut action_values = cache.rules.action_values(&state)?;
+        // 真实技能已按 key 排序，只需在合并词表中的固定位置插入控制动作。
+        for &(index, value) in &cache.policy_values {
+            action_values.insert(index, value);
         }
-        let cache = self.context.as_mut().expect("context was just constructed");
-        let mut values: BTreeMap<_, _> = simulator
-            .rules()
-            .action_keys()
-            .iter()
-            .cloned()
-            .zip(simulator.rules().action_values(&state)?)
-            .collect();
-        values.extend(
-            self.registry
-                .actions()
-                .iter()
-                .map(|action| (action.key.clone(), action.value)),
-        );
-        let current = compose(&simulator.capture_model_state(&state)?, &self.registry)?;
+        let snapshot = simulator.capture_model_state()?;
+        let current = compose(&snapshot, &self.registry)?;
         let actions = &state.history[first_action..];
         let waits = &self.entries[first_wait..];
         let mut merged = Vec::with_capacity(actions.len() + waits.len());
@@ -288,7 +318,7 @@ impl PolicySession {
                         skill_name: &action.name,
                         potency: 0.0,
                         value: action.value,
-                        kind: &action.kind,
+                        kind: action.kind,
                         actual_mp_cost: 0,
                         cast_time_seconds: 0.0,
                         gcd_window_seconds: 0.0,
@@ -298,7 +328,7 @@ impl PolicySession {
                         available_charges: 1,
                         max_charges: 1,
                         job_resources_consumed: &consumed,
-                    })?,
+                    }),
                     execution_metrics: BTreeMap::from([
                         (
                             "cumulative_potency".into(),
@@ -341,17 +371,14 @@ impl PolicySession {
             trim(&mut merged, self.history_limit);
             &merged[..]
         };
-        let action_values = cache
-            .action_keys
-            .iter()
-            .map(|key| values[key])
-            .collect::<Vec<_>>();
+        let phase = simulator.decision_kind(self.timing);
         let mut output = cache.output.build_context(
             &state,
             &cache.action_keys,
             &action_values,
             &current,
             Some(rows),
+            |index| phase == Some(cache.action_kinds[index]),
         )?;
         if let Some(after) = after_sequence {
             output["history_start"] = json!(after);
@@ -363,7 +390,7 @@ impl PolicySession {
             cursor.actions = state.history.len();
             cursor.waits = self.entries.len();
         }
-        Ok(output)
+        Ok((output, snapshot))
     }
 }
 

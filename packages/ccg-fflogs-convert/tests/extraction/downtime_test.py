@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import pytest
 from ccg_contracts.game import SkillBook, load_project_config
+from ccg_fflogs_convert.extraction.downtime import (
+    _collect_party_cast_actions,
+    detect_downtime_windows,
+)
 from ccg_fflogs_convert.pipeline import (
     convert_report_payload,
     convert_report_to_training_payload,
 )
 from ccg_fixtures.scene import targetable_window_token
+from ccg_runtime.engine.backend import InProcessEngine
 
 
 def _party_report(events):
@@ -32,13 +37,17 @@ def _party_report(events):
     }
 
 
+def test_single_attack_separates_adjacent_downtime_windows():
+    windows = detect_downtime_windows(
+        [{"timestamp": t, "is_damaging": True} for t in (0, 10, 20)],
+        fight_start=0, fight_end=20, gap_seconds=6, boundary_margin=0.6,
+    )
+    assert [(window["start"], window["end"]) for window in windows] == [(0.6, 9.4), (10.6, 19.4)]
+
+
 @pytest.mark.parametrize("damage_amount", [None, 0, 100], ids=["missing_damage", "zero_damage", "positive_damage"])
 def test_party_downtime_uses_cast_boundaries_independently_of_damage(damage_amount):
     """左端采用完成施法，右端优先采用配对起读，不依赖伤害事件。"""
-    from ccg_fflogs_convert.extraction.downtime import (
-        _collect_party_cast_actions,
-        detect_downtime_windows,
-    )
 
     def cast(timestamp, **fields):
         return {"type": "cast", "sourceID": 11, "targetID": 100, "fight": 7,
@@ -74,7 +83,7 @@ def test_party_downtime_uses_cast_boundaries_independently_of_damage(damage_amou
     assert windows == [{"start": 5.5, "end": 16.5, "duration": 11.0}]
 
 
-def test_report_downtime_preserves_resumed_request_and_completes_training_conversion(cs_backend):
+def test_report_downtime_preserves_resumed_request_and_completes_training_conversion():
     """恢复首个读条在日志请求时刻通过完整转换，不为迁就停机窗口移动动作。"""
 
     events = [
@@ -101,18 +110,19 @@ def test_report_downtime_preserves_resumed_request_and_completes_training_conver
     assert payload["actions"][-1]["actual_cast_seconds"] == 4.0
     downtime = [token for token in payload["scene_context"]["targetable_window_context"]["tokens"] if token[3] == 0]
     assert downtime == [targetable_window_token(1.6, 16.4, targetable=False, segment_kind="downtime")]
-    training_payload, _ = convert_report_to_training_payload(
-        _party_report(events), backend=cs_backend, project_config=project,
-        skill_book=skill_book, source_id=10, encounter_name="Demo",
-        report_code="party", player_name="Tester", generated_at="2026-10-18",
-    )
+    with InProcessEngine("black_mage") as engine:
+        training_payload, _ = convert_report_to_training_payload(
+            _party_report(events), engine=engine, source_id=10, encounter_name="Demo",
+            report_code="party", player_name="Tester", generated_at="2026-10-18",
+        )
     assert training_payload["resolved_sequence"] == ["swiftcast", "fire_iii"]
+    assert training_payload["samples"][1]["context"]["skill_history_context"][0]["skill_key"] == "swiftcast"
     sample = training_payload["samples"][-1]
     assert sample["time_offset"] == 17.0
     assert sample["label"]["is_legal"] is True
     assert sample["label"]["cast_time_seconds"] == 4.0
     assert sample["label"]["accepted_offset"] == 0.0
-    assert sample["label"]["request_time_clamped"] == 0.0
+    assert sample["request_time_offset"] == 17.0
 
 
 def test_report_pipeline_does_not_treat_player_death_gap_as_boss_downtime():

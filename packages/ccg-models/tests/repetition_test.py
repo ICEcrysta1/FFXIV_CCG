@@ -47,12 +47,12 @@ def test_dense_repetition_uses_only_earlier_actions_in_each_window():
     batch = {
         "action_legal_mask": torch.ones((5, 3), dtype=torch.bool),
         "action_keys": [["a", "b", "ogcd_wait"]] * 2,
-        "history_action_keys": [["b", "a", "ogcd_wait"], ["b"]],
+        "history_action_keys": [["b", "a", "ogcd_wait"], ["a", "b"]],
         "decision_counts": [3, 2],
     }
     result = repetition_module.prepare_repetition_penalty(batch, config)
     assert result["repetition_penalty_mask"].int().tolist() == [
-        [0, 1, 0], [1, 0, 0], [1, 0, 0], [0, 0, 0], [0, 1, 0],
+        [0, 1, 0], [1, 0, 0], [1, 0, 0], [1, 0, 0], [0, 1, 0],
     ]
 
 

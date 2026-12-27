@@ -2,15 +2,26 @@
 
 路径相对仓库根目录。返回[项目目录](./index.md)。
 
-本文件记录 `packages/` 下四个 Rust 状态机包的目录和运行边界。Python 适配器见[命令行与工具](./tools.md)，测试工程见[tests](./tests.md)，模型输入与缓存契约见[公共](./common.md)。
+本文件记录 `packages/` 下Rust 决策时钟和四个状态机包的目录和运行边界。Python 适配器见[命令行与工具](./tools.md)，测试工程见[tests](./tests.md)，模型输入与缓存契约见[公共](./common.md)。
 
 ## 目录与职责
 
 ### Rust 状态机
 
-仓库根目录的 `Cargo.toml` 将核心、两个职业库和 PyO3 扩展列为同一工作区的四个平级成员，共用根目录的 `Cargo.lock` 和 `target/`。核心包名为 `fight-engine`，Rust 导入名为 `fight_engine`，使用 Rust 2024 edition。两个职业库分别依赖核心，核心不依赖职业库。Python 通过 `ccg-fight-engine-python` 的 PyO3 扩展接入 Rust。旧 C# 工程已移除，冻结 JSON 基线保留来源记录。核心、黑魔和机工库源码及其编译代码部分适用根目录 `LICENSE-FightEngine-Linking-Exception` 的 `1.1` 版附加许可，Python 绑定不自动适用，具体边界以许可正文为准。
+仓库根目录的 `Cargo.toml` 将决策时钟、核心、两个职业库和 PyO3 扩展列为同一工作区的五个平级成员，共用根目录的 `Cargo.lock` 和 `target/`。核心包名为 `fight-engine`，Rust 导入名为 `fight_engine`，使用 Rust 2024 edition。两个职业库分别依赖核心，核心不依赖职业库。Python 通过 `ccg-fight-engine-python` 的 PyO3 扩展接入 Rust。旧 C# 工程已移除，冻结 JSON 基线保留来源记录。核心、黑魔和机工库源码及其编译代码部分适用根目录 `LICENSE-FightEngine-Linking-Exception` 的 `1.1` 版附加许可，Python 绑定不自动适用，具体边界以许可正文为准。
 
 ```text
+packages/ccg-gcd-ogcd/
+├── Cargo.toml                                       GCD 和 oGCD 窗口与调度库，使用工作区 serde 保存快照
+├── src/
+│   ├── lib.rs                                       导出动作窗口、生死事件、死亡标记和决策时钟
+│   ├── life.rs                                      校验生死转换与同刻事件顺序，按游标返回新增死亡标记
+│   ├── timing.rs                                    统一决策时钟、窗口起止、插入余量、空闲推进和 GCD 请求对齐
+│   └── window.rs                                    ActionWindow 持有生死状态和死亡记录，统一处理读条、GCD、排队、插入上限和动作阶段
+└── tests/
+    ├── timing_test.rs                               决策延迟、窗口边界与读条锁回归
+    └── window_test.rs                               队列占用、插入上限、读条和死亡重置
+
 packages/ccg-fight-engine/
 ├── Cargo.toml                                       核心库 fight-engine 的包元数据、依赖和 lib_test 集成测试目标
 ├── LICENSE                                          指向根目录 GPL 正文的相对符号链接
@@ -21,11 +32,11 @@ packages/ccg-fight-engine/
 │   │   ├── mod.rs                                   声明配置子模块，导出配置类型
 │   │   ├── project.rs                               配置装配、通用定义、技能索引、策略配置与输出 schema
 │   │   └── yaml.rs                                  保留标量样式、别名和多文档校验的 YAML 读取
-│   ├── contracts.rs                                 职业接口、惰性注册、职业状态装配、计时回调与资源投影
+│   ├── contracts.rs                                 职业接口、惰性注册、职业状态装配与死亡清理、计时回调与资源投影
 │   ├── engine/
-│   │   ├── mod.rs                                   声明引擎子模块，导出规则和动作计划类型
-│   │   ├── rules.rs                                 从注册表装配规则，动作校验、排队判定、时序计划、效果与历史
-│   │   ├── simulator.rs                             单队列时钟、动作生命周期、外部批次、死亡取消及 snapshot/fork
+│   │   ├── mod.rs                                   声明引擎子模块，导出规则和动作请求
+│   │   ├── rules.rs                                 装配职业和资源规则，向共用窗口提供充能、速度和技能数据，结算效果与历史
+│   │   ├── simulator.rs                             统一提交日志和在线动作，派发窗口事件，管理外部事实与快照
 │   │   ├── sessions.rs                              共享引擎、容量、独立队列锁、重置关闭、队列增量游标和原子观测回执
 │   │   └── replay.rs                                绝对动作序列、SplitMix64 固定种子随机回放与完整快照缓存
 │   ├── outputs/
@@ -35,17 +46,17 @@ packages/ccg-fight-engine/
 │   │   └── format.rs                                秒/GCD 快照、canonical/tensor、场景与 schema 元数据
 │   ├── policy/
 │   │   ├── mod.rs                                   声明策略子模块，导出决策和会话类型
-│   │   ├── session.rs                               策略等待、冻结决策和向量观测，队列与批量回放按动作和等待游标合并新增历史，回读旧游标时重新校验完整历史
-│   │   └── replay.rs                                绝对时间批量请求与同刻事实、等待及死亡标记回放，首帧校验已有历史
+│   │   ├── session.rs                               缓存合并后的动作顺序和类型，按窗口校验策略动作，冻结掩码与死亡标记，合并真实动作和等待的历史增量
+│   │   └── replay.rs                                在独立分支预览动作窗口，按显式请求执行技能和策略动作，返回观测及历史增量
 │   ├── state/
 │   │   ├── mod.rs                                   声明状态子模块，导出状态、事件和快照类型
-│   │   ├── combat.rs                                公共状态、职业状态容器、绝对截止时刻与不可变历史快照
+│   │   ├── combat.rs                                公共与职业状态，每条轨迹持有一个 ActionWindow 和不可变历史快照
 │   │   ├── resources.rs                             职业资源注册、初始化、限值、归一化及前后转换
 │   │   ├── skills.rs                                独立技能状态注册，复用合法性与冷却查询冻结可用性、当前充能及恢复时间
 │   │   └── status.rs                                系统和职业各自复用的 Buff 定义、层数与删除前到期钩子
 │   └── system/
 │       ├── mod.rs                                   声明系统子模块，导出系统规则和零值容差
-│       ├── rules.rs                                 公共校验、动作时序、冷却、MP、DoT、外部事实及威力规则
+│       ├── rules.rs                                 目标与移动校验、充能、MP、DoT、外部事实及威力规则
 │       └── timeline.rs                              唯一时钟、稳定事件排序、到期待结算事实和 snapshot/fork
 └── tests/                                           纯 Rust 行为测试；不编译或执行 C#
     ├── mod.rs                                       核心 lib_test 集成测试入口，声明模块并按需重导出
@@ -63,7 +74,7 @@ packages/ccg-fight-engine-black-mage/
 ├── Cargo.toml                                       fight-engine-black-mage 的核心库依赖及测试依赖
 ├── LICENSE                                          指向根目录 GPL 正文的相对符号链接
 ├── LICENSE-FightEngine-Linking-Exception            指向根目录链接例外正文的相对符号链接
-├── src/lib.rs                                       BlackMage 工厂、元素、瞬发、MP、通晓和死亡规则
+├── src/lib.rs                                       BlackMage 工厂、元素、瞬发、MP 和通晓规则
 ├── tests/lib_test.rs                                用共享驱动验证黑魔回放
 └── tests/jobs_black_mage.json                       黑魔回放基线
 
@@ -79,7 +90,7 @@ packages/ccg-fight-engine-python/
 ├── Cargo.toml                                       fight-engine-python 的 PyO3、核心库与职业库依赖
 ├── pyproject.toml                                   Maturin 构建入口，默认以 release 模式构建 fight-engine-native
 └── src/
-    ├── lib.rs                                       原生引擎与队列句柄、职业注册、完整观测、契约 21 新增的 observe_vector_delta_at 增量观测和批量回放帧列表的编码
+    ├── lib.rs                                       原生引擎与队列句柄、职业注册、完整观测、增量观测、契约 22 的决策时钟绑定与批量回放帧编码
     └── packet.rs                                    私有 pickle 2 基础值编码，不复用可变容器
 ```
 
@@ -91,13 +102,13 @@ packages/ccg-fight-engine-python/
 
 `EngineRules::from_project` 先注册启用技能的目标 DoT，再经注入的 `JobRegistry` 构造职业；核心注册表没有内置职业。`Simulator` 为每个队列独立持有时间线，排队动作冻结请求时的校验和时序；Buff 的事件顺序按授予顺序，上下文输出顺序按定义注册顺序。职业计时回调的状态、取消和排程统一转换进该时间线，不反向依赖动作载荷。历史条目与模型 frame 通过不可变 `Arc` 共享，列表写入使用写时复制隔离 fork。
 
-宿主显式 `registry.register::<BlackMage>()` 或 `registry.register::<Machinist>()` 接入职业。职业 YAML 继续使用根目录 `config/skills/`，野火时长与量谱上限的一致性校验归机工工厂；黑魔死亡清理职业状态，机工沿用原先不清理职业状态的行为。通用资源值类型转换由核心 `ResourceValue` 实现，注册器与职业复用相同截断语义。
+宿主显式 `registry.register::<BlackMage>()` 或 `registry.register::<Machinist>()` 接入职业。职业 YAML 继续使用根目录 `config/skills/`，野火时长与量谱上限的一致性校验归机工工厂。黑魔与机工共用职业资源、增益和计时器的死亡清理。通用资源值类型转换由核心 `ResourceValue` 实现，注册器与职业复用相同截断语义。
 
 `serde_json` 启用 `float_roundtrip`，避免解析绝对时间戳时额外舍入改变临界事件派发；不能用放宽时间线边界代替输入精度。职业对照同时覆盖定向边界和固定输入长序列，原输出四位小数的精度差只在测试投影中处理。
 
-Rust `SimulationEngine` 注入一份共享 `EngineRules` 与 `PolicyActionRegistry`，容量为 1–100，按 `SessionOptions` 创建队列。基础 GCD、历史上限、战斗状态、策略历史和输出缓存均属于队列；`None` 保留完整历史，`Some(0)` 关闭记录，不限制累计战斗指标。执行只取得本队列锁，响应连同时间游标原子返回。注册和关闭采用注册锁到队列锁的顺序；关闭引擎会使旧队列句柄永久失效，重置先构造再替换。
+Rust `SimulationEngine` 注入共享的 `EngineRules`、`PolicyActionRegistry` 和 `DecisionTiming`，容量为 1–100，按 `SessionOptions` 创建队列。基础 GCD、历史上限、战斗状态、策略历史和输出缓存均属于队列；`None` 保留完整历史，`Some(0)` 关闭记录，不限制累计战斗指标。执行只取得本队列锁，响应连同时间游标原子返回。注册和关闭采用注册锁到队列锁的顺序；关闭引擎会使旧队列句柄永久失效，重置先构造再替换。
 
-策略等待只冻结当前观测并领取共享历史序号，不提前演算下一刻；实际技能生效后领取自己的序号。完整输出按序号合并，增量输出只向量化新冻结行，并要求真实和策略历史都完整保留。输出缓存持有源 `Arc` 并按身份匹配，恢复同一序号的新历史后不会沿用旧内容；动作布局切换时重建对应 token 缓存。
+策略等待冻结当前观测、领取共享历史序号并由动作窗口关闭本轮插入。实际技能生效后领取自己的序号。完整输出按序号合并，增量输出只向量化新冻结行，并要求真实和策略历史都完整保留。输出缓存持有源 `Arc` 并按身份匹配，恢复同一序号的新历史后不会沿用旧内容；动作布局切换时重建对应 token 缓存。
 
 `engine::replay` 的绝对序列与随机回放都在同一队列锁内执行整段操作。序列只在最后推进到已接受动作的最晚效果时刻，返回真实动作词表的 canonical；随机回放复用既有合法动作排序，SplitMix64 使用溢出回绕算术，仅选择动作时推进随机数，没有合法动作时显式推进下一内部事件。`ReplayStateCache` 从独立 fork 开始，保存完整快照并返回独立副本；缓存不拥有第二套时钟或推进规则。
 
@@ -122,7 +133,7 @@ with InProcessEngine("black_mage", capacity=16) as engine:
     # 转换与回放保留完整记录；模型读取时按 context_capacity 选择输入窗口。
     with engine.create_backend(max_history=None, actual_base_gcd=2.46) as queue:
         queue.submit_action(0.0, "fire_iii")
-        observation = queue.observe_at(4.0, format="vector", next_observation_timestamp=4.0)
+        observation = queue.observe_at(4.0, format="vector")
         counts = queue.statistics()
 ```
 
@@ -130,7 +141,7 @@ with InProcessEngine("black_mage", capacity=16) as engine:
 
 ## 死亡、复活与历史标记
 
-死亡重置通过 `queue.apply_external_events([{"timestamp": t, "event_kind": "player_death"}])` 提交，成功结果的 `token` 为 `<dead/>`，普通外部事实为 `None`。系统清 MP 和公共 Buff，黑魔清职业 Buff、量谱和计时截止时刻；机工尚无职业清理规则。重置取消尚未结算的旧动作，保留 DoT、GCD、冷却、已有充能和历史，冷却与充能继续倒计时。死亡期间停止自然回蓝；`player_revived` 表示普通复活，可携带 `mp` 指定复活时 MP，未指定则由系统按 `config/system.yaml` 的 `mp_recovery.revival_ratio` 乘最大 MP 后取整，默认比例 0.2；`player_revived_lb3` 表示治疗 LB3 复活，由系统恢复完整最大 MP，不接受 `mp` 覆盖。同刻不能同时提交两种复活事实。两者均重新开启自然回蓝，不恢复死亡已清掉的状态，也不产生额外历史 token。转换器以目标复活保护出现为复活时刻；只有对应死亡区间内存在已完成的治疗 LB3，且该保护时长为 6000ms 时，才提交 LB3 复活，其余保留普通路径。缺少保护时退回死亡后首次自身动作请求；普通复活只在复活同刻有可靠 MP 记录时传入覆盖值。取消未完成请求后，最新状态的前半段保留最后已落实动作的冻结快照，后半段为当前请求状态。宿主同刻先提交外部事件，再提交新动作。转换回放中，同刻且没有复活的死亡在该刻日志旧请求全部提交后执行，场景事实仍先于请求；同刻已有复活时先执行死亡和复活。死亡标记从下一条观测起可见，末条后的死亡只重置状态。转换器已将标记保存到 PT 独立的 `history_markers` 元数据；`build_death_token` 统一装配 token、时间和已落实历史位置，转换层补充首次可见的样本 `step`。训练按该步号读取可见标记前缀，在线回放与 GRPO 使用当前队列实际收到的死亡回执，队列初始化时清空标记。`<dead/>` 通过独立可训练的 FP32 embedding 和死亡角色进入模型，按已落实动作边界插入状态／技能对之间；不占用技能 ID，不改变状态维度或可选动作集合。历史消融快照保留当时可见的标记。
+死亡重置通过 `queue.apply_external_events([{"timestamp": t, "event_kind": "player_death"}])` 提交，成功结果的 `token` 为 `<dead/>`，普通外部事实为 `None`。独立包 `ccg-gcd-ogcd` 处理生死转换、动作中断和死亡标记时序。引擎结算 MP 并清除公共 Buff，黑魔与机工共用职业增益、量谱和计时器的重置逻辑。重置取消尚未结算的旧动作，保留 DoT、GCD、冷却、已有充能和历史，冷却与充能继续倒计时。死亡期间停止自然回蓝；`player_revived` 表示普通复活，可携带 `mp` 指定复活时 MP，未指定则按 `config/system.yaml` 的 `mp_recovery.revival_ratio` 乘最大 MP 后取整，默认比例 0.2；`player_revived_lb3` 表示治疗 LB3 复活，恢复完整最大 MP，不接受 `mp` 覆盖。同刻不能同时提交两种复活事实。两者均重新开启自然回蓝，不恢复死亡已清掉的状态，也不产生额外历史 token。转换器以目标复活保护出现为复活时刻；只有对应死亡区间内存在已完成的治疗 LB3，且该保护时长为 6000ms 时，才提交 LB3 复活，其余保留普通路径。缺少保护时退回死亡后首次自身动作请求；普通复活只在复活同刻有可靠 MP 记录时传入覆盖值。取消未完成请求后，最新状态的前半段保留最后已落实动作的冻结快照，后半段为当前请求状态。宿主同刻先提交外部事件，再提交新动作。转换回放中，同刻且没有复活的死亡在该刻日志旧请求全部提交后执行，场景事实仍先于请求；同刻已有复活时先执行死亡和复活。完整与增量向量观测通过 `context.get("history_markers", ())` 读取该时刻可见的标记。每个标记保存死亡时间和已落实的历史长度。`DeathCursor` 只返回新增标记，转换器按首次看到标记的样本填写步号。末尾没有后续监督时只重置状态。队列初始化清空标记，历史消融直接复用原观测。`<dead/>` 通过独立可训练的 FP32 embedding 和死亡角色进入模型，按已落实动作边界插入状态／技能对之间；不占用技能 ID，不改变状态维度或可选动作集合。历史消融快照保留当时可见的标记。
 
 ## 历史保留
 
@@ -138,7 +149,7 @@ with InProcessEngine("black_mage", capacity=16) as engine:
 
 ## Python 桥接
 
-`packages/ccg-fight-engine-python/` 只装配职业并转换边界值，所有核心执行、锁等待和观测编码均在 PyO3 `detach` 中释放 GIL；独立队列可以并行准备数据。原生扩展返回 `bytes`，Python 通过标准库 `pickle.loads` 批量还原现有 dict/list 契约。编码器只产生基础值指令，输入仅来自当前扩展生成的观测，不读取外部 pickle 文件。Python 容器还原及后续 Python 逻辑仍受 GIL 约束，不能把多线程等同于整条转换流程完全并行。不同原生观测包各自持有独立容器。批量回放只传输增量帧列表，转换层在同场的样本间只读共享已冻结的历史行和场景。
+`packages/ccg-fight-engine-python/` 只装配职业并转换边界值，所有核心执行、锁等待和观测编码均在 PyO3 `detach` 中释放 GIL；独立队列可以并行准备数据。原生扩展返回 `bytes`，Python 通过标准库 `pickle.loads` 批量还原现有 dict/list 契约。编码器只产生基础值指令，输入仅来自当前扩展生成的观测，不读取外部 pickle 文件。Python 容器还原及后续 Python 逻辑仍受 GIL 约束，不能把多线程等同于整条转换流程完全并行。不同原生观测包各自持有独立容器。批量回放的 `windows_only=True` 在独立分支返回每次请求的执行结果和窗口边界。正式回放逐条执行输入的动作并返回增量帧。
 
 原生扩展在编译时嵌入 `config/schema.yaml` 的运行时契约版本；Python 首次使用时惰性导入并核对该版本，拒绝旧构建产物。修改 Rust 或 schema 后运行 `uv sync --locked --reinstall-package fight-engine-native` 并重启已加载扩展的进程。转换的 spawn worker 只导入适配器，通过父进程 RPC 使用共享引擎，不加载原生扩展。
 

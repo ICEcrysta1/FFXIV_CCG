@@ -115,7 +115,7 @@ impl OutputContextBuilder {
                         .model_state
                         .clone()
                         .ok_or_else(|| "history is missing its frozen model state".to_owned())?,
-                    skill: tokens::history_skill_token(entry)?,
+                    skill: tokens::history_skill_token(entry),
                     execution_metrics: BTreeMap::from([
                         (
                             "cumulative_potency".into(),
@@ -142,6 +142,7 @@ impl OutputContextBuilder {
         action_values: &[f64],
         current: &ModelStateSnapshot,
         history: Option<&[Arc<ModelHistoryRow>]>,
+        selectable: impl Fn(usize) -> bool,
     ) -> Result<Value, String> {
         if action_keys.len() != action_values.len() {
             return Err("action output arrays must have matching lengths".into());
@@ -195,12 +196,13 @@ impl OutputContextBuilder {
         );
         let legal = action_keys
             .iter()
-            .map(|key| {
+            .enumerate()
+            .map(|(index, key)| {
                 current
                     .request_state
                     .skill_state
                     .get(key)
-                    .map(|skill| skill.available)
+                    .map(|skill| skill.available && selectable(index))
                     .ok_or_else(|| format!("frozen skill state is missing {key}"))
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -261,15 +263,9 @@ impl StateContextBuilder {
     pub fn build(&self, state: &CombatState) -> Result<StateContext, String> {
         let now = state.time();
         let current_gcd = self.job.current_gcd_duration(state)?;
-        let gcd_units = |seconds: f64| {
-            if current_gcd <= 0.0 {
-                0.0
-            } else {
-                seconds / current_gcd
-            }
-        };
-        let gcd_remaining = state.gcd_remaining();
-        let weave_window = state.weave_window_remaining();
+        let gcd_units = |seconds| ccg_gcd_ogcd::gcd_units(seconds, current_gcd);
+        let gcd_remaining = state.window.gcd_remaining(state.time());
+        let weave_window = state.window.weave_window_remaining(state.time());
         let next_untargetable = state.next_downtime_eta();
         let downtime_remaining = state.downtime_remaining();
         let player = PlayerContext {
@@ -281,16 +277,14 @@ impl StateContextBuilder {
             } else {
                 f64::from(state.mp) / f64::from(state.max_mp)
             },
-            gcd_index: state.gcd_index,
+            gcd_index: state.window.gcd_index(),
             current_gcd_seconds: current_gcd,
             fight_remaining_seconds: state.fight_remaining(),
             gcd_remaining_seconds: gcd_remaining,
-            cast_remaining_seconds: state.cast_remaining(),
+            cast_remaining_seconds: state.window.cast_remaining(state.time()),
             gcd_remaining_gcds: gcd_units(gcd_remaining),
             weave_window_seconds: weave_window,
             weave_window_gcds: gcd_units(weave_window),
-            ogcd_window_seconds: weave_window,
-            ogcd_window_gcds: gcd_units(weave_window),
             boss_targetable: state.boss_targetable(),
             next_untargetable_in_seconds: next_untargetable,
             next_untargetable_in_gcds: next_untargetable.map(gcd_units),

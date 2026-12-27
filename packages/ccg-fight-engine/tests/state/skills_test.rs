@@ -28,13 +28,13 @@ fn registered_skill_states_expand_automatically_and_keep_charges_when_unavailabl
     for (moving, mp) in [(true, 10000), (false, 0)] {
         state.is_moving = moving;
         state.mp = mp;
-        let frame = rules.capture_model_frame(&state, false).unwrap();
+        let frame = rules.capture_model_frame(&state).unwrap();
         let cast = &frame.skill_state["cast"];
         assert!(!cast.available);
         assert_eq!(cast.current_charges, 1);
         assert_eq!(cast.next_cooldown_seconds, 0.0);
     }
-    let current = rules.capture_model_state(&state, false).unwrap();
+    let current = rules.capture_model_state(&state).unwrap();
     assert!(
         current
             .request_state
@@ -91,9 +91,7 @@ fn skill_states_freeze_each_snapshot_and_survive_charge_recovery_and_restore() {
     let baseline = observations();
     let rules = rules(&baseline, None);
     let mut simulator = Simulator::new(rules, 0.0, None).unwrap();
-    let initial = simulator
-        .capture_model_state(&simulator.get_state())
-        .unwrap();
+    let initial = simulator.capture_model_state().unwrap();
     assert_eq!(
         initial.request_state.skill_state["charge"].current_charges,
         2
@@ -105,6 +103,7 @@ fn skill_states_freeze_each_snapshot_and_survive_charge_recovery_and_restore() {
                     timestamp: 0.0,
                     skill_key: "charge".into(),
                 },
+                None,
                 None
             )
             .unwrap()
@@ -119,12 +118,13 @@ fn skill_states_freeze_each_snapshot_and_survive_charge_recovery_and_restore() {
                     timestamp: 0.0,
                     skill_key: "charge".into(),
                 },
+                None,
                 None
             )
             .unwrap()
             .accepted
     );
-    let empty = depleted.capture_model_state(&depleted.get_state()).unwrap();
+    let empty = depleted.capture_model_state().unwrap();
     assert_eq!(empty.request_state.skill_state["charge"].current_charges, 0);
     assert!(!empty.request_state.skill_state["charge"].available);
     assert_eq!(
@@ -132,9 +132,7 @@ fn skill_states_freeze_each_snapshot_and_survive_charge_recovery_and_restore() {
         3.0
     );
     simulator.advance_to(1.234567891).unwrap();
-    let current = simulator
-        .capture_model_state(&simulator.get_state())
-        .unwrap();
+    let current = simulator.capture_model_state().unwrap();
     let previous = &current.previous_action_after.skill_state["charge"];
     let request = &current.request_state.skill_state["charge"];
     assert_eq!(previous.current_charges, 1);
@@ -142,9 +140,7 @@ fn skill_states_freeze_each_snapshot_and_survive_charge_recovery_and_restore() {
     assert_eq!(request.current_charges, 1);
     assert_eq!(request.next_cooldown_seconds, 3.0 - 1.234567891);
     simulator.advance_to(3.0).unwrap();
-    let recovered = simulator
-        .capture_model_state(&simulator.get_state())
-        .unwrap();
+    let recovered = simulator.capture_model_state().unwrap();
     assert_eq!(
         recovered.request_state.skill_state["charge"].current_charges,
         2
@@ -170,9 +166,7 @@ fn skill_states_freeze_each_snapshot_and_survive_charge_recovery_and_restore() {
         current.previous_action_after
     );
     simulator.restore_snapshot(&saved).unwrap();
-    let restored = simulator
-        .capture_model_state(&simulator.get_state())
-        .unwrap();
+    let restored = simulator.capture_model_state().unwrap();
     assert_eq!(restored.request_state.skill_state["charge"], *previous);
     assert_eq!(
         restored.previous_action_after,

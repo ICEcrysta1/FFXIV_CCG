@@ -28,7 +28,8 @@ contracts:
   # 19：外部事实新增死亡、普通/LB3 复活及 MP 覆盖，结果新增死亡 token 与历史游标。
   # 20：独立技能状态注册表自动展开可用性、当前充能数与下一层恢复时间；模型状态移除 mp_ratio。
   # 21：Python 原生队列新增 observe_vector_delta_at，按游标返回新增动作与状态历史。
-  sidecar_contract_version: 21
+  # 22：日志回放与在线策略共用 GCD/oGCD 决策时钟，区分决策与请求，提交回执携带实际技能类型。
+  sidecar_contract_version: 22
   scene_context_absolute_mode: "absolute_from_fight_scene_context"
   scene_context_keys:
     targetable: "targetable_window_context"

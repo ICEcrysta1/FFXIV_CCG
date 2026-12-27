@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ccg_config.project import PROJECT_ROOT
@@ -14,36 +14,6 @@ DEFAULT_DOWNTIME_GAP_SECONDS = 6.0
 CONVERT_CONFIG_ROOT = PROJECT_ROOT / "config" / "convert_fflogs"
 CONVERT_DEFAULT_CONFIG_PATH = CONVERT_CONFIG_ROOT / "default.yaml"
 CONVERT_JOB_CONFIG_DIR = CONVERT_CONFIG_ROOT / "jobs"
-CONVERT_ACTION_QUALITY_CONFIG_DIR = CONVERT_CONFIG_ROOT / "action_quality"
-
-
-def load_action_quality_skill_policy(job_tag: str) -> frozenset[str]:
-    """读取职业级建议准入开关；新建议默认不进入技能标签。"""
-    path = CONVERT_ACTION_QUALITY_CONFIG_DIR / f"{job_tag}.yaml"
-    payload = read_yaml(path, description="action quality conversion policy")
-    if payload.get("job") != job_tag:
-        raise ValueError(f"{path}: job must be {job_tag!r}")
-    section = _require_mapping(payload, "action_quality", source=str(path))
-    switches = _require_mapping(section, "skill_label_enabled", source=str(path))
-    suggestions = _require_mapping(switches, "fight_suggestions", source=str(path))
-    enabled: set[str] = set()
-    seen: set[str] = set()
-    for group, entries in suggestions.items():
-        if not isinstance(entries, dict):
-            raise TypeError(f"{path}: fight_suggestions.{group} must be a mapping")
-        for key, value in entries.items():
-            if not isinstance(key, str) or not isinstance(value, bool) or key in seen:
-                raise ValueError(f"{path}: duplicate or non-boolean suggestion switch {key!r}")
-            seen.add(key)
-            if value:
-                enabled.add(key)
-    for group in ("cycle_errors", "event_labels"):
-        for key, value in _require_mapping(switches, group, source=str(path)).items():
-            if not isinstance(key, str) or not isinstance(value, bool):
-                raise TypeError(f"{path}: {group}.{key} must be boolean")
-            if value:
-                raise ValueError(f"{path}: {group}.{key} has no skill attribution support")
-    return frozenset(enabled)
 
 
 @dataclass(frozen=True)
@@ -136,17 +106,9 @@ def load_convert_fflogs_job_config(
             f"convert_fflogs job config key mismatch: expected {job_tag!r}, got {configured_job_tag!r}"
         )
     overrides = _require_mapping(payload, "gcd_detection", source=str(job_path))
-    defaults = default_config.gcd_detection_defaults
-    merged = {
-        "fallback_seconds": defaults.fallback_seconds,
-        "min_probe_casts": defaults.min_probe_casts,
-        "min_gap_samples": defaults.min_gap_samples,
-        "histogram_lower_ms": defaults.histogram_lower_ms,
-        "histogram_upper_ms": defaults.histogram_upper_ms,
-        "histogram_bin_width_ms": defaults.histogram_bin_width_ms,
-        **overrides,
-    }
-    gcd_detection = _build_gcd_detection_config(merged, source=str(job_path))
+    gcd_detection = _build_gcd_detection_config(
+        {**asdict(default_config.gcd_detection_defaults), **overrides}, source=str(job_path),
+    )
     if gcd_detection.probe_skill_game_id <= 0:
         raise ValueError(f"{job_path}: gcd_detection.probe_skill_game_id must be > 0")
     return ConvertFflogsJobConfig(

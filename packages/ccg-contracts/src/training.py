@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .optimizer import OptimizerConfig
@@ -9,16 +10,6 @@ from .policy import PolicyRunConfig
 from .precision import PRECISION_FLOAT32
 from .repetition import RepetitionConfig
 from .tensorboard import TensorBoardConfig
-
-
-@dataclass(frozen=True)
-class ActionQualityLossConfig:
-    """按日志排名衰减错误动作的正向学习权重。"""
-
-    enabled: bool = False
-    scale: float = 0.6
-    exponent: float = 4.0
-    severity_weights: tuple[float, float, float] = (0.25, 0.5, 1.0)
 
 
 @dataclass(frozen=True)
@@ -38,6 +29,10 @@ class ValuePreferenceConfig:
     enabled: bool = False
     loss_weight: float = 0.05
     margin_scale: float = 0.25
+
+    @property
+    def effective_weight(self) -> float:
+        return self.loss_weight if self.enabled else 0.0
 
 
 @dataclass(frozen=True)
@@ -85,7 +80,6 @@ class RunConfig(PolicyRunConfig):
     persistent_workers: bool = True
     pin_memory: bool = True
     repetition: RepetitionConfig = field(default_factory=RepetitionConfig)
-    action_quality_loss: ActionQualityLossConfig = field(default_factory=ActionQualityLossConfig)
     value_preference: ValuePreferenceConfig = ValuePreferenceConfig()
     mtp: MTPConfig = MTPConfig()
     pps: PpsConfig = PpsConfig()
@@ -96,3 +90,11 @@ class RunConfig(PolicyRunConfig):
     def parameter_precision(self) -> str:
         """主干和输出头的参数精度与前向 autocast 精度分别保存。"""
         return PRECISION_FLOAT32 if self.fp32_gradients else self.precision
+
+
+def parse_validation_files(training: Mapping[str, object]) -> int:
+    """转换与 BC 共用验证集配额。"""
+    validation_files = training.get("validation_files", RunConfig.validation_files)
+    if isinstance(validation_files, bool) or not isinstance(validation_files, int) or validation_files < 1:
+        raise ValueError(f"training.validation_files must be a positive integer, got {validation_files!r}")
+    return validation_files

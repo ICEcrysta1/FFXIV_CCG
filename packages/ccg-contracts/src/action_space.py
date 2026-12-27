@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ccg_contracts.game import ActionKind, load_project_config
-from ccg_contracts.policy_actions import load_policy_actions
 
 from .skill_vocab import SkillVocab
 
@@ -29,7 +28,14 @@ class ActionSpace:
 
     @classmethod
     def from_job_tag(cls, job_tag: str) -> ActionSpace:
-        return cls.from_config(load_project_config(job_tag=job_tag))
+        return cls.from_job_tag_with_vocab(job_tag)[0]
+
+    @classmethod
+    def from_job_tag_with_vocab(cls, job_tag: str) -> tuple[ActionSpace, SkillVocab]:
+        """从同一份职业配置构建输入词表和对应的输出动作。"""
+        project = load_project_config(job_tag=job_tag)
+        vocab = SkillVocab.build_from_config(project)
+        return cls.from_config(project, skill_vocab=vocab), vocab
 
     @classmethod
     def from_config(cls, project_config, *, skill_vocab: SkillVocab | None = None) -> ActionSpace:
@@ -42,7 +48,7 @@ class ActionSpace:
                     raise ValueError(f"duplicate output action key: {skill.key}")
                 raw_ids[skill.key] = skill.game_id
                 gcd_flags[skill.key] = skill.kind == ActionKind.GCD
-        for action in load_policy_actions():
+        for action in project_config.policy_actions:
             if action.key in raw_ids:
                 raise ValueError(f"duplicate output action key: {action.key}")
             raw_ids[action.key] = action.raw_id

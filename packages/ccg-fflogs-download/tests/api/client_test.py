@@ -8,7 +8,7 @@ from ccg_fflogs_download.api.client import FFLogsV2Client
 from ccg_fflogs_download.contracts.report import FightInfo, ReportMeta
 
 
-def test_report_metadata_fetches_fight_players_in_one_query(monkeypatch):
+def test_fight_players_only_fetches_player_details(monkeypatch):
     client = FFLogsV2Client("id", "secret")
     queries = []
 
@@ -19,18 +19,15 @@ def test_report_metadata_fetches_fight_players_in_one_query(monkeypatch):
         }}}}
 
     monkeypatch.setattr(client, "query", fake_query)
-    monkeypatch.setattr(
-        api_client, "_adapt_report_metadata", lambda code, report: ReportMeta(code),
-    )
-    meta = client.get_report_fights("ABC123", player_fight_id=33)
+    players = client._get_fight_players("ABC123", 33)
 
     assert len(queries) == 1
     assert "playerDetails(fightIDs: [33])" in queries[0]
-    assert "region { compactName }" in queries[0]
-    assert meta.players == [{"id": 7, "name": "Player"}]
+    assert "masterData" not in queries[0]
+    assert players == [{"id": 7, "name": "Player"}]
 
 
-def test_report_metadata_without_player_fight_keeps_single_download_shape(monkeypatch):
+def test_report_metadata_omits_player_details(monkeypatch):
     client = FFLogsV2Client("id", "secret")
     queries = []
     monkeypatch.setattr(client, "query", lambda gql: queries.append(gql) or {
@@ -40,14 +37,15 @@ def test_report_metadata_without_player_fight_keeps_single_download_shape(monkey
         api_client, "_adapt_report_metadata", lambda code, report: ReportMeta(code),
     )
 
-    assert client.get_report_fights("ABC123").players == []
+    assert client.get_report_fights("ABC123").code == "ABC123"
+    assert "region { compactName }" in queries[0]
     assert "playerDetails" not in queries[0]
 
 
-def test_report_metadata_rejects_invalid_player_fight_id():
+def test_fight_players_rejects_invalid_fight_id():
     client = FFLogsV2Client("id", "secret")
-    with pytest.raises(ValueError, match="player_fight_id"):
-        client.get_report_fights("ABC123", player_fight_id="33) injected")
+    with pytest.raises(ValueError, match="fight_id"):
+        client._get_fight_players("ABC123", "33) injected")
 
 
 def test_http_session_is_reused_and_closed(monkeypatch):

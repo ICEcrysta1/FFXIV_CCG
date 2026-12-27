@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
+import math
+import pickle
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from itertools import accumulate, pairwise
 from pathlib import Path
 
+from ccg_config.json_br import JSON_BROTLI_SUFFIX
 from ccg_config.versions import (
     CACHE_FORMAT,
     COLUMN_SHARD_LAYOUT,
@@ -25,11 +27,12 @@ from ccg_contracts.context_fields import (
     tensor_dimensions,
 )
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.game import decision_timing
+from ccg_contracts.policy import PolicyRunConfig
 from ccg_contracts.schema import (
-    SceneWindowSchema,
-    StateFeatureGroup,
     TrainingSchema,
     read_history_markers,
+    visible_history_markers,
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.serialization import safe_torch_load
@@ -39,21 +42,16 @@ from ..encoding.normalizer import Normalizer
 
 logger = logging.getLogger(__name__)
 
-# 已有清单将这三个类的原始全名写入了 pickle，新清单只保存字典。
-MANIFEST_SCHEMA_GLOBALS = tuple(
-    (cls, f"common.policy.data.schema.{cls.__name__}")
-    for cls in (SceneWindowSchema, StateFeatureGroup, TrainingSchema)
-)
-DEFAULT_CACHE_SHARD_SIZE = 512
-DEFAULT_CACHE_MAX_SHARDS = 8
+DEFAULT_CACHE_SHARD_SIZE = PolicyRunConfig.compiled_cache_shard_size
+DEFAULT_CACHE_MAX_SHARDS = PolicyRunConfig.compiled_cache_max_shards
 _TENSOR_COLUMNS = ("action_values", "action_legal_mask", *(field.name for field in CURRENT_STATE_RAW_FIELDS))
 _SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action_key", "raw_event_index")
 
 
 def _pack_scalars(rows, names):
+    """纯数值列按 Python 原始精度保存，含 None 的列保留每行的原始类型。"""
     from ccg_kernels.pytorch.backend import torch
 
-    """纯数值列按 Python 原始精度保存，含 None 的列保留每行的原始类型。"""
     columns = {}
     for name in names:
         values = [row[name] for row in rows]
@@ -69,8 +67,7 @@ def pack_compiled_shard(samples: list[dict[str, object]], *, shard_index: int) -
     """把一片样本写成连续列，避免逐行序列化大量张量视图。"""
     if not samples:
         raise ValueError("compiled cache sample batches must not be empty")
-    expected = {*_TENSOR_COLUMNS, *_SCALAR_COLUMNS, "action_keys", "metadata", "scene_vectors",
-                "scene_types", "quality_labels", "quality_label_levels"}
+    expected = {*_TENSOR_COLUMNS, *_SCALAR_COLUMNS, "action_keys", "metadata", "scene_vectors", "scene_types"}
     if any(sample.keys() != expected for sample in samples):
         raise ValueError("compiled sample fields do not match the column layout")
     from ccg_kernels.pytorch.backend import torch
@@ -82,10 +79,9 @@ def pack_compiled_shard(samples: list[dict[str, object]], *, shard_index: int) -
         raise ValueError("compiled sample output action order mismatch")
     if any(row.keys() != metadata[0].keys() for row in metadata):
         raise ValueError("compiled metadata fields must agree within a shard")
-    for name in (*_TENSOR_COLUMNS, "scene_vectors", "scene_types", "quality_label_levels"):
+    for name in (*_TENSOR_COLUMNS, "scene_vectors", "scene_types"):
         if any(sample[name].dtype != first[name].dtype for sample in samples):
             raise ValueError(f"compiled sample {name} has mixed dtypes")
-    levels = [sample["quality_label_levels"] for sample in samples]
     payload = {
         "cache_format": CACHE_FORMAT,
         "shard_layout": COLUMN_SHARD_LAYOUT,
@@ -94,9 +90,6 @@ def pack_compiled_shard(samples: list[dict[str, object]], *, shard_index: int) -
         "columns": {name: torch.stack([sample[name] for sample in samples]) for name in _TENSOR_COLUMNS},
         "fields": _pack_scalars(samples, _SCALAR_COLUMNS),
         "metadata": _pack_scalars(metadata, metadata[0]),
-        "quality_labels": {i: row["quality_labels"] for i, row in enumerate(samples) if row["quality_labels"]},
-        "quality_label_levels": torch.cat(levels),
-        "quality_offsets": list(accumulate((value.numel() for value in levels), initial=0)),
     }
     scenes = [sample["scene_vectors"] for sample in samples]
     types = [sample["scene_types"] for sample in samples]
@@ -145,8 +138,6 @@ class _CompiledShard:
 
     def __getitem__(self, index: int):
         row = self.decisions[index]
-        if not self.inputs:
-            return row
         return {**row, **{key: values[index] for key, values in self.inputs.items()}}
 
 
@@ -178,10 +169,6 @@ class CompiledShardCache:
                 self._items.popitem(last=False)
             return loaded
 
-    def clear(self) -> None:
-        with self._lock:
-            self._items.clear()
-
     def __len__(self) -> int:
         with self._lock:
             return len(self._items)
@@ -209,12 +196,10 @@ class CompiledCacheReader:
     ):
         if not is_compiled_cache(payload):
             raise ValueError("unsupported compiled cache format")
-        self._cache_path = Path(cache_path)
         self._shard_cache = shard_cache
-        # 清单可在原路径重建。分片按读取实例隔离，避免命中旧清单留下的同名分片。
-        self._shard_cache_id = object()
-        schema = payload["schema"]
-        self._schema = TrainingSchema.from_dict(asdict(schema) if isinstance(schema, TrainingSchema) else schema)
+        # 清单可在原路径重建，分片和历史库都按读取实例隔离。
+        self.history_bank_id = object()
+        self._schema = TrainingSchema.from_dict(payload["schema"])
         self._job_tag = str(payload["job_tag"])
         self._fight_id = str(payload.get("fight_id", ""))
         self._num_samples = int(payload["num_samples"])
@@ -222,8 +207,6 @@ class CompiledCacheReader:
             raise ValueError("compiled cache num_samples must be >= 0")
         self._num_actions = int(payload["num_actions"])
         self._skill_feature_names = tuple(payload["skill_feature_names"])
-        if "time_seconds" in self._skill_feature_names:
-            raise ValueError("compiled cache contains removed skill time_seconds feature")
         self._action_keys = tuple(payload["action_keys"])
         self._action_to_vocab_id = tuple(int(value) for value in payload["action_to_vocab_id"])
         self._action_is_gcd = tuple(payload["action_is_gcd"])
@@ -240,9 +223,8 @@ class CompiledCacheReader:
         self._state_layout.assert_matches_data_spec(self._data_spec)
         self._vocab_signature = tuple(payload.get("vocab_signature", ()))
         self._shard_size = int(payload["shard_size"])
-        self._history_bank_id = str(
-            payload.get("history_bank_id", self._cache_path.resolve())
-        )
+        if self._shard_size < 1 or len(payload["shard_files"]) != math.ceil(self._num_samples / self._shard_size):
+            raise ValueError("compiled cache shard count does not match sample count")
         history_bank = payload["history_bank"]
         if not isinstance(history_bank, dict):
             raise TypeError("compiled cache history_bank must be a mapping")
@@ -255,6 +237,7 @@ class CompiledCacheReader:
         if not all(isinstance(action_key, str) for action_key in action_keys):
             raise ValueError("compiled cache history_bank action_keys must contain strings")
         bank_size = len(action_keys)
+        self._timeline = payload["timeline"]
         max_bank_size = max(1, self._num_samples)
         if not 1 <= bank_size <= max_bank_size:
             raise ValueError(
@@ -275,6 +258,8 @@ class CompiledCacheReader:
                 )
             if field.shape[spec.sequence_axis] != bank_size:
                 raise ValueError(f"compiled cache history_bank field length mismatch: {key}")
+            if key in ("skill_potencies", "cumulative_dot_potencies") and field.dtype != torch.float32:
+                raise ValueError(f"compiled cache history_bank {key} must use FP32")
             if key == "skill_features":
                 # 旧低精度技能 bank 交给上层重编译，不能在读取时转型掩盖精度损失。
                 validate_tensor(spec, field, dimensions, stage="cache")
@@ -292,10 +277,7 @@ class CompiledCacheReader:
         if action_keys[0] != "":
             raise ValueError("compiled cache history_bank must start with an empty sentinel row")
         self._history_bank = history_bank
-        self._shard_paths = tuple(
-            self._cache_path.parent / str(relative_path)
-            for relative_path in payload["shard_files"]
-        )
+        self._shard_paths = tuple(cache_path.parent / name for name in payload["shard_files"])
         self._history_markers = read_history_markers(
             payload["history_markers"], num_samples=self._num_samples,
         )
@@ -341,6 +323,17 @@ class CompiledCacheReader:
         """返回 manifest 引用的分片，供调用方监测文件失效。"""
         return self._shard_paths
 
+    def has_readable_shards(self) -> bool:
+        """逐片验证列式数据，避免在预检时还原所有样本或占用训练 LRU。"""
+        for index, path in enumerate(self._shard_paths):
+            try:
+                self._load_shard(index)
+            except (OSError, RuntimeError, ValueError, TypeError, LookupError,
+                    EOFError, pickle.UnpicklingError) as error:
+                logger.warning("缓存分片不可读取 %s: %s", path, error)
+                return False
+        return True
+
     @property
     def skill_feature_names(self) -> tuple[str, ...]:
         return self._skill_feature_names
@@ -354,25 +347,18 @@ class CompiledCacheReader:
         """返回 source 级历史 bank；调用方只读，不得原地修改其 tensor。"""
         return self._history_bank
 
-    @property
-    def history_bank_id(self) -> str:
-        """返回 source bank 的稳定身份标识，供 batch 合并去重。"""
-        return self._history_bank_id
-
     def step_metadata(self, sample_idx: int) -> dict[str, object]:
         sample = self.sample(sample_idx)
-        metadata = sample.get("metadata", {})
-        if not isinstance(metadata, dict):
-            metadata = {}
+        metadata = sample["metadata"]
         return {
             "fight_id": self.fight_id,
             "job_tag": self.job_tag,
-            "step": int(metadata.get("step", 0)),
-            "source_step": int(metadata.get("source_step", metadata.get("step", 0))),
-            "time_offset": float(metadata.get("time_offset", 0.0)),
+            "step": metadata["step"],
+            "source_step": metadata["source_step"],
+            "time_offset": metadata["time_offset"],
+            "request_time_offset": metadata["request_time_offset"],
             "percentile": metadata.get("percentile"),
             "percentile_bucket": metadata.get("percentile_bucket"),
-            "quality_label_status": metadata.get("quality_label_status", "unannotated"),
         }
 
     def history_markers(self, sample_idx: int, *, sample=None) -> tuple[dict[str, object], ...]:
@@ -381,20 +367,30 @@ class CompiledCacheReader:
             sample = self.sample(sample_idx)
         elif not 0 <= sample_idx < self._num_samples:
             raise IndexError(f"compiled sample index out of range: {sample_idx}")
-        markers = tuple(dict(marker) for marker in self._history_markers if marker["step"] <= sample_idx + 1)
-        if markers and (sample.get("metadata", {}).get("step") != sample_idx + 1
-                        or markers[-1]["after_history_length"] > sample["history_end"] - 1):
-            raise ValueError("history marker must reference the sample history prefix")
-        return markers
+        return visible_history_markers(
+            self._history_markers, sample_idx,
+            step=sample["metadata"].get("step"), history_length=sample["history_end"] - 1,
+        )
+
+    @property
+    def base_gcd(self) -> float:
+        value = self._timeline.get("base_gcd")
+        if type(value) is not float or not math.isfinite(value) or value <= 0.0:
+            raise ValueError("validation PPS requires a positive FP64 base GCD in the cache timeline")
+        return value
 
     def scene_tokens(self, sample_idx: int, *, float_dtype, int_dtype):
         from ccg_kernels.pytorch.backend import torch
 
         sample = self.sample(sample_idx)
-        return (
-            torch.as_tensor(sample["scene_vectors"], dtype=float_dtype),
-            torch.as_tensor(sample["scene_types"], dtype=int_dtype),
-        )
+        values = sample["scene_vectors"]
+        if float_dtype == torch.float64:
+            timeline = self._timeline.get("scene")
+            if (not isinstance(timeline, torch.Tensor) or timeline.dtype != torch.float64
+                    or timeline.shape != values.shape or not timeline.float().equal(values)):
+                raise ValueError("invalid FP64 scene timeline, recompile raw source")
+            values = timeline
+        return values.to(dtype=float_dtype), sample["scene_types"].to(dtype=int_dtype)
 
     def sample(self, sample_idx: int) -> dict[str, object]:
         if not 0 <= sample_idx < self._num_samples:
@@ -410,7 +406,7 @@ class CompiledCacheReader:
             if marker["step"] > start:
                 stop = min(stop, marker["step"] - 1)
                 break
-        labels = [self.sample(i)["label_index"] for i in range(start, stop)]
+        labels = [row["label_index"] for row in self.decision_rows(start, stop)]
         return labels + [-100] * (depth - len(labels))
 
     def samples(self, sample_indices: Sequence[int]) -> list[dict[str, object]]:
@@ -433,17 +429,22 @@ class CompiledCacheReader:
         return [loaded_shards[shard_index][offset] for shard_index, offset in offsets]
 
     def decision_rows(self, start: int, stop: int) -> list[dict[str, object]]:
-        """读取同片连续决策的监督字段，不还原中间位置的输入张量。"""
-        shard_index, offset = divmod(start, self._shard_size)
-        if not 0 <= start < stop <= min(self.num_samples, (shard_index + 1) * self._shard_size):
-            raise ValueError("supervision window must stay within one shard")
-        return self._get_shard(shard_index).decisions[offset:offset + stop - start]
+        """按整场决策序号读取监督字段，窗口可以跨存储分片。"""
+        if not 0 <= start <= stop <= self.num_samples:
+            raise ValueError("supervision window must stay within one source")
+        rows = []
+        while start < stop:
+            shard_index, offset = divmod(start, self._shard_size)
+            count = min(stop - start, self._shard_size - offset)
+            rows.extend(self._get_shard(shard_index).decisions[offset:offset + count])
+            start += count
+        return rows
 
     def has_aligned_history(self, shard_index: int) -> bool:
         """整列检查常规连续历史；排队、逐行场景或死亡边界交由逐决策规划。"""
         shard = self._get_shard(shard_index)
         inputs, rows = shard.inputs, shard.decisions
-        if self._history_markers or not inputs or isinstance(inputs["scene_types"], tuple):
+        if self._history_markers or isinstance(inputs["scene_types"], tuple):
             return False
         if any(not inputs[key][1:].equal(inputs[key][:-1]) for key in ("scene_types", "scene_vectors")):
             return False
@@ -460,31 +461,25 @@ class CompiledCacheReader:
 
     def _get_shard(self, shard_index: int) -> _CompiledShard:
         return self._shard_cache.get(
-            (self._shard_cache_id, shard_index),
+            (self.history_bank_id, shard_index),
             lambda shard_index=shard_index: self._load_shard(shard_index),
         )
 
     def _load_shard(self, shard_index: int) -> _CompiledShard:
         shard_path = self._shard_paths[shard_index]
         payload = safe_torch_load(shard_path, mmap=True)
-        return self._decode_shard(payload, shard_index)
+        return self.decode_shard(payload, shard_index)
 
-    def decode_shard(self, payload, shard_index: int) -> list[dict[str, object]]:
-        return list(self._decode_shard(payload, shard_index))
-
-    def _decode_shard(self, payload, shard_index: int) -> _CompiledShard:
-        """在读取边界校验两种分片布局，向调用方保持相同的逐样本接口。"""
+    def decode_shard(self, payload, shard_index: int) -> _CompiledShard:
+        """校验列式分片及每行的历史引用和动作监督。"""
         if not is_compiled_cache(payload):
             raise ValueError("invalid compiled cache shard")
         count = min(self._shard_size, self._num_samples - shard_index * self._shard_size)
         if shard_index < 0 or count <= 0:
             raise ValueError("compiled cache shard index out of range")
-        if "shard_layout" in payload:
-            if payload["shard_layout"] != COLUMN_SHARD_LAYOUT or payload.get("shard_index") != shard_index:
-                raise ValueError("invalid compiled cache shard layout or index")
-            shard = self._decode_columns(payload, count)
-        else:
-            shard = _CompiledShard(self._decode_rows(payload, count), {})
+        if payload.get("shard_layout") != COLUMN_SHARD_LAYOUT or payload.get("shard_index") != shard_index:
+            raise ValueError("invalid compiled cache shard layout or index")
+        shard = self._decode_columns(payload, count)
         for sample in shard.decisions:
             end, length = sample.get("history_end"), sample.get("history_length")
             if type(end) is not int or type(length) is not int or not 1 <= end <= len(self._history_bank["action_keys"]) or not 0 <= length <= end - 1:
@@ -492,6 +487,8 @@ class CompiledCacheReader:
             index = sample.get("label_index")
             if type(index) is not int or not 0 <= index < self.num_actions or sample.get("label_action_key") != self.action_keys[index]:
                 raise ValueError("compiled sample label must match its fixed output action index")
+        if shard_index == len(self._shard_paths) - 1 and shard.decisions[-1]["history_end"] != len(self._history_bank["action_keys"]):
+            raise ValueError("compiled history bank does not end at the last observation")
         return shard
 
     def _validate_scene(self, scene, types):
@@ -502,40 +499,29 @@ class CompiledCacheReader:
         if not isinstance(types, torch.Tensor) or types.shape != (scene.shape[0],) or types.dtype not in (torch.int32, torch.int64):
             raise ValueError("compiled sample scene_types shape or dtype mismatch")
 
-    def _validate_tensors(self, columns, *, count=None):
+    def _validate_tensors(self, columns, *, count):
         from ccg_kernels.pytorch.backend import torch
         from ccg_kernels.pytorch.fields import validate_tensor
 
         dimensions = tensor_dimensions(self._data_spec, batch=count)
         for spec in CURRENT_STATE_RAW_FIELDS:
             value = columns.get(spec.name)
-            validate_tensor(spec, value, dimensions, stage="cache" if count is None else "raw")
+            validate_tensor(spec, value, dimensions, stage="raw")
             if spec.dtype == "float32" and not bool(torch.isfinite(value).all()):
                 raise ValueError(f"compiled sample {spec.name} must have dtype {torch.float32} and finite values")
         if bool(columns["current_state_null_mask"][..., self._request_time_index].any()):
             raise ValueError("compiled sample request_state.time_seconds must be known")
-        shape = (self.num_actions,) if count is None else (count, self.num_actions)
+        shape = (count, self.num_actions)
         for key in ("action_values", "action_legal_mask"):
             value = columns.get(key)
             if not isinstance(value, torch.Tensor) or value.shape != shape:
                 raise ValueError(f"compiled sample {key} shape mismatch")
-
-    def _decode_rows(self, payload, count):
-        samples = payload.get("samples")
-        if not isinstance(samples, list):
-            raise TypeError("compiled cache shard samples must be a list")
-        if len(samples) != count:
-            raise ValueError("compiled cache shard sample count mismatch")
-        for sample in samples:
-            if not isinstance(sample, dict) or tuple(sample.get("action_keys", ())) != self.action_keys:
-                raise ValueError("compiled sample output action order mismatch")
-            self._validate_tensors(sample)
-            self._validate_scene(sample.get("scene_vectors"), sample.get("scene_types"))
-        return samples
+        if columns["action_values"].dtype != torch.float32 or columns["action_legal_mask"].dtype != torch.bool:
+            raise ValueError("compiled actions require FP32 values and boolean masks")
+        if not bool(torch.isfinite(columns["action_values"]).all()):
+            raise ValueError("compiled action_values must be finite")
 
     def _decode_columns(self, payload, count):
-        from ccg_kernels.pytorch.backend import torch
-
         if tuple(payload.get("action_keys", ())) != self.action_keys:
             raise ValueError("compiled sample output action order mismatch")
         columns = payload.get("columns")
@@ -562,18 +548,6 @@ class CompiledCacheReader:
             # 还原后各行场景必须互不影响，不能向调用方返回共享存储的 expand 视图。
             inputs["scene_vectors"] = scene.repeat(count, 1, 1)
             inputs["scene_types"] = types.repeat(count, 1)
-        levels = payload.get("quality_label_levels")
-        if (not isinstance(levels, torch.Tensor) or levels.ndim != 1 or levels.dtype not in (torch.int32, torch.int64)
-                or bool(((levels < 1) | (levels > 3)).any())):
-            raise ValueError("invalid compiled shard quality levels")
-        lengths = _column_lengths(payload.get("quality_offsets"), count, levels.numel())
-        labels = payload.get("quality_labels")
-        if (not isinstance(labels, dict) or any(type(i) is not int or not 0 <= i < count for i in labels)
-                or any(not isinstance(value, list) for value in labels.values())
-                or any(len(labels.get(i, ())) != size for i, size in enumerate(lengths))):
-            raise ValueError("invalid compiled shard quality labels")
-        fields["quality_label_levels"] = levels.split(lengths)
-        fields["quality_labels"] = [labels.get(i, []) for i in range(count)]
         fields["metadata"] = [dict(zip(metadata, row, strict=True)) for row in zip(*metadata.values(), strict=True)]
         fields.update({key: value.unbind() for key, value in columns.items() if key not in inputs})
         decisions = [dict(zip(fields, row, strict=True), action_keys=list(self.action_keys))
@@ -582,17 +556,10 @@ class CompiledCacheReader:
 
 
 def cache_path_for_source(cache_dir: Path, source_path: Path) -> Path:
-    """复用数据阶段布局，生成保留副本/区间且不冲突的 manifest 路径。"""
+    """按 raw 下的相对目录和文件名定位清单，允许整体搬迁。"""
     output_path = map_dataset_output_path(source_path, output_root=cache_dir)
-    return output_path.with_name(_cache_filename_for_source(source_path))
-
-
-def _cache_filename_for_source(source_path: Path) -> str:
-    """保留现有缓存文件身份，目录布局不参与编译签名。"""
-    source_key = str(source_path.resolve()).lower().encode("utf-8")
-    digest = hashlib.sha1(source_key).hexdigest()[:12]
-    source_name = source_path.name.removesuffix(".json.br")
-    return f"{source_name}.{digest}.compiled.pt"
+    source_name = output_path.name.removesuffix(JSON_BROTLI_SUFFIX)
+    return output_path.with_name(f"{source_name}.compiled.pt")
 
 
 def load_compiled_cache_for_source(
@@ -640,24 +607,27 @@ def changed_config_dependencies(
 
 
 def build_cache_signature(
-    source_path: Path,
+    source_path: Path | None = None,
     *,
     int_dtype,
     float_dtype,
     normalizer,
     shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
 ) -> dict[str, object]:
-    stat = Path(source_path).stat()
-    return {
-        "source_size": int(stat.st_size),
-        "source_mtime_ns": int(stat.st_mtime_ns),
+    """预检和正式读取使用同一份转换参数，逐文件校验时再包含源文件信息。"""
+    signature = {
         "int_dtype": str(int_dtype),
         "float_dtype": str(float_dtype),
         "normalizer": normalizer.cache_signature,
         "shard_size": int(shard_size),
         "source_format": "json_brotli",
         "conversion_version": CONVERSION_VERSION,
+        "decision_timing": vars(decision_timing()).copy(),
     }
+    if source_path is not None:
+        stat = Path(source_path).stat()
+        signature.update(source_size=stat.st_size, source_mtime_ns=stat.st_mtime_ns)
+    return signature
 
 
 def load_compiled_cache(
@@ -675,7 +645,7 @@ def load_compiled_cache(
         return None
 
     try:
-        payload = safe_torch_load(cache_path, mmap=True, safe_globals=MANIFEST_SCHEMA_GLOBALS)
+        payload = safe_torch_load(cache_path, mmap=True)
     except MemoryError:
         # 内存不足不能触发缓存重建，必须交由调用方处理。
         raise
@@ -697,10 +667,10 @@ def load_compiled_cache(
     if not isinstance(job_tag, str) or not job_tag:
         return None
     # 新训练由调用方提供当前配置，离线恢复由调用方提供模型保存的 DataSpec。
-    if (tuple(payload.get("action_keys", ())) != expected_action_space.action_keys
-            or tuple(payload.get("action_to_vocab_id", ())) != expected_action_space.action_to_vocab_id
-            or tuple(payload.get("action_is_gcd", ())) != expected_action_space.action_is_gcd):
-        return None
+    for name in ("action_keys", "action_to_vocab_id", "action_is_gcd"):
+        values = payload.get(name)
+        if not isinstance(values, (tuple, list)) or tuple(values) != getattr(expected_action_space, name):
+            return None
     if expected_skill_vocab is not None:
         try:
             expected_skill_vocab.assert_matches(
@@ -711,14 +681,9 @@ def load_compiled_cache(
     shard_files = payload.get("shard_files")
     if not isinstance(shard_files, list):
         return None
-    if any(not (cache_path.parent / str(path)).is_file() for path in shard_files):
-        return None
     try:
-        return CompiledCacheReader(
-            payload,
-            cache_path=cache_path,
-            shard_cache=shard_cache,
-        )
+        reader = CompiledCacheReader(payload, cache_path=cache_path, shard_cache=shard_cache)
+        return reader if all(path.is_file() for path in reader.shard_paths) else None
     # 仅把 manifest 结构解析错误视为缓存损坏；MemoryError 等运行时错误必须继续抛出。
     except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
         return None

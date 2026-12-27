@@ -83,7 +83,7 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
             )
             assert stats["action_history_count"] == 1
             canonical = session.state_machine.observe_at(
-                stats["timestamp"], format="vector", next_observation_timestamp=stats["timestamp"],
+                stats["timestamp"], format="vector",
             ).context
             history = canonical["state_history_context"]
             request_time = history["player_state_feature_keys"].index("request_state.time_seconds")
@@ -92,7 +92,6 @@ def test_default_precast_replay_accepts_negative_scene_facts(tmp_path, scene_mod
 
 
 class _FakeBackend:
-    history_markers = ()
 
     def __init__(self, *, gcd_remaining=0.0, fight_remaining=600.0):
         self.state = SimpleNamespace(
@@ -103,17 +102,18 @@ class _FakeBackend:
     def apply_external_events(self, events):
         return SimpleNamespace(accepted=True)
 
-    def observe_at(self, timestamp, *, format="seconds", next_observation_timestamp=None):
+    def observe_at(self, timestamp, *, format="seconds"):
         self.state.gcd_remaining = max(0.0, self.state.gcd_remaining - (timestamp - self.state.time))
         self.state.time = timestamp
         if format == "vector":
-            context = {"skill_history_context": list(self.history)}
+            context = {"skill_history_context": list(self.history), "gcd_remaining": self.state.gcd_remaining}
         else:
             context = {
                 "time_seconds": self.state.time,
                 "gcd_index": self.state.gcd_index,
                 "current_gcd_seconds": 2.5,
                 "gcd_remaining_seconds": self.state.gcd_remaining,
+                "weave_window_seconds": self.state.gcd_remaining,
                 "cast_remaining_seconds": 0.0,
                 "fight_remaining_seconds": self.state.fight_remaining,
             }
@@ -129,12 +129,12 @@ class _FakeBackend:
             accepted=True,
             queued=False,
             reason="",
+            is_gcd=action == "fire",
             accepted_timestamp=float(timestamp),
             effect_timestamp=float(timestamp),
         )
 
-    def record_policy_action(self, timestamp, action, next_observation_timestamp):
-        del next_observation_timestamp
+    def record_policy_action(self, timestamp, action):
         self.state.time = float(timestamp)
         self.history.append({"skill_key": action})
 
@@ -265,7 +265,7 @@ def test_replay_uses_session_normalizer_for_batch_builder(monkeypatch, construct
     AutoregressiveReplay(config, session=session)
 
     assert captured["batch_normalizer"] is session_normalizer
-    assert backend.cache_calls == [use_kv_cache]
+    assert backend.cache_calls == []
 
 
 def test_replay_constructor_failure_keeps_session_ownership_with_caller(constructor_config):
@@ -344,7 +344,7 @@ def test_replay_prediction_modes_and_result_helpers(monkeypatch, tmp_path):
 
     replay.batcher = FakeBatcher()
     replay.backend = FakeBackend()
-    row = replay._predict_from_canonical({}, gcd_phase=True, gcd_step=2, max_history=8)
+    row = replay._predict_from_canonical({}, gcd_step=2, max_history=8)
     assert row.action_key == "third"
     assert row.top_actions[0][0] == "third"
     assert row.top_actions[1][0] == "first"
@@ -367,7 +367,7 @@ def test_replay_prediction_modes_and_result_helpers(monkeypatch, tmp_path):
         return torch.tensor([2])
 
     monkeypatch.setattr(torch, "multinomial", fake_multinomial)
-    sampled = replay._predict_from_canonical({}, gcd_phase=True, gcd_step=3, max_history=0)
+    sampled = replay._predict_from_canonical({}, gcd_step=3, max_history=0)
     assert sampled.action_key == "third"
     assert torch.equal(sampled_probabilities[0], torch.tensor([0.0, 0.0, 1.0]))
     replay.batcher = SimpleNamespace(
@@ -376,8 +376,9 @@ def test_replay_prediction_modes_and_result_helpers(monkeypatch, tmp_path):
             ["a", "b", "c"],
         )
     )
-    with pytest.raises(RuntimeError, match="no legal action"):
-        replay._predict_from_canonical({}, gcd_phase=True, gcd_step=0, max_history=8)
+    monkeypatch.setattr(replay.backend, "raw_logits", lambda *_: pytest.fail("无合法动作时不能执行模型"))
+    with pytest.raises(NoLegalActionError, match="no legal action"):
+        replay._predict_from_canonical({}, gcd_step=0, max_history=8)
 
     result = replay._build_result([row], history_limit=2, is_history_ablation=True)
     assert isinstance(result, ReplayResult)
@@ -409,9 +410,9 @@ def test_replay_waits_until_early_gcd_decision(scripted_replay):
     replay._state_machine = _FakeBackend(gcd_remaining=1.0)
     seen_restrictions = []
 
-    def predict(_canonical, *, gcd_phase, gcd_step, **_kwargs):
-        seen_restrictions.append(gcd_phase)
-        if gcd_phase:
+    def predict(_canonical, *, gcd_step, **_kwargs):
+        seen_restrictions.append(_canonical["gcd_remaining"])
+        if len(seen_restrictions) == 2:
             return ReplayRow(gcd_step, "fire", 1.0, (("fire", 1.0, 1.0, True),))
         return ReplayRow(
             gcd_step,
@@ -424,7 +425,7 @@ def test_replay_waits_until_early_gcd_decision(scripted_replay):
     rows, _snapshots, _start, _final_state = replay._generate_full_trajectory()
 
     assert [row.action_key for row in rows] == ["ogcd_wait", "fire"]
-    assert seen_restrictions == [False, True]
+    assert seen_restrictions == pytest.approx([1.0, 0.05])
 
 
 def test_replay_history_ablation_guards(monkeypatch, tmp_path):
@@ -442,15 +443,14 @@ def test_replay_history_ablation_guards(monkeypatch, tmp_path):
     markers = ({"token": "<dead/>", "timestamp": 0.0, "after_history_length": 0},)
     replay._generate_full_trajectory = lambda: (
         [reference],
-        (ReplaySnapshot({"canonical": "x"}, reference, gcd_phase=False, history_markers=markers),),
+        (ReplaySnapshot({"canonical": "x", "history_markers": markers}, reference),),
         0.0,
         SimpleNamespace(),
     )
     seen_forbid_flags = []
 
     def predict_from_canonical(*_args, **kwargs):
-        assert kwargs["gcd_phase"] is False
-        assert kwargs["history_markers"] == markers
+        assert _args[0]["history_markers"] == markers
         seen_forbid_flags.append(kwargs["max_history"])
         return ReplayRow(1, "b", 0.5, (("b", 0.0, 0.5, True),))
 
@@ -484,7 +484,7 @@ def test_replay_no_legal_candidate_waits_until_next_event_and_continues(scripted
     rows, _snapshots, _start, final_state = replay._generate_full_trajectory()
 
     assert [row.action_key for row in rows] == ["fire"]
-    assert final_state.timestamp == pytest.approx(0.55)
+    assert final_state.timestamp == pytest.approx(1.1)
 
 
 def test_replay_no_legal_candidate_reports_finished_fight(scripted_replay):

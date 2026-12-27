@@ -33,38 +33,16 @@ def _round_trip(tmp_path: Path, config: ModelConfig) -> ModelConfig:
     return ModelConfig.from_mapping(read_yaml(path))
 
 
-def test_artzip_manifest_loads_action_quality_weights():
+def test_artzip_manifest_loads_raw_training_quota():
     root = PROJECT_ROOT
     config = load_policy_config(root / "config/models/black_mage/artzip/config.yaml")
 
-    assert config["action_quality"] == {
-        "severity_weights": {"minor": 0.25, "medium": 0.50, "major": 1.00},
-    }
-    assert "action_quality_config" not in config
     assert {"model", "training", "grpo"} <= config.keys()
     assert "optimizer_config" not in config
+    assert config["raw_data_dir"] == "data/human/job/black_mage/raw"
+    assert config["training"]["max_files"] == 6600
     assert config["optimizers"]["bc"]["name"] == "muon"
     assert config["optimizers"]["grpo"]["name"] == "adamw"
-
-
-def test_action_quality_reference_resolves_relative_to_manifest(tmp_path, monkeypatch):
-    config_dir = tmp_path / "model"
-    manifest = config_dir / "config.yaml"
-    write_yaml(manifest, {"action_quality_config": "action_quality.yaml"})
-    write_yaml(config_dir / "action_quality.yaml", {"action_quality": {"severity_weights": {"minor": 0.125}}})
-    monkeypatch.chdir(tmp_path)
-
-    assert load_policy_config(manifest) == {
-        "action_quality": {"severity_weights": {"minor": 0.125}},
-    }
-
-
-def test_existing_config_without_action_quality_reference_remains_supported(tmp_path):
-    manifest = tmp_path / "config.yaml"
-    write_yaml(manifest, {"model_config": "model.yaml"})
-    write_yaml(tmp_path / "model.yaml", {"model": {"d_model": 64}})
-
-    assert load_policy_config(manifest) == {"model": {"d_model": 64}}
 
 
 def test_optimizer_reference_resolves_relative_to_manifest_and_merges_training(tmp_path, monkeypatch):
@@ -124,7 +102,7 @@ def test_qk_norm_scale_defaults_and_artzip_architecture():
     assert (config.swiglu_limit, config.hc_mult, config.hc_sinkhorn_iters, config.hc_eps) == (
         10.0, 4, 20, 1e-6,
     )
-    assert (config.n_layers, config.d_model, config.n_heads, config.num_kv_heads, config.ff_dim) == (6, 384, 6, 1, 1536)
+    assert (config.n_layers, config.d_model, config.n_heads, config.num_kv_heads, config.ff_dim) == (4, 256, 4, 1, 1024)
 
 
 @pytest.mark.parametrize("value", [0.25, 1, 1.2, 2.5, "1.75"])

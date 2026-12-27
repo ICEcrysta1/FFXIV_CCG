@@ -32,20 +32,7 @@ def test_select_training_raw_paths_covers_grouped_selection_branches(tmp_path):
     assert sum(path.parent.name == "M12s" for path in selected) == 1
 
 
-def test_select_training_raw_paths_reports_internal_allocation_mismatch(tmp_path, monkeypatch):
-    group = tmp_path / "FRU"
-    other_group = tmp_path / "M12s"
-    group.mkdir()
-    other_group.mkdir()
-    (group / "fight.json.br").touch()
-    (other_group / "fight.json.br").touch()
-    monkeypatch.setattr(cache_paths_module, "zip", lambda *_args: iter(()), raising=False)
-
-    with pytest.raises(RuntimeError, match="proportional raw selection mismatch"):
-        select_training_raw_paths(tmp_path, max_files=1)
-
-
-def test_select_training_raw_paths_uses_directory_proportions(tmp_path):
+def test_training_quotas_ignore_directory_sizes_and_reject_cross_fill(tmp_path):
     directory_counts = {"FRU": 4, "M5s": 6, "M11s": 10, "M12s": 8}
     for directory_name, count in directory_counts.items():
         directory = tmp_path / directory_name
@@ -55,46 +42,46 @@ def test_select_training_raw_paths_uses_directory_proportions(tmp_path):
 
     selected = select_training_raw_paths(tmp_path, max_files=14)
 
-    assert len(selected) == 14
+    assert len(set(selected)) == len(selected) == 14
     assert Counter(path.parent.name for path in selected) == {
-        "FRU": 2,
+        "FRU": 4,
         "M5s": 3,
-        "M11s": 5,
-        "M12s": 4,
+        "M11s": 4,
+        "M12s": 3,
     }
+    with pytest.raises(FileNotFoundError, match="FRU: 4/5"):
+        select_training_raw_paths(tmp_path, max_files=17)
 
 
 def test_validation_groups_are_fixed_per_encounter_without_cross_fill(tmp_path):
     for encounter, count in (("FRU", 3), ("M5S", 8)):
         for index in range(count):
-            source = tmp_path / "annotated" / "VAL" / encounter / f"{index}.json.br"
+            source = tmp_path / "raw" / "VAL" / encounter / f"{index}.json.br"
             source.parent.mkdir(parents=True, exist_ok=True)
             write_json_br(source, {})
-    groups = select_validation_raw_path_groups(tmp_path / "annotated", 10)
+    groups = select_validation_raw_path_groups(tmp_path / "raw", 10)
     assert [(group.directory_name, group.target_count) for group in groups] == [
-        ("FRU", 5), ("M5S", 5),
+        ("VAL/FRU", 5), ("VAL/M5S", 5),
     ]
     assert [len(group.candidates) for group in groups] == [3, 8]
-    assert select_validation_raw_path_groups(tmp_path / "annotated" / "FRU", 10) == groups
-
-
-def test_validation_groups_include_raw_encounter_missing_annotation(tmp_path):
-    raw = tmp_path / "raw" / "VAL" / "FRU" / "fight.json.br"
-    raw.parent.mkdir(parents=True)
-    write_json_br(raw, {})
-    groups = select_validation_raw_path_groups(tmp_path / "annotated", 4)
-    assert [(group.directory_name, group.target_count, group.candidates) for group in groups] == [
-        ("FRU", 4, ()),
-    ]
+    assert select_validation_raw_path_groups(tmp_path / "raw" / "FRU", 10) == groups
 
 
 def test_validation_hundred_files_uses_fixed_remainder_order(tmp_path):
+    root = tmp_path / "raw"
+    validation = root / "VAL"
     for encounter in ("FRU", "M5S", "P12S"):
-        (tmp_path / "raw" / "VAL" / encounter).mkdir(parents=True)
-    groups = select_validation_raw_path_groups(tmp_path / "annotated", 100)
+        directory = validation / encounter
+        directory.mkdir(parents=True)
+        (directory / "fight.json.br").touch()
+    (validation / "AAA-empty").mkdir()
+    (validation / "AAA-link").symlink_to(validation / "FRU", target_is_directory=True)
+    groups = select_validation_raw_path_groups(root, 100)
     assert [(group.directory_name, group.target_count) for group in groups] == [
-        ("FRU", 34), ("M5S", 33), ("P12S", 33),
+        ("VAL/FRU", 34), ("VAL/M5S", 33), ("VAL/P12S", 33),
     ]
+    with pytest.raises(ValueError, match="validation_files=2 小于验证副本数 3"):
+        select_validation_raw_path_groups(root, 2)
 
 
 def test_conversion_groups_by_encounter_and_bucket(tmp_path):
@@ -113,18 +100,39 @@ def test_conversion_groups_by_encounter_and_bucket(tmp_path):
     assert {path for group in groups for path in group.candidates} == set(discovered)
 
 
-@pytest.mark.parametrize("stage", ["raw", "annotated"])
-def test_training_selection_excludes_val_from_stage_root_but_accepts_explicit_val_root(tmp_path, stage):
-    training = tmp_path / stage / "FRU/90-100/train.json.br"
-    validation = tmp_path / stage / "VAL/FRU/val.json.br"
+def test_training_selection_excludes_val_and_rejects_explicit_validation_paths(tmp_path):
+    training = tmp_path / "raw" / "FRU/90-100/train.json.br"
+    validation = tmp_path / "raw" / "VAL/FRU/val.json.br"
     for path in (training, validation):
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json_br(path, {})
 
-    stage_groups = select_training_raw_path_groups(tmp_path / stage)
+    stage_groups = select_training_raw_path_groups(tmp_path / "raw")
     assert [path for group in stage_groups for path in group.primary_paths] == [training]
-    val_groups = select_training_raw_path_groups(tmp_path / stage / "VAL")
-    assert [path for group in val_groups for path in group.primary_paths] == [validation]
+    for directory in (validation.parent, validation.parent.parent):
+        with pytest.raises(ValueError, match="训练输入不能指向验证目录"):
+            select_training_raw_path_groups(directory)
+
+
+def test_quota_excludes_links_between_training_and_validation(tmp_path):
+    root = tmp_path / "raw"
+    train = root / "FRU" / "90-100" / "train.json.br"
+    val = root / "VAL" / "FRU" / "val.json.br"
+    for source in (train, val):
+        source.parent.mkdir(parents=True)
+        source.touch()
+    (train.parent / val.name).symlink_to(val)
+    (root / "links").mkdir()
+    (root / "links" / val.name).symlink_to(val)
+    (val.parent / train.name).symlink_to(train)
+    (root / "VAL" / "M5S").symlink_to(train.parent, target_is_directory=True)
+
+    assert select_training_raw_paths(root, max_files=1) == [train]
+    assert [group.directory_name for group in select_training_raw_path_groups(root)] == ["FRU/90-100"]
+    groups = select_validation_raw_path_groups(root, 2)
+    assert [(group.directory_name, group.target_count, group.candidates) for group in groups] == [
+        ("VAL/FRU", 2, (val,)),
+    ]
 
 
 def test_max_files_balances_buckets_and_keeps_fallback_within_bucket(tmp_path):
@@ -141,9 +149,9 @@ def test_max_files_balances_buckets_and_keeps_fallback_within_bucket(tmp_path):
     assert all({path.parent.name for path in group.candidates} == {group.directory_name.split("/")[-1]} for group in groups)
 
 
-@pytest.mark.parametrize("input_root", ["annotated", "annotated/FRU"])
+@pytest.mark.parametrize("input_root", ["raw", "raw/FRU"])
 def test_encounter_root_and_stage_root_balance_the_same_buckets(tmp_path, input_root):
-    stage_root = tmp_path / "annotated"
+    stage_root = tmp_path / "raw"
     for bucket, count in (("90-100", 100), ("00-10", 10)):
         directory = stage_root / "FRU" / bucket
         directory.mkdir(parents=True)
@@ -161,7 +169,7 @@ def test_encounter_root_and_stage_root_balance_the_same_buckets(tmp_path, input_
 
 
 def test_bucket_root_preserves_encounter_and_bucket(tmp_path):
-    bucket_root = tmp_path / "annotated" / "FRU" / "90-100"
+    bucket_root = tmp_path / "raw" / "FRU" / "90-100"
     bucket_root.mkdir(parents=True)
     for index in range(4):
         write_json_br(bucket_root / f"fight-{index}.json.br", {})

@@ -10,10 +10,9 @@ from pathlib import Path
 
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.game import resolve_registered_job_tags
-from ccg_contracts.policy import resolve_policy_cache_dir
 from ccg_contracts.training import MTPConfig, RunConfig
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_data.sampler import ShardBatchSampler
+from ccg_data.sampler import WindowBatchSampler
 from ccg_kernels.cuda_graph.warmup import warmup_compiled_training
 from ccg_kernels.mtp.prediction import MultiTokenPrediction
 from ccg_kernels.pytorch.backend import torch
@@ -37,7 +36,6 @@ from .checkpoint import (
     _load_resume_checkpoint,
     _restore_best_state,
     _restore_rng_state,
-    _restore_scheduler_state,
     _save_checkpoint,
     _top1_val_pps_average,
     _validate_resume_checkpoint,
@@ -60,7 +58,6 @@ def run_training(
     learning_rate: float | None = None,
     device_name: str = "cuda",
     resume_path: Path | None = None,
-    force_resume_data_mismatch: bool = False,
 ) -> dict[str, object]:
     """执行完整 BC 训练并保存逐轮、best/final checkpoint。"""
     tensorboard_output_dir = config.output_dir
@@ -96,7 +93,6 @@ def run_training(
         validation_paths=validation_paths,
         int_dtype=precision.int_dtype,
         float_dtype=precision.float_dtype,
-        cache_dir=(resolve_policy_cache_dir(config.job_tag) if config.job_tag else None),
     )
     data_spec = DataSpec.from_dataset(train_dataset)
     if config.job_tag is not None and config.job_tag != data_spec.job_tag:
@@ -115,22 +111,19 @@ def run_training(
         skill_vocab=train_dataset.skill_vocab,
     )
     resume_epoch = 0
-    resume_data_mismatch = False
     if resume_checkpoint is not None:
-        resume_epoch, resume_data_mismatch = _validate_resume_checkpoint(
+        resume_epoch = _validate_resume_checkpoint(
             resume_checkpoint,
             data_spec=data_spec,
-            dataset=train_dataset,
             config=config,
             input_contract=input_contract,
-            force_resume_data_mismatch=force_resume_data_mismatch,
         )
         if resume_epoch >= config.max_epochs:
             raise ValueError(
                 f"resume checkpoint already reached epoch {resume_epoch}; "
                 f"configured max_epochs is only {config.max_epochs}"
             )
-    context_encoder = ContextEncoder(normalizer, input_contract.schema, layout=input_contract.schema.state_layout(data_spec.action_keys)).to(device=device)
+    context_encoder = ContextEncoder(normalizer, input_contract.schema, layout=train_dataset.state_layout).to(device=device)
     vocab = train_dataset.skill_vocab
     model = CausalPolicyModel(
         data_spec,
@@ -194,16 +187,31 @@ def run_training(
         learning_rate=config.learning_rate,
         weight_decay=config.weight_decay,
     )
-    logger.info(
-        "BC 优化器: %s learning_rate=%g weight_decay=%g",
-        config.optimizer.name,
-        config.learning_rate,
-        config.weight_decay,
-    )
-    total_steps = max(1, len(train_loader) * config.max_epochs)
+    steps_per_epoch = len(train_loader)
+    global_step = 0
+    if resume_checkpoint is not None:
+        optimizer.load_state_dict(resume_checkpoint["optimizer_state_dict"])
+        for group in optimizer.param_groups:
+            group["weight_decay"] = config.weight_decay
+            if learning_rate is None:
+                group.setdefault("initial_lr", group["lr"])
+            else:
+                group["initial_lr"] = config.learning_rate
+        schedule = resume_checkpoint.get("scheduler_state_dict") or {}
+        global_step = int(schedule.get("last_epoch", resume_epoch * steps_per_epoch))
+
+    # 延长训练或换数据后，续训首步就要用新终点计算学习率，旧计划可能已衰减到零。
+    total_steps = global_step + steps_per_epoch * (config.max_epochs - resume_epoch)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
         lr_lambda=lambda step: _lr_lambda(step, config.warmup_steps, total_steps),
+        last_epoch=global_step - 1,
+    )
+    logger.info(
+        "BC 优化器: %s learning_rate=%g weight_decay=%g",
+        config.optimizer.name,
+        scheduler.base_lrs[0],
+        config.weight_decay,
     )
 
     config.output_dir.mkdir(parents=True, exist_ok=True)
@@ -214,7 +222,6 @@ def run_training(
         model_variant=config.model_variant,
     )
     tensorboard_monitor = None
-    global_step = 0
     last_train_metrics: dict[str, float] = {}
     last_val_metrics: dict[str, float] = {}
     try:
@@ -222,31 +229,14 @@ def run_training(
             logger.info("TensorBoard events: %s", tensorboard_writer.log_dir)
         best_key: tuple[float, float, float, float] | None = None
         best_val_metrics: dict[str, float] = {}
-        start_epoch = 1
+        start_epoch = resume_epoch + 1
         if resume_checkpoint is not None:
-            optimizer.load_state_dict(resume_checkpoint["optimizer_state_dict"])
-            for group in optimizer.param_groups:
-                group["weight_decay"] = config.weight_decay
-            _restore_scheduler_state(
-                scheduler,
-                resume_checkpoint,
-                completed_steps=resume_epoch * len(train_loader),
-            )
-            start_epoch = resume_epoch + 1
             sampler = getattr(train_loader, "batch_sampler", None)
-            if isinstance(sampler, ShardBatchSampler):
+            if isinstance(sampler, WindowBatchSampler):
                 sampler.set_epoch(resume_epoch)
-            if resume_data_mismatch:
-                logger.info(
-                    "当前以强制数据上限不匹配模式续训，清空旧 checkpoint 的 best 基线，"
-                    "改用当前训练/验证数据重新评估。"
-                )
-            else:
-                best_key, best_val_metrics = _restore_best_state(
-                    resume_checkpoint,
-                    Path(resume_path),
-                    pps_enabled=config.pps.enabled,
-                )
+            best_key, best_val_metrics = _restore_best_state(
+                resume_checkpoint, Path(resume_path), pps_enabled=config.pps.enabled,
+            )
             _restore_rng_state(resume_checkpoint)
             logger.info(
                 "从 checkpoint=%s 的第 %d 轮继续训练，下一轮为 %d",
@@ -258,8 +248,6 @@ def run_training(
         if device.type == "cuda":
             model._training_graph = warmup_compiled_training(model.encoder, config)
 
-        # 调度器保存真实累计更新数；强制调整数据量续训时不能按新 loader 长度重算历史步号。
-        global_step = max(0, int(scheduler.last_epoch))
         tensorboard_monitor = (
             TensorBoardMonitor(
                 tensorboard_writer,
@@ -279,7 +267,6 @@ def run_training(
         )
         for epoch in range(start_epoch, config.max_epochs + 1):
             train_epoch_kwargs = {
-                "action_quality": config.action_quality_loss,
                 "value_preference": config.value_preference,
                 "runtime_debug": debug_recorder,
                 "epoch": epoch,
@@ -306,7 +293,7 @@ def run_training(
                 config.precision,
                 **train_epoch_kwargs,
             )
-            global_step += len(train_loader)
+            global_step = scheduler.last_epoch
             last_train_metrics = train_metrics
             validation_kwargs = {
                 "value_preference": config.value_preference,
@@ -382,7 +369,6 @@ def run_training(
                     val_metrics,
                     input_contract=input_contract,
                     scheduler=scheduler,
-                    best_key=best_key,
                     best_val_metrics=best_val_metrics,
                 )
 
@@ -396,7 +382,6 @@ def run_training(
             last_val_metrics,
             input_contract=input_contract,
             scheduler=scheduler,
-            best_key=best_key,
             best_val_metrics=best_val_metrics,
         )
         return {
@@ -415,7 +400,7 @@ def run_training(
                         **{f"train/epoch/{key}": value for key, value in last_train_metrics.items()},
                         **{f"validation/{key}": value for key, value in last_val_metrics.items()},
                     },
-                    global_step=max(global_step, int(scheduler.last_epoch)),
+                    global_step=scheduler.last_epoch,
                 )
         finally:
             close_tensorboard_writer(tensorboard_writer)

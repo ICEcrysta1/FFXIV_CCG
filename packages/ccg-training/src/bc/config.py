@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from pathlib import Path
 
 from ccg_config.project import (
     load_root_dotenv,
+    parse_positive_number,
     parse_strict_bool,
     resolve_env_bool,
 )
@@ -19,12 +19,12 @@ from ccg_contracts.policy import (
 from ccg_contracts.repetition import parse_repetition_config
 from ccg_contracts.tensorboard import TensorBoardConfig
 from ccg_contracts.training import (
-    ActionQualityLossConfig,
     MTPConfig,
     PpsConfig,
     RunConfig,
     RuntimeDebugConfig,
     ValuePreferenceConfig,
+    parse_validation_files,
 )
 
 VAL_PPS_USE_KV_CACHE_ENV = "TRAINING_VAL_PPS_USE_KV_CACHE"
@@ -32,21 +32,20 @@ VAL_PPS_USE_KV_CACHE_ENV = "TRAINING_VAL_PPS_USE_KV_CACHE"
 
 def _parse_value_preference_config(training: dict[str, object]) -> ValuePreferenceConfig:
     """读取技能价值辅助排序项。"""
-    raw = training.get("value_preference", {}) or {}
-    if not isinstance(raw, dict):
+    raw = training.get("value_preference", {})
+    if not isinstance(raw, Mapping):
         raise TypeError("training.value_preference must be a mapping")
-    config = ValuePreferenceConfig(
+    return ValuePreferenceConfig(
         enabled=parse_strict_bool(
             raw.get("enabled", ValuePreferenceConfig.enabled), field_name="training.value_preference.enabled"
         ),
-        loss_weight=float(raw.get("loss_weight", ValuePreferenceConfig.loss_weight)),
-        margin_scale=float(raw.get("margin_scale", ValuePreferenceConfig.margin_scale)),
+        loss_weight=parse_positive_number(
+            raw.get("loss_weight", ValuePreferenceConfig.loss_weight), "training.value_preference.loss_weight", allow_zero=True,
+        ),
+        margin_scale=parse_positive_number(
+            raw.get("margin_scale", ValuePreferenceConfig.margin_scale), "training.value_preference.margin_scale",
+        ),
     )
-    if config.loss_weight < 0.0:
-        raise ValueError("training.value_preference.loss_weight must be >= 0")
-    if config.margin_scale <= 0.0:
-        raise ValueError("training.value_preference.margin_scale must be > 0")
-    return config
 
 
 def _parse_mtp_config(training: dict[str, object]) -> MTPConfig:
@@ -64,8 +63,8 @@ def _parse_mtp_config(training: dict[str, object]) -> MTPConfig:
     config = MTPConfig(
         enabled=enabled,
         depth=depth,
-        peak_weight=_positive_number(raw.get("peak_weight", MTPConfig.peak_weight), "training.mtp.peak_weight"),
-        final_weight=_positive_number(raw.get("final_weight", MTPConfig.final_weight), "training.mtp.final_weight"),
+        peak_weight=parse_positive_number(raw.get("peak_weight", MTPConfig.peak_weight), "training.mtp.peak_weight"),
+        final_weight=parse_positive_number(raw.get("final_weight", MTPConfig.final_weight), "training.mtp.final_weight"),
     )
     if config.final_weight > config.peak_weight:
         raise ValueError("training.mtp.final_weight must be <= training.mtp.peak_weight")
@@ -85,10 +84,10 @@ def _parse_pps_config(training: dict[str, object]) -> PpsConfig:
         enabled=parse_strict_bool(
             raw.get("enabled", PpsConfig.enabled), field_name="training.pps.enabled"
         ),
-        duration_seconds=_positive_number(
+        duration_seconds=parse_positive_number(
             raw.get("duration_seconds", PpsConfig.duration_seconds), "training.pps.duration_seconds"
         ),
-        normalization=_positive_number(
+        normalization=parse_positive_number(
             raw.get("normalization", PpsConfig.normalization), "training.pps.normalization"
         ),
         use_kv_cache=resolve_env_bool(VAL_PPS_USE_KV_CACHE_ENV, default=PpsConfig.use_kv_cache),
@@ -97,7 +96,7 @@ def _parse_pps_config(training: dict[str, object]) -> PpsConfig:
 
 def _parse_runtime_debug_config(training: dict[str, object]) -> RuntimeDebugConfig:
     """读取运行时调试参数，不改变未启用时的配置校验。"""
-    raw = training.get("runtime_debug", {}) or {}
+    raw = training.get("runtime_debug", {})
     if not isinstance(raw, dict):
         raise TypeError("training.runtime_debug must be a mapping")
     config = RuntimeDebugConfig(
@@ -140,13 +139,8 @@ def load_run_config(path: Path) -> RunConfig:
         raise ValueError(
             "training.max_history is removed; configure model.context_capacity"
         )
-    validation_files = training_raw.get("validation_files", RunConfig.validation_files)
-    if (isinstance(validation_files, bool) or not isinstance(validation_files, int)
-            or validation_files < 1):
-        raise ValueError(
-            f"training.validation_files must be a positive integer, got {validation_files!r}"
-        )
-    history_truncation_raw = training_raw.get("history_truncation", {}) or {}
+    validation_files = parse_validation_files(training_raw)
+    history_truncation_raw = training_raw.get("history_truncation", {})
     if not isinstance(history_truncation_raw, dict):
         raise TypeError("training.history_truncation must be a mapping")
     history_truncation_enabled = parse_strict_bool(
@@ -161,7 +155,7 @@ def load_run_config(path: Path) -> RunConfig:
         raise ValueError("training.history_truncation_probability must be between 0 and 1")
     if history_min_recent < 1:
         raise ValueError("training.history_min_recent must be >= 1")
-    removed = {"candidate_order_file", "candidate_shuffle"}.intersection(training_raw)
+    removed = {"candidate_order_file", "candidate_shuffle", "action_quality_loss"}.intersection(training_raw)
     if removed:
         raise ValueError("removed training options: " + ", ".join(sorted(removed)))
 
@@ -206,72 +200,8 @@ def load_run_config(path: Path) -> RunConfig:
             field_name="training.pin_memory",
         ),
         repetition=parse_repetition_config(training_raw.get("repetition")),
-        action_quality_loss=parse_action_quality_loss_config(
-            training_raw, raw.get("action_quality")
-        ),
         value_preference=_parse_value_preference_config(training_raw),
         mtp=_parse_mtp_config(training_raw),
         pps=_parse_pps_config(training_raw),
         tensorboard=TensorBoardConfig.from_mapping(training_raw.get("tensorboard")),
     )
-
-
-def parse_action_quality_loss_config(
-    training: Mapping[str, object],
-    quality: object,
-) -> ActionQualityLossConfig:
-    """从同一份已合并模型配置读取曲线与职业等级映射。"""
-    raw = training.get("action_quality_loss")
-    if raw is None:
-        return ActionQualityLossConfig()
-    if not isinstance(raw, Mapping):
-        raise TypeError("training.action_quality_loss must be a mapping")
-    enabled = raw.get("enabled", True)
-    if not isinstance(enabled, bool):
-        raise TypeError("training.action_quality_loss.enabled must be boolean")
-    if not enabled:
-        return ActionQualityLossConfig()
-
-    decay = raw.get("percentile_decay")
-    if not isinstance(decay, Mapping):
-        raise TypeError("training.action_quality_loss.percentile_decay must be a mapping")
-    if decay.get("function") != "exp_negative_power":
-        raise ValueError("training.action_quality_loss.percentile_decay.function must be exp_negative_power")
-    scale = _positive_number(decay.get("scale"), "training.action_quality_loss.percentile_decay.scale")
-    exponent = _positive_number(
-        decay.get("exponent"), "training.action_quality_loss.percentile_decay.exponent"
-    )
-
-    if not isinstance(quality, Mapping):
-        raise TypeError("action_quality must be a mapping when action quality loss is enabled")
-    weights = quality.get("severity_weights")
-    if not isinstance(weights, Mapping):
-        raise TypeError("action_quality.severity_weights must be a mapping")
-    severity_weights = tuple(
-        _severity_weight(weights.get(level), f"action_quality.severity_weights.{level}")
-        for level in ("minor", "medium", "major")
-    )
-    return ActionQualityLossConfig(
-        enabled=True,
-        scale=scale,
-        exponent=exponent,
-        severity_weights=severity_weights,
-    )
-
-
-def _positive_number(value: object, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{name} must be numeric")
-    number = float(value)
-    if not math.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{name} must be finite and > 0")
-    return number
-
-
-def _severity_weight(value: object, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{name} must be numeric")
-    number = float(value)
-    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
-        raise ValueError(f"{name} must be finite and within [0, 1]")
-    return number

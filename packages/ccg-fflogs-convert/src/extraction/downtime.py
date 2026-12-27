@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from itertools import pairwise
-
-from .actions import _collect_begincasts, _get_ability_id, _take_begincast
+from .actions import (
+    _collect_begincasts,
+    _request_timestamp,
+    _take_begincast,
+    get_ability_id,
+)
 
 # 停手端点的动作仍可命中，边界内缩量默认采用动作队列窗口。
 DOWNTIME_BOUNDARY_MARGIN = 0.05
@@ -44,16 +47,15 @@ def _collect_party_cast_actions(
     result = []
     for actor_id, events in events_by_player.items():
         begincasts = _collect_begincasts(events, actor_id)
-        cursors = {}
         for event in sorted(events, key=lambda item: item["timestamp"]):
             if event.get("type") != "cast" or event.get("targetID") not in targets:
                 continue
             timestamp = float(event["timestamp"]) / 1000.0
             if not fight_start <= timestamp <= fight_end:
                 continue
-            skill_id = _get_ability_id(event)
+            skill_id = get_ability_id(event)
             begin = _take_begincast(
-                begincasts.get(skill_id), cursors, skill_id,
+                begincasts.get(skill_id),
                 effect_timestamp=timestamp, match_tolerance_seconds=match_tolerance_seconds,
             )
             # 左界仍取 cast；右界优先起读时刻，瞬发或缺少有效起读时退回 cast。
@@ -76,72 +78,30 @@ def detect_downtime_windows(
     没有有效 begincast 的动作使用 cast，再以 boundary_margin 内缩窗口。
     缺少完整角色表的手工载荷沿用个人动作的请求时刻退回路径。
     """
-    damaging_actions = sorted((action for action in actions if action["is_damaging"]),
-                             key=lambda action: action["timestamp"])
-    if not damaging_actions:
-        return [
-            _narrow_window(
-                {"start": fight_start, "end": fight_end, "duration": fight_end - fight_start},
-                boundary_margin,
-            )
-        ]
-
-    phases = [[damaging_actions[0]]]
-    for action in damaging_actions[1:]:
-        if float(action["timestamp"]) - float(phases[-1][-1]["timestamp"]) > gap_seconds:
+    damaging_actions = sorted(
+        (action for action in actions if action["is_damaging"]),
+        key=lambda action: action["timestamp"],
+    )
+    phases = []
+    for action in damaging_actions:
+        if not phases or float(action["timestamp"]) - float(phases[-1][-1]["timestamp"]) > gap_seconds:
             phases.append([])
         phases[-1].append(action)
 
-    windows: list[dict[str, float]] = []
-    for previous_phase, next_phase in pairwise(phases):
-        previous = float(previous_phase[-1]["timestamp"])
-        # 恢复段第一发完成的动作未必最早起读，右界取全队最早的有效请求。
-        end = min(_request_timestamp(action) for action in next_phase)
-        if end > previous:
-            windows.append({"start": previous, "end": end, "duration": end - previous})
+    windows = []
 
-    first_damaging_timestamp = float(damaging_actions[0]["timestamp"])
-    if first_damaging_timestamp - fight_start > gap_seconds:
-        windows.insert(
-            0,
-            {
-                "start": fight_start,
-                "end": max(fight_start, min(_request_timestamp(action) for action in phases[0])),
-                "duration": max(0.0, min(_request_timestamp(action) for action in phases[0]) - fight_start),
-            },
-        )
+    def add_window(start: float, end: float) -> None:
+        start += boundary_margin
+        end -= boundary_margin
+        if start < end:
+            windows.append({"start": start, "end": end, "duration": end - start})
 
-    last_damaging_timestamp = float(damaging_actions[-1]["timestamp"])
-    if fight_end - last_damaging_timestamp > gap_seconds:
-        windows.append(
-            {
-                "start": last_damaging_timestamp,
-                "end": fight_end,
-                "duration": fight_end - last_damaging_timestamp,
-            }
-        )
-
-    if not windows:
-        return []
-
-    merged_windows = [windows[0]]
-    for window in windows[1:]:
-        previous = merged_windows[-1]
-        if window["start"] <= previous["end"] + 1.0:
-            previous["end"] = max(previous["end"], window["end"])
-            previous["duration"] = previous["end"] - previous["start"]
-        else:
-            merged_windows.append(window)
-    return [_narrow_window(window, boundary_margin) for window in merged_windows]
-
-
-def _narrow_window(window: dict[str, float], margin: float) -> dict[str, float]:
-    """把停手窗口收成开区间，端点动作仍算在可选中区间内。"""
-    start = window["start"] + margin
-    end = max(start, window["end"] - margin)
-    return {"start": start, "end": end, "duration": end - start}
-
-
-def _request_timestamp(action: dict[str, object]) -> float:
-    """动作的请求时刻；解析层缺失时退回生效时刻。"""
-    return float(action.get("request_timestamp", action["timestamp"]))
+    previous = fight_start
+    for phase in phases:
+        # 恢复段第一发完成的动作未必最早起读。即使只有一次攻击，也必须保留它两侧的可选中区间。
+        if float(phase[0]["timestamp"]) - previous > gap_seconds:
+            add_window(previous, min(map(_request_timestamp, phase)))
+        previous = float(phase[-1]["timestamp"])
+    if not phases or fight_end - previous > gap_seconds:
+        add_window(previous, fight_end)
+    return windows

@@ -5,7 +5,6 @@ import pytest
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.training import (
-    ActionQualityLossConfig,
     MTPConfig,
     RunConfig,
     ValuePreferenceConfig,
@@ -19,15 +18,13 @@ from ccg_models.model import CausalPolicyModel
 from ccg_training.bc.epochs import validate
 
 
-@pytest.mark.parametrize("quality_enabled", [False, True])
 def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
-    tmp_path, monkeypatch, quality_enabled,
+    tmp_path, monkeypatch,
 ):
     dataset = make_training_dataset()
     collators = []
 
     monkeypatch.setattr(dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: dataset)
-    monkeypatch.setattr(dataloaders_module, "load_skill_values", lambda _job: {"a": 1.0, "b": 2.0})
 
     class FakeCollator:
         def __init__(self, **kwargs):
@@ -38,7 +35,6 @@ def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
         raw_data_dir=tmp_path,
         output_dir=tmp_path,
         job_tag="black_mage",
-        action_quality_loss=ActionQualityLossConfig(enabled=quality_enabled),
         value_preference=ValuePreferenceConfig(enabled=True, loss_weight=0.1),
     )
     train_loader, val_loader, train_dataset, val_dataset = dataloaders_module.build_dataloaders(
@@ -55,8 +51,6 @@ def test_build_dataloaders_covers_single_file_empty_shard_and_value_paths(
     assert val_dataset is dataset
     assert "skill_values" not in collators[0]
     assert "skill_values" not in collators[1]
-    assert collators[0]["require_quality_percentile"] is quality_enabled
-    assert collators[1]["require_quality_percentile"] is False
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -105,7 +99,7 @@ def test_dense_validation_matches_individual_decisions_across_resets_and_fights(
     assert actual == pytest.approx(expected, abs=1e-6)
 
 
-def test_build_dataloaders_rejects_empty_inputs_and_missing_skill_values(tmp_path, monkeypatch):
+def test_build_dataloaders_rejects_empty_or_overlapping_inputs(tmp_path):
     config = RunConfig(raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage")
     with pytest.raises(ValueError, match="no raw JSON files found"):
         dataloaders_module.build_dataloaders(
@@ -117,31 +111,16 @@ def test_build_dataloaders_rejects_empty_inputs_and_missing_skill_values(tmp_pat
             [tmp_path / "train.json"], config, validation_paths=[],
             int_dtype=torch.int32, float_dtype=torch.float32,
         )
-    with pytest.raises(ValueError, match="training and VAL sources must not overlap"):
-        dataloaders_module.build_dataloaders(
-            [tmp_path / "same.json"], config,
-            validation_paths=[tmp_path / "same.json"],
-            int_dtype=torch.int32, float_dtype=torch.float32,
-        )
-
-    dataset = make_training_dataset(actions=("a", "missing"))
-    monkeypatch.setattr(dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: dataset)
-    monkeypatch.setattr(dataloaders_module, "load_skill_values", lambda _job: {"a": 1.0})
-
-    config = RunConfig(
-        raw_data_dir=tmp_path,
-        output_dir=tmp_path,
-        job_tag="black_mage",
-        value_preference=ValuePreferenceConfig(enabled=True, loss_weight=0.1),
-    )
-    with pytest.raises(ValueError, match="missing value for output actions: missing"):
-        dataloaders_module.build_dataloaders(
-            [tmp_path / "one.json"],
-            config,
-            validation_paths=[tmp_path / "val.json"],
-            int_dtype=torch.int32,
-            float_dtype=torch.float32,
-        )
+    source = tmp_path / "same.json"
+    source.touch()
+    alias = tmp_path / "alias.json"
+    alias.symlink_to(source)
+    for validation in (source, alias):
+        with pytest.raises(ValueError, match="training and VAL sources must not overlap"):
+            dataloaders_module.build_dataloaders(
+                [source], config, validation_paths=[validation],
+                int_dtype=torch.int32, float_dtype=torch.float32,
+            )
 
 
 def test_worker_options_only_enable_prefetch_for_workers(tmp_path):

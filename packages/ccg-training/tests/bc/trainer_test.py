@@ -127,13 +127,13 @@ def test_run_training_rejects_missing_model_variant_before_loading_data(
         )
 
 
-@pytest.mark.parametrize("saved_scheduler_step", (None, 7))
+@pytest.mark.parametrize(("saved_scheduler_step", "resume_lr"), [(None, None), (7, None), (7, 0.01)])
 @pytest.mark.parametrize(("precision", "fp32_gradients"), [
     ("float32", False), ("bf16", False), ("bf16", True),
     ("float16", False), ("float16", True),
 ])
 def test_run_training_orchestrates_checkpoint_saving(
-    tmp_path, monkeypatch, caplog, saved_scheduler_step, precision, fp32_gradients,
+    tmp_path, monkeypatch, caplog, saved_scheduler_step, resume_lr, precision, fp32_gradients,
 ):
     caplog.set_level(logging.INFO)
     dataset = make_training_dataset()
@@ -178,8 +178,14 @@ def test_run_training_orchestrates_checkpoint_saving(
         ) for name, parameter in args[0].named_parameters())
         assert ("master_weights" in args[2].state_dict()) == (expected_dtype != torch.float32)
         assert all(group["weight_decay"] == config.weight_decay for group in args[2].param_groups)
+        optimizer, scheduler = args[2:4]
         if "resume_optimizer" in calls:
-            assert all(group["lr"] == 0.02 for group in args[2].param_groups)
+            step = scheduler.last_epoch
+            base_lr = 0.02 if resume_lr is None else resume_lr
+            expected_lr = base_lr * trainer._lr_lambda(step, 0, step + len(args[1]))
+            assert expected_lr > 0
+            assert all(group["lr"] == pytest.approx(expected_lr) for group in args[2].param_groups)
+            assert scheduler.lr_lambdas[0](scheduler.last_epoch + len(args[1])) == pytest.approx(0.0)
             for saved_state, current_state in zip(
                 calls["resume_optimizer"].state.values(), args[2].state.values(), strict=True,
             ):
@@ -187,6 +193,8 @@ def test_run_training_orchestrates_checkpoint_saving(
                 for name, value in saved_state.items():
                     torch.testing.assert_close(current_state[name], value, rtol=0, atol=0)
         calls["train_step_offsets"].append(kwargs["global_step_offset"])
+        optimizer.step()
+        scheduler.step()
         return {
             "loss": 1.0,
             "cross_entropy_loss": 1.0,
@@ -227,17 +235,14 @@ def test_run_training_orchestrates_checkpoint_saving(
         *,
         input_contract,
         scheduler=None,
-        best_key=None,
         best_val_metrics=None,
     ):
         assert input_contract.job_tag == "black_mage"
         assert scheduler is not None
-        assert best_key is not None
         assert best_val_metrics is not None
         calls["checkpoints"].append((Path(path), epoch, metrics["top1_accuracy"]))
 
     monkeypatch.setattr(trainer, "build_dataloaders", fake_build_dataloaders)
-    monkeypatch.setattr(trainer, "resolve_policy_cache_dir", lambda job: tmp_path / "cache")
     monkeypatch.setattr(trainer, "resolve_registered_job_tags", lambda: ("black_mage",))
     monkeypatch.setattr(trainer, "CausalPolicyModel", FakeModel)
     monkeypatch.setattr(trainer, "train_epoch", fake_train_epoch)
@@ -257,6 +262,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         job_tag="black_mage",
         model_variant="artzip",
         max_epochs=2,
+        warmup_steps=0,
         precision=precision,
         fp32_gradients=fp32_gradients,
         tensorboard=TensorBoardConfig(enabled=True, log_every_steps=1),
@@ -324,6 +330,8 @@ def test_run_training_orchestrates_checkpoint_saving(
     resume_optimizer.step()
     resume_scheduler = torch.optim.lr_scheduler.LambdaLR(resume_optimizer, lambda _: 1.0)
     resume_scheduler_state = resume_scheduler.state_dict()
+    for group in resume_optimizer.param_groups:
+        group["lr"] = 0.0
     # 保存的历史 batch 数与当前 loader 长度不同，用于验证续训不会倒退日志步号。
     resume_scheduler_state["last_epoch"] = saved_scheduler_step
     resume_scheduler_state["_step_count"] = (saved_scheduler_step or 0) + 1
@@ -346,7 +354,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         "training_supervision": "dense",
         "training_precision": config.precision,
         "run_config": {
-            "max_files": None, "validation_files": config.validation_files,
+            "max_files": 1280, "validation_files": config.validation_files + 1,
             "fp32_gradients": fp32_gradients,
         },
         "metrics": {
@@ -374,7 +382,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         output_dir=tmp_path / "override-output",
         max_epochs=2,
         batch_size=4,
-        learning_rate=0.01,
+        learning_rate=resume_lr,
         device_name="cpu",
         resume_path=resume_checkpoint,
     )
@@ -385,44 +393,6 @@ def test_run_training_orchestrates_checkpoint_saving(
     assert calls["train_step_offsets"] == [saved_scheduler_step if saved_scheduler_step is not None else 1]
     assert [entry[0].name for entry in calls["checkpoints"]] == [
         "epoch_002_val_pps_360.00.pt",
-        "final.pt",
-    ]
-
-    forced_checkpoint = tmp_path / "epoch_001_val_pps_200.00.pt"
-    forced_payload = {
-        **resume_payload,
-        "run_config": {"max_files": 1280, "fp32_gradients": fp32_gradients},
-        "best_key": (999.0, 999.0, 999.0, 0.0),
-        "best_val_metrics": {
-            **resume_payload["metrics"],
-            "top1_accuracy": 0.99,
-            "top3_accuracy": 0.99,
-            "val_pps": 3999.6,
-            "val_pps_normalized": 9.999,
-            "top1_val_pps_average": 5.494,
-        },
-    }
-    write_pt(forced_checkpoint, forced_payload)
-    calls["checkpoints"] = []
-    calls["train_step_offsets"] = []
-    forced = trainer.run_training(
-        config,
-        raw_paths=[Path("sample.json")],
-        validation_paths=[Path("val.json")],
-        output_dir=tmp_path / "override-output",
-        max_epochs=2,
-        batch_size=4,
-        learning_rate=0.01,
-        device_name="cpu",
-        resume_path=forced_checkpoint,
-        force_resume_data_mismatch=True,
-    )
-
-    assert forced["best_val_pps"] == pytest.approx(360.0)
-    assert calls["train_step_offsets"] == [saved_scheduler_step if saved_scheduler_step is not None else 1]
-    assert [entry[0].name for entry in calls["checkpoints"]] == [
-        "epoch_002_val_pps_360.00.pt",
-        "best.pt",
         "final.pt",
     ]
 
@@ -502,9 +472,13 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_validation_ra
         trainer, "build_dataloaders",
         lambda *_args, **_kwargs: ([0], [0], dataset, dataset),
     )
-    monkeypatch.setattr(trainer, "train_epoch", lambda *_args, **_kwargs: metrics)
+    def train_one_step(_model, _loader, optimizer, scheduler, *_args, **_kwargs):
+        optimizer.step()
+        scheduler.step()
+        return metrics
+
+    monkeypatch.setattr(trainer, "train_epoch", train_one_step)
     monkeypatch.setattr(trainer, "validate", lambda *_args, **_kwargs: metrics)
-    monkeypatch.setattr(trainer, "resolve_policy_cache_dir", lambda _job: tmp_path / "cache")
     monkeypatch.setattr(trainer, "resolve_registered_job_tags", lambda: ("black_mage",))
     monkeypatch.setattr(trainer, "CausalPolicyModel", FakeModel)
     monkeypatch.setattr(trainer, "_save_checkpoint", lambda *_args, **_kwargs: None)

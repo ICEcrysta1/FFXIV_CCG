@@ -6,7 +6,7 @@ import math
 from collections.abc import Collection
 from dataclasses import dataclass
 from enum import Enum
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 from ccg_config.project import (
@@ -16,6 +16,8 @@ from ccg_config.project import (
     resolve_project_path,
 )
 from ccg_config.yaml import read_yaml
+
+from .policy_actions import PolicyActionDefinition, parse_policy_actions
 
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "default.yaml"
 
@@ -168,6 +170,7 @@ class ProjectConfig:
     version: str
     runtime: RuntimeConfig
     engine_timing: EngineTimingConfig
+    policy_actions: tuple[PolicyActionDefinition, ...]
     engine_resources: EngineResourceConfig
     system: SystemConfig
     job: JobConfig
@@ -270,24 +273,30 @@ def resolve_registered_job_tags() -> tuple[str, ...]:
 @dataclass(frozen=True)
 class DecisionTiming:
     post_gcd_delay_seconds: float
+    instant_gcd_delay_seconds: float
     gcd_request_lead_seconds: float
     ogcd_interval_seconds: float
+    weave_reserve_seconds: float
 
 
-@lru_cache(maxsize=1)
+@cache
 def decision_timing() -> DecisionTiming:
-    """调用方从 YAML 读取决策时序，状态机不模拟动画锁。"""
-    config = read_yaml(DEFAULT_CONFIG_PATH)
-    values = config["decision_timing"]
+    """读取引擎和在线调度共用的决策时钟。"""
+    ogcd = read_yaml(DEFAULT_CONFIG_PATH.with_name("gcd-ogcd.yaml"))
+    values = ogcd["decision_timing"]
     timing = DecisionTiming(
-        **{key: float(values[key]) for key in DecisionTiming.__dataclass_fields__}
+        post_gcd_delay_seconds=float(values["post_gcd_delay_seconds"]),
+        instant_gcd_delay_seconds=float(values["instant_gcd_delay_seconds"]),
+        gcd_request_lead_seconds=float(values["gcd_request_lead_seconds"]),
+        ogcd_interval_seconds=float(values["ogcd_interval_seconds"]),
+        weave_reserve_seconds=float(values["weave_reserve_seconds"]),
     )
     if any(not math.isfinite(value) or value < 0 for value in vars(timing).values()):
         raise ValueError("decision_timing values must be finite and nonnegative")
-    if timing.ogcd_interval_seconds <= 0:
-        raise ValueError("ogcd_interval_seconds must be positive")
+    if min(timing.post_gcd_delay_seconds, timing.instant_gcd_delay_seconds, timing.ogcd_interval_seconds) <= 0:
+        raise ValueError("decision intervals must be positive")
     if timing.gcd_request_lead_seconds > float(
-        config["engine_timing"]["action_queue_window_seconds"]
+        ogcd["engine_timing"]["action_queue_window_seconds"]
     ):
         raise ValueError("gcd_request_lead_seconds exceeds action queue window")
     return timing
@@ -297,7 +306,9 @@ def load_project_config(
     path: Path | None = None, *, job_tag: str | None = None
 ) -> ProjectConfig:
     """按总配置的注册路径加载系统和职业数据。"""
-    payload = read_yaml(path or DEFAULT_CONFIG_PATH)
+    path = path or DEFAULT_CONFIG_PATH
+    payload = read_yaml(path)
+    windows = read_yaml(path.with_name("gcd-ogcd.yaml"))
     runtime = payload["runtime"]
     tag = resolve_project_job_tag(explicit=job_tag)
     paths = _job_paths(runtime)
@@ -313,20 +324,24 @@ def load_project_config(
         system_config_path=resolve_project_path(runtime["system_config"]),
         job_config_path=resolve_project_path(paths[tag]),
     )
+    job = _build_job_config(read_yaml(settings.job_config_path))
+    if job.key != tag:
+        raise ValueError(f"loaded config job {job.key!r} != requested {tag!r}")
     return ProjectConfig(
         name=payload["project"]["name"],
         version=str(payload["project"]["version"]),
         runtime=settings,
+        policy_actions=parse_policy_actions(windows),
         engine_timing=EngineTimingConfig(
             action_queue_window_seconds=float(
-                payload["engine_timing"]["action_queue_window_seconds"]
+                windows["engine_timing"]["action_queue_window_seconds"]
             ),
         ),
         engine_resources=EngineResourceConfig(
             max_mp=int(payload["engine_resources"]["max_mp"])
         ),
         system=_build_system_config(read_yaml(settings.system_config_path)),
-        job=_build_job_config(read_yaml(settings.job_config_path)),
+        job=job,
     )
 
 

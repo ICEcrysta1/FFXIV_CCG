@@ -26,6 +26,15 @@ def raw_state_delta(
     return delta.masked_fill(nulls, 0.0), reset
 
 
+def raw_history_delta(values: torch.Tensor, nulls: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """相邻历史逐行差分，窗口首行没有前驱。"""
+    return raw_state_delta(
+        values, nulls,
+        torch.cat((torch.zeros_like(values[:1]), values[:-1])),
+        torch.cat((torch.ones_like(nulls[:1]), nulls[:-1])),
+    )
+
+
 def validate_raw_state(values: torch.Tensor, nulls: torch.Tensor) -> None:
     if values.dtype != torch.float32:
         raise ValueError("raw state values must remain FP32 before context encoding")

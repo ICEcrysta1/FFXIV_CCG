@@ -212,12 +212,12 @@ def test_checkpoint_restores_history_embedding_and_logits_after_yaml_vocab_drift
             backend=None, vocab=saved_vocab, normalizer=saved_normalizer, schema=schema,
             skill_feature_names=spec.skill_feature_names, device=torch.device("cpu"), max_history=4,
             model_config=config,
-            action_keys=spec.action_keys, action_is_gcd=spec.action_is_gcd,
+            action_keys=spec.action_keys,
             scene_provider=SimpleNamespace(
                 tokens=(torch.tensor([[0.0, 1.0, 1.0]]), torch.zeros(1, dtype=torch.long)),
                 facts=SceneFactScheduler(None),
             ),
-        ).build_from_canonical(canonical, gcd_phase=True, max_history=4)[0]
+        ).build_from_canonical(canonical, max_history=4)[0]
 
     before = build(vocab, contract.create_normalizer())
     reference = PyTorchPolicyBackend(path, device="cpu", use_kv_cache=use_kv_cache)
@@ -514,7 +514,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
         backend=None, vocab=vocab, normalizer=dataset.normalizer,
         schema=dataset.schema, skill_feature_names=spec.skill_feature_names,
         scene_provider=scene_provider, device=torch.device("cpu"), max_history=4,
-        model_config=config, action_keys=spec.action_keys, action_is_gcd=spec.action_is_gcd,
+        model_config=config, action_keys=spec.action_keys,
     )
     contract = DeploymentContract.create(
         precision=precision, capacity=CapacityContract(context_capacity=9),
@@ -538,7 +538,7 @@ def test_same_canonical_compact_training_live_and_onnx_host_encode_identically(t
         training = encoder.encode(raw)
         canonical = row["context"]
         saw_overflow |= canonical["history_cursor"] > int(training["history_mask"].sum())
-        live, keys = builder.build_from_canonical(canonical, gcd_phase=True, max_history=4)
+        live, keys = builder.build_from_canonical(canonical, max_history=4)
         assert tuple(keys) == spec.action_keys
         for name in TENSOR_INPUT_NAMES:
             torch.testing.assert_close(training[name], live[name], rtol=0, atol=0, msg=name)

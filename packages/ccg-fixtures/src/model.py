@@ -252,7 +252,7 @@ def make_training_dataset(job_tag: str = "black_mage", *, actions=("a", "b")):
         def __len__(self):
             return 2
 
-        def compiled_shard_indices(self):
+        def supervision_windows(self):
             return []
 
     return FakeDataset()

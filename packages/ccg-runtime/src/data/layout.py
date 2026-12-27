@@ -1,10 +1,19 @@
 """数据阶段共用的副本/百分位目录约定与路径映射，不负责读写数据。"""
 
 import math
+from collections.abc import Sequence
 from pathlib import Path
 
+from ccg_config.json_br import JSON_BROTLI_SUFFIX
+
 PERCENTILE_BUCKETS = tuple(f"{lower:02d}-{lower + 10}" for lower in range(90, -1, -10))
-DATASET_STAGES = frozenset({"raw", "annotated", ".cache"})
+DATASET_STAGES = frozenset({"raw", ".cache"})
+
+
+def equal_quotas(groups: Sequence[str], total: int) -> dict[str, int]:
+    """按给定顺序均分，余数从首组起各分一份。"""
+    base, remainder = divmod(total, len(groups))
+    return {name: base + (index < remainder) for index, name in enumerate(groups)}
 
 
 def percentile_bucket(percentile: float) -> str:
@@ -25,9 +34,9 @@ def percentile_directory(encounter_dir: str | Path, bucket: str) -> Path:
 
 
 def find_source_stage(directory: Path) -> Path | None:
-    """从源目录或下级副本、区间目录定位最近的 raw 或 annotated 根目录。"""
+    """从源目录或下级副本、区间目录定位最近的 raw 根目录。"""
     return next(
-        (path for path in (directory, *directory.parents) if path.name in {"raw", "annotated"}),
+        (path for path in (directory, *directory.parents) if path.name == "raw"),
         None,
     )
 
@@ -37,8 +46,8 @@ def map_dataset_output_path(
 ) -> Path:
     """替换数据阶段根目录，保留副本、水平区间和文件名，也兼容旧目录层级。
 
-    例如 raw/FRU/00-10/a.json 映射为 annotated/FRU/00-10/a.json。
-    不传 source_root 时自动定位 raw/annotated/.cache 阶段目录；不在阶段目录下的
+    例如 raw/FRU/00-10/a.json 映射为 .cache/FRU/00-10/a.json。
+    不传 source_root 时自动定位 raw/.cache 阶段目录；不在阶段目录下的
     独立输入文件按平铺布局处理。自定义源目录可显式传入 source_root。
     不读取 JSON、不重新评分或分档，也不创建目录；转换产物可再调用 with_suffix。
     """
@@ -56,4 +65,4 @@ def map_dataset_output_path(
 
 def find_dataset_json_files(directory: str | Path) -> list[Path]:
     """递归发现副本和区间下的 Brotli JSON。"""
-    return sorted(Path(directory).rglob("*.json.br"))
+    return sorted(Path(directory).rglob(f"*{JSON_BROTLI_SUFFIX}"))

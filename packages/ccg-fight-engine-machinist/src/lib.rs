@@ -190,24 +190,13 @@ impl JobFactory for Machinist {
             }
             Ok(())
         })?;
-        let deadline_resources = runtime.resources.clone();
         let wildfire_resources = runtime.resources.clone();
         let wildfire_project = project.clone();
         let wildfire_system = system.clone();
         runtime.timeline.register_countdown(
             WILDFIRE_TIMER,
             "wildfire_remaining",
-            move |state| {
-                if deadline_resources
-                    .get(state, "wildfire_active")
-                    .expect("机工注册表始终包含野火布尔资源")
-                    .as_bool()
-                {
-                    state.job.timeline_deadlines.get(WILDFIRE_TIMER).copied()
-                } else {
-                    None
-                }
-            },
+            |state| state.job.timeline_deadlines.get(WILDFIRE_TIMER).copied(),
             move |event, state, targetable_at| {
                 if !wildfire_resources.get(state, "wildfire_active")?.as_bool() {
                     return Ok(TimelineMutation::default());

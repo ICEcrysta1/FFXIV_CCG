@@ -18,6 +18,7 @@ fn yaml_scalars_aliases_and_documents_match_csharp() {
         std::env::temp_dir().join(format!("fight-engine-yaml-{}-{unique}", std::process::id()));
     let originals: Vec<_> = [
         "config/default.yaml",
+        "config/gcd-ogcd.yaml",
         "config/system.yaml",
         "config/skills/black_mage.yaml",
         "config/skills/machinist.yaml",

@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import pickle
 import threading
+from functools import cache
 from typing import Any, Self
 
 from ccg_config.project import PROJECT_ROOT
 from ccg_config.versions import SIDECAR_CONTRACT_VERSION
+from ccg_contracts.game import decision_timing
 
 from .types import (
     ActionSubmissionResult,
@@ -53,6 +55,12 @@ def _load_native_module() -> Any:
         return _NATIVE_MODULE
 
 
+@cache
+def decision_clock():
+    """复用只读的原生时钟。"""
+    return _load_native_module().DecisionTiming(**vars(decision_timing()))
+
+
 def _decode_observation(format: str, receipt: tuple[float, float | None, bytes]) -> ObservationResult:
     observed, next_event, packet = receipt
     return ObservationResult(
@@ -79,7 +87,7 @@ class InProcessEngine:
         native = _load_native_module()
         self.job_tag = job_tag
         self.capacity = capacity
-        self._engine = native.SimulationEngine(str(PROJECT_ROOT), job_tag, capacity)
+        self._engine = native.SimulationEngine(str(PROJECT_ROOT), job_tag, capacity, decision_clock())
 
     def _require_engine(self) -> Any:
         if self._engine is None:
@@ -140,7 +148,6 @@ class InProcessBackend:
         self._initial_timestamp = float(initial_timestamp or 0.0)
         self._session: Any | None = None
         self._lifecycle_lock = threading.RLock()
-        self._history_markers: list[dict[str, object]] = []
         self._engine = engine
         self._closed = False
         try:
@@ -165,13 +172,6 @@ class InProcessBackend:
     def queue_id(self) -> int:
         return int(self._require_session().id)
 
-    @property
-    def history_markers(self) -> tuple[dict[str, object], ...]:
-        """当前轨迹已接受的死亡事件；游标始终按完整动作历史计数。"""
-        with self._lifecycle_lock:
-            self._require_session()
-            return tuple(dict(marker) for marker in self._history_markers)
-
     def init(
         self,
         *,
@@ -194,7 +194,6 @@ class InProcessBackend:
                 self._require_session().reset(history, actual_base_gcd, initial, fight_remaining)
             self._max_history = history
             self._initial_timestamp = initial
-            self._history_markers.clear()
             return initial
 
     def advance_to(self, timestamp: float) -> TimelinePoint:
@@ -218,12 +217,9 @@ class InProcessBackend:
         self,
         timestamp: float,
         action: str,
-        next_observation_timestamp: float,
     ) -> PolicyDecisionResult:
         return PolicyDecisionResult(
-            *self._require_session().record_policy_action(
-                float(timestamp), action, float(next_observation_timestamp),
-            ),
+            *self._require_session().record_policy_action(float(timestamp), action),
         )
 
     def apply_external_events(self, events) -> ExternalEventResult:
@@ -242,7 +238,7 @@ class InProcessBackend:
             accepted, reason, timestamp, next_event, token, history_cursor = (
                 self._require_session().apply_external_events(batch)
             )
-            receipt = ExternalEventResult(
+            return ExternalEventResult(
                 accepted=accepted,
                 reason=reason,
                 event_kind=kinds[0] if len(kinds) == 1 else "scene_batch",
@@ -251,43 +247,26 @@ class InProcessBackend:
                 token=token,
                 history_cursor=history_cursor,
             )
-            if marker := receipt.history_marker():
-                self._history_markers.append(marker)
-            return receipt
 
     def observe_at(
         self,
         timestamp: float,
         *,
         format: str = "seconds",
-        next_observation_timestamp: float | None = None,
     ) -> ObservationResult:
         if format not in ("vector", "seconds", "gcd"):
             raise ValueError(f"unsupported observe format: {format}; supported=gcd, seconds, vector")
-        if format == "vector":
-            if next_observation_timestamp is None:
-                raise ValueError("observe_at(format='vector') 需要 next_observation_timestamp")
-            if next_observation_timestamp < timestamp:
-                raise ValueError(
-                    "next_observation_timestamp must not precede observation timestamp"
-                )
-
-        receipt = self._require_session().observe_at(
-            float(timestamp), format, next_observation_timestamp,
-        )
+        receipt = self._require_session().observe_at(float(timestamp), format)
         return _decode_observation(format, receipt)
 
     def observe_vector_delta_at(
         self,
         timestamp: float,
         *,
-        next_observation_timestamp: float,
         after_sequence: int,
     ) -> ObservationResult:
         """完整保留历史时，只返回游标后的新增行。首次传 0，之后传上次的 history_cursor。"""
-        receipt = self._require_session().observe_vector_delta_at(
-            float(timestamp), next_observation_timestamp, after_sequence,
-        )
+        receipt = self._require_session().observe_vector_delta_at(float(timestamp), after_sequence)
         return _decode_observation("vector", receipt)
 
     def replay_policy_sequence_packet(
@@ -295,12 +274,11 @@ class InProcessBackend:
         requests_json: str,
         facts_json: str,
         *,
-        fight_duration: float,
-        policy_action_key: str,
+        windows_only: bool = False,
     ) -> bytes:
         """返回原生基础值数据包，供进程间转发；不在当前 Python 进程展开观测对象。"""
         return self._require_session().replay_policy_sequence(
-            requests_json, facts_json, fight_duration, policy_action_key,
+            requests_json, facts_json, windows_only,
         )
 
     def close(self) -> None:
@@ -331,13 +309,12 @@ def replay_policy_sequence(
     requests: list[dict[str, object]],
     facts: list[dict[str, object]],
     *,
-    fight_duration: float,
-    policy_action_key: str,
+    windows_only: bool = False,
 ) -> list[dict[str, object]]:
-    """在消费帧的进程编解码，桥接线程只转发原生扩展返回的字节。"""
+    """预览实际动作窗口时使用队列分支，正式回放按输入顺序执行所有显式请求。"""
     packet = backend.replay_policy_sequence_packet(
         json.dumps(requests, allow_nan=False, separators=(",", ":")),
         json.dumps(facts, allow_nan=False, separators=(",", ":")),
-        fight_duration=float(fight_duration), policy_action_key=policy_action_key,
+        windows_only=windows_only,
     )
     return pickle.loads(packet)

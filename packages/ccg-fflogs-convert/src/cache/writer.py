@@ -14,6 +14,7 @@ from ccg_data.cache.compiled_cache import (
     CompiledShardCache,
     pack_compiled_shard,
 )
+from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import write_pt
 from ccg_runtime.data.file_inventory import FileInventory
 
@@ -44,12 +45,15 @@ def write_compiled_cache_stream(
     shard_files: list[str] = []
     written_samples = 0
 
+    def shard_name(index: int) -> str:
+        return f"{cache_path.stem}.shard-{index:05d}.pt"
+
     with TemporaryDirectory(dir=cache_path.parent) as temporary:
         staging = Path(temporary)
         for shard_index, shard_samples in enumerate(sample_batches):
-            if len(shard_samples) > shard_size:
-                raise ValueError("compiled cache sample batch exceeds shard_size")
-            name = f"{cache_path.stem}.shard-{shard_index:05d}.pt"
+            if len(shard_samples) != min(shard_size, num_samples - written_samples):
+                raise ValueError("compiled cache sample batch does not match shard size")
+            name = shard_name(shard_index)
             write_pt(staging / name, pack_compiled_shard(shard_samples, shard_index=shard_index))
             shard_files.append(name)
             written_samples += len(shard_samples)
@@ -61,13 +65,17 @@ def write_compiled_cache_stream(
 
         payload = {
             "cache_format": CACHE_FORMAT,
-            "source_path": str(Path(source_path).resolve()),
             "cache_signature": signature,
             "config_dependencies": config_dependencies,
             "schema": asdict(reader.schema),
             "job_tag": reader.job_tag,
             "fight_id": reader.fight_id,
             "num_samples": written_samples,
+            # 回放使用原始场景时间线，分片中的 FP32 特征只供模型输入。
+            "timeline": {
+                "base_gcd": reader.base_gcd,
+                "scene": reader.scene_tokens(0, float_dtype=torch.float64, int_dtype=torch.int32)[0],
+            },
             "num_actions": reader.num_actions,
             "skill_feature_names": reader.skill_feature_names,
             "action_keys": tuple(reader.action_keys),
@@ -75,7 +83,6 @@ def write_compiled_cache_stream(
             "action_is_gcd": tuple(reader.action_is_gcd),
             "vocab_signature": vocab_signature,
             "shard_size": int(shard_size),
-            "history_bank_id": str(cache_path.resolve()),
             "shard_files": shard_files,
             # 历史 bank 按 source 只保存一份；样本自身只保留 end/length 引用。
             "history_bank": history_bank,
@@ -105,6 +112,12 @@ def write_compiled_cache_stream(
                 else:
                     rollback.callback(shard.unlink, missing_ok=True)
                 (staging / shard.name).replace(shard)
+            # 重编后分片可能变少，旧尾片与清单一起提交或回滚。
+            index = len(shard_files)
+            while (shard := cache_path.with_name(shard_name(index))).is_file():
+                backup = shard.replace(staging / shard.name)
+                rollback.callback(backup.replace, shard)
+                index += 1
             verify_source()
             manifest.replace(cache_path)
             rollback.pop_all()

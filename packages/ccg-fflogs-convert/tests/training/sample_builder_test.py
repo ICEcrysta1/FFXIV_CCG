@@ -85,7 +85,6 @@ def _batch_source():
         forced_movement_tokens=[forced_movement_window_token(1805.0, 1808.0)],
         raid_buff_tokens=[raid_buff_window_token(1820.0, 1840.0)],
     )
-    severities = ((), ("minor", "medium", "major"), (), ("major",), ("minor", "medium"), (), ("medium",))
     samples = []
     for index, length in enumerate((0, 1, 1, 3, 3, 4, 5)):
         history_skills = [
@@ -110,18 +109,17 @@ def _batch_source():
             "label": {
                 "action_key": "ogcd_wait", "action_index": space.action_keys.index("ogcd_wait"),
                 "raw_event_index": None if index in (0, 5) else 100 + index,
-                "quality_labels": [{"reason_id": f"quality_{level}", "severity": level} for level in severities[index]],
             },
         })
     return {
         "sample_schema_version": TRAINING_SAMPLE_SCHEMA_VERSION, "job_tag": "black_mage",
         "fight_id": "incremental_batch_regression", "fight_scene_context": scene,
-        "annotation_status": "partial", "ranking": {"percentile": 97.5, "percentile_bucket": "90-100"},
+        "ranking": {"percentile": 97.5, "percentile_bucket": "90-100"},
         "samples": samples,
     }
 
 
-def _batch_components(int_dtype_name="int32", float_dtype_name="float32"):
+def _batch_components(int_dtype_name="int32"):
     from ccg_contracts.skill_vocab import SkillVocab
     from ccg_fflogs_convert.source.reader import TrainingSourceReader
     from ccg_fflogs_convert.training.history_bank import build_history_bank
@@ -129,14 +127,14 @@ def _batch_components(int_dtype_name="int32", float_dtype_name="float32"):
 
     payload = _batch_source()
     reader = TrainingSourceReader(payload)
-    int_dtype, float_dtype = getattr(torch, int_dtype_name), getattr(torch, float_dtype_name)
+    int_dtype = getattr(torch, int_dtype_name)
     bank = build_history_bank(
         reader, normalizer=None, skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names, int_dtype=int_dtype, float_dtype=float_dtype,
+        int_dtype=int_dtype,
     )
     builder = TrainingSampleBuilder(
-        int_dtype=int_dtype, float_dtype=float_dtype, num_actions=reader.num_actions,
-        history_bank=bank, ranking=reader.ranking, annotation_status=reader.annotation_status,
+        int_dtype=int_dtype,
+        history_bank=bank, ranking=reader.ranking,
     )
     return payload, reader, bank, builder
 
@@ -248,10 +246,10 @@ def test_death_markers_roundtrip_pt_without_entering_numeric_history(tmp_path):
 
 
 def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tmp_path):
-    """兼容旧分片逐行的场景长度与质量等级，损坏的列不能错配到相邻样本。"""
+    """列式分片保留逐行场景长度，拒绝旧式分片和损坏列。"""
     from ccg_fflogs_convert.cache.writer import write_compiled_cache_stream
 
-    _, source, bank, builder = _batch_components("int64", "bfloat16")
+    _, source, bank, builder = _batch_components("int64")
     rows = builder.build_batch(source, 0, source.num_samples)
     for key in ("scene_vectors", "scene_types"):
         rows[1][key] = rows[1][key][:0]
@@ -267,19 +265,20 @@ def test_compiled_shard_preserves_variable_scenes_and_rejects_damaged_columns(tm
     packed = safe_torch_load(reader.shard_paths[0])
     assert packed["shard_layout"] == COLUMN_SHARD_LAYOUT
     legacy = {"cache_format": CACHE_FORMAT, "shard_index": 0, "samples": rows}
-    _assert_compiled_equal(reader.decode_shard(legacy, 0), reader.samples(range(len(rows))))
+    with pytest.raises(ValueError, match="shard layout"):
+        reader.decode_shard(legacy, 0)
 
     fields = {**packed["fields"], "unused": [None] * len(rows)}
-    _assert_compiled_equal(reader.decode_shard({**packed, "fields": fields}, 0), rows)
+    _assert_compiled_equal(list(reader.decode_shard({**packed, "fields": fields}, 0)), rows)
     fields.pop("label_index")
     with pytest.raises(ValueError, match="sample fields"):
         reader.decode_shard({**packed, "fields": fields}, 0)
 
-    for key in ("quality_offsets", "scene_offsets"):
-        with pytest.raises(ValueError):
-            reader.decode_shard({**packed, key: [*packed[key][:-1], packed[key][-1] + 1]}, 0)
-        with pytest.raises(ValueError):
-            reader.decode_shard({k: v for k, v in packed.items() if k != key}, 0)
+    offsets = packed["scene_offsets"]
+    with pytest.raises(ValueError):
+        reader.decode_shard({**packed, "scene_offsets": [*offsets[:-1], offsets[-1] + 1]}, 0)
+    with pytest.raises(ValueError):
+        reader.decode_shard({k: v for k, v in packed.items() if k != "scene_offsets"}, 0)
     columns = packed["columns"]
     with pytest.raises(ValueError):
         reader.decode_shard({**packed, "columns": {**columns, "action_values": columns["action_values"][:-1]}}, 0)
@@ -294,7 +293,6 @@ def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(
 
     payload = _batch_source()
     for sample in payload["samples"]:
-        sample["label"]["quality_labels"] = []
         for skill in sample["context"]["skill_history_context"]:
             skill["max_charges"] = 1
     payload["history_markers"] = [
@@ -311,7 +309,7 @@ def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(
     write_test_compiled_cache(source, payload, tmp_path / "cache", options)
     options.update(cache_dir=tmp_path / "cache", expected_action_space=ActionSpace.from_job_tag("black_mage"))
     dataset = TrainingDataset([source], context_capacity=32, history_reset_keep=1, **options)
-    collator = TrainingCollator(int_dtype=torch.int32, index_dtype=torch.int64, float_dtype=torch.float32)
+    collator = TrainingCollator(index_dtype=torch.int64)
     samples = dataset.__getitems__([4, 2, 0, 1, 4])
     batch = collator(samples)
     assert batch["history_dead_positions"].dtype == torch.int64
@@ -332,7 +330,7 @@ def test_training_reads_visible_death_tokens_and_relocates_random_history_crops(
 
     cropped = TrainingCollator(
         history_truncation_enabled=True, history_truncation_probability=1.0, rng=KeepOne(),
-        int_dtype=torch.int32, index_dtype=torch.int64, float_dtype=torch.float32,
+        index_dtype=torch.int64,
     )([samples[0]])
     assert cropped["history_lengths"].tolist() == [1]
     assert cropped["history_dead_positions"].tolist() == [[0, 1]]
@@ -375,12 +373,11 @@ def _assert_compiled_equal(left, right):
         assert left == right
 
 
-@pytest.mark.parametrize("float_dtype_name", ["float32", "bfloat16", "float16"])
 @pytest.mark.parametrize("normalize", [False, True])
 def test_history_skill_features_keep_fp32_through_collation_and_context_encoding(
-    float_dtype_name, normalize,
+    normalize,
 ):
-    """低精度缓存也必须保留技能数值差异，并能直接进入正式上下文编码。"""
+    """缓存必须保留技能数值差异，并能直接进入正式上下文编码。"""
     from ccg_contracts.context_fields import ENCODING_BANK_FIELDS
     from ccg_contracts.skill_vocab import SkillVocab
     from ccg_data.collator import TrainingCollator
@@ -400,20 +397,19 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
             if index < len(potencies):
                 row["potency"] = potencies[index]
     reader = TrainingSourceReader(payload)
-    float_dtype = getattr(torch, float_dtype_name)
     normalizer_config = NormalizerConfig()
     normalizer = Normalizer(normalizer_config)
     normalizer.ensure_job_resources(reader.job_tag)
     bank = build_history_bank(
         reader, normalizer=normalizer if normalize else None,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names, int_dtype=torch.int32, float_dtype=float_dtype,
+        int_dtype=torch.int32,
     )
     assert bank["skill_features"].dtype == torch.float32
-    assert bank["skill_potencies"].dtype == bank["cumulative_dot_potencies"].dtype == float_dtype
+    assert bank["skill_potencies"].dtype == bank["cumulative_dot_potencies"].dtype == torch.float32
     builder = TrainingSampleBuilder(
-        int_dtype=torch.int32, float_dtype=float_dtype, num_actions=reader.num_actions,
-        history_bank=bank, ranking=reader.ranking, annotation_status=reader.annotation_status,
+        int_dtype=torch.int32,
+        history_bank=bank, ranking=reader.ranking,
     )
     samples = builder.build_batch(reader, 0, 4)
     for sample in samples:
@@ -423,7 +419,7 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
         for field in ENCODING_BANK_FIELDS:
             sample[f"history_bank_{field.name}"] = bank[field.name]
     batch = TrainingCollator(
-        int_dtype=torch.int32, index_dtype=torch.int64, float_dtype=float_dtype,
+        index_dtype=torch.int64,
     )(samples)
     encoded = ContextEncoder(
         normalizer, reader.schema, layout=reader.schema.state_layout(reader.action_keys),
@@ -440,13 +436,12 @@ def test_history_skill_features_keep_fp32_through_collation_and_context_encoding
 
 
 @pytest.mark.parametrize("int_dtype_name", ["int32", "int64"])
-@pytest.mark.parametrize("float_dtype_name", ["float32", "bfloat16"])
 @pytest.mark.parametrize("shard_size", [1, 3, 7])
 def test_batch_compile_matches_each_sample_bitwise_across_shards_and_dtypes(
-    int_dtype_name, float_dtype_name, shard_size,
+    int_dtype_name, shard_size,
 ):
     """逐样本构建为基准，跨 shard 的批量向量化不能改变任何字段或 dtype。"""
-    _payload, reader, _bank, builder = _batch_components(int_dtype_name, float_dtype_name)
+    _payload, reader, _bank, builder = _batch_components(int_dtype_name)
     expected = [builder.build(reader, index) for index in range(reader.num_samples)]
     actual = []
     for start in range(0, reader.num_samples, shard_size):
@@ -459,29 +454,23 @@ def test_batch_compile_matches_each_sample_bitwise_across_shards_and_dtypes(
     assert actual[3]["current_state_delta_reset_mask"][:2].tolist() == [False, True]
     assert actual[2]["current_state_null_mask"][1].item() is True
     assert actual[2]["current_state_delta_values"][1].item() == 0.0
-    assert actual[1]["quality_label_levels"].tolist() == [1, 2, 3]
-    assert [sample["metadata"]["quality_label_status"] for sample in actual] == [
-        "synthetic", "attributed_label", "no_attributed_label", "attributed_label",
-        "attributed_label", "synthetic", "attributed_label",
-    ]
     assert actual[0]["scene_vectors"].dtype == torch.float32
     assert actual[0]["scene_vectors"][0, :3].tolist() == [1800.0, 2400.0, 600.0]
     assert actual[0]["scene_types"].unique().numel() == 3
-    assert actual[0]["action_values"].dtype == getattr(torch, float_dtype_name)
+    assert actual[0]["action_values"].dtype == torch.float32
     assert actual[0]["scene_types"].dtype == getattr(torch, int_dtype_name)
 
 
 @pytest.mark.parametrize("int_dtype_name", ["int32", "int64"])
-@pytest.mark.parametrize("float_dtype_name", ["float32", "bfloat16"])
 def test_batch_compiled_tensor_mutation_keeps_other_samples_reader_source_and_bank_isolated(
-    int_dtype_name, float_dtype_name,
+    int_dtype_name,
 ):
     """行视图允许共享 storage，但不能重叠；场景与监督 tensor 也不得串改样本。"""
-    payload, reader, bank, builder = _batch_components(int_dtype_name, float_dtype_name)
+    payload, reader, bank, builder = _batch_components(int_dtype_name)
     samples = builder.build_batch(reader, 0, 3) + builder.build_batch(reader, 3, reader.num_samples)
     unchanged_samples = deepcopy(samples)
     unchanged_payload, unchanged_bank = deepcopy(payload), deepcopy(bank)
-    current_before = reader.current_state_matrix(1, dtype=torch.float32)
+    current_before = reader.current_state_batch(1, 2, dtype=torch.float32)
     scene_before = reader.scene_tokens(1, float_dtype=torch.float32, int_dtype=getattr(torch, int_dtype_name))
 
     for value in samples[1].values():
@@ -489,13 +478,12 @@ def test_batch_compiled_tensor_mutation_keeps_other_samples_reader_source_and_ba
             flattened = value.view(-1)
             flattened[0] = not bool(flattened[0]) if value.dtype == torch.bool else flattened[0] + 1
     samples[1]["action_keys"].append("caller_only")
-    samples[1]["quality_labels"].append({"severity": "caller_only"})
 
     for index in (0, 2, 3, 4, 5, 6):
         _assert_compiled_equal(samples[index], unchanged_samples[index])
     assert payload == unchanged_payload
     _assert_compiled_equal(bank, unchanged_bank)
-    current_after = reader.current_state_matrix(1, dtype=torch.float32)
+    current_after = reader.current_state_batch(1, 2, dtype=torch.float32)
     for field in ("base_values", "base_null_mask", "skill_state"):
         _assert_compiled_equal(getattr(current_before, field), getattr(current_after, field))
     _assert_compiled_equal(scene_before, reader.scene_tokens(
@@ -503,20 +491,17 @@ def test_batch_compiled_tensor_mutation_keeps_other_samples_reader_source_and_ba
     ))
 
 
-def test_cached_current_batch_returns_fresh_tensors_and_public_reader_still_reads_current_payload():
-    """内部批量缓存不能通过返回值被改写，原公开单样本读取仍反映调用方修改。"""
-    payload, reader, _bank, _builder = _batch_components()
+def test_cached_current_batch_returns_fresh_tensors():
+    _payload, reader, _bank, _builder = _batch_components()
     first = reader.current_state_batch(0, 3, dtype=torch.float32)
-    expected = [reader.current_state_matrix(index, dtype=torch.float32) for index in range(3)]
+    expected = deepcopy(first)
     first.base_values[0, 1] = -123.0
     first.base_null_mask[0, 1] = True
     first.skill_state[0, 0] = 1 - first.skill_state[0, 0]
     repeated = reader.current_state_batch(0, 3, dtype=torch.float32)
 
     for field in ("base_values", "base_null_mask", "skill_state"):
-        _assert_compiled_equal(getattr(repeated, field), torch.cat([getattr(item, field) for item in expected]))
-    payload["samples"][0]["context"]["current_state_context"]["tokens"][0]["player_state"][1] = 9123.0
-    assert reader.current_state_matrix(0, dtype=torch.float32).base_values[0, 1].item() == 9123.0
+        _assert_compiled_equal(getattr(repeated, field), getattr(expected, field))
 
 
 def test_batch_compile_empty_ranges_do_not_create_samples():
@@ -549,7 +534,7 @@ def test_current_state_preserves_explicit_missing_values_without_action_dimensio
     payload = make_causal_source()
     payload["samples"][0]["context"]["current_state_context"]["tokens"][0]["player_state"] = [None, None, 0.0]
     reader = TrainingSourceReader(payload)
-    raw = reader.current_state_matrix(0, dtype=torch.float32)
+    raw = reader.current_state_batch(0, 1, dtype=torch.float32)
     assert raw.base_values.tolist() == [[0.0] * 5]
     assert raw.base_null_mask.tolist() == [[True, True, False, False, False]]
     sample = make_sample_builder(reader).build(reader, 0)
@@ -589,8 +574,7 @@ def test_execution_metrics_are_independent_of_model_state_and_not_model_features
     sample = make_sample_builder(reader).build(reader, 1)
     bank = build_history_bank(reader, normalizer=None,
                               skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-                              skill_feature_names=reader.skill_feature_names,
-                              int_dtype=torch.int32, float_dtype=torch.float32)
+                              int_dtype=torch.int32)
     assert bank["cumulative_dot_potencies"].tolist() == [0.0, 123.0]
     assert bank["state_abs_values"][1, -2:].tolist() == [1.0, 2.0]
     assert sample["history_end"] == 2

@@ -29,6 +29,7 @@ from ccg_fflogs_convert.training.sample_builder import TrainingSampleBuilder
 from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.data.file_inventory import FileInventory
 from ccg_runtime.engine.backend import InProcessEngine
+from ccg_runtime.engine.scheduler import DecisionScheduler, is_gcd_decision
 
 from .scene import build_test_scene_context
 
@@ -41,11 +42,7 @@ def _build_training_samples(fight_payload: dict[str, object]) -> dict[str, objec
 
     require_inprocess_backend()
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as backend:
-        return build_training_samples(
-            backend,
-            SkillBook.from_project_config(load_project_config(job_tag="black_mage")),
-            fight_payload,
-        )
+        return build_training_samples(backend, fight_payload)
 
 
 def make_dataset(source_paths: list[Path], **kwargs) -> TrainingDataset:
@@ -82,7 +79,7 @@ def make_demo_pt(
         fight_payload = make_demo_payload(backend, skill_book, actions, fight_id=fight_id)
         # 动作生成会推进后端 history；构建训练样本前重新初始化到空历史
         backend.init(fight_remaining=fight_duration)
-        payload = build_training_samples(backend, skill_book, fight_payload)
+        payload = build_training_samples(backend, fight_payload)
     source_path = tmp_path / "raw" / f"{fight_id}.json"
     write_json(source_path, {})
     _TEST_TRAINING_PAYLOADS[source_path.resolve()] = payload
@@ -106,7 +103,7 @@ def make_illegal_action_pt(tmp_path: Path) -> Path:
         "duration": 12.0,
         "scene_context": build_test_scene_context(
             targetable_tokens=[
-                targetable_window_token(0.0, 12.0, targetable=False, segment_kind="downtime"),
+                targetable_window_token(0.0, 12.0, targetable=True, segment_kind="combat"),
             ],
             forced_movement_tokens=[
                 forced_movement_window_token(0.0, 2.0),
@@ -120,10 +117,12 @@ def make_illegal_action_pt(tmp_path: Path) -> Path:
                 "time_offset": 0.0,
                 "request_time_offset": 0.0,
                 "time_gap": 0.0,
-                "action_key": "lucid_dreaming",
+                "action_key": "blizzard_iii",
+                "actual_cast_seconds": 0.0,
                 "fight_remaining": 12.0,
                 "anchor": "combat",
-            }
+            },
+            {"request_time_offset": 2.5, "action_key": "umbral_soul"},
         ],
     }
     payload = _build_training_samples(fight_payload)
@@ -155,6 +154,7 @@ def make_demo_payload(
         "player": "Tester",
         "encounter": "Demo",
         "duration": fight_duration,
+        "gcd_time": load_project_config(job_tag="black_mage").system.base_gcd,
         "scene_context": build_test_scene_context(
             targetable_tokens=[
                 targetable_window_token(0.0, 30.0, targetable=True, segment_kind="combat"),
@@ -193,14 +193,10 @@ def write_test_compiled_cache(
         reader,
         normalizer=normalizer,
         skill_vocab=vocab,
-        skill_feature_names=reader.skill_feature_names,
         int_dtype=int_dtype,
-        float_dtype=float_dtype,
     )
     builder = TrainingSampleBuilder(
         int_dtype=int_dtype,
-        float_dtype=float_dtype,
-        num_actions=reader.num_actions,
         history_bank=history_bank,
     )
     signature = build_cache_signature(
@@ -218,7 +214,7 @@ def write_test_compiled_cache(
         config_dependencies={},
         reader=reader,
         sample_batches=(
-            [builder.build(reader, index) for index in range(start, min(start + shard_size, reader.num_samples))]
+            builder.build_batch(reader, start, min(start + shard_size, reader.num_samples))
             for start in range(0, reader.num_samples, shard_size)
         ),
         num_samples=reader.num_samples,
@@ -236,51 +232,24 @@ def build_demo_actions(
     fight_duration: float,
 ) -> list[dict[str, object]]:
     """通过绝对时间状态机接口生成合法的测试动作序列。"""
-    request_time = 0.0
-    previous_time_offset: float | None = None
-    payload: list[dict[str, object]] = []
-
+    scheduler = DecisionScheduler(backend)
+    state = scheduler.observe_at(0.0)
+    previous = 0.0
+    payload = []
     for action_key in actions:
-        skill = skill_book.get(action_key)
-        result = backend.submit_action(request_time, action_key)
-        assert result.accepted, (
-            f"unexpected illegal demo action: {action_key} / {result.reason} "
-            f"at {request_time:.4f}"
-        )
-
-        time_offset = round(request_time, 4)
-        time_gap = 0.0 if previous_time_offset is None else round(time_offset - previous_time_offset, 4)
-        payload.append(
-            {
-                "time_offset": time_offset,
-                "request_time_offset": time_offset,
-                "time_gap": time_gap,
-                "action_key": action_key,
-                "fight_remaining": round(max(0.0, fight_duration - time_offset), 4),
-                "anchor": "combat",
-            }
-        )
-        previous_time_offset = time_offset
-        accepted_time = result.accepted_timestamp
-        assert accepted_time is not None
-        action_lock_seconds = max(
-            float(skill.cast_time),
-            float(skill.recast_time) if skill.kind is ActionKind.GCD else 0.0,
-        )
-        effect_time = (
-            request_time
-            if result.effect_timestamp is None
-            else float(result.effect_timestamp)
-        )
-        request_time = round(
-            max(
-                request_time,
-                effect_time,
-                float(accepted_time) + action_lock_seconds,
-            ),
-            4,
-        )
-
+        if skill_book.get(action_key).kind is ActionKind.GCD and not is_gcd_decision(state):
+            state = scheduler.step(state, None)
+        request = state.timestamp
+        state = scheduler.step(state, action_key)
+        payload.append({
+            "time_offset": request,
+            "request_time_offset": request,
+            "time_gap": request - previous,
+            "action_key": action_key,
+            "fight_remaining": max(0.0, fight_duration - request),
+            "anchor": "combat",
+        })
+        previous = request
     return payload
 
 
@@ -317,13 +286,10 @@ def make_causal_source(*, history_length=0):
 
 
 def make_sample_builder(reader, **kwargs):
-    kwargs.setdefault("float_dtype", torch.float32)
     if "history_bank" not in kwargs:
         kwargs["history_bank"] = build_history_bank(
             reader, normalizer=None,
             skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-            skill_feature_names=reader.skill_feature_names,
-            int_dtype=torch.int32, float_dtype=kwargs["float_dtype"],
+            int_dtype=torch.int32,
         )
-    return TrainingSampleBuilder(int_dtype=torch.int32,
-                                 num_actions=reader.num_actions, **kwargs)
+    return TrainingSampleBuilder(int_dtype=torch.int32, **kwargs)

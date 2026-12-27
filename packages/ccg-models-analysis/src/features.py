@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 from ccg_contracts.game import load_project_config
-from ccg_contracts.policy_actions import load_policy_actions
 from ccg_kernels.pytorch.backend import torch
 
 from .context import AnalysisContext, ModelAnalysisContext, analysis_batches
@@ -20,7 +19,7 @@ def skill_name_by_vocab_id(context: AnalysisContext) -> dict[int, str]:
     if len(context.dataset) == 0:
         raise ValueError("dataset is empty, cannot resolve skill labels")
 
-    project_config = load_project_config()
+    project_config = load_project_config(job_tag=context.data_spec.job_tag)
     if project_config.job.key != context.data_spec.job_tag:
         raise ValueError(
             f"loaded config job {project_config.job.key!r} != analysis job "
@@ -30,7 +29,7 @@ def skill_name_by_vocab_id(context: AnalysisContext) -> dict[int, str]:
     definitions = (*project_config.system.skills, *project_config.job.skills)
     names_by_raw_id = {definition.game_id: definition.name for definition in definitions}
     # policy 动作不进入 SkillBook，但仍是词表中的正式 token（例如 raw_id=0 的空输出）。
-    names_by_raw_id.update({action.raw_id: action.name for action in load_policy_actions()})
+    names_by_raw_id.update({action.raw_id: action.name for action in project_config.policy_actions})
     labels: dict[int, str] = {}
     for vocab_id in range(1, context.vocab.size()):
         raw_skill_id = context.vocab.reverse_lookup(vocab_id)
@@ -58,7 +57,7 @@ def extract_layer_features(
         skill.key: float(skill.potency)
         for skill in (*project_config.system.skills, *project_config.job.skills)
     }
-    action_potencies.update((action.key, 0.0) for action in load_policy_actions())
+    action_potencies.update((action.key, 0.0) for action in project_config.policy_actions)
     label_potencies = tuple(action_potencies[key] for key in data_spec.action_keys)
     sample_count = min(max_samples, len(dataset)) if max_samples > 0 else len(dataset)
     layer_rows: list[list[np.ndarray]] = [[] for _ in model.encoder.layers]

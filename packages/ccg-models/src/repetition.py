@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
+from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
 from ccg_contracts.repetition import RepetitionConfig
 
 
@@ -21,7 +22,7 @@ def _action_penalty_indices(
         penalized = (
             key not in listed_skills if mode == "whitelist" else key in listed_skills
         )
-        if key != "ogcd_wait" and penalized:
+        if key != OGCD_WAIT_ACTION_KEY and penalized:
             positions.setdefault(key, []).append(index)
     return {key: tuple(indices) for key, indices in positions.items()}
 
@@ -51,18 +52,21 @@ def _build_repetition_mask_cpu(batch: dict[str, Any], config: RepetitionConfig):
         by_action = _action_penalty_indices(
             tuple(str(key) for key in action_keys), config.mode, config.skills,
         )
-        # 从首个监督状态的前缀开始，读完每个状态后才让对应技能对下一条可见。
-        start = len(history) + 1 - count
+        # 连续决策每步只增加一条历史，等待沿用最近的真实动作。
+        prefix = len(history) - count + 1
+        if prefix < 0:
+            raise ValueError("dense decisions exceed the available history")
         last_action = next(
-            (str(history[i]) for i in range(start - 1, -1, -1) if history[i] != "ogcd_wait"), None,
+            (str(history[i]) for i in range(prefix - 1, -1, -1) if history[i] != OGCD_WAIT_ACTION_KEY),
+            None,
         )
-        for end in range(start, len(history) + 1):
+        for step in range(count):
+            if step and history[prefix + step - 1] != OGCD_WAIT_ACTION_KEY:
+                last_action = str(history[prefix + step - 1])
             indices = by_action.get(last_action, ())
             row_indices.extend([row_index] * len(indices))
             column_indices.extend(indices)
             row_index += 1
-            if end < len(history) and history[end] != "ogcd_wait":
-                last_action = str(history[end])
     mask = torch.zeros(shape, dtype=torch.bool, device="cpu")
     if column_indices:
         mask[row_indices, column_indices] = True

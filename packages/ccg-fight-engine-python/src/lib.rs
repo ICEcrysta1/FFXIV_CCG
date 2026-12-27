@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use fight_engine::config::{PolicyActionRegistry, ProjectConfig, SchemaConfig, SkillBook};
+use ccg_gcd_ogcd::{ActionKind, DecisionTiming};
+use fight_engine::config::{PolicyActionRegistry, ProjectConfig, SchemaConfig};
 use fight_engine::contracts::JobRegistry;
 use fight_engine::engine::EngineRules;
 use fight_engine::engine::sessions::{
@@ -14,7 +15,7 @@ use fight_engine::engine::sessions::{
 use fight_engine::state::ExternalCombatEvent;
 use fight_engine_black_mage::BlackMage;
 use fight_engine_machinist::Machinist;
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use serde_json::Value;
@@ -30,6 +31,7 @@ type Submission = (
     Option<f64>,
     Option<f64>,
     Option<f64>,
+    bool,
 );
 type ExternalInput = (
     f64,
@@ -59,6 +61,74 @@ fn observation_packet<'py>(
     Ok((timestamp, next, PyBytes::new(py, &packet)))
 }
 
+#[pyclass(name = "DecisionTiming", module = "fight_engine_native", frozen)]
+struct PythonDecisionTiming(DecisionTiming);
+
+#[pymethods]
+impl PythonDecisionTiming {
+    #[new]
+    fn new(
+        post_gcd_delay_seconds: f64,
+        instant_gcd_delay_seconds: f64,
+        gcd_request_lead_seconds: f64,
+        ogcd_interval_seconds: f64,
+        weave_reserve_seconds: f64,
+    ) -> Self {
+        Self(DecisionTiming {
+            post_gcd_delay_seconds,
+            instant_gcd_delay_seconds,
+            gcd_request_lead_seconds,
+            ogcd_interval_seconds,
+            weave_reserve_seconds,
+        })
+    }
+
+    fn gcd_request_delay(&self, remaining: f64) -> f64 {
+        ccg_gcd_ogcd::gcd_request_delay(remaining, self.0.gcd_request_lead_seconds)
+    }
+
+    fn initial_timestamp(&self) -> f64 {
+        self.0.initial_timestamp()
+    }
+
+    #[pyo3(signature=(timestamp, gcd_remaining, engine_event, scene_event, scene_end))]
+    fn next_without_action(
+        &self,
+        timestamp: f64,
+        gcd_remaining: f64,
+        engine_event: Option<f64>,
+        scene_event: Option<f64>,
+        scene_end: Option<f64>,
+    ) -> Option<f64> {
+        self.0.next_without_action(
+            timestamp,
+            gcd_remaining,
+            engine_event,
+            scene_event,
+            scene_end,
+        )
+    }
+
+    fn after_action(
+        &self,
+        accepted: f64,
+        cast_remaining: f64,
+        gcd_remaining: f64,
+        weave_remaining: f64,
+        is_gcd: bool,
+    ) -> f64 {
+        self.0
+            .after_action(
+                accepted,
+                cast_remaining,
+                gcd_remaining,
+                weave_remaining,
+                is_gcd,
+            )
+            .timestamp
+    }
+}
+
 #[pyclass(name = "SimulationEngine", module = "fight_engine_native", frozen)]
 struct PythonEngine {
     inner: Arc<SimulationEngine>,
@@ -72,18 +142,22 @@ impl PythonEngine {
         project_root: String,
         job_tag: String,
         capacity: usize,
+        timing: &PythonDecisionTiming,
     ) -> PyResult<Self> {
+        let timing = timing.0;
         let inner = py
             .detach(|| {
                 let project = Arc::new(ProjectConfig::load(&project_root, &job_tag)?);
                 let schema = Arc::new(SchemaConfig::load(&project_root)?);
-                let skills = SkillBook::from_project_config(&project)?;
-                let policy = Arc::new(PolicyActionRegistry::load(&project_root, &skills)?);
                 let mut registry = JobRegistry::default();
                 registry.register::<BlackMage>()?;
                 registry.register::<Machinist>()?;
                 let rules = Arc::new(EngineRules::from_project(project, schema, &registry, None)?);
-                SimulationEngine::new(rules, policy, capacity)
+                let policy = Arc::new(PolicyActionRegistry::load(
+                    &project_root,
+                    rules.skill_book(),
+                )?);
+                SimulationEngine::new(rules, policy, timing, capacity)
             })
             .map_err(PyRuntimeError::new_err)?;
         Ok(Self { inner })
@@ -188,6 +262,7 @@ impl PythonSession {
                         value.accepted_timestamp,
                         value.effect_timestamp,
                         value.next_scheduled_event_time,
+                        value.kind == ActionKind::Gcd,
                     )
                 })
         })
@@ -220,16 +295,14 @@ impl PythonSession {
         py: Python<'_>,
         timestamp: f64,
         action: String,
-        next_observation_timestamp: f64,
-    ) -> PyResult<(String, f64, f64, i32)> {
+    ) -> PyResult<(String, f64, i32)> {
         py.detach(|| {
             self.inner
-                .record_policy_action(timestamp, &action, next_observation_timestamp)
+                .record_policy_action(timestamp, &action)
                 .map(|result| {
                     (
                         result.value.action.key,
                         result.value.timestamp,
-                        next_observation_timestamp,
                         result.value.gcd_index,
                     )
                 })
@@ -273,33 +346,24 @@ impl PythonSession {
         .map_err(PyRuntimeError::new_err)
     }
 
-    #[pyo3(signature = (timestamp, format, next_observation_timestamp))]
     fn observe_at<'py>(
         &self,
         py: Python<'py>,
         timestamp: f64,
         format: String,
-        next_observation_timestamp: Option<f64>,
     ) -> PyResult<Observation<'py>> {
-        observation_packet(py, || {
-            self.inner
-                .observe_at(timestamp, &format, next_observation_timestamp)
-        })
+        observation_packet(py, || self.inner.observe_at(timestamp, &format))
     }
 
     fn observe_vector_delta_at<'py>(
         &self,
         py: Python<'py>,
         timestamp: f64,
-        next_observation_timestamp: f64,
         after_sequence: u64,
     ) -> PyResult<Observation<'py>> {
         observation_packet(py, || {
-            self.inner.observe_vector_delta_at(
-                timestamp,
-                next_observation_timestamp,
-                after_sequence,
-            )
+            self.inner
+                .observe_vector_delta_at(timestamp, after_sequence)
         })
     }
 
@@ -308,25 +372,16 @@ impl PythonSession {
         py: Python<'py>,
         requests_json: &str,
         facts_json: &str,
-        fight_duration: f64,
-        policy_action_key: &str,
+        windows_only: bool,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let packet = py
             .detach(|| {
-                let result = self.inner.replay_policy_sequence(
-                    requests_json,
-                    facts_json,
-                    fight_duration,
-                    policy_action_key,
-                )?;
-                packet::encode(
-                    result
-                        .value
-                        .get("observations")
-                        .ok_or("原生回放缺少观测序列")?,
-                )
+                let result =
+                    self.inner
+                        .replay_policy_sequence(requests_json, facts_json, windows_only)?;
+                packet::encode(&result.value)
             })
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(PyValueError::new_err)?;
         Ok(PyBytes::new(py, &packet))
     }
 
@@ -368,6 +423,7 @@ fn fight_engine_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         .map_err(PyRuntimeError::new_err)?;
     module.add("CONTRACT_VERSION", contract_version)?;
     module.add("MAX_QUEUE_CAPACITY", MAX_CAPACITY)?;
+    module.add_class::<PythonDecisionTiming>()?;
     module.add_class::<PythonEngine>()?;
     module.add_class::<PythonSession>()?;
     Ok(())

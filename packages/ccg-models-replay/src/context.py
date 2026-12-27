@@ -11,24 +11,21 @@ from threading import Lock
 from ccg_config.versions import CANONICAL_CONTEXT_SCHEMA_VERSION, require_version
 from ccg_data.encoding.context_encoding import ContextEncoder
 from ccg_data.encoding.history_window import (
+    history_dead_positions,
     history_window_length,
     scene_window_end_times,
 )
 from ccg_data.encoding.state_features import (
     read_state_tokens,
+    state_token_tensors,
     validate_state_feature_keys,
 )
-from ccg_kernels.normalization.state import raw_state_delta
+from ccg_kernels.normalization.state import raw_history_delta, raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import move_batch
-from ccg_runtime.data.numeric import flatten_numeric_mapping
+from ccg_runtime.data.numeric import skill_feature_row
 from ccg_runtime.scene.state import SceneFactScheduler, rewrite_scene_player_state
 
-from .scheduler import gcd_request_delay, is_gcd_decision
-
-REPLAY_SKILL_IGNORED_FIELDS = frozenset(
-    {"skill_key", "skill_name", "invalid_reason", "skill_id"}
-)
 _PPS_INPUT_LOCK = Lock()
 
 
@@ -48,14 +45,14 @@ class SceneTemplateProvider:
         if not enabled:
             return cls.empty(reader.schema.scene_feature_dim())
         values, types = reader.scene_tokens(
-            initial_sample_index, float_dtype=torch.float32, int_dtype=torch.int32,
+            initial_sample_index, float_dtype=torch.float64, int_dtype=torch.int32,
         )
         if values.shape[0] == 0:
             raise ValueError("scene cache has no usable scene tokens")
-        if values.dtype != torch.float32:
-            raise ValueError("raw scene cache must use float32")
+        if values.dtype != torch.float64:
+            raise ValueError("scene timeline must use float64")
         facts = SceneFactScheduler(_scene_context_from_tensors(reader.schema, values, types))
-        return cls((values, types), facts)
+        return cls((values.float(), types), facts)
 
     @classmethod
     def empty(cls, scene_dim: int):
@@ -82,9 +79,9 @@ def _scene_context_from_tensors(schema, values, types):
     }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _CachedHistoryFeatureRow:
-    """单条不可变历史事件对应的模型特征。"""
+    """不可变的历史行按对象身份复用，避免逐元素比较张量。"""
 
     identity: tuple[object, ...]
     skill_token: dict[str, object] | None
@@ -95,14 +92,6 @@ class _CachedHistoryFeatureRow:
     state_null_mask: torch.Tensor
     state_skill_state: torch.Tensor
     action_key: str
-
-
-def observe_live_context(backend, state):
-    """按当前决策和下次 GCD 请求时刻读取一次完整上下文。"""
-    timestamp = state.timestamp
-    return backend.observe_at(
-        timestamp, format="vector", next_observation_timestamp=timestamp + gcd_request_delay(state),
-    ).context
 
 
 class LiveBatchBuilder:
@@ -125,7 +114,6 @@ class LiveBatchBuilder:
         max_history: int | None = None,
         model_config,
         action_keys,
-        action_is_gcd,
     ):
         self._backend = backend
         self._vocab = vocab
@@ -147,11 +135,6 @@ class LiveBatchBuilder:
         self._max_history = max_history
         self._model_config = model_config
         self._action_keys = tuple(action_keys)
-        kinds = tuple(action_is_gcd)
-        if len(kinds) != len(self._action_keys) or any(type(value) is not bool for value in kinds):
-            raise ValueError("saved action kinds must be boolean and align with action vocabulary")
-        self._gcd_mask = torch.tensor(kinds, dtype=torch.bool)
-        self._ogcd_mask = ~self._gcd_mask
         self._layout = schema.state_layout(self._action_keys)
         self._request_times: list[float] = []
         self._state_dim = self._layout.base_state_dim
@@ -174,12 +157,10 @@ class LiveBatchBuilder:
         return {"history_cursor": self._history_cursor}
 
     def build(self, state, *, max_history: int | None = None):
-        canonical = observe_live_context(self._backend, state)
+        canonical = self._backend.observe_at(state.timestamp, format="vector").context
         return self.build_from_canonical(
             canonical,
-            gcd_phase=is_gcd_decision(state.context["gcd_remaining_seconds"]),
             max_history=self._max_history if max_history is None else max_history,
-            history_markers=self._backend.history_markers,
         )
 
     @cached_property
@@ -189,14 +170,13 @@ class LiveBatchBuilder:
     def build_raw(self, state):
         """PPS 单向推进，工作线程只准备 CPU 原料，合批后统一编码。"""
         canonical = self._backend.observe_vector_delta_at(
-            state.timestamp, next_observation_timestamp=state.timestamp + gcd_request_delay(state),
-            after_sequence=len(self._request_times),
+            state.timestamp, after_sequence=len(self._request_times),
         ).context
         # Rust 观测并行；CPU 小张量操作频繁释放和重取 GIL，多线程交错会拖慢整批。
         with _PPS_INPUT_LOCK:
             return self._raw_batch(
-                canonical, gcd_phase=is_gcd_decision(state.context["gcd_remaining_seconds"]),
-                max_history=self._max_history, history_markers=self._backend.history_markers,
+                canonical,
+                max_history=self._max_history,
                 history_start=canonical["history_start"],
             )
 
@@ -204,17 +184,15 @@ class LiveBatchBuilder:
         self,
         canonical,
         *,
-        gcd_phase: bool,
         max_history: int | None = None,
-        history_markers=(),
     ):
-        """复用决策上下文和调用方阶段；调度计时不从模型特征反推。"""
+        """直接使用原生决策快照中冻结的动作掩码。"""
         batch, keys = self._raw_batch(
-            canonical, gcd_phase=gcd_phase, max_history=max_history, history_markers=history_markers,
+            canonical, max_history=max_history,
         )
         return self._context_encoder.encode(move_batch(batch, self._device)), keys
 
-    def _raw_batch(self, canonical, *, gcd_phase, max_history, history_markers, history_start=None):
+    def _raw_batch(self, canonical, *, max_history, history_start=None):
         require_version(canonical.get("schema_version"), self._schema.context_schema_version, "live canonical context schema")
         canonical = rewrite_scene_player_state(canonical, scene_state_at=self._scene_provider.facts.state_at)
         # 元数据始终校验；历史数值仅解析未命中的不可变行，保留增量缓存收益。
@@ -247,6 +225,7 @@ class LiveBatchBuilder:
         if history_start is not None:
             self._request_times.extend(request_times)
             request_times = self._request_times
+        history_markers = canonical.get("history_markers", ())
         visible_length = history_window_length(
             cursor, self._model_config.context_capacity, self._model_config.history_reset_keep,
             request_times=request_times, scene_end_times=self._scene_end_times,
@@ -254,11 +233,7 @@ class LiveBatchBuilder:
             max_history=max_history,
             history_markers=history_markers,
         )
-        window_start = cursor - visible_length
-        dead_positions = [
-            marker["after_history_length"] - window_start for marker in history_markers
-            if window_start <= marker["after_history_length"] <= cursor
-        ]
+        dead_positions = history_dead_positions(history_markers, cursor, visible_length)
         if history_start is None:
             skills = _tail_history(skills, visible_length)
             states = _tail_history(states, visible_length)
@@ -268,7 +243,7 @@ class LiveBatchBuilder:
             rows, overlap = self._cached_history_rows if history_start else [], 0
         for index in range(overlap, len(skills)):
             rows.append(self._build_cached_history_row(
-                skills[index], states[index], identities[index], state_context=history_context,
+                skills[index], states[index], identities[index],
                 keep_snapshot=history_start is None,
             ))
         # 保留可能重新进入窗口的行；完整的 FP32 请求时间负责重建所有分块边界。
@@ -285,11 +260,7 @@ class LiveBatchBuilder:
         current_state_vectors, current_state_null_mask = current_state.base_values, current_state.base_null_mask
         current_state_vectors = current_state_vectors.to(self._device)
         current_state_null_mask = current_state_null_mask.to(self._device)
-        previous_values = torch.cat((torch.zeros_like(history_state_vectors[:1]), history_state_vectors[:-1]), dim=0)
-        previous_nulls = torch.cat((torch.ones_like(history_state_null_mask[:1]), history_state_null_mask[:-1]), dim=0)
-        state_deltas, state_resets = raw_state_delta(
-            history_state_vectors, history_state_null_mask, previous_values, previous_nulls,
-        )
+        state_deltas, state_resets = raw_history_delta(history_state_vectors, history_state_null_mask)
         current_deltas, current_resets = raw_state_delta(
             current_state_vectors,
             current_state_null_mask,
@@ -299,7 +270,6 @@ class LiveBatchBuilder:
         action_legal_mask = torch.tensor(canonical["action_legal_mask"], dtype=torch.bool)
         if action_legal_mask.shape != (len(action_keys),):
             raise ValueError("live action legality width differs from action vocabulary")
-        action_legal_mask &= self._gcd_mask if gcd_phase else self._ogcd_mask
 
         history_length = len(history_action_keys)
         batch = {
@@ -360,51 +330,25 @@ class LiveBatchBuilder:
 
         if previous_rows is None or previous_tensors is None:
             tensors = self._tensorize_history_rows(current_rows)
-        elif self._same_history_rows(current_rows, previous_rows):
-            tensors = previous_tensors
-        elif len(current_rows) < len(previous_rows) and self._same_history_rows(
-            current_rows,
-            previous_rows[: len(current_rows)],
-        ):
-            tensors = tuple(tensor[: len(current_rows)] for tensor in previous_tensors)
-        elif len(current_rows) > len(previous_rows) and self._same_history_rows(
-            previous_rows,
-            current_rows[: len(previous_rows)],
-        ):
-            new_tensors = self._tensorize_history_rows(current_rows[len(previous_rows) :])
-            tensors = self._append_history_tensors(previous_tensors, new_tensors)
+        elif current_rows == previous_rows:
+            return previous_tensors
+        elif current_rows == previous_rows[:len(current_rows)]:
+            tensors = tuple(tensor[:len(current_rows)] for tensor in previous_tensors)
         else:
-            overlap = 0
-            for candidate_overlap in range(min(len(previous_rows), len(current_rows)), 0, -1):
-                if self._same_history_rows(
-                    previous_rows[-candidate_overlap:],
-                    current_rows[:candidate_overlap],
-                ):
-                    overlap = candidate_overlap
-                    break
-            if overlap == 0:
+            overlap = min(len(previous_rows), len(current_rows))
+            while overlap and previous_rows[-overlap:] != current_rows[:overlap]:
+                overlap -= 1
+            if not overlap:
                 tensors = self._tensorize_history_rows(current_rows)
             else:
-                dropped_rows = len(previous_rows) - overlap
-                base_tensors = tuple(
-                    tensor[dropped_rows:] for tensor in previous_tensors
-                )
-                new_rows = current_rows[overlap:]
-                if new_rows:
-                    new_tensors = self._tensorize_history_rows(new_rows)
-                    tensors = self._append_history_tensors(base_tensors, new_tensors)
-                else:
-                    tensors = base_tensors
+                tensors = tuple(tensor[-overlap:] for tensor in previous_tensors)
+                if overlap < len(current_rows):
+                    added = self._tensorize_history_rows(current_rows[overlap:])
+                    tensors = tuple(torch.cat(pair) for pair in zip(tensors, added, strict=True))
 
         self._cached_history_device_rows = current_rows
         self._cached_history_device_tensors = tensors
         return tensors
-
-    @staticmethod
-    def _same_history_rows(left, right) -> bool:
-        return len(left) == len(right) and all(
-            left_row is right_row for left_row, right_row in zip(left, right)
-        )
 
     def _tensorize_history_rows(
         self,
@@ -434,13 +378,6 @@ class LiveBatchBuilder:
             torch.stack([row.state_skill_state for row in rows]).to(self._device),
         )
 
-    @staticmethod
-    def _append_history_tensors(base_tensors, new_tensors):
-        return tuple(
-            torch.cat((base, new), dim=0)
-            for base, new in zip(base_tensors, new_tensors)
-        )
-
     def _history_row_identity(self, skill_token, state_token) -> tuple[object, ...]:
         """按技能身份和冻结请求时间定位；同刻重复行仍校验完整技能、状态。"""
         player_state = state_token.get("player_state")
@@ -462,31 +399,21 @@ class LiveBatchBuilder:
         identities: list[tuple[object, ...]],
     ) -> tuple[list[_CachedHistoryFeatureRow], int]:
         """识别追加或滑动窗口的重合区，并拒绝复用已变化的历史行。"""
-        prefix_length = 0
-        for index, row in enumerate(self._cached_history_rows):
-            if index >= len(skill_tokens):
-                break
-            if (
-                row.identity != identities[index]
-                or row.skill_token != skill_tokens[index]
-                or row.state_token != state_tokens[index]
-            ):
-                break
-            prefix_length += 1
-        if prefix_length:
-            return self._cached_history_rows[:prefix_length], prefix_length
+        def matches(index, row):
+            return (row.identity == identities[index]
+                    and row.skill_token == skill_tokens[index]
+                    and row.state_token == state_tokens[index])
 
-        max_overlap = min(len(self._cached_history_rows), len(skill_tokens))
-        for overlap in range(max_overlap, 0, -1):
-            cached_rows = self._cached_history_rows[-overlap:]
-            if any(
-                row.identity != identities[index]
-                or row.skill_token != skill_tokens[index]
-                or row.state_token != state_tokens[index]
-                for index, row in enumerate(cached_rows)
-            ):
-                continue
-            return cached_rows, overlap
+        cached = self._cached_history_rows
+        limit = min(len(cached), len(skill_tokens))
+        prefix = 0
+        while prefix < limit and matches(prefix, cached[prefix]):
+            prefix += 1
+        if prefix:
+            return cached[:prefix], prefix
+        for overlap in range(limit, 0, -1):
+            if all(matches(index, cached[index - overlap]) for index in range(overlap)):
+                return cached[-overlap:], overlap
         return [], 0
 
     def _build_cached_history_row(
@@ -495,31 +422,23 @@ class LiveBatchBuilder:
         state_token,
         identity: tuple[object, ...],
         *,
-        state_context,
         keep_snapshot: bool,
     ) -> _CachedHistoryFeatureRow:
         """把一条历史 token 转成可跨决策复用的 CPU 特征行。"""
-        if "time_seconds" in skill_token:
-            raise ValueError("live skill token must not include time_seconds; rebuild old input artifacts")
-        flattened = flatten_numeric_mapping(skill_token, ignored_keys=REPLAY_SKILL_IGNORED_FIELDS)
-        row = tuple(float(flattened.get(name, 0.0)) for name in self._skill_feature_names)
-        skill_features = self._normalized_skill_features(row)
-        parsed = read_state_tokens({**state_context, "tokens": [state_token]}, self._layout)
+        skill_features = self._normalized_skill_features(skill_feature_row(skill_token, self._skill_feature_names))
+        parsed = state_token_tensors([state_token], self._layout)
         return _CachedHistoryFeatureRow(
             identity=identity,
             # 只有完整观测会比对重叠行，增量游标已保证历史只追加。
             skill_token=deepcopy(skill_token) if keep_snapshot else None,
             state_token=deepcopy(state_token) if keep_snapshot else None,
-            skill_id=self._map_skill_id(skill_token.get("skill_id")),
+            skill_id=self._vocab.require_lookup(skill_token.get("skill_id"), context="live replay"),
             skill_features=skill_features,
             state_vector=parsed.base_values[0],
             state_null_mask=parsed.base_null_mask[0],
             state_skill_state=parsed.skill_state[0],
             action_key=str(skill_token.get("skill_key", "")),
         )
-
-    def _map_skill_id(self, raw_skill_id) -> int:
-        return self._vocab.require_lookup(raw_skill_id, context="live replay")
 
 
 def _tail_history(values, length: int):

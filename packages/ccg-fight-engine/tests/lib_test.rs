@@ -12,6 +12,25 @@ pub(crate) fn project_root() -> &'static Path {
         .expect("状态机各包应位于仓库的 packages 目录下")
 }
 
+/// 旧 C# 快照单独保存了插入截止时刻和两套同义字段。窗口余量由独立包的边界测试覆盖。
+pub(crate) fn window_fixture(source: &str) -> Value {
+    fn project(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                fields.remove("weave_ends_at");
+                fields.remove("ogcd_window_seconds");
+                fields.remove("ogcd_window_gcds");
+                fields.values_mut().for_each(project);
+            }
+            Value::Array(items) => items.iter_mut().for_each(project),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::from_str(source).unwrap();
+    project(&mut value);
+    value
+}
+
 /// 离散值和顺序严格比较；浮点保留 FP32 级误差边界并报告字段路径。
 pub(crate) fn assert_equivalent(expected: &Value, actual: &Value, path: &str) {
     match (expected, actual) {

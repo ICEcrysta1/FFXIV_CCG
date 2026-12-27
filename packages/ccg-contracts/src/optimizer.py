@@ -6,6 +6,8 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 
+from ccg_config.project import parse_positive_number
+
 
 @dataclass(frozen=True)
 class OptimizerConfig:
@@ -94,17 +96,13 @@ def parse_optimizer_settings(
         algorithm_values = values.get("optimizer", {})
         label = "training" if stage == "bc" else "grpo"
     optimizer = OptimizerConfig.from_mapping(algorithm_values)
-    learning_rate = _finite_number(
+    learning_rate = parse_positive_number(
         values.get("learning_rate", default_learning_rate), f"{label}.learning_rate"
     )
-    weight_decay = _finite_number(
-        values.get("weight_decay", default_weight_decay), f"{label}.weight_decay"
+    weight_decay = parse_positive_number(
+        values.get("weight_decay", default_weight_decay), f"{label}.weight_decay", allow_zero=True,
     )
     warmup_steps = values.get("warmup_steps", default_warmup_steps)
-    if learning_rate <= 0.0:
-        raise ValueError(f"{label}.learning_rate must be > 0")
-    if weight_decay < 0.0:
-        raise ValueError(f"{label}.weight_decay must be >= 0")
     if isinstance(warmup_steps, bool) or not isinstance(warmup_steps, int) or warmup_steps < 0:
         raise ValueError(f"{label}.warmup_steps must be an integer >= 0")
     return {
@@ -113,16 +111,3 @@ def parse_optimizer_settings(
         "weight_decay": weight_decay,
         "warmup_steps": warmup_steps,
     }
-
-
-def _finite_number(value: object, label: str) -> float:
-    """严格校验学习率与权重衰减，拒绝布尔值和非有限数值。"""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{label} must be numeric and finite")
-    try:
-        number = float(value)
-    except OverflowError as exc:
-        raise ValueError(f"{label} must be numeric and finite") from exc
-    if not math.isfinite(number):
-        raise ValueError(f"{label} must be numeric and finite")
-    return number

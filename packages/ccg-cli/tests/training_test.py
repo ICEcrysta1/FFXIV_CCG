@@ -95,7 +95,6 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
         "--max-files", "7",
         "--device", "cuda",
         "--checkpoint", str(tmp_path / "epoch_009.pt"),
-        "--force-resume-data-mismatch",
     ]
 
     with caplog.at_level(logging.INFO):
@@ -118,7 +117,6 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
         "learning_rate": 0.0005,
         "device_name": "cuda:0",
         "resume_path": tmp_path / "epoch_009.pt",
-        "force_resume_data_mismatch": True,
     }
     assert any(
         record.name == "ccg_cli.training"
@@ -193,7 +191,6 @@ def test_train_main_uses_config_and_environment_defaults(monkeypatch, pps_enable
         "learning_rate": None,
         "device_name": "cuda",
         "resume_path": None,
-        "force_resume_data_mismatch": False,
     }
 
 

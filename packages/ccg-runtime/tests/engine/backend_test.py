@@ -69,7 +69,7 @@ def test_black_mage_full_mp_spenders_share_800_mp_boundary(cs_backend, skill_key
     history_count = cs_backend.statistics()["action_history_count"]
     validation = cs_backend.validate_at(timestamp, skill_key)
     assert validation.legal is accepted
-    context = cs_backend.observe_at(timestamp, format="vector", next_observation_timestamp=timestamp).context
+    context = cs_backend.observe_at(timestamp, format="vector").context
     assert context["action_legal_mask"][context["action_keys"].index(skill_key)] is accepted
     submitted = cs_backend.submit_action(timestamp, skill_key)
     assert submitted.accepted is accepted
@@ -116,7 +116,6 @@ def test_inprocess_backend_returns_native_python_context():
         observation = backend.observe_at(
             0.0,
             format="vector",
-            next_observation_timestamp=0.0,
         )
 
     def assert_native_python_tree(value):
@@ -151,7 +150,7 @@ def test_model_vectors_exclude_scheduling_and_weave_fields(job_tag, action_key):
         assert backend.submit_action(0.0, action_key).accepted
         backend.advance_to(4.0)
         scalar = backend.observe_at(4.0, format="seconds").context
-        canonical = backend.observe_at(4.0, format="vector", next_observation_timestamp=4.5).context
+        canonical = backend.observe_at(4.0, format="vector").context
 
     assert scalar["gcd_index"] == 1
     assert scalar["fight_remaining_seconds"] == pytest.approx(56.0)
@@ -191,7 +190,7 @@ def test_compact_model_state_keeps_runtime_ogcd_limit(cs_backend):
     for timestamp, action in ((0.1, "triplecast"), (0.2, "amplifier"), (0.3, "swiftcast")):
         assert cs_backend.submit_action(timestamp, action).accepted
 
-    context = cs_backend.observe_at(0.4, format="vector", next_observation_timestamp=0.5).context
+    context = cs_backend.observe_at(0.4, format="vector").context
     index = context["action_keys"].index("lucid_dreaming")
     assert not context["action_legal_mask"][index]
     validation = cs_backend.validate_at(0.4, "lucid_dreaming")
@@ -206,11 +205,9 @@ def test_compact_model_state_keeps_runtime_ogcd_limit(cs_backend):
 
 
 def test_current_state_packet_uses_one_real_snapshot_and_fixed_action_space(cs_backend):
-    """观测的未来参数不改变请求输入，动作合法性只读当前真实状态。"""
+    """动作合法性只读当前真实状态。"""
     assert cs_backend.submit_action(0.0, "fire_iii").accepted
-    immediate = cs_backend.observe_at(0.0, format="vector", next_observation_timestamp=0.0).context
-    future = cs_backend.observe_at(0.0, format="vector", next_observation_timestamp=60.0).context
-    assert immediate == future
+    immediate = cs_backend.observe_at(0.0, format="vector").context
     assert "candidate_skill_context" not in immediate
     assert "candidate_state_context" not in immediate
     assert immediate["schema_version"] == CANONICAL_CONTEXT_SCHEMA_VERSION
@@ -237,13 +234,13 @@ def test_bridge_history_cursor_counts_real_and_wait_without_observation_mutation
     require_inprocess_backend()
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=max_history) as backend:
         def observe(timestamp):
-            return backend.observe_at(timestamp, format="vector", next_observation_timestamp=timestamp).context
+            return backend.observe_at(timestamp, format="vector").context
 
         assert observe(0.0)["history_cursor"] == 0
         assert backend.submit_action(0.0, "fire_iii", actual_cast_seconds=0.0).accepted
         assert observe(0.0)["history_cursor"] == 1
         assert observe(0.1)["history_cursor"] == 1
-        backend.record_policy_action(0.1, "ogcd_wait", 0.2)
+        backend.record_policy_action(0.1, "ogcd_wait")
         waiting = observe(0.1)
         assert waiting["history_cursor"] == 2
         assert observe(0.1) == waiting
@@ -262,12 +259,12 @@ def test_bridge_history_cursor_counts_real_and_wait_without_observation_mutation
 def test_vector_delta_matches_full_observation_after_real_action_and_wait():
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as backend:
         assert backend.submit_action(0.0, "fire_iii", actual_cast_seconds=0.0).accepted
-        first = backend.observe_vector_delta_at(0.1, next_observation_timestamp=0.2, after_sequence=0)
+        first = backend.observe_vector_delta_at(0.1, after_sequence=0)
         assert first.context["history_cursor"] == 1
-        backend.record_policy_action(0.1, "ogcd_wait", 0.2)
-        full = backend.observe_at(0.1, format="vector", next_observation_timestamp=0.2)
+        backend.record_policy_action(0.1, "ogcd_wait")
+        full = backend.observe_at(0.1, format="vector")
         for cursor in (0, 1, 2):
-            delta = backend.observe_vector_delta_at(0.1, next_observation_timestamp=0.2, after_sequence=cursor)
+            delta = backend.observe_vector_delta_at(0.1, after_sequence=cursor)
             assert (delta.timestamp, delta.format, delta.next_scheduled_event_time) == (
                 full.timestamp, full.format, full.next_scheduled_event_time,
             )
@@ -283,10 +280,10 @@ def test_vector_delta_matches_full_observation_after_real_action_and_wait():
                 },
             }
         with pytest.raises(RuntimeError, match="history cursor"):
-            backend.observe_vector_delta_at(1.0, next_observation_timestamp=1.0, after_sequence=3)
+            backend.observe_vector_delta_at(1.0, after_sequence=3)
         backend.init(max_history=1)
         with pytest.raises(RuntimeError, match="full history retention"):
-            backend.observe_vector_delta_at(0.0, next_observation_timestamp=0.0, after_sequence=0)
+            backend.observe_vector_delta_at(0.0, after_sequence=0)
 
 
 @pytest.mark.usefixtures("require_engine")
@@ -299,11 +296,10 @@ def test_packet_matches_public_replay_and_decodes_after_engine_close(job, action
                 for timestamp, action in zip((0.0, 3.0), actions, strict=True)]
     facts = [{"timestamp": 1.0, "event_kind": "player_death"},
              {"timestamp": 2.0, "event_kind": "player_revived", "mp": 3000}]
-    options = {"fight_duration": 10.0, "policy_action_key": "ogcd_wait"}
     with InProcessEngine(job) as engine, engine.create_backend(max_history=None, actual_base_gcd=2.46) as backend:
-        expected = backend_module.replay_policy_sequence(backend, requests, facts, **options)
+        expected = backend_module.replay_policy_sequence(backend, requests, facts)
         backend.init(actual_base_gcd=2.46, initial_timestamp=0.0)
-        packet = backend.replay_policy_sequence_packet(json.dumps(requests), json.dumps(facts), **options)
+        packet = backend.replay_policy_sequence_packet(json.dumps(requests), json.dumps(facts))
     assert type(packet) is bytes
     gc.collect()
     decoded = pickle.loads(packet)
@@ -320,17 +316,18 @@ def test_observations_are_independent_after_caller_mutation_and_reset(format):
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=2) as backend:
         assert backend.submit_action(0, "blizzard_iii").accepted
         backend.advance_to(4)
-        backend.record_policy_action(4, "ogcd_wait", 6)
-        first = backend.observe_at(4, format=format, next_observation_timestamp=6).context
+        with pytest.raises(RuntimeError, match="action window"):
+            backend.record_policy_action(4, "ogcd_wait")
+        first = backend.observe_at(4, format=format).context
         expected = deepcopy(first)
         if format == "vector":
             first["state_history_context"]["tokens"][0]["player_state"][0] = 123456
             first["skill_history_context"][0]["skill_key"] = "caller_mutation"
         else:
             first.clear()
-        assert backend.observe_at(4, format=format, next_observation_timestamp=6).context == expected
+        assert backend.observe_at(4, format=format).context == expected
         backend.init(initial_timestamp=0)
-        fresh = backend.observe_at(0, format="vector", next_observation_timestamp=0).context
+        fresh = backend.observe_at(0, format="vector").context
         assert fresh["skill_history_context"] == []
 
 
@@ -343,10 +340,10 @@ def test_sixteen_python_threads_share_one_engine_without_context_leaks(job, acti
             backend.apply_external_events([{
                 "timestamp": timestamp, "event_kind": "target_count_changed", "target_count": 1 + index % 3,
             }])
-            assert backend.submit_action(timestamp, action).accepted
-            backend.advance_to(timestamp + 4)
-            backend.record_policy_action(timestamp + 4, "ogcd_wait", timestamp + 6)
-            context = backend.observe_at(timestamp + 4, format="vector", next_observation_timestamp=timestamp + 6)
+            assert backend.submit_action(timestamp, action, actual_cast_seconds=0.0).accepted
+            backend.advance_to(timestamp + 0.6)
+            backend.record_policy_action(timestamp + 0.6, "ogcd_wait")
+            context = backend.observe_at(timestamp + 4, format="vector")
             assert isinstance(context.context, dict)
             assert len(context.context["skill_history_context"]) <= 4
             contexts.append(context)
@@ -383,8 +380,8 @@ def test_capacity_reset_close_and_failed_creation_are_isolated(require_engine):
         with pytest.raises(RuntimeError, match="capacity reached"):
             engine.create_backend(max_history=4)
         assert engine.active_count == 2
-        assert first.submit_action(0, "fire_iii").accepted
-        first.record_policy_action(0, "ogcd_wait", 4)
+        assert first.submit_action(0, "fire_iii", actual_cast_seconds=0.0).accepted
+        first.record_policy_action(0, "ogcd_wait")
         with pytest.raises(RuntimeError):
             first.init(actual_base_gcd=float("nan"))
         assert first.statistics()["policy_history_count"] == 1
@@ -409,7 +406,7 @@ def test_capacity_reset_close_and_failed_creation_are_isolated(require_engine):
     second.close()
 
 
-def test_six_conversion_workers_share_engine_and_preserve_full_history(cs_skill_book, require_engine):
+def test_six_conversion_workers_share_engine_and_preserve_full_history(require_engine):
     payload = {
         "fight_id": "shared_conversion", "job_tag": "black_mage", "duration": 30.0,
         "gcd_time": 2.46,
@@ -424,14 +421,14 @@ def test_six_conversion_workers_share_engine_and_preserve_full_history(cs_skill_
         ],
     }
     with InProcessEngine("black_mage") as engine, engine.create_backend(actual_base_gcd=2.46, max_history=None) as backend:
-        expected = build_training_samples(backend, cs_skill_book, payload)
+        expected = build_training_samples(backend, payload)
 
     barrier = Barrier(6)
     with InProcessEngine("black_mage", capacity=6) as engine:
         def convert(_):
             with engine.create_backend(max_history=None, actual_base_gcd=2.46) as backend:
                 barrier.wait(timeout=20)
-                result = build_training_samples(backend, cs_skill_book, payload)
+                result = build_training_samples(backend, payload)
                 assert result["resolved_sequence"] == expected["resolved_sequence"]
                 return result
 
@@ -506,7 +503,7 @@ def test_default_engine_holds_one_hundred_independent_queues_and_reuses_capacity
             assert scalar["time_seconds"] == timestamp
             assert scalar["gcd_remaining_seconds"] == pytest.approx(2.0 + index * 0.005)
             canonical = backend.observe_at(
-                timestamp, format="vector", next_observation_timestamp=timestamp,
+                timestamp, format="vector",
             ).context
             assert [row["skill_key"] for row in canonical["skill_history_context"]] == [action]
 
@@ -545,7 +542,7 @@ def test_external_fact_batch_is_atomic_and_accepts_single_element(require_engine
         ])
         assert applied.accepted
         assert applied.timestamp == 1.0
-        canonical = backend.observe_at(1.0, format="vector", next_observation_timestamp=1.0).context
+        canonical = backend.observe_at(1.0, format="vector").context
         current = canonical["current_state_context"]
         index = current["player_state_feature_keys"].index("request_state.is_moving")
         assert current["tokens"][0]["player_state"][index] == 1.0
@@ -562,7 +559,7 @@ def test_death_returns_special_token_without_changing_model_inputs(require_engin
         ])
         assert ordinary.token is None
         assert ordinary.history_cursor is None
-        assert backend.history_markers == ()
+        assert "history_markers" not in backend.observe_at(0.0, format="vector").context
         assert backend.submit_action(0.0, "fire_iii").accepted
         assert backend.submit_action(4.0, "high_thunder").accepted
 
@@ -573,11 +570,15 @@ def test_death_returns_special_token_without_changing_model_inputs(require_engin
         assert death.accepted
         assert death.token == "<dead/>"
         assert death.history_cursor == 2
-        assert backend.history_markers == ({"token": "<dead/>", "timestamp": 6.0, "after_history_length": 2},)
-        frozen_markers = backend.history_markers
-        backend.history_markers[0]["after_history_length"] = -1
-        assert backend.history_markers == frozen_markers
-        context = backend.observe_at(6.0, format="vector", next_observation_timestamp=6.0).context
+        context = backend.observe_at(6.0, format="vector").context
+        frozen_markers = context["history_markers"]
+        expected = [{"token": "<dead/>", "timestamp": 6.0, "after_history_length": 2}]
+        assert frozen_markers == expected
+        assert not any(context["action_legal_mask"])
+        delta = backend.observe_vector_delta_at(6.0, after_sequence=2).context
+        assert delta["history_markers"] == expected
+        delta["history_markers"][0]["after_history_length"] = -1
+        assert backend.observe_at(6.0, format="vector").context == context
         current = context["current_state_context"]
         token = current["tokens"][0]
         assert sum(len(values) for values in token.values()) == 230
@@ -592,5 +593,5 @@ def test_death_returns_special_token_without_changing_model_inputs(require_engin
             assert all(value == 0 for key, value in fields[group].items() if key.startswith("request_state."))
         assert fields["target_buff_state"]["request_state.target.high_thunder.active"] == 1
         backend.init()
-        assert backend.history_markers == ()
-        assert frozen_markers == ({"token": "<dead/>", "timestamp": 6.0, "after_history_length": 2},)
+        assert "history_markers" not in backend.observe_at(0.0, format="vector").context
+        assert frozen_markers == expected

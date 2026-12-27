@@ -245,17 +245,14 @@ def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, 
     return shard_size, max_shards
 
 
-def parse_policy_run_settings(
+def parse_policy_data_settings(
     raw: Mapping[str, object],
-    *,
-    config_path: Path,
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """校验共享配置，返回 training 节和构造运行配置所需的公共参数。"""
-    model = raw.get("model")
+    """转换、BC 和 GRPO 共用数据目录、训练配额和分片配置。"""
     training = raw.get("training")
     if training is None:
         training = {}
-    if not isinstance(training, dict) or (model is not None and not isinstance(model, Mapping)):
+    if not isinstance(training, dict):
         raise TypeError("model and training config sections must be mappings")
     shard_size, max_shards = parse_compiled_cache_settings(training)
     max_files = training.get("max_files")
@@ -266,15 +263,30 @@ def parse_policy_run_settings(
             raise ValueError(f"training.max_files must be >= 1 or null, got {max_files!r}")
     return training, {
         "raw_data_dir": resolve_project_path(raw.get("raw_data_dir", "")),
+        "max_files": max_files,
+        "compiled_cache_shard_size": shard_size,
+        "compiled_cache_max_shards": max_shards,
+    }
+
+
+def parse_policy_run_settings(
+    raw: Mapping[str, object],
+    *,
+    config_path: Path,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """校验共享配置，返回 training 节和构造运行配置所需的公共参数。"""
+    model = raw.get("model")
+    if model is not None and not isinstance(model, Mapping):
+        raise TypeError("model and training config sections must be mappings")
+    training, data = parse_policy_data_settings(raw)
+    return training, {
+        **data,
         "output_dir": resolve_policy_output_dir(raw),
         "job_tag": None if raw.get("job_tag") is None else str(raw["job_tag"]),
-        "max_files": max_files,
         "seed": int(training.get("seed", PolicyRunConfig.seed)),
         "precision": normalize_model_precision(
             raw.get("precision", training.get("precision", PolicyRunConfig.precision))
         ),
-        "compiled_cache_shard_size": shard_size,
-        "compiled_cache_max_shards": max_shards,
         "model": ModelConfig.from_mapping(model),
         "config_path": config_path,
     }
@@ -308,7 +320,6 @@ def load_policy_config(
         "training_config",
         "optimizer_config",
         "grpo_config",
-        "action_quality_config",
     )
     merged = {key: value for key, value in raw.items() if key not in references}
     for reference_key in references:

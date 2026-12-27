@@ -19,7 +19,6 @@ MODEL_BACKENDS = {"ccg_kernels", "onnx", "onnxruntime", "onnxscript"}
 
 
 @pytest.mark.parametrize("module", [
-    "ccg_fflogs_action_quality.config",
     "ccg_fflogs_convert.config",
     "ccg_fflogs_download.config",
     "ccg_models_export.config",

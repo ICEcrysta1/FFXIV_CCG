@@ -61,6 +61,26 @@ encounters:
     zone_id: 73
     encounter_id: 105
     group: 阿卡迪亚登天斗技场·重量级
+  EX4:
+    zone_id: 67
+    encounter_id: 1080
+    group: 高难度 II
+  EX5:
+    zone_id: 67
+    encounter_id: 1081
+    group: 高难度 II
+  EX6:
+    zone_id: 67
+    encounter_id: 1082
+    group: 高难度 II
+  EX7:
+    zone_id: 72
+    encounter_id: 1083
+    group: 高难度 III
+  EX8:
+    zone_id: 72
+    encounter_id: 1084
+    group: 高难度 III
   DancingMad:
     zone_id: 76
     encounter_id: 1085

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +21,7 @@ from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
     load_compiled_cache,
 )
+from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_data.sampler import build_batch_sampler
@@ -178,6 +179,7 @@ def test_compiled_cache_manifest_uses_mmap_for_history_bank(tmp_path, monkeypatc
         "shape_mismatch",
         "bank_size_mismatch",
         "missing_history_bank",
+        "missing_shard",
         "overflow_num_samples",
         "overflow_shard_size",
         "skill_width_mismatch",
@@ -207,6 +209,8 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
     cache_path = tmp_path / "corrupt.compiled.pt"
     cache_path.write_bytes(b"corrupt manifest")
     payload_num_samples = 2
+    shard = tmp_path / "shard.pt"
+    shard.touch()
     space = ActionSpace.from_job_tag("black_mage")
     schema = make_input_contract(make_data_spec(num_actions=len(space.action_keys), action_keys=space.action_keys,
                                                action_to_vocab_id=space.action_to_vocab_id, action_is_gcd=space.action_is_gcd)).schema
@@ -257,7 +261,7 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
     payload = {
         "cache_format": CACHE_FORMAT,
         "cache_signature": {},
-        "schema": schema,
+        "schema": asdict(schema),
         "job_tag": "black_mage",
         "num_samples": payload_num_samples,
         "num_actions": len(space.action_keys),
@@ -265,8 +269,9 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
         "action_keys": space.action_keys,
         "action_to_vocab_id": space.action_to_vocab_id,
         "action_is_gcd": space.action_is_gcd,
-        "shard_size": float("inf") if corruption == "overflow_shard_size" else 1,
-        "shard_files": [],
+        "shard_size": float("inf") if corruption == "overflow_shard_size" else 2,
+        "shard_files": [] if corruption == "missing_shard" else [shard.name],
+        "timeline": {"base_gcd": 2.5, "scene": torch.empty(0, 0, dtype=torch.float64)},
         "history_bank": history_bank,
         "history_markers": (),
     }
@@ -275,12 +280,11 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
     elif corruption == "overflow_num_samples":
         payload["num_samples"] = float("inf")
     elif corruption == "previous_sample_schema":
-        object.__setattr__(payload["schema"], "sample_schema_version", payload["schema"].sample_schema_version - 1)
+        payload["schema"]["sample_schema_version"] -= 1
     elif corruption == "previous_context_schema":
-        object.__setattr__(payload["schema"], "context_schema_version", payload["schema"].context_schema_version - 1)
+        payload["schema"]["context_schema_version"] -= 1
     elif corruption == "removed_skill_field":
-        # 模拟旧 pickle 恢复 dataclass，恢复过程不会调用 __post_init__。
-        object.__setattr__(payload["schema"], "skill_history_fields", ("potency", "time_seconds"))
+        payload["schema"]["skill_history_fields"] = ("potency", "time_seconds")
     monkeypatch.setattr(
         compiled_cache_module,
         "safe_torch_load",
@@ -345,7 +349,7 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
     payload = {
         "cache_format": CACHE_FORMAT,
         "cache_signature": signature,
-        "schema": schema,
+        "schema": asdict(schema),
         "job_tag": "black_mage",
         "num_samples": 0,
         "num_actions": len(space.action_keys),
@@ -357,6 +361,7 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
         "shard_size": 1,
         "shard_files": [],
         "history_markers": (),
+        "timeline": {"base_gcd": 2.5, "scene": torch.empty(0, 0, dtype=torch.float64)},
         "history_bank": {
             "skill_ids": torch.zeros((1,), dtype=torch.int32),
             "skill_features": torch.zeros((1, 0)),
@@ -399,9 +404,8 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
     assert build_batch_sampler(dataset, batch_size=2, seed=42, shuffle=False) is None
 
 
-@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("null_anchor", [False, True])
-def test_compiled_shard_requires_known_current_request_time(tmp_path, null_anchor, legacy):
+def test_compiled_shard_requires_known_current_request_time(tmp_path, null_anchor):
     """真实分片的当前请求时间必须已知，否则读取阶段就拒绝重锚。"""
     source = make_demo_pt(tmp_path, ["fire_iii"], fight_id="current_anchor")
     reader = make_dataset([source])._readers[0]
@@ -410,9 +414,6 @@ def test_compiled_shard_requires_known_current_request_time(tmp_path, null_ancho
     mask = shard["columns"]["current_state_null_mask"][0]
     request_time_index = reader.schema.state_layout(reader.action_keys).request_time_index
     assert not mask[request_time_index]
-    if legacy:
-        shard = {"cache_format": CACHE_FORMAT, "samples": reader.decode_shard(shard, 0)}
-        mask = shard["samples"][0]["current_state_null_mask"]
     if null_anchor:
         mask[request_time_index] = True
     write_pt(shard_path, shard)
@@ -479,11 +480,12 @@ def test_cache_uses_caller_action_contract_when_current_configuration_changes(tm
         state_groups=make_state_groups({"player_state": ("request_state.time_seconds",)}, space.action_keys), state_snapshots=("previous_action_after", "request_state"), skill_history_fields=(),
     )
     payload = {
-        "cache_format": CACHE_FORMAT, "cache_signature": {}, "schema": schema,
+        "cache_format": CACHE_FORMAT, "cache_signature": {}, "schema": asdict(schema),
         "job_tag": "black_mage", "num_samples": 0, "num_actions": len(space.action_keys),
         "skill_feature_names": (), "action_keys": space.action_keys,
         "action_to_vocab_id": space.action_to_vocab_id, "action_is_gcd": space.action_is_gcd, "vocab_signature": ((0, 1),),
         "shard_size": 1, "shard_files": [], "history_markers": (),
+        "timeline": {"base_gcd": 2.5, "scene": torch.empty(0, 0, dtype=torch.float64)},
         "history_bank": {"skill_ids": torch.zeros(1, dtype=torch.long), "skill_features": torch.zeros(1, 0),
                          "state_abs_values": torch.zeros(1, 1), "state_delta_values": torch.zeros(1, 1),
                          "state_null_mask": torch.zeros(1, 1, dtype=torch.bool), "state_delta_reset_mask": torch.zeros(1, 1, dtype=torch.bool),
@@ -524,25 +526,49 @@ def test_cache_signature_requires_normalizer_public_contract(tmp_path):
         build_cache_signature(source, normalizer=SimpleNamespace(_config={}), **args)
 
 
-def test_validation_layout_is_identical_across_raw_annotated_and_cache(tmp_path):
+def test_validation_layout_maps_raw_to_cache(tmp_path):
     source = tmp_path / "raw" / "VAL" / "FRU" / "fight.json.br"
-    annotated = map_dataset_output_path(source, output_root=tmp_path / "annotated")
-    compiled = cache_path_for_source(tmp_path / ".cache", annotated)
-    assert annotated == tmp_path / "annotated" / "VAL" / "FRU" / "fight.json.br"
+    compiled = cache_path_for_source(tmp_path / ".cache", source)
+    mapped = map_dataset_output_path(source, output_root=tmp_path / ".cache")
+    assert mapped == tmp_path / ".cache" / "VAL" / "FRU" / "fight.json.br"
     assert compiled.parent == tmp_path / ".cache" / "VAL" / "FRU"
 
 
-def test_compiled_cache_uses_shared_layout_and_keeps_source_identity(tmp_path):
+def test_compiled_cache_uses_only_source_layout_and_name(tmp_path):
     paths = [
         tmp_path / "raw/FRU/00-10/fight.json.br",
         tmp_path / "raw/FRU/90-100/fight.json.br",
-        tmp_path / "annotated/FRU/00-10/fight.json.br",
+        tmp_path / "other_job/raw/FRU/00-10/fight.json.br",
     ]
     outputs = [cache_path_for_source(tmp_path / ".cache", source) for source in paths]
     assert outputs[0].parent == outputs[2].parent == tmp_path / ".cache/FRU/00-10"
     assert outputs[1].parent == tmp_path / ".cache/FRU/90-100"
-    assert len({output.name for output in outputs}) == 3
-    assert all(output.name.endswith(".compiled.pt") for output in outputs)
+    assert {output.name for output in outputs} == {"fight.compiled.pt"}
+
+
+def test_moved_caches_keep_same_name_sources_separate_in_batch(tmp_path):
+    samples = []
+    for i, actions in enumerate((["fire_iii", "fire_iv"], ["blizzard_iii", "blizzard_iv"])):
+        root = tmp_path / str(i)
+        source = make_demo_pt(root, actions, fight_id="same")
+        cache = (root / ".cache").rename(root / "moved")
+        if i:
+            moved = tmp_path / "another" / "raw"
+            moved.parent.mkdir()
+            source = source.parent.rename(moved) / source.name
+        manifest = cache_path_for_source(cache, source)
+        payload = safe_torch_load(manifest)
+        assert {"source_path", "history_bank_id"}.isdisjoint(payload)
+        assert payload["shard_files"] == [f"{manifest.stem}.shard-00000.pt"]
+        dataset = TrainingDataset(
+            [source], expected_action_space=ActionSpace.from_job_tag("black_mage"),
+            normalizer=Normalizer(), job_tag="black_mage", context_capacity=64,
+            int_dtype=torch.int32, float_dtype=torch.float32, cache_dir=cache,
+        )
+        samples.append(dataset[1])
+    batch = TrainingCollator()(samples)
+    assert batch["label_action_key"] == ["fire_iv", "blizzard_iv"]
+    assert batch["history_ends"][1] > batch["history_ends"][0]
 
 
 @pytest.mark.parametrize("saved", [None, {"movement": {"speed": 0.5}}])

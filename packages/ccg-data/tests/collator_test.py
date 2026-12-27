@@ -17,7 +17,11 @@ from ccg_fixtures.model import (
     make_data_spec,
     make_input_contract,
 )
-from ccg_fixtures.training_cache import make_dataset, make_demo_pt
+from ccg_fixtures.training_cache import (
+    make_dataset,
+    make_demo_pt,
+    write_test_compiled_cache,
+)
 from ccg_kernels.normalization.state import raw_state_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_models import repetition as repetition_module
@@ -26,14 +30,18 @@ from ccg_models import repetition as repetition_module
 def test_dense_windows_match_single_decisions_including_resets_and_future_labels(tmp_path):
     path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "fire_iv", "fire_iv"], fight_id="dense")
     dataset = make_dataset([path], context_capacity=8, history_reset_keep=1, mtp_depth=2)
-    sampler = build_batch_sampler(dataset, batch_size=32, seed=7, shuffle=False, dense_supervision=True)
+    sampler = build_batch_sampler(dataset, batch_size=32, seed=7, shuffle=False)
     windows, = sampler
     assert [index for window in windows for index in window] == list(range(len(dataset)))
     assert 1 < len(windows) < len(dataset)
     collator = TrainingCollator(plan_packing=True)
-    dense = collator(dataset.__getitems__(windows))
+    samples = dataset.__getitems__(windows)
+    for sample in samples:
+        assert len(sample["mtp_targets"]) == 2
+        assert all("mtp_targets" not in row for row in sample["_decisions"])
+    dense = collator(samples)
     plain = collator(dataset.__getitems__(list(range(len(dataset)))))
-    for field in ("label_index", "action_values", "action_legal_mask", "quality_label_levels", "mtp_targets"):
+    for field in ("label_index", "action_values", "action_legal_mask", "mtp_targets"):
         assert dense[field].equal(plain[field])
     assert dense["metadata"] == plain["metadata"]
     assert dense["decision_counts"] == list(map(len, windows))
@@ -55,10 +63,49 @@ def test_dense_windows_match_single_decisions_including_resets_and_future_labels
             assert value.equal(reference[f"current_{name}"][idx])
 
 
-def test_dense_crop_keeps_the_supervised_suffix_across_shards(tmp_path):
+def test_dense_decisions_keep_early_weave_as_label_and_mtp_target(tmp_path, cs_backend):
+    from ccg_fflogs_convert.training.replay_samples import build_training_samples
+    from ccg_fixtures.scene import build_test_scene_context
+
+    payload = build_training_samples(cs_backend, {
+        "job_tag": "black_mage", "duration": 10.0, "scene_context": build_test_scene_context(),
+        "actions": [
+            {"request_time_offset": 0.0, "action_key": "fire_iii", "actual_cast_seconds": 0.0},
+            {"request_time_offset": 0.25, "action_key": "amplifier"},
+            {"request_time_offset": 2.5, "action_key": "blizzard_iii"},
+        ],
+    })
+    source = tmp_path / "raw" / "gap.json"
+    source.parent.mkdir()
+    source.write_text("{}")
+    write_test_compiled_cache(source, payload, tmp_path / ".cache", {})
+    dataset = make_dataset([source], mtp_depth=2)
+    shard, = dataset.compiled_shard_indices()
+    windows = dataset.supervision_windows()[0]
+    assert windows == (range(len(dataset)),)
+    collate = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0)
+    dense = collate(dataset.__getitems__(list(windows)))
+    plain = collate(dataset.__getitems__(list(shard)))
+    assert dense["history_action_keys"][0][:2] == ["fire_iii", "amplifier"]
+    assert dense["decision_offsets"][0] - dense["decision_offsets"][1] == 2
+    assert dense["label_action_key"][1] == "amplifier"
+    assert dense["mtp_targets"][0].tolist() == dense["label_index"][1:3].tolist()
+    for field in ("label_index", "action_legal_mask", "mtp_targets"):
+        assert dense[field].equal(plain[field])
+
+
+@pytest.mark.parametrize("shard_size", [1, 2, 3, 6])
+def test_dense_crop_keeps_the_supervised_suffix_across_shards(tmp_path, shard_size):
     path = make_demo_pt(tmp_path, ["fire_iii", "fire_iv", "fire_iv", "fire_iv"], fight_id="dense_crop")
-    dataset = make_dataset([path], cache_dir=tmp_path / "shards", compiled_cache_shard_size=3, mtp_depth=2)
-    sampler = build_batch_sampler(dataset, batch_size=2, seed=7, shuffle=False, dense_supervision=True)
+    dataset = make_dataset([path], cache_dir=tmp_path / "shards", compiled_cache_shard_size=shard_size, mtp_depth=2)
+    assert dataset.supervision_windows() == ((range(6),),)
+    whole = TrainingCollator()([dataset[range(6)]])
+    assert whole["label_index"].tolist() == [dataset[i]["label_index"] for i in range(6)]
+    assert whole["mtp_targets"].tolist() == [dataset[i]["mtp_targets"] for i in range(6)]
+
+    reader, = dataset.iter_source_readers()
+    reader.sample(2)["current_state_skill_state"][0] += 1
+    sampler = build_batch_sampler(dataset, batch_size=2, seed=7, shuffle=False)
     windows, = sampler
     assert windows == [range(3), range(3, 6)]
     collator = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0,
@@ -111,157 +158,6 @@ def test_training_collator_pads_history_and_scene_lengths(tmp_path):
     assert batch["scene_abs_values"].ndim == 3
     assert batch["scene_mask"].shape[:2] == batch["scene_abs_values"].shape[:2]
     assert batch["current_state_abs_values"].shape == batch["current_state_null_mask"].shape == (2, short_dataset.base_state_dim)
-
-
-@pytest.mark.parametrize("levels, status, percentile, error", [
-    ([0], "attributed_label", 50.0, "levels"),
-    ([4], "attributed_label", 50.0, "levels"),
-    ([3], "unannotated", 50.0, "available annotation"),
-    ([3], "attributed_label", None, "percentile"),
-    ([3], "attributed_label", -1.0, "percentile"),
-    ([3], "attributed_label", 101.0, "percentile"),
-    ([3], "attributed_label", float("nan"), "percentile"),
-    ([3], "attributed_label", float("inf"), "percentile"),
-    ([3], "attributed_label", -float("inf"), "percentile"),
-])
-def test_training_collator_rejects_invalid_quality_supervision_on_cpu(
-    tmp_path, levels, status, percentile, error,
-):
-    pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="invalid_quality")
-    sample = make_dataset([pt_path])[0]
-    sample = {
-        **sample,
-        "quality_label_levels": torch.tensor(levels, dtype=torch.int32),
-        "metadata": {
-            **sample["metadata"], "quality_label_status": status, "percentile": percentile,
-        },
-    }
-    with pytest.raises(ValueError, match=error):
-        TrainingCollator(require_quality_percentile=True)([sample])
-
-
-@pytest.mark.parametrize("collator_options", [{}, {"require_quality_percentile": False}])
-def test_unweighted_dataloader_accepts_tagged_sample_without_percentile(
-    tmp_path, collator_options,
-):
-    from ccg_training.bc.loss import compose_training_loss
-
-    pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="legacy_tagged_quality")
-    sample = make_dataset([pt_path])[0]
-    sample = {
-        **sample,
-        "quality_label_levels": torch.tensor([3], dtype=torch.int32),
-        "metadata": {
-            **sample["metadata"], "quality_label_status": "attributed_label", "percentile": None,
-        },
-    }
-    loader = torch.utils.data.DataLoader(
-        [sample], batch_size=1, collate_fn=TrainingCollator(**collator_options),
-    )
-    batch = next(iter(loader))
-    assert batch["quality_label_levels"].tolist() == [[3]]
-    assert batch["quality_annotation_available"].tolist() == [True]
-    assert batch["source_quality"].tolist() == [-1.0]
-    logits = torch.zeros_like(batch["action_legal_mask"], dtype=torch.float32)
-    loss = compose_training_loss({"logits": logits}, batch)
-    expected = torch.nn.functional.cross_entropy(logits, batch["label_index"])
-    torch.testing.assert_close(loss.primary, expected)
-
-
-@pytest.mark.parametrize("levels, status, error", [
-    ([0], "attributed_label", "levels"),
-    ([4], "attributed_label", "levels"),
-    ([3], "unannotated", "available annotation"),
-])
-def test_unweighted_collator_still_rejects_invalid_quality_labels(tmp_path, levels, status, error):
-    pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="invalid_unweighted_quality")
-    sample = make_dataset([pt_path])[0]
-    sample = {
-        **sample,
-        "quality_label_levels": torch.tensor(levels, dtype=torch.int32),
-        "metadata": {
-            **sample["metadata"], "quality_label_status": status, "percentile": None,
-        },
-    }
-    with pytest.raises(ValueError, match=error):
-        TrainingCollator(require_quality_percentile=False)([sample])
-
-
-def test_training_collator_allows_unknown_percentile_for_untagged_samples(tmp_path):
-    pt_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="unknown_quality")
-    sample = make_dataset([pt_path])[0]
-    samples = [
-        {
-            **sample,
-            "quality_label_levels": torch.empty(0, dtype=torch.int32),
-            "metadata": {**sample["metadata"], "percentile": percentile},
-        }
-        for percentile in (None, float("nan"))
-    ]
-    batch = TrainingCollator(require_quality_percentile=True)(samples)
-    assert batch["quality_label_levels"].shape == (2, 0)
-    assert batch["source_quality"][0].item() == -1.0
-    assert torch.isnan(batch["source_quality"][1])
-
-
-@pytest.mark.parametrize("source_device, default_device", [
-    ("cpu", "cpu"), ("cuda", "cpu"), ("cpu", "cuda"),
-])
-@pytest.mark.parametrize("int_dtype_name", ["int16", "int32"])
-def test_quality_padding_preserves_cast_broadcast_and_device(
-    source_device, default_device, int_dtype_name,
-):
-    """padding 保留逐行转换，不能由首行 dtype 截断后续标签，也不改变广播输入。"""
-    from ccg_data.collator import _collate_quality_supervision
-
-    if "cuda" in (source_device, default_device) and not torch.cuda.is_available():
-        pytest.skip("CUDA is unavailable")
-    samples = [
-        {"quality_label_levels": torch.tensor(value, dtype=dtype, device=source_device), "metadata": {}}
-        for value, dtype in (
-            ([1], torch.int8), ([257, 3], torch.int64),
-            (2, torch.int32), ([[[1, 3]]], torch.int32), ([], torch.int64),
-        )
-    ]
-    samples.append({"metadata": {}})
-    int_dtype = getattr(torch, int_dtype_name)
-    with torch.device(default_device):
-        batch = _collate_quality_supervision(
-            samples, int_dtype=int_dtype, float_dtype=torch.float32,
-        )
-
-    assert batch["quality_label_levels"].tolist() == [[1, 0], [257, 3], [2, 0], [1, 3], [0, 0], [0, 0]]
-    assert batch["quality_label_levels"].dtype == int_dtype
-    assert batch["quality_label_mask"].tolist() == [
-        [True, False], [True, True], [True, False], [True, True], [False, False], [False, False],
-    ]
-    assert batch["quality_label_mask"].dtype == torch.bool
-    assert all(value.device.type == default_device for value in batch.values())
-
-
-@pytest.mark.parametrize("shape", [(2, 1), (0, 2), (2, 0), (1, 2, 1), (0, 1, 0)])
-def test_quality_padding_rejects_shapes_that_cannot_broadcast_to_one_row(shape):
-    """不能通过 flatten 意外接受原先切片赋值拒绝的标签矩阵。"""
-    from ccg_data.collator import _collate_quality_supervision
-
-    samples = [{"quality_label_levels": torch.ones(shape, dtype=torch.int32), "metadata": {}}]
-    with pytest.raises(RuntimeError, match="expand"):
-        _collate_quality_supervision(
-            samples, int_dtype=torch.int32, float_dtype=torch.float32,
-        )
-
-
-def test_quality_padding_preserves_all_empty_and_missing_labels():
-    from ccg_data.collator import _collate_quality_supervision
-
-    batch = _collate_quality_supervision(
-        [{"quality_label_levels": torch.empty((1, 0), dtype=torch.int64), "metadata": {}},
-         {"metadata": {}}],
-        int_dtype=torch.int32, float_dtype=torch.float32,
-    )
-    assert batch["quality_label_levels"].shape == batch["quality_label_mask"].shape == (2, 0)
-    assert batch["quality_label_levels"].dtype == torch.int32
-    assert batch["quality_label_mask"].dtype == torch.bool
 
 
 def test_random_history_crop_also_rechecks_budget_without_mutating_the_source():

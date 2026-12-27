@@ -1,10 +1,13 @@
 import pytest
-from ccg_contracts.policy_actions import load_skill_values
+from ccg_contracts.game import SkillBook, load_project_config
+from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
 
 
 def test_value_preference_loads_values_from_job_yaml():
-    values = load_skill_values("machinist")
+    config = load_project_config(job_tag="machinist")
+    skills = SkillBook.from_project_config(config)
+    wait = next(action for action in config.policy_actions if action.key == OGCD_WAIT_ACTION_KEY)
 
-    assert values["full_metal_field"] == pytest.approx(2.0)
-    assert values["heated_split_shot"] == pytest.approx(1.0)
-    assert values["ogcd_wait"] == pytest.approx(1.0)
+    assert skills.get("full_metal_field").value == pytest.approx(2.0)
+    assert skills.get("heated_split_shot").value == pytest.approx(1.0)
+    assert wait.value == pytest.approx(1.0)

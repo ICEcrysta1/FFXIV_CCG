@@ -11,9 +11,9 @@ import pytest
 from ccg_config.project import PROJECT_ROOT
 from ccg_config.yaml import read_yaml, write_yaml
 from ccg_contracts.optimizer import OptimizerConfig
-from ccg_contracts.policy import ModelConfig
-from ccg_contracts.training import ActionQualityLossConfig, MTPConfig, RunConfig
-from ccg_training.bc.config import load_run_config, parse_action_quality_loss_config
+from ccg_contracts.policy import ModelConfig, load_model_config
+from ccg_contracts.training import MTPConfig, RunConfig
+from ccg_training.bc.config import load_run_config
 from ccg_training.grpo.config import load_grpo_run_config
 
 
@@ -393,8 +393,11 @@ def test_artzip_optimizer_settings_are_centralized():
         ({"training": {"history_truncation": {"probability": 1.1}}}, "probability must be between 0 and 1"),
         ({"training": {"history_truncation": {"min_recent": 0}}}, "history_min_recent must be >= 1"),
         ({"training": {"candidate_shuffle": [1]}}, "removed training options"),
+        ({"training": {"action_quality_loss": {"enabled": True}}}, "removed training options: action_quality_loss"),
         ({"training": {"candidate_shuffle": {"probability": -0.1}}}, "removed training options"),
-        ({"training": {"value_preference": [1]}}, "value_preference must be a mapping"),
+        ({"training": {"value_preference": []}}, "value_preference must be a mapping"),
+        ({"training": {"value_preference": {"loss_weight": float("nan")}}}, "loss_weight must be >= 0"),
+        ({"training": {"value_preference": {"margin_scale": float("inf")}}}, "margin_scale must be > 0"),
         ({"training": {"value_preference": {"loss_weight": -1}}}, "loss_weight must be >= 0"),
         ({"training": {"value_preference": {"margin_scale": 0}}}, "margin_scale must be > 0"),
         ({"training": {"pps": [1]}}, "training.pps must be a mapping"),
@@ -587,14 +590,11 @@ def test_job_model_config_loads_runtime_debug_switch(tmp_path):
     assert config.runtime_debug.output_filename == "memory-debug.jsonl"
 
 
-def test_black_mage_artzip_uses_current_mainline_architecture():
-    config = load_run_config(Path("config/models/black_mage/artzip/config.yaml"))
+def test_black_mage_artzip_uses_manifest_model():
+    directory = PROJECT_ROOT / "config/models/black_mage/artzip"
+    config = load_run_config(directory / "config.yaml")
 
-    assert config.model.d_model == 384
-    assert config.model.n_layers == 6
-    assert config.model.n_heads == 6
-    assert config.model.num_kv_heads == 1
-    assert config.model.ff_dim == 1536
+    assert config.model == load_model_config(directory / "model.yaml")
     assert config.model.transformer_norm_first is True
     assert config.model.transformer_activation == "swiglu"
     assert config.model.context_capacity == 512
@@ -696,30 +696,3 @@ def test_job_model_config_loads_bounded_compiled_cache(tmp_path):
 
     assert config.compiled_cache_shard_size == 128
     assert config.compiled_cache_max_shards == 3
-
-
-def test_quality_config_uses_current_manifest_for_curve_and_severity():
-    path = Path("config/models/black_mage/artzip/config.yaml")
-    config = load_run_config(path)
-    training = read_yaml(path.with_name("training.yaml"))["training"]
-    assert config.action_quality_loss == ActionQualityLossConfig(
-        enabled=training["action_quality_loss"]["enabled"],
-        scale=0.6,
-        exponent=4.0,
-        severity_weights=(0.25, 0.5, 1.0),
-    )
-
-
-def test_quality_config_rejects_invalid_curve_or_missing_severity():
-    with pytest.raises(ValueError, match="function"):
-        parse_action_quality_loss_config(
-            {"action_quality_loss": {"percentile_decay": {"function": "unknown"}}},
-            {"severity_weights": {"minor": 0.25, "medium": 0.5, "major": 1.0}},
-        )
-    with pytest.raises(TypeError, match="severity_weights.major"):
-        parse_action_quality_loss_config(
-            {"action_quality_loss": {"percentile_decay": {
-                "function": "exp_negative_power", "scale": 0.6, "exponent": 4
-            }}},
-            {"severity_weights": {"minor": 0.25, "medium": 0.5}},
-        )

@@ -292,7 +292,7 @@ def _fight_payload(with_boundaries: bool):
 
 @pytest.mark.parametrize("with_boundaries", [False, True], ids=["dot_wait", "dot_wait_scene_boundaries"])
 def test_real_incremental_replay_matches_full_context_and_transfers_each_history_row_once(
-    cs_backend, cs_skill_book, monkeypatch, with_boundaries,
+    cs_backend, monkeypatch, with_boundaries,
 ):
     """每帧历史对齐引擎完整观测的前缀，每条历史只传输一次。"""
     fight = _fight_payload(with_boundaries)
@@ -301,11 +301,11 @@ def test_real_incremental_replay_matches_full_context_and_transfers_each_history
     transported = []
     replay_calls = []
 
-    def tracked_sequence(backend, requests, facts, *, fight_duration, policy_action_key):
-        frames = replay_sequence(
-            backend, requests, facts, fight_duration=fight_duration, policy_action_key=policy_action_key,
-        )
-        replay_calls.append(len(requests))
+    def tracked_sequence(backend, requests, facts, *, windows_only=False):
+        frames = replay_sequence(backend, requests, facts, windows_only=windows_only)
+        replay_calls.append((windows_only, [row["skill_key"] for row in requests]))
+        if windows_only:
+            return frames
         for frame in frames:
             context = frame["context"]
             start, end = context["history_start"], context["history_cursor"]
@@ -316,16 +316,19 @@ def test_real_incremental_replay_matches_full_context_and_transfers_each_history
         return frames
 
     monkeypatch.setattr(replay_samples, "replay_policy_sequence", tracked_sequence)
-    incremental = build_training_samples(cs_backend, cs_skill_book, fight)
+    incremental = build_training_samples(cs_backend, fight)
 
-    assert replay_calls == [len(fight["actions"])]
+    assert replay_calls == [
+        (True, [row["action_key"] for row in fight["actions"]]),
+        (False, incremental["resolved_sequence"]),
+    ]
     assert incremental["resolved_sequence"] == [
         "fire_iii", "high_thunder", "ogcd_wait", "blizzard_iii", "ogcd_wait", "fire_iii",
     ]
     assert [sample["source_step"] for sample in incremental["samples"]] == [1, 2, 3, 3, 4, 4]
     contexts = [sample["context"] for sample in incremental["samples"]]
     # 末次请求尚未生效，此刻完整观测的历史恰好覆盖全部样本。
-    observation = cs_backend.observe_at(9.5, format="vector", next_observation_timestamp=12.0)
+    observation = cs_backend.observe_at(9.5, format="vector")
     full = rewrite_scene_player_state(
         observation.context, scene_state_at=SceneFactScheduler(fight["scene_context"]).state_at,
     )
@@ -357,7 +360,6 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
 ):
     """批量宿主必须保留排队接受、生效时刻和完整监督字段。"""
     fight = _fight_payload(False)
-    fight["annotation_status"] = "partial"
     fight["ranking"] = {"percentile": 97.5, "percentile_bucket": "90-100"}
     fight["actions"] = [
         {
@@ -366,7 +368,6 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
             "action_key": action,
             "actual_cast_seconds": cast_seconds,
             "raw_event_index": 100 + index,
-            "quality_labels": [{"reason_id": "regression", "severity": "minor"}],
             "time_gap": gap,
             "anchor": "combat",
             "cast_timing_source": "begincast_duration",
@@ -380,9 +381,8 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
         ))
     ]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    payload = build_training_samples(cs_backend, cs_skill_book, fight)
+    payload = build_training_samples(cs_backend, fight)
     assert payload["ranking"] == fight["ranking"]
-    assert payload["annotation_status"] == "partial"
     real_labels = [
         sample["label"] for sample in payload["samples"]
         if sample["label"]["action_key"] != "ogcd_wait"
@@ -395,10 +395,9 @@ def test_real_native_replay_preserves_queued_cast_overrides_and_supervision_meta
     )
     assert [label["cast_time_seconds"] for label in real_labels] == [3.0, 1.0, 0.0, 1.25]
     assert [label["raw_event_index"] for label in real_labels] == list(range(100, 104))
-    assert all(label["quality_labels"] == fight["actions"][0]["quality_labels"] for label in real_labels)
 
 
-def test_rejected_frame_reports_step_request_time_and_reason(cs_backend, cs_skill_book):
+def test_rejected_frame_reports_step_request_time_and_reason(cs_backend):
     """拒绝时报告准确的步号、请求时刻与状态机原因。"""
     fight = _fight_payload(False)
     fight["actions"] = [
@@ -407,18 +406,18 @@ def test_rejected_frame_reports_step_request_time_and_reason(cs_backend, cs_skil
     ]
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
     with pytest.raises(ValueError, match="logged action was rejected") as error:
-        build_training_samples(cs_backend, cs_skill_book, fight)
+        build_training_samples(cs_backend, fight)
     assert "step=2, action=fire_iv, request_time=0.1000, reason=requires_af" in str(error.value)
 
 
-def test_replay_history_is_independent_of_later_bridge_observations(cs_backend, cs_skill_book):
+def test_replay_history_is_independent_of_later_bridge_observations(cs_backend):
     """回放后重新获取完整观测仍返回独立容器，不会改写既有样本。"""
     cs_backend.init(actual_base_gcd=2.46, fight_remaining=12.0)
-    payload = build_training_samples(cs_backend, cs_skill_book, _fight_payload(False))
+    payload = build_training_samples(cs_backend, _fight_payload(False))
     baseline = deepcopy(payload)
 
     def observe():
-        return cs_backend.observe_at(10.0, format="vector", next_observation_timestamp=10.0).context
+        return cs_backend.observe_at(10.0, format="vector").context
 
     first, second = observe(), observe()
     original = deepcopy(second)
@@ -437,8 +436,7 @@ def test_compile_builds_full_history_bank_without_read_window():
     reader = TrainingSourceReader(make_causal_source(history_length=5))
     vocab = SkillVocab.build_from_job_tag(reader.job_tag)
     bank = build_history_bank(reader, normalizer=None, skill_vocab=vocab,
-                              skill_feature_names=reader.skill_feature_names,
-                              int_dtype=torch.int32, float_dtype=torch.float32)
+                              int_dtype=torch.int32)
     assert bank["skill_ids"].shape[0] == 6
     sample = make_sample_builder(reader, history_bank=bank).build(reader, 5)
     assert sample["history_length"] == 5
@@ -451,8 +449,7 @@ def _bank_for_payload(payload):
     return build_history_bank(
         reader, normalizer=None,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names,
-        int_dtype=torch.int32, float_dtype=torch.float32,
+        int_dtype=torch.int32,
     )
 
 
@@ -514,8 +511,7 @@ def test_raw_state_bank_preserves_signed_mp_bool_and_damage_deltas_without_norma
     bank = build_history_bank(
         reader, normalizer=normalizer,
         skill_vocab=SkillVocab.build_from_job_tag(reader.job_tag),
-        skill_feature_names=reader.skill_feature_names,
-        int_dtype=torch.int32, float_dtype=torch.bfloat16,
+        int_dtype=torch.int32,
     )
     assert bank["state_abs_values"].dtype == bank["state_delta_values"].dtype == torch.float32
     assert bank["state_abs_values"][1].tolist() == [1.0, 10000.0, 0.0, 50000.0, 50020.0]
@@ -565,6 +561,6 @@ def test_raw_scene_cache_keeps_windows_beyond_old_normalization_time_limit():
         targetable_tokens=[targetable_window_token(1800.0, 2400.0, targetable=True, segment_kind="combat")],
     )
     reader = TrainingSourceReader(payload)
-    sample = make_sample_builder(reader, float_dtype=torch.bfloat16).build(reader, 0)
+    sample = make_sample_builder(reader).build(reader, 0)
     assert sample["scene_vectors"].dtype == torch.float32
     assert sample["scene_vectors"][0, :3].tolist() == [1800.0, 2400.0, 600.0]

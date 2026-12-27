@@ -1,5 +1,7 @@
 """验证单场下载、事件完整性和输出路径。"""
 
+from threading import Barrier
+
 import pytest
 from ccg_config.json_br import read_json_br
 from ccg_fflogs_download.api.client import FFLogsV2Client
@@ -11,11 +13,20 @@ def test_single_download_resolves_last_fight_and_fetches_full_events(monkeypatch
     client = FFLogsV2Client("id", "secret")
     monkeypatch.setattr(client, "get_report_fights", lambda code: analysis_meta)
     requests = []
+    contents_started = Barrier(2, timeout=5)
+
     def get_events(code, fight, source_id=None, *, require_complete=False):
+        if not events_only:
+            contents_started.wait()
         requests.append((fight.id, source_id, require_complete))
         return []
+
+    def get_damage(*_args):
+        contents_started.wait()
+        return {"entries": []}
+
     monkeypatch.setattr(client, "get_fight_events", get_events)
-    monkeypatch.setattr(client, "get_damage_table", lambda *args: {"entries": []})
+    monkeypatch.setattr(client, "get_damage_table", get_damage)
     output = tmp_path / "single.json.br"
     single.download_single(
         client, url="https://www.fflogs.com/reports/ABC123?fight=last&source=1",

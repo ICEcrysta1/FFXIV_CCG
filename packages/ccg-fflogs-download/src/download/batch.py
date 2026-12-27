@@ -2,6 +2,9 @@
 
 import logging
 import math
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from pathlib import Path
 
 from ccg_config.json_br import JSON_BROTLI_SUFFIX, read_json_br, write_json_br
@@ -31,6 +34,8 @@ from .single import _fetch_contents
 
 logger = logging.getLogger(__name__)
 
+REPORT_WORKERS = 10
+
 
 def resolve_batch_target(alias: str) -> tuple[int, Path]:
     """按副本代号和当前模型定位战斗与下载目录。"""
@@ -38,10 +43,10 @@ def resolve_batch_target(alias: str) -> tuple[int, Path]:
     configured_source = resolve_project_path(load_policy_config()["raw_data_dir"])
     stage = find_source_stage(configured_source)
     if stage is None:
-        raise ValueError(f"模型输入目录不属于 raw/annotated 阶段：{configured_source}")
+        raise ValueError(f"模型输入目录不属于 raw 阶段：{configured_source}")
     logger.info("副本 %s：Zone %d / Encounter %d / %s",
                 target.alias, target.zone_id, target.encounter_id, target.group)
-    return target.encounter_id, stage.with_name("raw") / target.alias
+    return target.encounter_id, stage / target.alias
 
 
 def download_batch(
@@ -83,96 +88,117 @@ def download_batch(
         )
 
 
-def _download_identity(path, mode, selection):
-    """本地预检和候选复用使用同一份查询条件和完整性判断。"""
+def _read_local_download(path: Path, selection: dict) -> tuple[tuple[str, int, str], dict] | None:
     try:
         payload = read_json_br(path)
-    except (OSError, ValueError, TypeError) as error:
+        if not isinstance(payload, dict) or payload.get("download_schema_version") != DOWNLOAD_SCHEMA_VERSION:
+            return None
+        ranking = payload["ranking"]
+        code = payload["report_code"]
+        fight_id, name, sid = payload["fight_id"], payload["player_name"], payload["source_id"]
+        if (not isinstance(ranking, dict)
+                or any(ranking[key] != value for key, value in selection.items())
+                or payload.get("report_region") != selection["server_region"]
+                or not isinstance(code, str) or not code or _is_anonymous_report(code)
+                or type(fight_id) is not int or fight_id < 1
+                or _is_anonymous_name(name)
+                or type(sid) is not int or sid < 1):
+            return None
+        return (code, fight_id, name), payload
+    except (OSError, KeyError, ValueError, TypeError) as error:
         logger.warning("跳过无法复用的本地报告 %s: %s", path, error)
         return None
-    if not isinstance(payload, dict):
-        return None
-    ranking = payload.get("ranking")
-    code, fight_id, name = (payload.get(key) for key in ("report_code", "fight_id", "player_name"))
-    if (payload.get("download_schema_version") != DOWNLOAD_SCHEMA_VERSION
-            or not isinstance(ranking, dict)
-            or any(key not in ranking or ranking[key] != value for key, value in selection.items())
-            or payload.get("report_region") != selection["server_region"]
-            or not isinstance(code, str) or not code or _is_anonymous_report(code)
-            or type(fight_id) is not int or fight_id < 1
-            or _is_anonymous_name(name)
-            or type(payload.get("source_id")) is not int or payload["source_id"] < 1):
-        return None
+
+
+def _has_contents(payload: dict, mode: str) -> bool:
     if mode == "damage-only":
-        complete = isinstance(payload.get("damage_table"), dict)
-    else:
-        events = payload.get("events")
-        complete = (payload.get("events_complete") is True and payload.get("event_scope") == "fight"
-                    and isinstance(events, list) and payload.get("event_count") == len(events))
-    return [code, fight_id, name] if complete else None
+        return isinstance(payload.get("damage_table"), dict)
+    events = payload.get("events")
+    return (payload.get("events_complete") is True and payload.get("event_scope") == "fight"
+            and isinstance(events, list) and payload.get("event_count") == len(events))
 
 
 def _download_report(
-    client: FFLogsV2Client, record: HistoricalReport, output_path: Path, mode: str, selection: dict,
-) -> str:
-    code, fid, name = record.code, record.fight_id, record.player_name
+    client: FFLogsV2Client, record: HistoricalReport, directory: Path, mode: str, selection: dict,
+    *, damage_pool: ThreadPoolExecutor,
+) -> tuple[str, Path]:
+    code, fid, name = record.identity
+    output_path = directory / _build_batch_output_filename(code, fid, name)
     ranking = {**record.ranking_metadata(), **selection}
-    if output_path.exists():
-        if _download_identity(output_path, mode, ranking) == [code, fid, name]:
-            logger.info("  -> 已存在，计入配额")
-            return "existing"
-        logger.warning("  旧文件不符合本次分档或完整性要求，重新下载: %s", output_path)
+    content_selection = {key: selection[key] for key in ("encounter_id", "spec_name", "server_region")}
+    local = _read_local_download(output_path, content_selection) if output_path.exists() else None
+    existing = local[1] if local and local[0] == record.identity else None
+    if existing and _has_contents(existing, mode):
+        if existing.get("player_dps") != record.amount or existing["ranking"] != ranking:
+            existing.update(player_dps=record.amount, ranking=ranking)
+            write_json_br(output_path, existing)
+            logger.info("  -> 复用本地报告，更新排名: %s", output_path)
+        return "existing", output_path
 
-    meta = client.get_report_fights(code, player_fight_id=fid)
+    meta = client.get_report_fights(code)
     expected_region = client.server_region
     if expected_region is not None and meta.region != expected_region:
         raise ValueError(f"报告地区 {meta.region!r} 与目标 {expected_region!r} 不符")
-    sid = next((player.get("id") for player in meta.players if player.get("name") == name), None)
-    if not sid:
-        raise ValueError(f"未找到玩家 {name} 的 source ID")
     fight = _find_fight(meta, fid)
     if not fight:
         raise ValueError(f"未找到 fight={fid}")
-    result = _build_download_payload(meta, fight, sid)
+    players = {
+        actor["id"]: actor["name"] for actor in meta.report["friendlies"]
+        if actor["type"] == selection["spec_name"] and any(f["id"] == fid for f in actor["fights"])
+    }
+    source_ids = [sid for sid, actor_name in players.items() if actor_name == name]
+    if len(source_ids) != 1 and players:
+        source_ids = [player["id"] for player in client._get_fight_players(code, fid)
+                      if player.get("name") == name and player.get("id") in players]
+    if len(source_ids) != 1:
+        raise ValueError(f"无法唯一确认玩家 {name} 的 source ID")
+    sid = source_ids[0]
+    same_source = existing is not None and existing["source_id"] == sid
+    if same_source and _has_contents(existing, "events-only"):
+        result = existing
+    else:
+        result = _build_download_payload(meta, fight, sid)
+        if same_source and _has_contents(existing, "damage-only"):
+            result["damage_table"] = existing["damage_table"]
     result.update(player_name=name, player_dps=record.amount, ranking=ranking)
     if expected_region is not None:
         result["report_region"] = meta.region
-    _fetch_contents(client, meta, fight, sid, mode, result)
+    _fetch_contents(client, fight, mode, result, damage_pool=damage_pool)
     write_json_br(output_path, result)
     logger.info("  -> %s", output_path)
-    return "success"
+    return "success", output_path
 
 
 def _existing_local_inventory(
-    output_dir: Path, quotas: dict[str, int], *, mode: str, selection: dict, bucket_directories: bool,
+    directories: dict[str, Path], quotas: dict[str, int], *, mode: str, selection: dict,
     inventory: FileInventory,
 ) -> tuple[dict[str, int], set[tuple[str, int, str]]]:
     """只把身份、地区、分档及下载完整性可信的本地文件计入配额。"""
     counts = dict.fromkeys(quotas, 0)
     seen: set[tuple[str, int, str]] = set()
-    for bucket, quota in quotas.items():
-        directory = percentile_directory(output_dir, bucket) if bucket_directories else output_dir
+    for bucket, directory in directories.items():
+        directory.mkdir(parents=True, exist_ok=True)
         for path in sorted(directory.glob(f"*{JSON_BROTLI_SUFFIX}")):
-            identity = _indexed_download_identity(
+            key = _indexed_download_identity(
                 inventory, path, bucket=bucket, mode=mode, selection=selection,
             )
-            if identity is None:
+            if key is None:
                 continue
-            key = tuple(identity)
             if key in seen:
                 logger.warning("本地已有跨档重复报告，忽略额外副本：%s", path)
                 continue
             seen.add(key)
-            counts[bucket] = min(quota, counts[bucket] + 1)
+            counts[bucket] = min(quotas[bucket], counts[bucket] + 1)
     return counts, seen
 
 
 def _indexed_download_identity(inventory, path, *, bucket, mode, selection):
-    criteria = {**selection, "percentile_bucket": bucket}
-    return inventory.check(
-        path, context={"schema": DOWNLOAD_SCHEMA_VERSION, "mode": mode, "ranking": criteria},
-        paths=[path], validate=lambda: (_download_identity(path, mode, criteria), ()),
-    )
+    def validate():
+        local = _read_local_download(path, {**selection, "percentile_bucket": bucket})
+        return (local[0] if local and _has_contents(local[1], mode) else None), ()
+
+    identity = inventory.check(path, paths=[path], validate=validate)
+    return tuple(identity) if identity else None
 
 
 def _stratified_batch_download(
@@ -183,48 +209,84 @@ def _stratified_batch_download(
     selection = {**selection, "server_region": client.server_region}
     statistics = {"success": 0, "existing": 0, "failed": 0, "anonymous": 0}
     output_dir = Path(output_dir)
-    for bucket in quotas:
-        (percentile_directory(output_dir, bucket) if bucket_directories else output_dir).mkdir(
-            parents=True, exist_ok=True,
-        )
-    with FileInventory(output_dir / ".download-inventory.json") as inventory:
+    directories = {
+        bucket: percentile_directory(output_dir, bucket) if bucket_directories else output_dir for bucket in quotas
+    }
+    context = {
+        "schema": DOWNLOAD_SCHEMA_VERSION, "mode": mode, "ranking": selection,
+        "buckets": None if bucket_directories else sorted(quotas),
+    }
+    with (
+        FileInventory(output_dir / ".download-inventory.json", context=context) as inventory,
+        ThreadPoolExecutor(max_workers=REPORT_WORKERS) as damage_pool,
+        ThreadPoolExecutor(max_workers=REPORT_WORKERS) as download_pool,
+        ExitStack() as discovery,
+    ):
         counts, seen = _existing_local_inventory(
-            output_dir, quotas, mode=mode, selection=selection, bucket_directories=bucket_directories,
-            inventory=inventory,
+            directories, quotas, mode=mode, selection=selection, inventory=inventory,
         )
         inventory.save()
         statistics["existing"] = sum(counts.values())
         logger.info("下载预检: 已有有效=%d 待补=%d", statistics["existing"], sum(quotas.values()) - statistics["existing"])
-        if counts == quotas:
-            reports = ()
-        for record in reports:
-            if client._cancelled:
+        reports = iter(reports) if counts != quotas and not client._cancelled else iter(())
+        if close := getattr(reports, "close", None):
+            discovery.callback(close)
+        candidates = enumerate(reports)
+        available = {bucket: quota - counts[bucket] for bucket, quota in quotas.items()}
+        deferred = {bucket: deque() for bucket in quotas}
+        pending = {}
+        while True:
+            if (not client._cancelled and len(pending) < REPORT_WORKERS and any(available.values())
+                    and not any(future.done() for future in pending)):
+                # 暂存已约满档位的候选，失败时按原顺序补位。
+                candidate = min(
+                    (queue[0] for bucket, queue in deferred.items() if queue and available[bucket]),
+                    default=None,
+                )
+                if candidate is None:
+                    candidate = next(candidates, None)
+                else:
+                    deferred[candidate[1].bucket].popleft()
+                if candidate is not None and not client._cancelled:
+                    _, record = candidate
+                    bucket = record.bucket
+                    key = record.identity
+                    if bucket not in quotas or counts[bucket] == quotas[bucket] or key in seen:
+                        continue
+                    if not available[bucket]:
+                        deferred[bucket].append(candidate)
+                        continue
+                    seen.add(key)
+                    if _is_anonymous_name(record.player_name) or _is_anonymous_report(record.code):
+                        statistics["anonymous"] += 1
+                        continue
+                    logger.info("[%s %d/%d] %s f=%d name=%s historical=%.2f",
+                                bucket, quotas[bucket] - available[bucket] + 1, quotas[bucket],
+                                *key, record.percentile)
+                    future = download_pool.submit(
+                        _download_report, client, record, directories[bucket], mode, selection, damage_pool=damage_pool,
+                    )
+                    pending[future] = bucket, key
+                    available[bucket] -= 1
+                    continue
+            if not pending:
                 break
-            bucket = record.bucket
-            key = (record.code, record.fight_id, record.player_name)
-            if bucket not in quotas or counts[bucket] >= quotas[bucket] or key in seen:
-                continue
-            seen.add(key)
-            logger.info("[%s %d/%d] %s f=%d name=%s historical=%.2f",
-                        bucket, counts[bucket] + 1, quotas[bucket], record.code,
-                        record.fight_id, record.player_name, record.percentile)
-            if _is_anonymous_name(record.player_name) or _is_anonymous_report(record.code):
-                statistics["anonymous"] += 1
-                continue
-            try:
-                directory = percentile_directory(output_dir, bucket) if bucket_directories else output_dir
-                path = directory / _build_batch_output_filename(*key)
-                status = _download_report(client, record, path, mode, selection)
-                identity = _indexed_download_identity(inventory, path, bucket=bucket, mode=mode, selection=selection)
-                if identity != list(key):
-                    raise ValueError(f"下载后的报告未通过复核：{path}")
-                statistics[status] += 1
-                counts[bucket] += 1
-            except Exception as error:  # noqa: BLE001 -- 单份失败后继续同档补位
-                statistics["failed"] += 1
-                logger.warning("  下载失败，继续同档补位: %s", error)
-            if counts == quotas:
-                break
+            completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in completed:
+                bucket, key = pending.pop(future)
+                try:
+                    status, path = future.result()
+                    identity = _indexed_download_identity(inventory, path, bucket=bucket, mode=mode, selection=selection)
+                    if identity != key:
+                        raise ValueError(f"下载后的报告未通过复核：{path}")
+                    statistics[status] += 1
+                    counts[bucket] += 1
+                    if counts[bucket] == quotas[bucket]:
+                        deferred[bucket].clear()
+                except Exception as error:  # noqa: BLE001 -- 单份失败后继续同档补位
+                    available[bucket] += 1
+                    statistics["failed"] += 1
+                    logger.warning("  下载失败，继续同档补位: %s f=%d name=%s，%s", *key, error)
     print("\n历史分档下载结果：" if bucket_directories else "\n验证集下载结果：")
     for bucket, target in quotas.items():
         missing = target - counts[bucket]

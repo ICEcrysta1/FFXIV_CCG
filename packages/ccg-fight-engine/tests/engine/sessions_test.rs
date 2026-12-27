@@ -13,7 +13,7 @@ fn projection(session: &SimulationSession) -> Value {
     let mut stats = serde_json::to_value(session.statistics().unwrap()).unwrap();
     stats.as_object_mut().unwrap().remove("queue_entry_count");
     let seconds = session
-        .observe_at(stats["timestamp"].as_f64().unwrap(), "seconds", None)
+        .observe_at(stats["timestamp"].as_f64().unwrap(), "seconds")
         .unwrap()
         .value;
     json!({"seconds":seconds,"stats":stats})
@@ -26,15 +26,15 @@ fn options(value: &Value) -> SessionOptions {
 #[test]
 fn incremental_observation_supports_reread_empty_delta_and_reset() {
     let baseline = policy_sessions();
-    let engine =
-        SimulationEngine::new(rules(&baseline, None), policy_registry(&baseline, true), 1).unwrap();
+    let engine = SimulationEngine::new(
+        rules(&baseline, None),
+        policy_registry(&baseline, true),
+        crate::policy::timing(),
+        1,
+    )
+    .unwrap();
     let session = engine.create_session(SessionOptions::default()).unwrap();
-    let delta = |after| {
-        session
-            .observe_vector_delta_at(0.0, 1.0, after)
-            .unwrap()
-            .value
-    };
+    let delta = |after| session.observe_vector_delta_at(0.0, after).unwrap().value;
     let initial = delta(0);
     assert!(
         session
@@ -44,7 +44,7 @@ fn incremental_observation_supports_reread_empty_delta_and_reset() {
             .accepted
     );
     let first = delta(0);
-    session.record_policy_action(0.0, "ogcd_wait", 1.0).unwrap();
+    session.record_policy_action(0.0, "ogcd_wait").unwrap();
     let second = delta(1);
     assert_eq!(second["history_cursor"], 2);
     assert_eq!(delta(2)["skill_history_context"], json!([]));
@@ -68,7 +68,8 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
     let expected = &baseline["sessions"];
     let rules = rules(&baseline, None);
     let registry = policy_registry(&baseline, true);
-    let engine = SimulationEngine::new(rules.clone(), registry.clone(), 2).unwrap();
+    let engine =
+        SimulationEngine::new(rules.clone(), registry.clone(), crate::policy::timing(), 2).unwrap();
     let a = engine
         .create_session(options(&expected["options"][0]))
         .unwrap();
@@ -82,7 +83,7 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
         json!(engine.create_session(SessionOptions::default()).is_err())
     );
     a.submit_action(100.0, "instant", None).unwrap();
-    a.record_policy_action(100.0, "ogcd_wait", 102.0).unwrap();
+    a.record_policy_action(100.0, "ogcd_wait").unwrap();
     let invalid_reset = a
         .reset(SessionOptions {
             actual_base_gcd: Some(0.0),
@@ -95,8 +96,8 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
         &projection(&a),
         "sessions.after_invalid_reset",
     );
-    let validation = json!({"bad_observe":a.observe_at(105.0,"bad",None).is_err(),"bad_vector_next":a.observe_at(105.0,"vector",Some(104.0)).is_err(),
-        "bounded_delta":a.observe_vector_delta_at(105.0,106.0,0).is_err(),"bad_cast":a.submit_action(105.0,"cast",Some(-1.0)).is_err(),"time_after":a.statistics().unwrap().timestamp});
+    let validation = json!({"bad_observe":a.observe_at(105.0,"bad").is_err(),
+        "bounded_delta":a.observe_vector_delta_at(105.0,0).is_err(),"bad_cast":a.submit_action(105.0,"cast",Some(-1.0)).is_err(),"time_after":a.statistics().unwrap().timestamp});
     assert_equivalent(
         &expected["validation_errors"],
         &validation,
@@ -113,7 +114,7 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
         &projection(&a),
         "sessions.after_reset",
     );
-    let delta = a.observe_vector_delta_at(10.0, 12.25, 0).unwrap();
+    let delta = a.observe_vector_delta_at(10.0, 0).unwrap();
     assert_equivalent(
         &expected["initial_delta"],
         &legacy_model_state(serde_json::to_value(delta).unwrap()),
@@ -166,11 +167,11 @@ fn independent_sessions_reset_close_and_parallel_execution_match_baseline() {
     engine.close().unwrap();
     let lifecycle = json!({"closed":closed,"closed_error":closed_error,"closed_reset":closed_reset,"active_after_close":active_after_close,"replacement":replacement_state,
         "active_after_engine_close":engine.active_count().unwrap(),"all_closed":[b.is_closed().unwrap(),replacement.is_closed().unwrap()],
-        "create_closed_error":engine.create_session(SessionOptions::default()).is_err(),"old_observe_error":b.observe_at(300.0,"seconds",None).is_err()});
+        "create_closed_error":engine.create_session(SessionOptions::default()).is_err(),"old_observe_error":b.observe_at(300.0,"seconds").is_err()});
     assert_equivalent(&expected["lifecycle"], &lifecycle, "sessions.lifecycle");
-    let errors = json!({"zero":SimulationEngine::new(rules.clone(),registry.clone(),0).is_err(),"too_large":SimulationEngine::new(rules.clone(),registry.clone(),101).is_err()});
+    let errors = json!({"zero":SimulationEngine::new(rules.clone(),registry.clone(),crate::policy::timing(),0).is_err(),"too_large":SimulationEngine::new(rules.clone(),registry.clone(),crate::policy::timing(),101).is_err()});
     assert_eq!(expected["capacity_errors"], errors);
-    let owner = SimulationEngine::new(rules, registry, 1).unwrap();
+    let owner = SimulationEngine::new(rules, registry, crate::policy::timing(), 1).unwrap();
     let orphan = owner.create_session(SessionOptions::default()).unwrap();
     drop(owner);
     assert!(orphan.is_closed().unwrap());

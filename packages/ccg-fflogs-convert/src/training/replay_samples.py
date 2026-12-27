@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import math
-from collections import deque
 from dataclasses import asdict
+from math import isfinite
+from random import Random
+from statistics import fmean, pstdev
 
 from ccg_config.versions import TRAINING_SAMPLE_SCHEMA_VERSION
+from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
 from ccg_contracts.scene import SCENE_EPSILON
 from ccg_runtime.engine.backend import replay_policy_sequence
 from ccg_runtime.scene.state import (
@@ -16,18 +18,12 @@ from ccg_runtime.scene.state import (
 
 from ..scene.builders import normalize_scene_context
 from ..scene.queries import resolve_anchor
-from ..timing import round_time
 from .history_bank import HistoryPrefixInterner
-
-OGCD_WAIT_ACTION_KEY = "ogcd_wait"
 
 
 def build_training_samples(
     backend,
-    skill_book,
     fight_payload: dict[str, object],
-    *,
-    policy_action_key: str = OGCD_WAIT_ACTION_KEY,
 ) -> dict[str, object]:
     """把一场战斗展开成逐决策样本，场景和已冻结的历史行在样本间只读共享。"""
     actions = fight_payload.get("actions", [])
@@ -51,55 +47,69 @@ def build_training_samples(
         raise ValueError(f"fight payload request timeline must start at 0, got {initial:.4f}")
 
     facts = _replay_facts(scheduler, fight_payload.get("external_events", []))
-    frames = replay_policy_sequence(
-        backend, requests, facts, fight_duration=fight_duration, policy_action_key=policy_action_key,
-    )
+    if not isfinite(fight_duration):
+        raise ValueError("fight duration must be finite")
+    fight_id = str(fight_payload.get("fight_id", "unknown_fight"))
+    plan = _plan_requests(backend, requests, facts, actions, fight_duration, fight_id)
+    frames = replay_policy_sequence(backend, [request for _, request in plan], facts)
     history = HistoryPrefixInterner()
-    pending_actions: deque[str] = deque()
     history_markers: list[dict[str, object]] = []
     samples: list[dict[str, object]] = []
     resolved_sequence: list[str] = []
-    for frame in frames:
-        markers = frame.get("history_markers", ())
-        source_index = int(frame["source_index"])
-        raw_action = actions[source_index]
+    for (source_index, request), frame in zip(plan, frames, strict=True):
         timestamp = float(frame["timestamp"])
         context = rewrite_scene_player_state(frame["context"], scene_state_at=scheduler.state_at)
-        history_start = history.cursor
         history.append_delta(context)
         context["scene_context"] = scheduler.scene_context
         step_index = len(samples) + 1
-        action_key = policy_action_key if frame["is_wait"] else str(raw_action["action_key"])
-        _validate_history_delta(
-            context, pending_actions, history_start, markers, step=step_index, action_key=action_key,
-        )
-        history_markers.extend(markers)
-        if frame["is_wait"]:
-            sample = _wait_sample(context, timestamp, fight_duration, policy_action_key)
+        action_key = request["skill_key"]
+        # 一个请求最多贡献一行，历史不能包含本次或未来的标签。
+        if history.cursor > len(samples):
+            raise AssertionError(f"label leak: history exceeds prior decisions at step={step_index}")
+        history_markers.extend(dict(marker, step=step_index) for marker in frame.get("history_markers", ()))
+        label = {
+            "action_key": action_key,
+            "action_index": _find_action_index(context["action_keys"], action_key),
+            "fight_remaining": max(0.0, fight_duration - timestamp),
+            "is_legal": True,
+        }
+        if action_key == OGCD_WAIT_ACTION_KEY:
+            label.update(
+                cast_time_seconds=0.0, cast_timing_source="", time_gap=0.0,
+                anchor=resolve_anchor(timestamp, scheduler.scene_context),
+            )
         else:
             submission = frame["submission"]
-            if not submission["accepted"]:
-                raise ValueError(
-                    "logged action was rejected by the state machine: "
-                    f"step={step_index}, action={action_key}, request_time={timestamp:.4f}, "
-                    f"reason={submission['reason']}"
-                )
-            pending_actions.append(action_key)
-            sample = _real_action_sample(
-                raw_action, skill_book.get(action_key), context, timestamp, submission, fight_duration,
+            _require_accepted(submission, request, source_index)
+            raw = actions[source_index]
+            label.update(
+                raw_event_index=raw.get("raw_event_index"),
+                cast_time_seconds=request["actual_cast_seconds"],
+                cast_timing_source=str(raw.get("cast_timing_source", "")),
+                time_gap=float(raw.get("time_gap", 0.0)),
+                anchor=str(raw.get("anchor", "combat")),
+                request_order_adjustment_seconds=float(raw.get("request_order_adjustment_seconds", 0.0)),
+                queued=submission["queued"],
+                accepted_offset=submission["accepted_timestamp"] - request["timestamp"],
+                effect_offset=submission["effect_timestamp"] - request["timestamp"],
             )
-        sample["step"] = step_index
-        sample["source_step"] = source_index + 1
-        samples.append(sample)
+        samples.append({
+            "step": step_index,
+            "source_step": source_index + 1,
+            "time_offset": timestamp,
+            "request_time_offset": request["timestamp"],
+            "label": label,
+            "context": context,
+        })
         resolved_sequence.append(action_key)
     return {
         "sample_schema_version": TRAINING_SAMPLE_SCHEMA_VERSION,
         "job_tag": str(fight_payload.get("job_tag", backend.job_tag)),
-        "fight_id": str(fight_payload.get("fight_id", "unknown_fight")),
+        "fight_id": fight_id,
         "player": fight_payload.get("player"),
         "encounter": fight_payload.get("encounter"),
         "ranking": fight_payload.get("ranking"),
-        "annotation_status": fight_payload.get("annotation_status", "unannotated"),
+        "base_gcd": fight_payload.get("gcd_time"),
         "fight_scene_context": scheduler.scene_context,
         "num_samples": len(samples),
         "resolved_sequence": resolved_sequence,
@@ -108,84 +118,93 @@ def build_training_samples(
     }
 
 
+def _require_accepted(submission, request, index):
+    if not submission["accepted"]:
+        raise ValueError(
+            "logged action was rejected by the state machine: "
+            f"step={index + 1}, action={request['skill_key']}, request_time={request['timestamp']:.4f}, "
+            f"reason={submission['reason']}"
+        )
+
+
+def _after_instant_gcd(window):
+    return window["previous"] == "gcd" and window["cast_seconds"] == 0
+
+
+def _plan_requests(backend, requests, facts, actions, duration, fight_id):
+    """先按真实效果顺序对齐排队动作，再统计整场插入间隔。"""
+    windows = replay_policy_sequence(backend, requests, facts, windows_only=True)
+    for index in range(1, len(requests)):
+        previous = windows[index - 1]["submission"]
+        if not previous["accepted"]:
+            break
+        if not previous["queued"]:
+            continue
+        current = windows[index]["submission"]
+        at = requests[index]["timestamp"]
+        effect = previous["effect_timestamp"]
+        earlier = actions[index - 1].get("time_offset")
+        later = actions[index].get("time_offset")
+        # 同刻预排的效果也可能先于队列接受。只在日志已确认上一动作生效时对齐。
+        if (current["accepted"] and at < effect and current["effect_timestamp"] <= effect
+                and earlier is not None and later is not None and earlier <= at and earlier <= later):
+            original = requests[index - 1]
+            requests[index - 1] = dict(original, confirmed_by=at)
+            aligned = replay_policy_sequence(backend, requests, facts, windows_only=True)
+            if aligned[-1]["submission"]["accepted"] or (
+                not windows[-1]["submission"]["accepted"] and len(aligned) >= len(windows)
+            ):
+                windows = aligned
+            else:
+                requests[index - 1] = original
+
+    last_weave = {}
+    delays = []
+    for index, (request, row) in enumerate(zip(requests, windows, strict=True)):
+        _require_accepted(row["submission"], request, index)
+        if not row["weave"]:
+            continue
+        window = row["window"]
+        gcd = row["gcd_index"]
+        if gcd not in last_weave and window and _after_instant_gcd(window):
+            delay = request["timestamp"] - window["opened_at"]
+            if delay > 0:
+                delays.append(delay)
+        last_weave[gcd] = index
+
+    # 每场独立采样，进程数、调度顺序和其他战斗不影响结果。
+    rng = Random(fight_id)
+    mean, sigma = (fmean(delays), pstdev(delays)) if delays else (None, 0.0)
+    plan = []
+    for index, (request, row) in enumerate(zip(requests, windows, strict=True)):
+        window = row["window"]
+        if not window or index <= last_weave.get(row["gcd_index"], -1):
+            plan.append((index, request))
+            continue
+        end = window["weave_deadline"]
+        if end is not None:
+            delay = window["delay"]
+            if mean is not None and _after_instant_gcd(window):
+                delay = rng.gauss(mean, sigma)
+                while delay <= 0:
+                    delay = rng.gauss(mean, sigma)
+            at = window["opened_at"] + delay
+            if at < min(end, duration) and at <= request["timestamp"]:
+                plan.append((index, {"timestamp": at, "skill_key": OGCD_WAIT_ACTION_KEY}))
+        at = row["gcd_observation"]
+        if at is not None and at < duration:
+            request = dict(request, observe_at=at)
+        plan.append((index, request))
+    return plan
+
+
 def _replay_facts(scheduler: SceneFactScheduler, external_events: object) -> list[dict[str, object]]:
     """只在转换回放层合并提交计划；死亡与复活不属于场景窗口。"""
     facts = [asdict(fact) for fact in scheduler.facts_from(0.0)]
     if not isinstance(external_events, list):
         raise TypeError("external_events must be a list")
-    for event in external_events:
-        if (not isinstance(event, dict) or not {"timestamp", "event_kind"} <= set(event)
-                or set(event) - {"timestamp", "event_kind", "mp"}):
-            raise ValueError("external player events require timestamp, event_kind and optional revival mp")
-        timestamp = event["timestamp"]
-        if (event["event_kind"] not in {"player_death", "player_revived", "player_revived_lb3"} or isinstance(timestamp, bool)
-                or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp) or timestamp < 0.0):
-            raise ValueError("external player events require a finite, non-past timestamp")
-        if "mp" in event and (event["event_kind"] != "player_revived"
-                or isinstance(event["mp"], bool) or not isinstance(event["mp"], int) or event["mp"] < 0):
-            raise ValueError("only revival events accept non-negative integer mp")
-        facts.append({**event, "timestamp": float(timestamp)})
+    facts.extend(external_events)
     return sorted(facts, key=lambda fact: fact["timestamp"])
-
-
-def _real_action_sample(raw_action, skill, context, request_time, submission, fight_duration):
-    action_key = str(raw_action["action_key"])
-    observed_cast_seconds = raw_action.get("actual_cast_seconds")
-    return {
-        "time_offset": round_time(request_time),
-        "label": {
-            "action_key": action_key,
-            "skill_id": skill.game_id,
-            "skill_name": skill.name,
-            "raw_event_index": raw_action.get("raw_event_index"),
-            "quality_labels": list(raw_action.get("quality_labels", [])),
-            "action_index": _find_action_index(context["action_keys"], action_key),
-            "cast_time_seconds": None if observed_cast_seconds is None else float(observed_cast_seconds),
-            "is_legal": True,
-            "invalid_reason": "",
-            "time_gap": round(float(raw_action.get("time_gap", 0.0)), 4),
-            "anchor": str(raw_action.get("anchor", "combat")),
-            "fight_remaining": round_time(max(0.0, fight_duration - request_time)),
-            "timing_retry_count": 0,
-            "request_time_clamped": 0.0,
-            "cast_timing_source": str(raw_action.get("cast_timing_source", "")),
-            "request_order_adjustment_seconds": round_time(
-                float(raw_action.get("request_order_adjustment_seconds", 0.0))
-            ),
-            # 状态机与日志的时序偏差证据：接受时刻/生效时刻都来自状态机。
-            "queued": submission["queued"],
-            "accepted_offset": _offset_or_zero(submission["accepted_timestamp"], request_time),
-            "effect_offset": _offset_or_zero(submission["effect_timestamp"], request_time),
-        },
-        "context": context,
-    }
-
-
-def _wait_sample(context, decision_time, fight_duration, policy_action_key):
-    return {
-        "time_offset": round_time(decision_time),
-        "label": {
-            "action_key": policy_action_key,
-            "skill_id": 0,
-            "skill_name": "",
-            "action_index": _find_action_index(context["action_keys"], policy_action_key),
-            "cast_time_seconds": 0.0,
-            "is_legal": True,
-            "invalid_reason": "",
-            "time_gap": 0.0,
-            "anchor": resolve_anchor(decision_time, context["scene_context"]),
-            "fight_remaining": round_time(max(0.0, fight_duration - decision_time)),
-            "timing_retry_count": 0,
-            "request_time_clamped": 0.0,
-            "cast_timing_source": "",
-        },
-        "context": context,
-    }
-
-
-def _offset_or_zero(timestamp: float | None, base: float) -> float:
-    """状态机给出的时刻相对请求时刻的偏移；缺失时记 0。"""
-    return 0.0 if timestamp is None else round_time(float(timestamp) - base)
 
 
 def _find_action_index(action_keys: list[str], action_key: str) -> int:
@@ -194,37 +213,3 @@ def _find_action_index(action_keys: list[str], action_key: str) -> int:
         return action_keys.index(action_key)
     except ValueError as exc:
         raise ValueError(f"action {action_key} is not present in action_keys") from exc
-
-
-def _validate_history_delta(
-    context, pending_actions: deque[str], start: int, markers, *, step: int, action_key: str,
-) -> None:
-    """新增技能必须按提交顺序生效。死亡只取消到该边界仍未生效的尾部。"""
-    if len(context["current_state_context"]["tokens"]) != 1:
-        raise AssertionError(
-            f"current request state must contain exactly one token: step={step}, action={action_key}"
-        )
-
-    # 三类历史的增量长度和游标已经由 HistoryPrefixInterner 校验。
-    history = context["skill_history_context"]
-    for marker in (*markers, None):
-        end = len(history)
-        if marker is not None:
-            end = marker["after_history_length"]
-            if marker["token"] != "<dead/>" or marker["step"] != step or not start <= end <= len(history):
-                raise AssertionError("death marker does not match the observed history boundary")
-        for index in range(start, end):
-            row = history[index]
-            skill_id = row.get("skill_id")
-            if skill_id is not None and float(skill_id) == 0.0:
-                continue
-            expected = pending_actions.popleft() if pending_actions else None
-            if str(row["skill_key"]) != expected:
-                raise AssertionError(
-                    "label leak: exported skill_history_context is not a prefix of the resolved "
-                    f"pre-label sequence: step={step}, action={action_key}, "
-                    f"history_index={index}, expected={expected}, actual={row['skill_key']}"
-                )
-        if marker is not None:
-            pending_actions.clear()
-        start = end

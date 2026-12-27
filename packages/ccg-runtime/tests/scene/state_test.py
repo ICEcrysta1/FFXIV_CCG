@@ -140,7 +140,7 @@ def test_scene_facts_only_cover_injected_kinds():
         target_count_tokens=[build_target_count_window_token(10.0, 20.0, 2)],
         raid_buff_tokens=[build_raid_buff_window_token(5.0, 25.0)],
     )
-    facts = SceneFactScheduler(scene_context).pop_facts_through(1_000.0)
+    facts = SceneStateLookup(scene_context).facts()
 
     assert {fact.event_kind for fact in facts} == {
         BOSS_TARGETABLE_CHANGED,
@@ -156,7 +156,7 @@ def test_scene_facts_only_cover_injected_kinds():
 
 
 def _target_count_facts(scene_context: dict[str, object]):
-    facts = SceneFactScheduler(scene_context).pop_facts_through(1_000.0)
+    facts = SceneStateLookup(scene_context).facts()
     return [fact for fact in facts if fact.event_kind == TARGET_COUNT_CHANGED]
 
 
@@ -229,8 +229,8 @@ def test_scene_rewrite_rejects_missing_time_key():
         rewrite_scene_player_state({"state_history_context": context}, scene_state_at=lambda _: None)
 
 
-def test_scene_execution_fp32_projection_and_facts_share_exact_boundaries():
-    """原端点与 FP32 端点之间的首个差异只修正事实，不改变 scene 输出。"""
+def test_scene_execution_fp64_windows_and_facts_share_exact_boundaries():
+    """执行视图精确保留原始时间，模型特征不能还原事件边界。"""
     import math
     import struct
     from copy import deepcopy
@@ -245,10 +245,9 @@ def test_scene_execution_fp32_projection_and_facts_share_exact_boundaries():
     ])
     before = deepcopy(scene)
     lookup = SceneStateLookup(scene)
-    start = struct.unpack("f", struct.pack("f", 600.004))[0]
+    start = 600.004
     facts = [fact for fact in lookup.facts() if fact.event_kind == MOVEMENT_CHANGED]
     assert [(fact.timestamp, fact.value) for fact in facts] == [(start, True), (607.5, False)]
-    assert lookup.state_at(600.004).is_moving is False
     assert lookup.state_at(math.nextafter(start, -math.inf)).is_moving is False
     assert lookup.state_at(start).is_moving is True
     assert lookup.state_at(math.nextafter(start, math.inf)).is_moving is True
@@ -261,7 +260,7 @@ def test_scene_execution_fp32_projection_and_facts_share_exact_boundaries():
         if isinstance(window, dict) and "tokens" in window:
             window["tokens"] = [[struct.unpack("f", struct.pack("f", value))[0] for value in row]
                                 for row in window["tokens"]]
-    assert SceneStateLookup(restored).facts() == lookup.facts()
+    assert SceneStateLookup(restored).facts() != lookup.facts()
 
 
 def test_scene_sync_batches_every_same_time_fact_and_resets_nonzero_origin():
@@ -324,7 +323,7 @@ def test_scene_rewrite_only_copies_changed_state_fields_and_is_idempotent():
 
 
 @pytest.mark.parametrize("start,end,error", [
-    (float("nan"), 10.0, "finite numeric"), (1e40, 2e40, "finite FP32"),
+    (float("nan"), 10.0, "finite numeric"), (1e40, float("inf"), "finite numeric"),
     (20.0, 10.0, "start <= end"),
 ])
 def test_scene_execution_rejects_invalid_bounds_before_scheduling(start, end, error):

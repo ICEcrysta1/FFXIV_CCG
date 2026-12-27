@@ -7,9 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_config.json_br import write_json_br
-from ccg_config.versions import CACHE_FORMAT
 from ccg_data.cache import prepared_sources
-from ccg_data.cache.compiled_cache import cache_path_for_source
 from ccg_data.cache.prepared_sources import (
     select_prepared_training_sources,
     select_prepared_validation_sources,
@@ -24,7 +22,7 @@ def test_validation_selector_reads_real_compiled_pt_from_val_layout(tmp_path):
     source = make_demo_pt(tmp_path, ["fire_iii", "fire_iv"], fight_id="val_fru")
     from ccg_fixtures.training_cache import _TEST_TRAINING_PAYLOADS
 
-    validation = tmp_path / "annotated" / "VAL" / "FRU" / "val_fru.json.br"
+    validation = tmp_path / "raw" / "VAL" / "FRU" / "val_fru.json.br"
     validation.parent.mkdir(parents=True)
     write_json_br(validation, {})
     cache_dir = tmp_path / ".cache"
@@ -36,7 +34,7 @@ def test_validation_selector_reads_real_compiled_pt_from_val_layout(tmp_path):
          "float_dtype": precision.float_dtype},
     )
     assert select_prepared_validation_sources(
-        cache_dir, data_dir=tmp_path / "annotated", max_files=1,
+        cache_dir, data_dir=tmp_path / "raw", max_files=1,
         job_tag="black_mage", int_dtype=precision.int_dtype,
         float_dtype=precision.float_dtype,
     ) == [validation]
@@ -44,7 +42,7 @@ def test_validation_selector_reads_real_compiled_pt_from_val_layout(tmp_path):
 
 def test_training_source_selection_requires_precompiled_cache(tmp_path, monkeypatch):
     """训练侧只读取有效缓存，并按转换侧相同顺序从后备文件补位。"""
-    source_root = tmp_path / "annotated" / "FRU" / "00-10"
+    source_root = tmp_path / "raw" / "FRU" / "00-10"
     source_root.mkdir(parents=True)
     sources = [source_root / f"{index}.json.br" for index in range(3)]
     for source in sources:
@@ -59,7 +57,7 @@ def test_training_source_selection_requires_precompiled_cache(tmp_path, monkeypa
 
     monkeypatch.setattr(prepared_sources, "load_compiled_cache_for_source", read_cache)
     selected = prepared_sources.select_prepared_training_sources(
-        tmp_path / "annotated", max_files=2, job_tag="black_mage",
+        tmp_path / "raw", max_files=2, job_tag="black_mage",
         int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
     )
     assert selected == [sources[2], sources[1]]
@@ -68,7 +66,7 @@ def test_training_source_selection_requires_precompiled_cache(tmp_path, monkeypa
     valid.clear()
     with pytest.raises(FileNotFoundError, match="先运行训练文件转换"):
         prepared_sources.select_prepared_training_sources(
-            tmp_path / "annotated", max_files=2, job_tag="black_mage",
+            tmp_path / "raw", max_files=2, job_tag="black_mage",
             int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
         )
 
@@ -76,28 +74,16 @@ def test_training_source_selection_requires_precompiled_cache(tmp_path, monkeypa
 def test_validation_source_selection_requires_each_encounter_quota(tmp_path, monkeypatch):
     """验证只读 VAL 的 PT；一个副本缺额时，即使另一副本富余也拒绝。"""
     cache_dir = tmp_path / ".cache"
-    source_root = tmp_path / "annotated"
-    manifests = {}
-    for encounter, count in (("FRU", 3), ("M5S", 3)):
-        for index in range(count):
+    source_root = tmp_path / "raw"
+    (cache_dir / "VAL").mkdir(parents=True)
+    valid = set()
+    for encounter in ("FRU", "M5S"):
+        for index in range(3):
             source = source_root / "VAL" / encounter / f"{index}.json.br"
             source.parent.mkdir(parents=True, exist_ok=True)
             write_json_br(source, {})
-            manifest = cache_path_for_source(cache_dir, source)
-            manifest.parent.mkdir(parents=True, exist_ok=True)
-            manifest.touch()
-            manifests[manifest] = source
-    raw_source = tmp_path / "raw" / "VAL" / "FRU" / "raw_only.json.br"
-    raw_source.parent.mkdir(parents=True)
-    write_json_br(raw_source, {})
-    raw_manifest = cache_path_for_source(cache_dir, raw_source)
-    raw_manifest.touch()
-    manifests[raw_manifest] = raw_source
-    monkeypatch.setattr(
-        prepared_sources, "safe_torch_load",
-        lambda path, **_kwargs: {"cache_format": CACHE_FORMAT, "source_path": str(manifests[path])},
-    )
-    valid = set(manifests.values())
+            valid.add(source)
+    write_json_br(source_root / "VAL" / "FRU" / "raw_only.json.br", {})
     monkeypatch.setattr(
         prepared_sources, "load_compiled_cache_for_source",
         lambda source, **_kwargs: (
@@ -124,6 +110,6 @@ def test_validation_source_selection_requires_each_encounter_quota(tmp_path, mon
 def test_training_selector_rejects_explicit_val_root(tmp_path):
     with pytest.raises(ValueError, match="训练输入不能指向验证目录"):
         select_prepared_training_sources(
-            tmp_path / "annotated" / "VAL", max_files=1, job_tag="black_mage",
+            tmp_path / "raw" / "VAL", max_files=1, job_tag="black_mage",
             int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
         )

@@ -36,6 +36,10 @@ class HistoricalReport:
     character_id: int | None = None
 
     @property
+    def identity(self) -> tuple[str, int, str]:
+        return self.code, self.fight_id, self.player_name
+
+    @property
     def bucket(self) -> str:
         return percentile_bucket(self.percentile)
 

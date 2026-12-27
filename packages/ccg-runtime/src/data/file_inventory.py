@@ -26,8 +26,10 @@ def _stamp(path: Path) -> list[int] | None:
 class FileInventory:
     """一次加载、批量查验、原子保存的可丢弃索引，不替代正式文件契约。"""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, context: object):
         self.path = Path(path)
+        # 同一轮使用同一份配置，整份索引只记录一次。
+        self._context = json.dumps(context, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         self._entries: dict[str, dict] = {}
         self._dirty = False
         try:
@@ -35,6 +37,7 @@ class FileInventory:
             if (
                 isinstance(payload, dict)
                 and payload.get("version") == FILE_INVENTORY_VERSION
+                and payload.get("context") == self._context
                 and isinstance(payload.get("entries"), dict)
             ):
                 self._entries = payload["entries"]
@@ -43,54 +46,36 @@ class FileInventory:
         except (OSError, ValueError, UnicodeError):
             logger.warning("文件校验索引不可用，将重新校验：%s", self.path)
 
-    def lookup(self, key: Path, *, context: object, paths: Iterable[Path]) -> object:
-        """只查轻量索引，返回 None 表示需要正式校验。"""
-        # 这里只规范化路径文本；命中判断只需 stat，避免 resolve 逐层访问磁盘。
-        key = os.path.abspath(key)
-        inputs = [os.path.abspath(path) for path in paths]
-        context = json.dumps(context, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        entry = self._entries.get(key)
-        if (isinstance(entry, dict) and entry.get("context") == context
-                and entry.get("inputs") == inputs
-                and isinstance(entry.get("files"), dict)
-                and all(path in entry["files"] for path in inputs)
-                and all(_stamp(Path(path)) == stamp for path, stamp in entry["files"].items())
-                and "value" in entry):
-            return entry["value"]
-        return None
-
     @staticmethod
     def snapshot(paths: Iterable[Path]) -> dict[str, list[int] | None]:
-        """在异步校验提交前冻结文件身份，完成后才能确认结果仍可复用。"""
+        """供转换发布和回放复用检查文件是否变化。"""
         return {os.path.abspath(path): _stamp(Path(path)) for path in paths}
 
     def check(
-        self, key: Path, *, context: object, paths: Iterable[Path],
+        self, key: Path, *, paths: Iterable[Path],
         validate: Callable[[], tuple[object, Iterable[Path]]],
-        before: dict[str, list[int] | None] | None = None,
     ) -> object:
-        """命中时仅 stat；否则正式校验，并记录额外依赖（例如 PT 分片）。"""
+        """源文件按调用顺序比较，索引内只保存相对文件名。"""
         paths = tuple(paths)
-        cached = self.lookup(key, context=context, paths=paths)
-        if cached is not None:
-            return cached
-        key = os.path.abspath(key)
-        inputs = [os.path.abspath(path) for path in paths]
-        context = json.dumps(context, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        before = self.snapshot(paths) if before is None else before
+        root = self.path.parent
+        name = os.path.relpath(key, root)
+        inputs = [_stamp(path) for path in paths]
+        entry = self._entries.get(name)
+        if (isinstance(entry, dict) and entry.get("inputs") == inputs
+                and isinstance(entry.get("files"), dict)
+                and all(_stamp(root / path) == stamp for path, stamp in entry["files"].items())
+                and "value" in entry):
+            return entry["value"]
+
         value, extra_paths = validate()
-        watched = dict.fromkeys([*inputs, *(os.path.abspath(path) for path in extra_paths)])
-        stamps = {path: _stamp(Path(path)) for path in watched}
-        # 校验期间变化的文件不能以新的时间戳背书旧结果。
-        if value and all(stamps[path] == stamp for path, stamp in before.items()):
-            self._entries[key] = {"context": context, "inputs": inputs, "files": stamps, "value": value}
+        if inputs != [_stamp(path) for path in paths]:
+            return None
+        if value:
+            files = {os.path.relpath(path, root): _stamp(path) for path in extra_paths}
+            self._entries[name] = {"inputs": inputs, "files": files, "value": value}
             self._dirty = True
-        else:
-            if key in self._entries:
-                del self._entries[key]
-                self._dirty = True
-            if any(stamps[path] != stamp for path, stamp in before.items()):
-                return None
+        elif self._entries.pop(name, None) is not None:
+            self._dirty = True
         return value
 
     def save(self) -> None:
@@ -98,7 +83,9 @@ class FileInventory:
         if not self._dirty:
             return
         try:
-            write_json(self.path, {"version": FILE_INVENTORY_VERSION, "entries": self._entries})
+            write_json(self.path, {
+                "version": FILE_INVENTORY_VERSION, "context": self._context, "entries": self._entries,
+            })
         except OSError as error:
             logger.warning("无法保存文件校验索引 %s: %s", self.path, error)
         else:

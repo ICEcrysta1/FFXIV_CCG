@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
+
 from ..replay import ReplayResult
 
 SKILL_NAMES = {
-    "ogcd_wait": "-",
+    OGCD_WAIT_ACTION_KEY: "-",
     "potion": "爆发药",
     "fire_iii": "爆炎",
     "high_fire_ii": "高火",

@@ -11,23 +11,7 @@ use serde_yaml_ng::{Mapping, Value};
 
 use super::yaml::load_mapping;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActionKind {
-    #[default]
-    Gcd,
-    Ogcd,
-}
-
-impl ActionKind {
-    fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "gcd" => Ok(Self::Gcd),
-            "ogcd" => Ok(Self::Ogcd),
-            _ => Err(format!("unsupported action kind: {value}")),
-        }
-    }
-}
+pub use ccg_gcd_ogcd::ActionKind;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct SkillDefinition {
@@ -235,7 +219,13 @@ impl ProjectConfig {
             .ok_or_else(|| format!("invalid project config path: {context}"))?;
         let data = load_mapping(&config_path)?;
         let runtime = require_mapping(&data, "runtime", &context)?;
-        let timing = require_mapping(&data, "engine_timing", &context)?;
+        let window_path = config_path.with_file_name("gcd-ogcd.yaml");
+        let windows = load_mapping(&window_path)?;
+        let timing = require_mapping(
+            &windows,
+            "engine_timing",
+            &window_path.display().to_string(),
+        )?;
         let resources = require_mapping(&data, "engine_resources", &context)?;
         let configured_paths = require_mapping(runtime, "job_configs", &context)?;
         let configured_job = get(configured_paths, job_tag).ok_or_else(|| {
@@ -266,7 +256,7 @@ impl ProjectConfig {
                 action_queue_window_seconds: number(
                     timing,
                     "action_queue_window_seconds",
-                    &context,
+                    &window_path.display().to_string(),
                 )?,
             },
             engine_resources: EngineResourceConfig {
@@ -617,7 +607,7 @@ pub struct PolicyActionDefinition {
     pub key: String,
     pub raw_id: i32,
     pub name: String,
-    pub kind: String,
+    pub kind: ActionKind,
     pub behavior: String,
     pub value: f64,
     pub tags: Vec<String>,
@@ -649,12 +639,6 @@ impl PolicyActionRegistry {
                     action.key
                 ));
             }
-            if !matches!(action.kind.as_str(), "gcd" | "ogcd") {
-                return Err(format!(
-                    "unsupported policy action kind for {}: {}",
-                    action.key, action.kind
-                ));
-            }
         }
         Ok(Self {
             ordered: actions,
@@ -663,7 +647,7 @@ impl PolicyActionRegistry {
     }
 
     pub fn load(project_root: impl AsRef<Path>, skill_book: &SkillBook) -> Result<Self, String> {
-        let path = project_root.as_ref().join("config/policy_actions.yaml");
+        let path = project_root.as_ref().join("config/gcd-ogcd.yaml");
         let context = path.display().to_string();
         let data = load_mapping(&path)?;
         let actions = require_mapping(&data, "policy_actions", &context)?;
@@ -675,7 +659,7 @@ impl PolicyActionRegistry {
                 key,
                 raw_id: integer(action, "raw_id", &context)?,
                 name: to_text(require(action, "name", &context)?),
-                kind: to_text(require(action, "kind", &context)?),
+                kind: ActionKind::parse(&to_text(require(action, "kind", &context)?))?,
                 behavior: to_text(require(action, "behavior", &context)?),
                 value: optional_number(Some(action), "value", 1.0, &context)?,
                 tags: optional_string_list(action, "tags")?,
