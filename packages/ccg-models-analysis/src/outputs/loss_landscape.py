@@ -11,7 +11,6 @@ from ccg_config.json import write_json
 from ccg_kernels.causal.encoder import run_causal_layer
 from ccg_kernels.pytorch.backend import F, nn, torch
 from ccg_kernels.pytorch.precision import model_dtype
-from ccg_models.repetition import build_repetition_penalty_mask
 from matplotlib import colormaps
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
@@ -284,12 +283,7 @@ class _LayerForward:
     def __init__(self, context, batch, layer_index: int):
         self.context = context
         self.layer_index = layer_index
-        # 重复动作惩罚只依赖固定输入，每批只构建并传输一次。
-        self.batch = dict(batch)
-        self.batch["repetition_penalty_mask"] = build_repetition_penalty_mask(
-            batch, context.model.repetition, device=context.device,
-        )
-        self.batch["repetition_penalty_config"] = context.model.repetition
+        self.batch = batch
         with context.autocast():
             self.encoded = context.model.input_encoder(batch)
             hidden, pre_mix = context.model.encoder.residual_mix[0].expand(self.encoded["tokens"])

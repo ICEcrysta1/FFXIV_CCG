@@ -91,11 +91,11 @@ def train_epoch(
                 if context_encoder is not None:
                     with _debug_stage(runtime_debug, "context_encoding"):
                         batch = context_encoder.encode(batch)
-                if tensorboard_monitor is not None:
-                    with autocast_context(device, precision):
+                with autocast_context(device, precision):
+                    if tensorboard_monitor is not None:
                         tensorboard_monitor.log_graph(batch)
-                with _debug_stage(runtime_debug, "forward"), autocast_context(device, precision):
-                    output = model(batch)
+                    with _debug_stage(runtime_debug, "forward"):
+                        output = model(batch)
                 with _debug_stage(runtime_debug, "training_loss"):
                     mtp_weight = mtp_schedule(scheduler.last_epoch) if mtp_schedule is not None else None
                     losses = compose_training_loss(

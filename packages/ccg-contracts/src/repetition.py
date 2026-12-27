@@ -1,4 +1,4 @@
-"""训练和回放共享的重复动作惩罚配置。"""
+"""训练和分析共用的重复动作惩罚配置。"""
 
 from __future__ import annotations
 
@@ -40,11 +40,3 @@ def parse_repetition_config(raw: object) -> RepetitionConfig:
             "training.repetition.skills must not be empty for whitelist or blacklist mode"
         )
     return RepetitionConfig(mode=mode, skills=skills, penalty=penalty)
-
-
-def repetition_config_from_checkpoint(checkpoint: Mapping[str, object]) -> RepetitionConfig:
-    """从 checkpoint 的运行配置恢复重复动作策略；旧 checkpoint 默认关闭。"""
-    run_config = checkpoint.get("run_config", {})
-    if not isinstance(run_config, Mapping):
-        return RepetitionConfig()
-    return parse_repetition_config(run_config.get("repetition", {}))

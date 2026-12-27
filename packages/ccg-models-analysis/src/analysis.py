@@ -60,12 +60,11 @@ def generate_analysis(
         model_variant=model_variant,
         source_path=raw_json,
         cache_dir=resolve_policy_cache_dir(job_tag),
-        max_history=None,
         cache_shard_size=shard_size,
         cache_max_shards=max_shards,
         output_dir=output,
         device_name=device,
-        precision=resolve_policy_precision(raw_config, training),
+        precision=resolve_policy_precision(raw_config),
     )
     landscape_samples = max_samples if loss_landscape_max_samples is None else loss_landscape_max_samples
     landscape_options = {

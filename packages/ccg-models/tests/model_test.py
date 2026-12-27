@@ -36,7 +36,7 @@ from ccg_kernels.pytorch.precision import model_dtype
 from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
-from ccg_models.repetition import apply_repetition_penalty
+from ccg_models.repetition import apply_repetition_penalty, prepare_repetition_penalty
 from ccg_training.optimizer import build_optimizer
 
 
@@ -589,6 +589,7 @@ def test_repetition_is_applied_after_cap_and_action_legality_stays_external():
     hidden = torch.ones((1, 8)) * 20
     batch = make_batch(model.data_spec)
     batch["history_action_keys"] = [["action_0", "action_0"]]
+    batch = prepare_repetition_penalty(batch, repetition)
     capped = model.compute_action_logits(hidden)
     expected = apply_repetition_penalty(capped, batch, repetition)
     actual = model._score_current_hidden(hidden, batch)
@@ -663,8 +664,7 @@ def test_model_and_trace_helpers_cover_error_and_norm_paths():
     ):
         checkpoint = make_checkpoint()
         checkpoint["model_config"][removed_key] = raw_value
-        message = "model.pair_embedding_dim is removed" if removed_key == "pair_embedding_dim" else "removed model options"
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(ValueError, match=removed_key):
             ModelConfig.from_saved(checkpoint.get("model_config"))
     restored_config = ModelConfig.from_saved(make_checkpoint()["model_config"])
     assert restored_config.num_kv_heads == 1

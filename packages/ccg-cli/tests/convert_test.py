@@ -40,7 +40,6 @@ def test_cli_training_selection_uses_model_quota(tmp_path, monkeypatch, workers,
     assert calls["max_files"] == 8
     assert calls["max_workers"] == workers
     assert calls["shard_size"] == 16
-    assert calls["max_shards"] == 4
 
 
 @pytest.mark.parametrize("worker_source", ["env", "cli"])

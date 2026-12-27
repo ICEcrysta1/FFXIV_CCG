@@ -19,7 +19,7 @@ from ccg_fixtures.model import (
 )
 from ccg_kernels.pytorch.backend import nn, torch
 from ccg_kernels.pytorch.precision import model_dtype
-from ccg_kernels.pytorch.serialization import write_pt
+from ccg_kernels.pytorch.serialization import stringify_paths, write_pt
 from ccg_models.input_contract import ModelInputContract
 from ccg_models.precision import set_parameter_dtype
 from ccg_training.bc import trainer
@@ -135,7 +135,7 @@ def test_run_training_rejects_missing_model_variant_before_loading_data(
 
 
 @pytest.mark.parametrize(("saved_scheduler_step", "resume_lr", "has_matching_best"), [
-    (None, None, False), (7, None, False), (7, 0.01, True),
+    (1, None, False), (7, None, False), (7, 0.01, True),
 ])
 @pytest.mark.parametrize(("precision", "fp32_gradients"), [
     ("float32", False), ("bf16", False), ("bf16", True),
@@ -362,7 +362,7 @@ def test_run_training_orchestrates_checkpoint_saving(
         group["lr"] = 0.0
     # 保存的历史 batch 数与当前 loader 长度不同，用于验证续训不会倒退日志步号。
     resume_scheduler_state["last_epoch"] = saved_scheduler_step
-    resume_scheduler_state["_step_count"] = (saved_scheduler_step or 0) + 1
+    resume_scheduler_state["_step_count"] = saved_scheduler_step + 1
     resume_input_contract = ModelInputContract.from_training(
         skill_vocab=dataset.skill_vocab,
         data_spec=DataSpec.from_dataset(dataset),
@@ -371,27 +371,25 @@ def test_run_training_orchestrates_checkpoint_saving(
     )
     resume_output = tmp_path / "resume-output"
     resume_directory = resume_output if has_matching_best else tmp_path
-    resume_checkpoint = resume_directory / "epoch_001_val_pps_240.00.pt"
+    resume_checkpoint = resume_directory / "epoch_001.pt"
     resume_payload = {
         "epoch": 1,
         "model_state_dict": resume_model.state_dict(),
         "optimizer_state_dict": resume_optimizer.state_dict(),
-        **({"scheduler_state_dict": resume_scheduler_state} if saved_scheduler_step is not None else {}),
+        "scheduler_state_dict": resume_scheduler_state,
         "model_config": asdict(config.model),
         "data_spec": asdict(DataSpec.from_dataset(dataset)),
         "model_variant": "artzip",
         "input_contract": resume_input_contract.to_dict(),
         "training_supervision": "dense",
         "training_precision": config.precision,
-        "run_config": {
-            "max_files": 1280, "validation_files": 101,
-            "fp32_gradients": fp32_gradients,
-        },
-        "metrics": {"cross_entropy_loss": 0.1},
-        "best_val_metrics": {"cross_entropy_loss": 0.1},
+        "training_parameter_precision": config.parameter_precision,
+        "run_config": stringify_paths(asdict(replace(config, max_files=1280))),
+        "train_metrics": {"cross_entropy_loss": 0.1},
+        "benchmark_ppcd": 240.0,
+        "benchmark_suite_fingerprint": "previous-suite",
+        "rng_state": {"python": random.getstate(), "torch": torch.get_rng_state()},
     }
-    if saved_scheduler_step is not None:
-        resume_payload["best_train_cross_entropy_loss"] = 0.8
     if has_matching_best:
         resume_payload.update(benchmark_suite_fingerprint=calls["suite_fingerprint"], benchmark_ppcd=250.0)
     write_pt(resume_checkpoint, resume_payload)
@@ -419,7 +417,7 @@ def test_run_training_orchestrates_checkpoint_saving(
     assert resumed["best_benchmark_ppcd"] == pytest.approx(270.0 if has_matching_best else 260.0)
     assert (resume_output / "best.pt").is_file()
     assert resumed["last_train_metrics"]["top1_accuracy"] == pytest.approx(0.6)
-    assert calls["train_step_offsets"] == [saved_scheduler_step if saved_scheduler_step is not None else 1]
+    assert calls["train_step_offsets"] == [saved_scheduler_step]
     assert (
         "benchmark/best_ppcd", 270.0 if has_matching_best else 260.0, calls["train_step_offsets"][0] + 1,
     ) in tensorboard_writer.values

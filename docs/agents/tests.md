@@ -204,7 +204,7 @@ FFXIV_CCG/
 │   │   │   ├── pca_layers_test.py                    各层 PCA 主轴
 │   │   │   └── skill_embedding_test.py               技能标签拒绝空数据集
 │   │   ├── analysis_test.py                          统一命令行、注意力文件及分析元数据
-│   │   ├── context_test.py                           分析场景选择、缺失缓存补编译、checkpoint 恢复与设备精度
+│   │   ├── context_test.py                           分析数据源、checkpoint 输入契约与设备精度
 │   │   ├── features_test.py                          技能名、PCA 投影、逐层特征及跨批次 token 预算
 │   │   ├── plotting_test.py                          图表网格和空白区域处理
 │   │   ├── conftest.py                               分析 schema、绘图上下文和历史编码夹具

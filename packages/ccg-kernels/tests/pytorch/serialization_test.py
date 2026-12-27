@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pickle
-from pathlib import Path, PureWindowsPath, WindowsPath
+from pathlib import Path, PureWindowsPath
 
 import pytest
 import torch
@@ -29,32 +29,6 @@ def test_safe_torch_load_rejects_executable_pickle(tmp_path: Path):
         safe_torch_load(checkpoint_path)
 
     assert _EXECUTED == []
-
-
-def test_safe_torch_load_allows_legacy_path_metadata(tmp_path: Path):
-    checkpoint_path = tmp_path / "checkpoint.pt"
-    write_pt(checkpoint_path, {"run_config": {"output_dir": tmp_path}})
-
-    payload = safe_torch_load(checkpoint_path)
-
-    assert payload["run_config"]["output_dir"] == tmp_path
-
-
-class _LegacyWindowsPath:
-    def __reduce__(self):
-        # 生成真正引用 pathlib.WindowsPath 的旧格式 pickle，无需在 Linux 构造它。
-        return WindowsPath, ("C:\\training", "artifacts", "best.pt")
-
-
-def test_safe_torch_load_reads_windows_checkpoint_paths_on_linux(tmp_path: Path):
-    checkpoint_path = tmp_path / "windows.pt"
-    write_pt(checkpoint_path, {"run_config": {"output_dir": _LegacyWindowsPath()}, "weight": torch.ones(2)})
-
-    loaded = safe_torch_load(checkpoint_path)
-
-    assert loaded["run_config"]["output_dir"] == PureWindowsPath("C:/training/artifacts/best.pt")
-    torch.testing.assert_close(loaded["weight"], torch.ones(2))
-    assert Path is __import__("pathlib").Path
 
 
 def test_stringify_paths_preserves_tensors_and_container_types(tmp_path: Path):

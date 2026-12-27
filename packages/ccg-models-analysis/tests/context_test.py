@@ -5,9 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 
 import pytest
-from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
-from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models_analysis import context as analysis_context
@@ -17,12 +15,9 @@ from ccg_models_analysis import context as analysis_context
     (False, "cpu", "float32", {}, "float32", torch.float32),
     (False, "cuda", "bf16", {}, "bf16", torch.bfloat16),
     (False, "auto", "bf16", {"training_precision": "bf16", "training_parameter_precision": "float32"}, "bf16", torch.float32),
-    (False, "cuda", "bf16", {"training_parameter_precision": "float32"}, "bf16", torch.float32),
     (False, "cpu", "float32", {"training_precision": "bf16", "training_parameter_precision": "bf16"}, "float32", torch.float32),
-    (False, "cuda", "bf16", {"training_precision": "float32", "training_parameter_precision": "float32"}, "bf16", torch.bfloat16),
     (False, "cpu", "bf16", {"training_precision": "bf16", "training_parameter_precision": "bf16"}, "float32", torch.float32),
-    (False, "auto", "bf16", {"training_parameter_precision": "bf16"}, "float32", torch.float32),
-    (False, "cuda", "bf16", {}, "float32", torch.float32),
+    (False, "auto", "bf16", {"training_precision": "bf16", "training_parameter_precision": "bf16"}, "float32", torch.float32),
     (True, "cpu", "float32", {}, "float32", torch.float32),
 ])
 def test_analysis_restores_saved_input_contract_without_current_yaml(
@@ -80,10 +75,12 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
             return 1
 
     monkeypatch.setattr(analysis_context, "TrainingDataset", Dataset)
-    monkeypatch.setattr(analysis_context, "Normalizer", lambda: pytest.fail("分析不得从当前 YAML 重建归一化器"))
+    monkeypatch.setattr("ccg_data.encoding.normalizer.load_normalizer_config", lambda *_args: pytest.fail(
+        "分析不得从当前 YAML 重建归一化器"
+    ))
     monkeypatch.setattr(SkillVocab, "build_from_job_tag", lambda *_a, **_kw: pytest.fail("分析不得重建当前技能词表"))
     kwargs = {"checkpoint_path": checkpoint, "job_tag": "black_mage", "model_variant": "artzip", "source_path": tmp_path / "source.json.br",
-              "cache_dir": tmp_path / ".cache", "max_history": 4, "cache_shard_size": 512,
+              "cache_dir": tmp_path / ".cache", "cache_shard_size": 512,
               "cache_max_shards": 2, "output_dir": tmp_path / "analysis", "device_name": device_name, "precision": precision}
     if reordered_schema:
         with pytest.raises(ValueError, match="training state feature keys mismatch"):
@@ -131,69 +128,16 @@ def test_analysis_rejects_invalid_saved_precision(monkeypatch, tmp_path, field, 
     payload = safe_torch_load(checkpoint)
     payload[field] = value
     write_pt(checkpoint, payload)
-    monkeypatch.setattr(analysis_context, "_load_analysis_dataset", lambda *_args, **_kwargs: pytest.fail(
+    monkeypatch.setattr(analysis_context, "TrainingDataset", lambda *_args, **_kwargs: pytest.fail(
         "参数精度元数据损坏时应先拒绝 checkpoint，不加载分析数据"
     ))
 
     with pytest.raises(ValueError, match=field):
         analysis_context.load_model_analysis_context(
             job_tag="black_mage", model_variant="artzip", checkpoint_path=checkpoint, source_path=tmp_path / "unused.json.br",
-            cache_dir=tmp_path / ".cache", max_history=4, cache_shard_size=512,
+            cache_dir=tmp_path / ".cache", cache_shard_size=512,
             cache_max_shards=2, output_dir=tmp_path / "analysis", device_name="cpu", precision="float32",
         )
-
-
-def test_model_analysis_retries_after_compiling_missing_cache(monkeypatch, tmp_path):
-    dataset_calls = []
-    compiled_calls = []
-    sentinel_dataset = object()
-
-    def fake_dataset(source_paths, **kwargs):
-        dataset_calls.append((source_paths, kwargs))
-        if len(dataset_calls) == 1:
-            raise FileNotFoundError("missing compiled cache")
-        return sentinel_dataset
-
-    monkeypatch.setattr(analysis_context, "TrainingDataset", fake_dataset)
-
-    def compile_missing(paths, **kwargs):
-        compiled_calls.append((paths, kwargs))
-        return paths
-
-    monkeypatch.setattr("ccg_fflogs_convert.cache.compiler.precompile_raw_training_caches", compile_missing)
-
-    source_path = tmp_path / "source.json"
-    cache_dir = tmp_path / "cache"
-    action_space = ActionSpace(("a", "b"), (1, 2), (True, False))
-    vocab = SkillVocab.from_entries([(1001, 1), (1002, 2)])
-    normalizer = Normalizer()
-    normalizer.configure_job_resources("black_mage")
-    result = analysis_context._load_analysis_dataset(
-        source_path=source_path,
-        cache_dir=cache_dir,
-        context_capacity=1024,
-        max_history=240,
-        history_reset_keep=8,
-        cache_shard_size=768,
-        cache_max_shards=24,
-        job_tag="black_mage",
-        skill_vocab=vocab,
-        normalizer=normalizer,
-        expected_action_space=action_space,
-    )
-
-    assert result is sentinel_dataset
-    assert len(dataset_calls) == 2
-    assert all(call[1]["max_history"] == 240 for call in dataset_calls)
-    assert all(call[1]["context_capacity"] == 1024 for call in dataset_calls)
-    assert all(call[1]["expected_action_space"] == action_space for call in dataset_calls)
-    (paths, options), = compiled_calls
-    assert paths == [source_path]
-    assert options == {
-        "cache_dir": cache_dir, "shard_size": 768, "max_shards": 24, "job_tag": "black_mage",
-        "expected_action_space": action_space, "normalizer": normalizer, "expected_skill_vocab": vocab,
-        "int_dtype": dataset_calls[0][1]["int_dtype"], "float_dtype": dataset_calls[0][1]["float_dtype"],
-    }
 
 
 def test_model_analysis_rejects_old_checkpoint_contract_before_old_fields(monkeypatch, tmp_path):
@@ -203,7 +147,7 @@ def test_model_analysis_rejects_old_checkpoint_contract_before_old_fields(monkey
     with pytest.raises(ValueError, match="unsupported input contract version"):
         analysis_context.load_model_analysis_context(
             job_tag="black_mage", model_variant="artzip", checkpoint_path=tmp_path / "old.pt", source_path=tmp_path / "source.json",
-            cache_dir=tmp_path, max_history=1,
+            cache_dir=tmp_path,
             cache_shard_size=1, cache_max_shards=1, output_dir=tmp_path,
             device_name="cpu", precision="float32",
         )

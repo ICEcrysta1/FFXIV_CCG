@@ -38,15 +38,6 @@ TRANSFORMER_ACTIVATIONS = ("gelu", "relu", "swiglu")
 HYPER_CONNECTION_CONFIG_FIELDS = ("hc_mult", "hc_sinkhorn_iters", "hc_eps")
 
 
-_DATA_DERIVED_KEYS = {
-    "num_actions",
-    "state_dim",
-    "scene_dim",
-    "skill_feat_dim",
-    "num_scene_types",
-}
-
-
 def _parse_qk_norm_scale(value: object) -> float:
     """解析 Q/K 共用的正有限尺度，避免布尔值被 float() 静默接受。"""
     message = "model.qk_norm_scale must be finite and positive"
@@ -145,12 +136,9 @@ class ModelConfig:
         """权重和部署包必须保存影响前向结果的字段，不能用本地默认值补齐。"""
         if not isinstance(raw, Mapping):
             raise TypeError("checkpoint missing model_config")
-        missing = [key for key in HYPER_CONNECTION_CONFIG_FIELDS if key not in raw]
+        missing = cls.__dataclass_fields__.keys() - raw.keys()
         if missing:
-            raise ValueError("model_config missing hyper-connection fields: " + ", ".join(missing))
-        for key in ("context_capacity", "history_reset_keep", "qk_norm_scale", "logit_softcap", "swiglu_limit"):
-            if key not in raw:
-                raise ValueError(f"missing model.{key} in saved model_config")
+            raise ValueError("missing saved model_config fields: " + ", ".join(sorted(missing)))
         if isinstance(raw["hc_eps"], bool) or not isinstance(raw["hc_eps"], (int, float)):
             raise ValueError("model_config.hc_eps must be a finite positive number")  # noqa: TRY004
         return cls.from_mapping(raw)
@@ -161,41 +149,10 @@ class ModelConfig:
         values = {} if raw is None else raw
         if not isinstance(values, Mapping):
             raise TypeError("model config section must be a mapping")
-        if "position_encoding" in values:
-            raise ValueError("model.position_encoding is removed; the model always uses RoPE")
-        if "max_sequence_length" in values:
-            raise ValueError(
-                "model.max_sequence_length is removed; configure model.context_capacity"
-            )
-        if "max_history" in values:
-            raise ValueError("model.max_history is removed; configure model.context_capacity")
-        if "max_history_actions" in values:
-            raise ValueError("model.max_history_actions is removed; configure model.context_capacity")
-        removed_capacities = {"scene_capacity", "history_capacity"}.intersection(values)
-        if removed_capacities:
-            raise ValueError(
-                "removed model capacity options: " + ", ".join(sorted(removed_capacities))
-                + "; configure model.context_capacity"
-            )
-        if "pair_embedding_dim" in values:
-            raise ValueError(
-                "model.pair_embedding_dim is removed; skill/state tokens use model.d_model directly"
-            )
-        removed = {
-            "pair_fusion", "output_adapter", "num_candidates", "scorer_use_raw_projection",
-            "scorer_use_candidate_hidden", "position_id_semantics", "time_delta_scale",
-            "residual_mix_r_start", "residual_mix_r_end",
-            "residual_mix_a_start", "residual_mix_a_end",
-        }.intersection(values)
-        if removed:
-            raise ValueError("removed model options: " + ", ".join(sorted(removed)))
-        derived_keys = sorted(_DATA_DERIVED_KEYS.intersection(values))
-        if derived_keys:
-            raise ValueError(
-                "model config must not declare cache-derived dimensions: "
-                + ", ".join(derived_keys)
-            )
-        options = {key: value for key, value in values.items() if key in cls.__dataclass_fields__}
+        unknown = values.keys() - cls.__dataclass_fields__.keys()
+        if unknown:
+            raise ValueError("unknown model options: " + ", ".join(sorted(map(str, unknown))))
+        options = dict(values)
         for key in ("d_model", "n_layers", "n_heads", "num_kv_heads", "ff_dim"):
             if key in options:
                 options[key] = int(options[key])
@@ -218,8 +175,6 @@ def resolve_policy_output_dir(raw: Mapping[str, object]) -> Path:
 
 def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, int]:
     """读取训练分片大小和内存缓存上限。"""
-    if "compiled_cache_workers" in training:
-        raise ValueError("training.compiled_cache_workers is removed; set CONVERT_FFLOGS_WORKERS in .env")
     shard_size = training.get("compiled_cache_shard_size", DEFAULT_CACHE_SHARD_SIZE)
     max_shards = training.get("compiled_cache_max_shards", DEFAULT_CACHE_MAX_SHARDS)
     if type(shard_size) is not int or shard_size < 1:
@@ -238,12 +193,8 @@ def policy_training_section(raw: Mapping[str, object]) -> dict[str, object]:
     return training
 
 
-def resolve_policy_precision(raw: Mapping[str, object], training: Mapping[str, object]) -> str:
-    if "precision" in raw:
-        if "precision" in training:
-            raise ValueError("precision conflicts with training.precision")
-        return normalize_model_precision(raw["precision"], field_name="precision")
-    return normalize_model_precision(training.get("precision", PRECISION_FLOAT32))
+def resolve_policy_precision(raw: Mapping[str, object]) -> str:
+    return normalize_model_precision(raw.get("precision", PRECISION_FLOAT32))
 
 
 def parse_policy_data_settings(

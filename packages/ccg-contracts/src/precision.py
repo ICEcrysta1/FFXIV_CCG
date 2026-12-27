@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,16 +33,7 @@ def require_model_precision(value: object, *, field_name: str = "precision") -> 
     return value
 
 
-def checkpoint_parameter_precision(checkpoint: Mapping[str, object]) -> str | None:
-    """旧权重可缺少参数精度，显式覆盖精度时仍需检查已保存的值。"""
-    if "training_parameter_precision" not in checkpoint:
-        return None
-    return require_model_precision(
-        checkpoint["training_parameter_precision"], field_name="checkpoint training_parameter_precision",
-    )
-
-
-def normalize_model_precision(value: object, *, field_name: str = "training.precision") -> str:
+def normalize_model_precision(value: object, *, field_name: str = "precision") -> str:
     """将 YAML 精度别名统一为模型和 checkpoint 使用的名称。"""
     name = str(value).strip().lower()
     name = _PRECISION_ALIASES.get(name, name)

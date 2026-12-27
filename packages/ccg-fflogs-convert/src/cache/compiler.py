@@ -14,7 +14,6 @@ from pathlib import Path
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
-    DEFAULT_CACHE_MAX_SHARDS,
     DEFAULT_CACHE_SHARD_SIZE,
     CompiledShardCache,
     build_cache_signature,
@@ -52,7 +51,6 @@ def prepare_training_caches(
     cache_dir: Path | None,
     shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
     max_workers: int = 1,
-    max_shards: int = DEFAULT_CACHE_MAX_SHARDS,
     downtime_gap_seconds: float = DEFAULT_DOWNTIME_GAP_SECONDS,
 ) -> list[Path]:
     """按副本和档位编译训练日志，补位结束后统一检查缺额。"""
@@ -61,7 +59,7 @@ def prepare_training_caches(
         groups, job_tag=job_tag, normalizer=Normalizer(),
         downtime_gap_seconds=downtime_gap_seconds,
         int_dtype=int_dtype, float_dtype=float_dtype, cache_dir=cache_dir,
-        shard_size=shard_size, max_workers=max_workers, max_shards=max_shards,
+        shard_size=shard_size, max_workers=max_workers,
     )
     valid_paths: list[Path] = []
     shortages: list[str] = []
@@ -91,17 +89,14 @@ def precompile_raw_training_caches(
     encounter: str | None = None,
     downtime_gap_seconds: float = DEFAULT_DOWNTIME_GAP_SECONDS,
     normalizer: Normalizer,
-    expected_action_space: ActionSpace | None = None,
-    expected_skill_vocab: SkillVocab | None = None,
     int_dtype,
     float_dtype,
     cache_dir: Path | None,
     shard_size: int = DEFAULT_CACHE_SHARD_SIZE,
     max_workers: int = 1,
-    max_shards: int = DEFAULT_CACHE_MAX_SHARDS,
     engine: InProcessEngine | None = None,
 ) -> list[Path]:
-    """转换检查当前配置；完整模型契约读取沿用原缓存，缺失时才加载转换配置。"""
+    """按当前转换配置编译指定原始日志。"""
     if cache_dir is None or not raw_paths:
         return []
     paths = tuple(dict.fromkeys(Path(path).resolve() for path in raw_paths))
@@ -109,9 +104,8 @@ def precompile_raw_training_caches(
         (RawTrainingPathGroup("raw", len(paths), paths),),
         job_tag=job_tag, source=source, encounter=encounter,
         downtime_gap_seconds=downtime_gap_seconds, normalizer=normalizer,
-        expected_action_space=expected_action_space, expected_skill_vocab=expected_skill_vocab,
         int_dtype=int_dtype, float_dtype=float_dtype, cache_dir=cache_dir,
-        shard_size=shard_size, max_workers=max_workers, max_shards=max_shards, engine=engine,
+        shard_size=shard_size, max_workers=max_workers, engine=engine,
     )
     return sorted((path for path in paths if path in valid), key=lambda path: str(path).casefold())
 
@@ -127,11 +121,8 @@ def _compile_groups(
     cache_dir: Path | None,
     shard_size: int,
     max_workers: int,
-    max_shards: int,
     source: int | None = None,
     encounter: str | None = None,
-    expected_action_space: ActionSpace | None = None,
-    expected_skill_vocab: SkillVocab | None = None,
     engine: InProcessEngine | None = None,
 ) -> set[Path]:
     """一次预检所有组，缺额仅从同组未尝试的候选补编译。"""
@@ -149,23 +140,17 @@ def _compile_groups(
     if engine is not None and engine.job_tag != job_tag:
         raise ValueError("cache compilation job must match the shared engine")
 
-    load_dependencies = partial(
-        build_conversion_config_dependencies, job_tag, source=source, encounter=encounter,
+    config_dependencies = build_conversion_config_dependencies(
+        job_tag, source=source, encounter=encounter,
         downtime_gap_seconds=downtime_gap_seconds,
     )
-    current = None
-    config_dependencies = None
-    if expected_action_space is None or expected_skill_vocab is None:
-        current = ActionSpace.from_job_tag_with_vocab(job_tag)
-        expected_action_space = expected_action_space or current[0]
-        expected_skill_vocab = expected_skill_vocab or current[1]
-        config_dependencies = load_dependencies()
+    action_space, skill_vocab = ActionSpace.from_job_tag_with_vocab(job_tag)
     normalizer.ensure_job_resources(job_tag)
     cache_dir = Path(cache_dir).resolve()
-    shard_cache = CompiledShardCache(max_shards)
+    shard_cache = CompiledShardCache(1)
     inventory = ConversionCacheInventory(
         job_tag=job_tag, cache_dir=cache_dir, normalizer=normalizer,
-        expected_action_space=expected_action_space, expected_skill_vocab=expected_skill_vocab,
+        expected_action_space=action_space, expected_skill_vocab=skill_vocab,
         int_dtype=int_dtype, float_dtype=float_dtype, shard_size=shard_size,
         shard_cache=shard_cache, expected_config=config_dependencies,
     )
@@ -184,24 +169,13 @@ def _compile_groups(
     if not pending:
         return valid
 
-    # 已有模型兼容缓存不依赖当前 YAML，只有补编译前才核对转换器契约。
-    conversion_action_space, conversion_vocab = current or ActionSpace.from_job_tag_with_vocab(job_tag)
-    if conversion_action_space != expected_action_space:
-        raise ValueError(
-            "cache compilation action space mismatch: current YAML differs from the expected "
-            "model action contract; restore the matching configuration before recompiling"
-        )
-    expected_skill_vocab.assert_matches(tuple(conversion_vocab), context="cache compilation")
-    if config_dependencies is None:
-        config_dependencies = load_dependencies()
-
     compile_source = partial(
         _compile_raw_source_worker,
         job_tag=job_tag, source=source, encounter=encounter,
         downtime_gap_seconds=downtime_gap_seconds, cache_dir=cache_dir,
         int_dtype=int_dtype, float_dtype=float_dtype, shard_size=shard_size,
         normalizer_contract=normalizer.normalization_contract,
-        skill_vocab=expected_skill_vocab, config_dependencies=config_dependencies,
+        skill_vocab=skill_vocab, config_dependencies=config_dependencies,
     )
     while True:
         round_paths = []

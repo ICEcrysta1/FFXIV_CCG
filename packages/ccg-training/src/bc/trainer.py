@@ -41,6 +41,7 @@ from ..diagnostics import RuntimeDebugRecorder
 from ..optimizer import build_optimizer
 from .checkpoint import (
     _TRAINING_SUPERVISION,
+    _benchmark_score,
     _load_resume_checkpoint,
     _restore_best_benchmark,
     _restore_rng_state,
@@ -154,8 +155,7 @@ def run_training(
             result = evaluate(policy, suite, batch_size=benchmark_batch_size, on_progress=on_progress)
         finally:
             model.train(was_training)
-        if not math.isfinite(result.ppcd) or result.ppcd < 0:
-            raise ValueError(f"invalid Benchmark PPCD: {result.ppcd}")
+        _benchmark_score(result.ppcd)
         return result
 
     if resume_checkpoint is not None:
@@ -217,12 +217,9 @@ def run_training(
         optimizer.load_state_dict(resume_checkpoint["optimizer_state_dict"])
         for group in optimizer.param_groups:
             group["weight_decay"] = config.weight_decay
-            if learning_rate is None:
-                group.setdefault("initial_lr", group["lr"])
-            else:
+            if learning_rate is not None:
                 group["initial_lr"] = config.learning_rate
-        schedule = resume_checkpoint.get("scheduler_state_dict") or {}
-        global_step = int(schedule.get("last_epoch", resume_epoch * steps_per_epoch))
+        global_step = resume_checkpoint["scheduler_state_dict"]["last_epoch"]
 
     # 延长训练或换数据后，续训首步就要用新终点计算学习率，旧计划可能已衰减到零。
     total_steps = global_step + steps_per_epoch * (config.max_epochs - resume_epoch)

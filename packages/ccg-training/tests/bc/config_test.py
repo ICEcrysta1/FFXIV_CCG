@@ -105,7 +105,7 @@ def test_bc_optimizer_reads_explicit_muon_parameters(tmp_path):
     loaded = load_run_config(
         _write_config(
             tmp_path,
-            {"training": {"optimizer": optimizer, "learning_rate": 2e-4, "weight_decay": 0.02}},
+            {"optimizers": {"bc": {**optimizer, "learning_rate": 2e-4, "weight_decay": 0.02}}},
         )
     )
 
@@ -117,7 +117,7 @@ def test_bc_optimizer_reads_explicit_muon_parameters(tmp_path):
 @pytest.mark.parametrize("name", ["adamw", "muon"])
 def test_bc_optimizer_partial_mapping_uses_explicit_algorithm_defaults(tmp_path, name):
     loaded = load_run_config(
-        _write_config(tmp_path, {"training": {"optimizer": {"name": name}}})
+        _write_config(tmp_path, {"optimizers": {"bc": {"name": name}}})
     )
 
     assert loaded.optimizer == OptimizerConfig(name=name)
@@ -126,15 +126,15 @@ def test_bc_optimizer_partial_mapping_uses_explicit_algorithm_defaults(tmp_path,
 
 @pytest.mark.parametrize("raw", [None, False, 0, "muon", [], ["muon"]])
 def test_bc_optimizer_rejects_non_mapping_sections(tmp_path, raw):
-    path = _write_config(tmp_path, {"training": {"optimizer": raw}})
-    with pytest.raises(TypeError, match="optimizer must be a mapping"):
+    path = _write_config(tmp_path, {"optimizers": {"bc": raw}})
+    with pytest.raises(TypeError, match="optimizers.bc must be a mapping"):
         load_run_config(path)
 
 
 def test_bc_optimizer_rejects_unknown_fields(tmp_path):
     path = _write_config(
         tmp_path,
-        {"training": {"optimizer": {"name": "muon", "momentun": 0.9}}},
+        {"optimizers": {"bc": {"name": "muon", "momentun": 0.9}}},
     )
     with pytest.raises(ValueError, match="unknown fields: momentun"):
         load_run_config(path)
@@ -177,7 +177,7 @@ def test_bc_optimizer_rejects_invalid_parameters_in_yaml_and_direct_construction
     tmp_path, field_name, value, error_type
 ):
     values = {"name": "muon", field_name: value}
-    path = _write_config(tmp_path, {"training": {"optimizer": values}})
+    path = _write_config(tmp_path, {"optimizers": {"bc": values}})
 
     with pytest.raises(error_type, match=f"optimizer.{field_name}"):
         load_run_config(path)
@@ -213,27 +213,6 @@ def test_central_optimizer_selects_algorithm_and_hyperparameters(tmp_path, name)
     assert bc.batch_size == 8
 
 
-def test_empty_central_optimizer_preserves_legacy_settings(tmp_path):
-    path = _write_config(
-        tmp_path,
-        {"optimizers": {}, "training": {"learning_rate": 0.003}},
-    )
-    bc = load_run_config(path)
-    assert bc.optimizer == OptimizerConfig()
-    assert (bc.learning_rate, bc.weight_decay, bc.warmup_steps) == (0.003, 0.01, 500)
-
-
-@pytest.mark.parametrize("field", ["optimizer", "learning_rate", "weight_decay", "warmup_steps"])
-def test_central_optimizer_rejects_duplicate_legacy_authority(tmp_path, field):
-    duplicate = {"optimizer": {"name": "muon"}, "learning_rate": 0.01, "weight_decay": 0.0, "warmup_steps": 0}
-    path = _write_config(
-        tmp_path,
-        {"optimizers": {"bc": {"name": "muon"}}, "training": {field: duplicate[field]}},
-    )
-    with pytest.raises(ValueError, match="optimizers.bc conflicts with training"):
-        load_run_config(path)
-
-
 @pytest.mark.parametrize(
     "values,field,error_type",
     [
@@ -262,7 +241,7 @@ def test_central_optimizer_rejects_invalid_values(tmp_path, values, field, error
 @pytest.mark.parametrize(
     "optimizers,error_type",
     [(None, TypeError), ([], TypeError), ("muon", TypeError),
-     ({"bcs": {}}, ValueError), ({"bc": None}, ValueError)],
+     ({"bcs": {}}, ValueError), ({"bc": None}, TypeError)],
 )
 def test_central_optimizer_rejects_invalid_structure(tmp_path, optimizers, error_type):
     path = _write_config(tmp_path, {"optimizers": optimizers})
@@ -287,9 +266,8 @@ def test_artzip_optimizer_settings_are_centralized():
         (["invalid"], "training config must be a mapping"),
         ({"model": [1]}, "model config section must be a mapping"),
         ({"training": [1]}, "model and training config sections must be mappings"),
-        ({"model": {"state_dim": 1}}, "cache-derived dimensions"),
-        ({"model": {"pair_embedding_dim": 0}}, "model.pair_embedding_dim is removed"),
-        ({"model": {"pair_embedding_dim": 192}}, "model.pair_embedding_dim is removed"),
+        ({"model": {"state_dim": 1}}, "state_dim"),
+        ({"model": {"pair_embedding_dim": 0}}, "pair_embedding_dim"),
         (
             {"model": {"n_heads": 6, "num_kv_heads": 4}},
             "model.n_heads must be divisible by model.num_kv_heads",
@@ -299,15 +277,15 @@ def test_artzip_optimizer_settings_are_centralized():
         ({"model": {"transformer_norm_first": False}}, "requires transformer_norm_first=true"),
         (
             {"model": {"position_encoding": "absolute"}},
-            "model.position_encoding is removed",
+            "position_encoding",
         ),
         (
             {"model": {"max_sequence_length": 128}},
-            "model.max_sequence_length is removed",
+            "max_sequence_length",
         ),
         (
             {"model": {"max_history": 128}},
-            "model.max_history is removed",
+            "max_history",
         ),
         (
             {"model": {"context_capacity": -1}},
@@ -316,35 +294,25 @@ def test_artzip_optimizer_settings_are_centralized():
         ({"model": {"context_capacity": True}}, "model.context_capacity must be a non-negative integer"),
         ({"model": {"context_capacity": 16}}, "model.context_capacity must be >= 2"),
         ({"model": {"history_reset_keep": 0}}, "model.history_reset_keep must be >= 1"),
-        ({"model": {"history_capacity": 300}}, "removed model capacity options: history_capacity"),
-        ({"model": {"scene_capacity": 200}}, "removed model capacity options: scene_capacity"),
-        ({"model": {"max_history_actions": 128}}, "model.max_history_actions is removed"),
+        ({"model": {"history_capacity": 300}}, "history_capacity"),
+        ({"model": {"scene_capacity": 200}}, "scene_capacity"),
+        ({"model": {"max_history_actions": 128}}, "max_history_actions"),
         (
             {"model": {"scorer_use_raw_projection": True}},
-            "removed model options",
-        ),
-        (
-            {"training": {"max_history": 128}},
-            "training.max_history is removed",
+            "scorer_use_raw_projection",
         ),
         ({"training": {"num_workers": -1}}, "num_workers must be >= 0"),
         ({"training": {"prefetch_factor": 0}}, "prefetch_factor must be >= 1"),
         ({"training": {"compiled_cache_shard_size": 0}}, "compiled_cache_shard_size must be >= 1"),
         ({"training": {"compiled_cache_max_shards": 0}}, "compiled_cache_max_shards must be >= 1"),
-        ({"training": {"compiled_cache_workers": 4}}, "CONVERT_FFLOGS_WORKERS"),
         ({"training": {"history_truncation": [1]}}, "history_truncation must be a mapping"),
         ({"training": {"history_truncation": {"probability": 1.1}}}, "probability must be between 0 and 1"),
         ({"training": {"history_truncation": {"min_recent": 0}}}, "history_min_recent must be >= 1"),
-        ({"training": {"candidate_shuffle": [1]}}, "removed training options"),
-        ({"training": {"action_quality_loss": {"enabled": True}}}, "removed training options: action_quality_loss"),
-        ({"training": {"candidate_shuffle": {"probability": -0.1}}}, "removed training options"),
         ({"training": {"value_preference": []}}, "value_preference must be a mapping"),
         ({"training": {"value_preference": {"loss_weight": float("nan")}}}, "loss_weight must be >= 0"),
         ({"training": {"value_preference": {"margin_scale": float("inf")}}}, "margin_scale must be > 0"),
         ({"training": {"value_preference": {"loss_weight": -1}}}, "loss_weight must be >= 0"),
         ({"training": {"value_preference": {"margin_scale": 0}}}, "margin_scale must be > 0"),
-        ({"training": {"pps": {"enabled": True}}}, "removed training options: pps"),
-        ({"training": {"ppg": {"enabled": False}}}, "removed training options: ppg"),
         ({"training": {"max_files": 0}}, "max_files must be >= 1 or null"),
         ({"training": {"max_files": -3}}, "max_files must be >= 1 or null"),
         (
@@ -367,8 +335,7 @@ def test_artzip_optimizer_settings_are_centralized():
             {"training": {"max_files": "12"}},
             "max_files must be a positive integer or null",
         ),
-        ({"training": {"validation_files": 20}}, "removed training options: validation_files"),
-        ({"training": {"precision": "int8"}}, "precision must be one of"),
+        ({"precision": "int8"}, "precision must be one of"),
     ],
 )
 def test_load_run_config_rejects_invalid_values(tmp_path, payload, message):
@@ -401,7 +368,7 @@ def test_job_model_config_loads_training_precision(tmp_path):
         "raw_data_dir": "data/human/job/black_mage/raw/FRU",
         "output_dir": "artifacts/checkpoints/test",
         "model": {"d_model": 192},
-        "training": {"precision": "bf16"},
+        "precision": "bf16",
     })
 
     config = load_run_config(config_path)
@@ -490,24 +457,6 @@ def test_job_model_config_loads_history_truncation_switch(tmp_path):
     assert config.history_truncation_enabled is True
     assert config.history_truncation_probability == 0.25
     assert config.history_min_recent == 2
-
-
-def test_job_model_config_rejects_removed_candidate_shuffle(tmp_path):
-    config_path = _write_config(tmp_path, {
-        "raw_data_dir": "data/human/job/black_mage/raw/FRU",
-        "training": {"candidate_shuffle": {"enabled": False}},
-    })
-    with pytest.raises(ValueError, match="candidate_shuffle"):
-        load_run_config(config_path)
-
-
-def test_job_model_config_rejects_removed_candidate_order(tmp_path):
-    config_path = _write_config(tmp_path, {
-        "raw_data_dir": "data/human/job/black_mage/raw/FRU",
-        "training": {"candidate_order_file": "candidate_order.yaml"},
-    })
-    with pytest.raises(ValueError, match="candidate_order_file"):
-        load_run_config(config_path)
 
 
 def test_job_model_config_loads_value_preference_switch(tmp_path):

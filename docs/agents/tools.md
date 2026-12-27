@@ -94,11 +94,11 @@ FFXIV_CCG/
 │   │   │   └── skill_embedding.py                    原始技能 ID embedding PCA 图
 │   │   ├── __init__.py                               分析包入口
 │   │   ├── analysis.py                               生成基础图、损失地形和元数据。同次分析只加载一次模型和数据，绘制损失地形前释放基础图的各层表征
-│   │   ├── context.py                                通过 ccg-models 恢复分析模型和参数精度，装配调用方明确指定的数据源，按需补编译并提供顺序批次
+│   │   ├── context.py                                通过 ccg-models 恢复分析模型和参数精度，读取已编译的参考战斗并提供顺序批次
 │   │   ├── features.py                               提取逐层特征和技能标签，按 token 预算采样并计算 PCA 投影
 │   │   ├── plotting.py                               统一分析图表的配色、网格布局与文件输出
 │   │   └── token_metadata.py                         每个决策记录一次动作索引、预测、威力、GCD 类型、职业状态和标签分数
-│   └── tests/                                        分析流程、缓存补编译、职业标签、token 元数据和图表测试
+│   └── tests/                                        分析流程、输入契约、职业标签、token 元数据和图表测试
 ├── packages/ccg-models-inference/                    调用方驱动的模型张量推理包
 │   ├── pyproject.toml                                将 ccg_models_inference 映射到 src/
 │   ├── src/

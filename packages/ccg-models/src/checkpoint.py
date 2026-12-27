@@ -10,7 +10,6 @@ from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
 from ccg_contracts.precision import (
     PRECISION_FLOAT32,
-    checkpoint_parameter_precision,
     require_model_precision,
 )
 from ccg_contracts.repetition import RepetitionConfig
@@ -44,8 +43,8 @@ class ModelCheckpoint:
     input_contract: ModelInputContract
     state_dict: Mapping[str, torch.Tensor]
     vocab_size: int
-    training_precision: str | None
-    parameter_precision: str | None
+    training_precision: str
+    parameter_precision: str
 
     @classmethod
     def from_mapping(cls, checkpoint: Mapping[str, object]) -> ModelCheckpoint:
@@ -65,11 +64,15 @@ class ModelCheckpoint:
             raise ValueError("checkpoint missing skill embedding weight")
         vocab_size = int(embedding.shape[0])
         contract.assert_matches_embedding(vocab_size)
-        precision = (
-            require_model_precision(checkpoint["training_precision"], field_name="checkpoint training_precision")
-            if "training_precision" in checkpoint else None
+        precision = require_model_precision(
+            checkpoint.get("training_precision"), field_name="checkpoint training_precision",
         )
-        return cls(config, data_spec, contract, weights, vocab_size, precision, checkpoint_parameter_precision(checkpoint))
+        parameter_precision = require_model_precision(
+            checkpoint.get("training_parameter_precision"), field_name="checkpoint training_parameter_precision",
+        )
+        if parameter_precision not in (PRECISION_FLOAT32, precision):
+            raise ValueError("checkpoint training_parameter_precision must be float32 or match training_precision")
+        return cls(config, data_spec, contract, weights, vocab_size, precision, parameter_precision)
 
     def load_model(
         self,
@@ -79,11 +82,9 @@ class ModelCheckpoint:
         repetition: RepetitionConfig | None = None,
     ) -> tuple[CausalPolicyModel, str]:
         """恢复策略与实际计算精度，CUDA 显存不足时从原权重在 CPU 重建。"""
-        requested = (self.training_precision or PRECISION_FLOAT32) if precision is None else precision
+        requested = self.training_precision if precision is None else precision
         precision = inference_precision(device, requested)
-        parameter_dtype = model_dtype(precision)
-        if self.parameter_precision == PRECISION_FLOAT32 and self.training_precision in (None, precision):
-            parameter_dtype = torch.float32
+        parameter_dtype = model_dtype(self.parameter_precision if self.training_precision == precision else precision)
         model = self._load_weights(parameter_dtype, repetition)
         if device.type == "cpu":
             return model, precision

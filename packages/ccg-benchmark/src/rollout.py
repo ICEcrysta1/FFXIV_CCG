@@ -111,28 +111,29 @@ def rollout_requests(
             if state.timestamp <= now:
                 raise RuntimeError(f"benchmark decision did not advance past {now} seconds")
 
-        for opening_action in opening_actions:
-            opening_index = action_keys.index(opening_action)
-            while state.timestamp < duration_seconds:
-                canonical = backend.observe_at(state.timestamp, format="vector").context
-                if encoder.legal_actions(canonical)[opening_index]:
-                    action_count = backend.statistics()["action_history_count"]
-                    advance(opening_action)
-                    if backend.statistics()["action_history_count"] <= action_count:
-                        raise RuntimeError(f"benchmark opening action did not settle: {opening_action}")
-                    break
-                advance(None)
-            else:
-                raise RuntimeError(f"benchmark opening action was not executed: {opening_action}")
-
-        if state.timestamp < 0.0:
-            state = scheduler.observe_at(0.0)
-        handoff = state if opening_actions else None
+        opening = iter(opening_actions)
+        pending_action = next(opening, None)
+        handoff = None
         recovery_actions: list[RecoveryAction] = []
         while state.timestamp < duration_seconds:
             now = state.timestamp
             canonical = backend.observe_vector_delta_at(now, after_sequence=inputs.history_cursor).context
             legal = encoder.legal_actions(canonical)
+            if pending_action is not None:
+                if not legal[action_keys.index(pending_action)]:
+                    advance(None)
+                    continue
+                action_count = backend.statistics()["action_history_count"]
+                advance(pending_action)
+                if backend.statistics()["action_history_count"] <= action_count:
+                    raise RuntimeError(f"benchmark opening action did not settle: {pending_action}")
+                pending_action = next(opening, None)
+                if pending_action is None:
+                    if state.timestamp < 0.0:
+                        state = scheduler.observe_at(0.0)
+                    handoff = state
+                continue
+
             if not any(legal):
                 advance(None)
                 continue
@@ -150,6 +151,8 @@ def rollout_requests(
                     now, action, action_keys[preferred_index], legal[preferred_index],
                 ))
 
+        if pending_action is not None:
+            raise RuntimeError(f"benchmark opening action was not executed: {pending_action}")
         recovery = None
         if handoff is not None:
             astral_soul = handoff.context.get("astral_soul")

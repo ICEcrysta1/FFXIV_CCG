@@ -112,8 +112,8 @@ def test_manifest_rejects_absolute_references(tmp_path):
 
 
 def test_model_precision_has_one_configuration_authority():
-    with pytest.raises(ValueError, match=r"precision conflicts with training\.precision"):
-        resolve_policy_precision({"precision": "bf16"}, {"precision": "float32"})
+    assert resolve_policy_precision({"precision": "bf16"}) == "bf16"
+    assert resolve_policy_precision({}) == "float32"
 
 
 @pytest.mark.parametrize("value", [True, 2.5, "4"])
@@ -370,7 +370,7 @@ def test_checkpoint_rejects_unknown_activation():
 def test_residual_composition_requires_saved_hyper_connection_fields(field):
     config = asdict(ModelConfig())
     config.pop(field)
-    with pytest.raises(ValueError, match="missing hyper-connection fields"):
+    with pytest.raises(ValueError, match=rf"missing saved model_config fields: {field}"):
         ModelConfig.from_saved(config)
 
 

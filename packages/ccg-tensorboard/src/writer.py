@@ -64,16 +64,8 @@ def write_scalar_metrics(
     if writer is None:
         return
     for name, value in metrics.items():
-        try:
-            if hasattr(value, "detach"):
-                value = value.detach()
-            if hasattr(value, "item"):
-                value = value.item()
-            scalar = float(value)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if math.isfinite(scalar):
-            writer.add_scalar(tensorboard_tag(f"{prefix}/{name}"), scalar, global_step)
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            writer.add_scalar(tensorboard_tag(f"{prefix}/{name}"), value, global_step)
 
 
 def close_tensorboard_writer(writer) -> None:

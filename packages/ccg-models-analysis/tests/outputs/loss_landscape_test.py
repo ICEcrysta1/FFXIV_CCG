@@ -147,6 +147,7 @@ def test_loss_landscape_rejects_invalid_options(kwargs, message):
 
 def test_loss_landscape_cached_grid_matches_full_forward():
     from ccg_contracts.repetition import RepetitionConfig
+    from ccg_models.repetition import prepare_repetition_penalty
 
     torch.manual_seed(19)
     model = make_kv_model()
@@ -163,8 +164,10 @@ def test_loss_landscape_cached_grid_matches_full_forward():
         batch["label_index"] = torch.full((count,), index)
         batch["action_keys"] = [("fire_iii", "fire_iv", "blizzard_iii")] * count
         batch["history_action_keys"] = [("fire_iv",)] * count
-    context = SimpleNamespace(model=model, device=torch.device("cpu"), autocast=nullcontext,
-                              encode_batch=lambda batch: batch)
+    context = SimpleNamespace(
+        model=model, device=torch.device("cpu"), autocast=nullcontext,
+        encode_batch=lambda batch: prepare_repetition_penalty(batch, model.repetition),
+    )
     baseline = loss_output._mean_cross_entropy(context, batches)
     coordinates = np.linspace(-0.1, 0.1, 3)
     original = {name: value.clone() for name, value in model.state_dict().items()}

@@ -10,6 +10,7 @@ from ccg_kernels.pytorch.execution import autocast_context, move_batch
 from ccg_kernels.pytorch.serialization import safe_torch_load, write_pt
 from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.model import CausalPolicyModel
+from ccg_models.repetition import prepare_repetition_penalty
 from ccg_models_inference import policy as inference
 from ccg_models_inference.policy import PolicyInference
 
@@ -55,7 +56,7 @@ def test_shared_model_reuses_live_weights_and_skips_training_auxiliaries(tmp_pat
     assert model.output_head.weight.dtype == torch.float32 and model.repetition is repetition
 
     with torch.inference_mode(), autocast_context(device, policy.precision):
-        analysis_logits = model(move_batch(batch, device))["logits"]
+        analysis_logits = model(move_batch(prepare_repetition_penalty(batch, repetition), device))["logits"]
     torch.testing.assert_close(analysis_logits[:, 0], actual[:, 0] - repetition.penalty, rtol=0, atol=0)
     torch.testing.assert_close(analysis_logits[:, 1:], actual[:, 1:], rtol=0, atol=0)
 
@@ -224,14 +225,23 @@ def test_cuda_weight_transfer_oom_reloads_original_weights_on_cpu(tmp_path, monk
 
 @pytest.mark.parametrize(
     ("key", "value"),
-    [("training_parameter_precision", "float64"), ("training_precision", "unknown")],
+    [
+        ("training_parameter_precision", "float64"),
+        ("training_parameter_precision", "bf16"),
+        ("training_parameter_precision", None),
+        ("training_precision", "unknown"),
+        ("training_precision", None),
+    ],
 )
 def test_checkpoint_rejects_invalid_precision_even_without_cuda(tmp_path, monkeypatch, key, value):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     path = tmp_path / "model.pt"
     write_small_checkpoint(path)
     saved = safe_torch_load(path)
-    saved[key] = value
+    if value is None:
+        del saved[key]
+    else:
+        saved[key] = value
     write_pt(path, saved)
     with pytest.raises(ValueError, match=key):
         PolicyInference(path)

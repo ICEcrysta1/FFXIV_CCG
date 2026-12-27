@@ -203,6 +203,4 @@ class CausalPolicyModel(nn.Module):
     def _score_current_hidden(self, current_hidden, batch):
         """先执行输出头与 softcap，再执行一次既有重复惩罚。"""
         logits = self.compute_action_logits(current_hidden)
-        if not self.training and "action_legal_mask" not in batch:
-            return logits
         return apply_repetition_penalty(logits, batch, self.repetition)

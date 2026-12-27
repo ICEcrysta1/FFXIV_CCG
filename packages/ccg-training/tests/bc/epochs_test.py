@@ -254,8 +254,15 @@ def test_epoch_metrics_keep_sample_weighting_and_prepare_repetition(monkeypatch)
     model = Policy()
     optimizer = torch.optim.SGD(model.parameters(), lr=0)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
-    batches = [{"label_index": torch.zeros(count, dtype=torch.long),
-                "action_legal_mask": torch.ones((count, 2), dtype=torch.bool)} for count in (3, 1)]
+    batches = [
+        {
+            "label_index": torch.zeros(count, dtype=torch.long),
+            "action_legal_mask": torch.ones((count, 2), dtype=torch.bool),
+            "action_keys": [("a", "b")] * count,
+            "history_action_keys": [("a",)] * count,
+        }
+        for count in (3, 1)
+    ]
     monkeypatch.setattr(torch.Tensor, "item", reject_item)
     metrics = train_epoch(model, batches, optimizer, scheduler, torch.device("cpu"))
     assert metrics == pytest.approx({"loss": 2.5, "cross_entropy_loss": 2.5, "value_preference_loss": 0.0, "top1_accuracy": 0.625, "top3_accuracy": 1.0})

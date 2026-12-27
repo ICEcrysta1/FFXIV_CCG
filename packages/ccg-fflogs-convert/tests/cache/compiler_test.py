@@ -214,7 +214,6 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
     valid_paths = precompile_raw_training_caches(
         [raw_path],
         job_tag="black_mage",
-        expected_action_space=ActionSpace.from_job_tag("black_mage"),
         normalizer=Normalizer(),
         int_dtype=torch.int32,
         float_dtype=torch.float32,
@@ -601,7 +600,7 @@ def test_real_raw_cache_reused_across_windows_and_random_crops(tmp_path, monkeyp
     actions = ActionSpace.from_job_tag("black_mage")
     cache_dir = tmp_path / "cache"
     compile_args = {
-        "job_tag": "black_mage", "normalizer": normalizer, "expected_action_space": actions,
+        "job_tag": "black_mage", "normalizer": normalizer,
         "int_dtype": torch.int32, "float_dtype": torch.float32,
         "cache_dir": cache_dir, "shard_size": 4, "max_workers": 1,
     }
@@ -696,11 +695,11 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     action_space = ActionSpace.from_job_tag("black_mage")
     cache_args = {
         "cache_dir": tmp_path / "cache", "normalizer": normalizer,
-        "expected_action_space": action_space, "int_dtype": torch.int32,
+        "int_dtype": torch.int32,
         "float_dtype": torch.float32, "shard_size": 4,
     }
     assert precompile_raw_training_caches([source], job_tag="black_mage", max_workers=1, **cache_args) == [source]
-    reader = load_compiled_cache_for_source(source, **cache_args)
+    reader = load_compiled_cache_for_source(source, expected_action_space=action_space, **cache_args)
     assert reader is not None
     timeline = safe_torch_load(cache_path_for_source(cache_args["cache_dir"], source))["timeline"]
     cs_backend.init(initial_timestamp=0.0, max_history=None, actual_base_gcd=timeline["base_gcd"])
@@ -737,7 +736,7 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
         assert cs_backend.submit_action(timestamp, key).accepted
 
 
-def test_model_cache_rejects_inactive_row_drift_before_recompiling(scene_cache, monkeypatch):
+def test_cache_rejects_inactive_vocab_row_drift(scene_cache):
     from ccg_data.cache.compiled_cache import (
         CompiledShardCache,
         load_compiled_cache,
@@ -755,16 +754,6 @@ def test_model_cache_rejects_inactive_row_drift_before_recompiling(scene_cache, 
     # 输出动作、词表行数和 bank 形状都相同，完整 raw-id 映射仍然必须一致。
     assert load_compiled_cache(path, signature=payload["cache_signature"], expected_action_space=actions,
                                expected_skill_vocab=saved_vocab, shard_cache=CompiledShardCache(1)) is None
-    before = {p: p.read_bytes() for p in cache_dir.rglob("*.pt")}
-    monkeypatch.setattr(ActionSpace, "from_job_tag_with_vocab", lambda _job: (actions, changed))
-    monkeypatch.setattr(compiler, "InProcessEngine", lambda *_a, **_kw: pytest.fail("词表不匹配时不启动引擎"))
-    with pytest.raises(ValueError, match="cache compilation skill vocab mismatch.*raw_skill_id=900001"):
-        compiler.precompile_raw_training_caches(
-            [source], job_tag="black_mage", normalizer=Normalizer(), expected_action_space=actions,
-            expected_skill_vocab=saved_vocab, cache_dir=cache_dir, shard_size=768,
-            int_dtype=torch.int32, float_dtype=torch.float32,
-        )
-    assert before == {p: p.read_bytes() for p in cache_dir.rglob("*.pt")}
 
 
 def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(scene_cache, monkeypatch):

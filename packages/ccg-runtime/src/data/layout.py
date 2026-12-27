@@ -44,22 +44,11 @@ def find_dataset_stage(directory: Path) -> Path | None:
     return next((path for path in (directory, *directory.parents) if path.name in DATASET_STAGES), None)
 
 
-def map_dataset_output_path(
-    source_path: str | Path, *, output_root: str | Path, source_root: str | Path | None = None,
-) -> Path:
-    """替换数据阶段根目录，保留副本、水平区间和文件名，也兼容旧目录层级。
-
-    例如 raw/FRU/00-10/a.json 映射为 .cache/FRU/00-10/a.json。
-    不传 source_root 时自动定位 raw/.cache 阶段目录；不在阶段目录下的
-    独立输入文件按平铺布局处理。自定义源目录可显式传入 source_root。
-    不读取 JSON、不重新评分或分档，也不创建目录；转换产物可再调用 with_suffix。
-    """
+def map_dataset_output_path(source_path: str | Path, *, output_root: str | Path) -> Path:
+    """保留数据阶段内的相对路径，独立源文件只保留文件名。"""
     source = Path(source_path).resolve()
-    if source_root is None:
-        source_root = find_dataset_stage(source.parent) or source.parent
-    relative = source.relative_to(Path(source_root).resolve())
-    if relative == Path("."):
-        raise ValueError("source_path must be below source_root")
+    source_root = find_dataset_stage(source.parent) or source.parent
+    relative = source.relative_to(source_root)
     root = Path(output_root).resolve()
     output = (root / relative).resolve()
     output.relative_to(root)

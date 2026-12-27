@@ -110,10 +110,6 @@ def load_run_config(path: Path) -> RunConfig:
         raise ValueError("training.num_workers must be >= 0")
     if prefetch_factor < 1:
         raise ValueError("training.prefetch_factor must be >= 1")
-    if "max_history" in training_raw:
-        raise ValueError(
-            "training.max_history is removed; configure model.context_capacity"
-        )
     history_truncation_raw = training_raw.get("history_truncation", {})
     if not isinstance(history_truncation_raw, dict):
         raise TypeError("training.history_truncation must be a mapping")
@@ -129,18 +125,12 @@ def load_run_config(path: Path) -> RunConfig:
         raise ValueError("training.history_truncation_probability must be between 0 and 1")
     if history_min_recent < 1:
         raise ValueError("training.history_min_recent must be >= 1")
-    removed = {
-        "candidate_order_file", "candidate_shuffle", "action_quality_loss", "ppg", "pps", "validation_files",
-    }.intersection(training_raw)
-    if removed:
-        raise ValueError("removed training options: " + ", ".join(sorted(removed)))
-
     return RunConfig(
         **settings,
         output_dir=resolve_policy_output_dir(raw),
         job_tag=None if raw.get("job_tag") is None else str(raw["job_tag"]),
         seed=int(training_raw.get("seed", RunConfig.seed)),
-        precision=resolve_policy_precision(raw, training_raw),
+        precision=resolve_policy_precision(raw),
         model=ModelConfig.from_mapping(raw.get("model")),
         config_path=path,
         batch_size=int(training_raw.get("batch_size", RunConfig.batch_size)),
@@ -150,7 +140,6 @@ def load_run_config(path: Path) -> RunConfig:
         history_min_recent=history_min_recent,
         **parse_optimizer_settings(
             raw,
-            legacy=training_raw,
             default_learning_rate=RunConfig.learning_rate,
             default_weight_decay=RunConfig.weight_decay,
             default_warmup_steps=RunConfig.warmup_steps,

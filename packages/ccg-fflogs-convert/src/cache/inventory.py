@@ -22,16 +22,12 @@ logger = logging.getLogger(__name__)
 
 
 class ConversionCacheInventory:
-    """转换预检只缓存兼容性结论；正式读取仍走完整 CacheReader 校验。"""
+    """复用未改动源文件和分片的转换校验结果。"""
 
     def __init__(self, *, job_tag: str, cache_dir: Path, **load_options):
         self.job_tag = job_tag
         self.cache_dir = Path(cache_dir)
         self.load_options = load_options
-        # 索引记录转换配置的匹配结果，仅提供模型契约时逐次验证。
-        if load_options.get("expected_config") is None:
-            self.inventory = None
-            return
         actions = load_options["expected_action_space"]
         context = {
             **build_cache_signature(
@@ -58,13 +54,10 @@ class ConversionCacheInventory:
                 return False, ()
             return True, cached.shard_paths
 
-        if self.inventory is None:
-            return validate()[0]
         manifest = cache_path_for_source(self.cache_dir, source)
         return self.inventory.check(
             manifest, paths=[source, manifest], validate=validate,
         ) is True
 
     def save(self) -> None:
-        if self.inventory is not None:
-            self.inventory.save()
+        self.inventory.save()

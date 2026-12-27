@@ -83,7 +83,7 @@ FFXIV_CCG/
 │   │   │   ├── context_fields.py                     数据读取、合批和编码共用的张量字段、类型、逻辑轴及填充值
 │   │   │   ├── data_spec.py                          从保存的 StateFeatureLayout 推导并核验基础/合并宽度和动作规格
 │   │   │   ├── game.py                               装配系统、职业、技能和策略控制动作配置，校验职业资源和决策时序，构建 SkillBook 索引
-│   │   │   ├── optimizer.py                          BC 优化器选择、超参数解析与重复配置校验
+│   │   │   ├── optimizer.py                          读取 optimizers.bc 的算法和调度参数
 │   │   │   ├── output.py                             canonical 输出字段、状态快照和向量分组元数据
 │   │   │   ├── policy.py                             合并模型清单，独立解析数据目录、训练配额和分片参数，提供模型、设备与产物目录配置
 │   │   │   ├── policy_actions.py                     解析并校验策略控制动作定义
@@ -212,7 +212,7 @@ FFXIV_CCG/
 │   │   │   ├── precision.py                          选择 checkpoint 参数精度，转换主干和输出头，保留输入投影与 mHC 系数的 FP32 精度
 │   │   │   └── repetition.py                         根据各决策之前最近的非等待动作生成重复惩罚掩码，缓存并调整分数
 │   │   └── tests/                                    模型输入、权重、推理与动作输出测试
-│   ├── ccg-models-analysis/                          uv 工作区成员，负责模型分析、缓存补编译与分析图输出
+│   ├── ccg-models-analysis/                          uv 工作区成员，读取已编译的参考战斗并生成模型分析图
 │   ├── ccg-models-inference/                         加载指定 PyTorch checkpoint，对调用方提供的张量执行推理
 │   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、战斗引擎适配及场景调度
 │   ├── ccg-tensorboard/                              训练事件写入、监控和 TensorBoard 服务
@@ -245,7 +245,7 @@ FFXIV_CCG/
 
 上下文字段声明集中于 context_fields.py；raw batch 的场景使用 scene_abs_values，编码后只保留 scene_vectors。dataset 在读取边界显式映射现有 cache 磁盘场景字段，本次模型字段、技能归一化和绝望 MP 门槛变化必须一次性重建旧产物，后续读取参数调整仍复用同一 raw cache。Normalizer 只提供正式状态编码元数据与技能归一化，不再保留旧状态 normalize/inverse 接口。推理端张量由调用方按模型输入契约准备。
 
-## 模型结构与产物兼容性
+## 模型结构与产物契约
 
 输入编码取消各类独立 LayerNorm，在 content 与 role 相加后统一执行一次无参数 RMSNorm，epsilon 为 1e-5；Transformer 主干统一要求 PreNorm，两处子层归一化及最终读出也采用无参数 RMSNorm，epsilon 为 1e-5。主干使用 Hyper-Connections。初始 token 复制成 `hc_mult` 路（当前 4 路），每层 attention 与 FFN 各有一组 `fn/base/scale`，在 FP32 中由展平残差流动态计算 pre、post 与残差混合矩阵；混合投影的 RMS 统计固定使用 1e-20，pre 为 sigmoid 加 `hc_eps`，post 为两倍 sigmoid，矩阵先逐行 softmax 再按列及交替行列做 Sinkhorn 归一化，当前 `hc_sinkhorn_iters=20`、`hc_eps=1e-6`。首个 attention 选择第一路，之后每个子层使用前一子层给出的 pre，末端按最后 FFN 的 pre 加权求和后执行最终 RMSNorm；四个旧 `residual_mix_*` 配置已删除。新训练的 fn 使用 Xavier 随机初始化，scale 为 0.01，pre base 为 logit(1/hc_mult)，post base 为 0，残差混合 base 对角为 4、其余为 0；这些是本项目从头训练的初始化选择。Q/K 在 RoPE 后逐 head 执行无参数 RMSNorm（`eps=None`），各自乘以保存的 `model.qk_norm_scale`（黑魔 Artzip 当前为 1.2）；KV-cache 只对新 K 归一化一次，缓存仍为单组 MQA K/V。
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,12 +11,11 @@ from ccg_config.project import resolve_project_path
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import validate_policy_model_variant
-from ccg_contracts.repetition import repetition_config_from_checkpoint
+from ccg_contracts.repetition import parse_repetition_config
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import (
     autocast_context,
@@ -28,8 +26,7 @@ from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.model import CausalPolicyModel
-
-logger = logging.getLogger(__name__)
+from ccg_models.repetition import prepare_repetition_penalty
 
 
 @dataclass
@@ -49,6 +46,7 @@ class ModelAnalysisContext:
 
     def encode_batch(self, batch):
         """在模型外以 FP32 统一编码 raw 输入，再进入激活精度前向。"""
+        batch = prepare_repetition_penalty(batch, self.model.repetition)
         return self.context_encoder.encode(move_batch(batch, self.device))
 
     def autocast(self):
@@ -80,16 +78,14 @@ def load_model_analysis_context(
     model_variant: str,
     source_path: Path,
     cache_dir: Path,
-    max_history: int | None,
     cache_shard_size: int,
     cache_max_shards: int,
     output_dir: Path,
     device_name: str,
     precision: str,
 ) -> ModelAnalysisContext:
-    """同训练计算精度时恢复参数精度；覆盖计算精度时同步转换参数。"""
+    """用 checkpoint 的输入契约读取已编译的参考战斗。"""
     checkpoint_path = Path(checkpoint_path)
-    device = preferred_torch_device() if device_name in ("auto", "cuda") else torch.device(device_name)
     checkpoint = safe_torch_load(checkpoint_path)
     if not isinstance(checkpoint, Mapping):
         raise TypeError(f"checkpoint must be a mapping: {checkpoint_path}")
@@ -102,31 +98,26 @@ def load_model_analysis_context(
         )
     vocab = input_contract.create_skill_vocab()
     normalizer = input_contract.create_normalizer()
-    action_space = ActionSpace.from_data_spec(data_spec)
     source_path = resolve_project_path(source_path)
-    model, precision = saved.load_model(
-        device=device, precision=precision, repetition=repetition_config_from_checkpoint(checkpoint),
-    )
-    device = model.output_head.weight.device
-    del checkpoint, saved
-    dataset = _load_analysis_dataset(
-        source_path=source_path,
-        cache_dir=cache_dir,
-        context_capacity=model_config.context_capacity,
-        max_history=max_history,
-        history_reset_keep=model_config.history_reset_keep,
-        cache_shard_size=cache_shard_size,
-        cache_max_shards=cache_max_shards,
-        job_tag=job_tag,
-        skill_vocab=vocab,
-        normalizer=normalizer,
-        expected_action_space=action_space,
+    repetition = parse_repetition_config(checkpoint["run_config"]["repetition"])
+    dtypes = load_tensor_dtypes()
+    dataset = TrainingDataset(
+        [source_path], job_tag=job_tag, cache_dir=cache_dir,
+        expected_action_space=ActionSpace.from_data_spec(data_spec),
+        normalizer=normalizer, skill_vocab=vocab, int_dtype=dtypes.int_dtype, float_dtype=dtypes.float_dtype,
+        context_capacity=model_config.context_capacity, history_reset_keep=model_config.history_reset_keep,
+        compiled_cache_shard_size=cache_shard_size, compiled_cache_max_shards=cache_max_shards,
     )
     if len(dataset) == 0:
         raise ValueError("dataset is empty, cannot load model analysis context")
-    dataset_spec = DataSpec.from_dataset(dataset)
-    data_spec.assert_compatible_with(dataset_spec)
+    data_spec.assert_compatible_with(DataSpec.from_dataset(dataset))
     input_contract.schema.assert_compatible_with(dataset.schema)
+    device = preferred_torch_device() if device_name in ("auto", "cuda") else torch.device(device_name)
+    model, precision = saved.load_model(
+        device=device, precision=precision, repetition=repetition,
+    )
+    device = model.output_head.weight.device
+    del checkpoint, saved
     output_dir.mkdir(parents=True, exist_ok=True)
     return ModelAnalysisContext(
         checkpoint_path=checkpoint_path,
@@ -141,52 +132,3 @@ def load_model_analysis_context(
         context_encoder=ContextEncoder(normalizer, input_contract.schema,
                                        layout=input_contract.schema.state_layout(data_spec.action_keys)).to(device=device),
     )
-
-
-def _load_analysis_dataset(
-    *,
-    source_path: Path,
-    cache_dir: Path,
-    max_history: int | None,
-    context_capacity: int,
-    history_reset_keep: int,
-    cache_shard_size: int,
-    cache_max_shards: int,
-    job_tag: str,
-    skill_vocab: SkillVocab,
-    normalizer: Normalizer,
-    expected_action_space: ActionSpace,
-) -> TrainingDataset:
-    """读取分析缓存，缺失或过期时补编译后重试。"""
-    precision = load_tensor_dtypes()
-    cache_options = {
-        "job_tag": job_tag,
-        "normalizer": normalizer,
-        "expected_action_space": expected_action_space,
-        "int_dtype": precision.int_dtype,
-        "float_dtype": precision.float_dtype,
-        "cache_dir": cache_dir,
-    }
-
-    def load():
-        return TrainingDataset(
-            [source_path], skill_vocab=skill_vocab, max_history=max_history,
-            context_capacity=context_capacity, history_reset_keep=history_reset_keep,
-            compiled_cache_shard_size=cache_shard_size, compiled_cache_max_shards=cache_max_shards,
-            **cache_options,
-        )
-
-    try:
-        return load()
-    except FileNotFoundError:
-        from ccg_fflogs_convert.cache.compiler import (
-            precompile_raw_training_caches,
-        )
-
-        logger.info("模型分析缓存缺失或过期，补编译 %s", source_path)
-        if not precompile_raw_training_caches(
-            [source_path], expected_skill_vocab=skill_vocab, shard_size=cache_shard_size,
-            max_shards=cache_max_shards, **cache_options,
-        ):
-            raise RuntimeError(f"failed to compile cache for raw source: {source_path}") from None
-        return load()

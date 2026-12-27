@@ -98,37 +98,26 @@ class FP32MasterOptimizer(torch.optim.Optimizer):
 
     @torch.no_grad()
     def load_state_dict(self, state_dict: Mapping) -> None:
-        if state_dict.get("format") == FP32_MASTER_FORMAT:
-            if state_dict.get("parameter_contract") != self._parameter_contract:
-                raise ValueError("FP32 master optimizer parameter contract mismatch")
-            weights = state_dict.get("master_weights")
-            if not isinstance(weights, list) or len(weights) != len(self._master_pairs):
-                raise ValueError("FP32 master optimizer weights mismatch")
-            for weight, (_, master) in zip(weights, self._master_pairs, strict=True):
-                if (
-                    not isinstance(weight, torch.Tensor)
-                    or weight.shape != master.shape
-                    or weight.dtype != torch.float32
-                ):
-                    raise ValueError("FP32 master optimizer weight shape or dtype mismatch")
-            native_state = state_dict.get("optimizer")
-            if not isinstance(native_state, Mapping):
-                raise ValueError("FP32 master optimizer missing native state")
-            self._optimizer.load_state_dict(dict(native_state))
-            for weight, (parameter, master) in zip(weights, self._master_pairs, strict=True):
-                master.copy_(weight)
-                parameter.copy_(master)
-        else:
-            if "master_weights" in state_dict or str(state_dict.get("format", "")).startswith("fp32_master"):
-                raise ValueError("FP32 master optimizer state format mismatch")
-            # 旧 checkpoint 没有亚 BF16 精度信息；由调用方先恢复模型，再据此初始化主权重。
-            # 原生 load 会把旧低精度动量转换成主权重的 FP32 dtype。
-            self._optimizer.load_state_dict(dict(state_dict))
-            for parameter, master in self._master_pairs:
-                master.copy_(parameter)
-            logger.warning(
-                "旧 optimizer checkpoint 没有 FP32 主权重，已从恢复后的模型权重初始化；"
-                "此前被舍入的小更新无法恢复，后续更新将使用 FP32 累积。"
-            )
+        if state_dict.get("format") != FP32_MASTER_FORMAT:
+            raise ValueError("FP32 master optimizer state format mismatch")
+        if state_dict.get("parameter_contract") != self._parameter_contract:
+            raise ValueError("FP32 master optimizer parameter contract mismatch")
+        weights = state_dict.get("master_weights")
+        if not isinstance(weights, list) or len(weights) != len(self._master_pairs):
+            raise ValueError("FP32 master optimizer weights mismatch")
+        for weight, (_, master) in zip(weights, self._master_pairs, strict=True):
+            if (
+                not isinstance(weight, torch.Tensor)
+                or weight.shape != master.shape
+                or weight.dtype != torch.float32
+            ):
+                raise ValueError("FP32 master optimizer weight shape or dtype mismatch")
+        native_state = state_dict.get("optimizer")
+        if not isinstance(native_state, Mapping):
+            raise TypeError("FP32 master optimizer missing native state")
+        self._optimizer.load_state_dict(dict(native_state))
+        for weight, (parameter, master) in zip(weights, self._master_pairs, strict=True):
+            master.copy_(weight)
+            parameter.copy_(master)
         self._bind_native_state()
         self.zero_grad(set_to_none=True)

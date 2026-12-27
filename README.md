@@ -71,9 +71,9 @@ Windows 的 `.venv` 无法在 Linux 中复用，需要在 Linux 重新运行 `./
 | 1 | FFLogs 数据下载 | 国服分档训练日志，保存为 `raw/**/*.json.br` |
 | 2 | 训练文件转换 | 按 `training.max_files` 准备训练缓存 |
 | 3 | BC 预训练 / 恢复训练 | 只读取已有有效训练缓存，每轮保存 checkpoint |
-| 4 | 模型分析 | 使用与当前输入契约兼容的 checkpoint；分析需指定原始日志 |
+| 4 | 模型分析 | 指定采用当前输入契约的 checkpoint 和原始日志 |
 
-运行 `./ffxiv_ccg.sh --action convert` 按训练配额准备缓存。缓存按相对目录和文件名定位，可[整体迁移](./docs/命令行使用说明.md#2-训练文件转换)。BC 续训按当前配置选择数据，允许调整文件数。要转换指定目录下的全部 `.json.br` 文件，可运行 `./ffxiv_ccg.sh --action convert data/human/job/black_mage/raw`。
+运行 `./ffxiv_ccg.sh --action convert` 按训练配额准备缓存。缓存按相对目录和文件名定位，可[调整缓存目录位置](./docs/命令行使用说明.md#2-训练文件转换)。BC 续训按当前配置选择数据，允许调整文件数。要转换指定目录下的全部 `.json.br` 文件，可运行 `./ffxiv_ccg.sh --action convert data/human/job/black_mage/raw`。
 
 BC 每轮训练后运行默认 Benchmark 中适用于当前职业的全部合成场景，按清单权重汇总 PPCD，保留最高分的权重为 `best.pt`。交叉熵仍用于训练并记录到 TensorBoard。算法、数据语义和训练参数以 YAML 为准，根目录 `.env` 管理本机配置。优化器由 `optimizer.yaml` 的 `optimizers.bc` 配置。
 

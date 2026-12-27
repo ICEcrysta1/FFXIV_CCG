@@ -68,7 +68,6 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         "cache_dir": cache_dir,
         "shard_size": shard_size,
         "max_workers": workers,
-        "max_shards": data["compiled_cache_max_shards"],
         "downtime_gap_seconds": downtime_gap,
     }
     if by_quota:

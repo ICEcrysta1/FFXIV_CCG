@@ -11,6 +11,7 @@ from ccg_config.versions import (
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.output import SKILL_STATE_FIELDS
 from ccg_contracts.policy import ModelConfig
+from ccg_contracts.repetition import RepetitionConfig
 from ccg_contracts.schema import (
     SceneWindowSchema,
     StateFeatureGroup,
@@ -120,7 +121,8 @@ def make_checkpoint(data_spec=None, config=None, *, model_state_dict=None) -> di
     vocab_size = None if embedding is None else int(embedding.shape[0])
     return {"model_config": asdict(config), "data_spec": asdict(spec),
             "input_contract": make_input_contract(spec, vocab_size=vocab_size).to_dict(),
-            "model_state_dict": {} if model_state_dict is None else model_state_dict}
+            "model_state_dict": {} if model_state_dict is None else model_state_dict,
+            "training_precision": "float32", "training_parameter_precision": "float32"}
 
 
 def write_small_checkpoint(
@@ -204,7 +206,9 @@ def write_small_checkpoint(
             "input_contract": input_contract.to_dict(),
             "model_config": asdict(config),
             "model_variant": "artzip",
-            "run_config": {},
+            "run_config": {"repetition": asdict(RepetitionConfig())},
+            "training_precision": "float32",
+            "training_parameter_precision": "float32",
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": {"sentinel": torch.tensor(1)},
             "scheduler_state_dict": {"sentinel": torch.tensor(2)},

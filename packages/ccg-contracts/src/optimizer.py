@@ -59,12 +59,11 @@ class OptimizerConfig:
 def parse_optimizer_settings(
     policy_config: Mapping[str, object],
     *,
-    legacy: Mapping[str, object],
     default_learning_rate: float,
     default_weight_decay: float,
     default_warmup_steps: int,
 ) -> dict[str, object]:
-    """读取 BC 优化器配置，支持单文件并拒绝重复定义。"""
+    """读取 optimizers.bc 中的优化器和学习率调度参数。"""
     optimizers = policy_config.get("optimizers", {})
     if not isinstance(optimizers, Mapping):
         raise TypeError("optimizers must be a mapping")
@@ -75,32 +74,20 @@ def parse_optimizer_settings(
             + ", ".join(sorted(str(key) for key in unknown_stages))
         )
     shared_fields = {"learning_rate", "weight_decay", "warmup_steps"}
-    if "bc" in optimizers:
-        values = optimizers["bc"]
-        if not isinstance(values, Mapping):
-            raise ValueError("optimizers.bc must be a mapping")
-        duplicate = set(legacy) & (shared_fields | {"optimizer"})
-        if duplicate:
-            raise ValueError(
-                "optimizers.bc conflicts with training optimizer settings: "
-                + ", ".join(sorted(duplicate))
-            )
-        algorithm_values = {key: value for key, value in values.items() if key not in shared_fields}
-        label = "optimizers.bc"
-    else:
-        values = legacy
-        algorithm_values = values.get("optimizer", {})
-        label = "training"
+    values = optimizers.get("bc", {})
+    if not isinstance(values, Mapping):
+        raise TypeError("optimizers.bc must be a mapping")
+    algorithm_values = {key: value for key, value in values.items() if key not in shared_fields}
     optimizer = OptimizerConfig.from_mapping(algorithm_values)
     learning_rate = parse_positive_number(
-        values.get("learning_rate", default_learning_rate), f"{label}.learning_rate"
+        values.get("learning_rate", default_learning_rate), "optimizers.bc.learning_rate"
     )
     weight_decay = parse_positive_number(
-        values.get("weight_decay", default_weight_decay), f"{label}.weight_decay", allow_zero=True,
+        values.get("weight_decay", default_weight_decay), "optimizers.bc.weight_decay", allow_zero=True,
     )
     warmup_steps = values.get("warmup_steps", default_warmup_steps)
     if isinstance(warmup_steps, bool) or not isinstance(warmup_steps, int) or warmup_steps < 0:
-        raise ValueError(f"{label}.warmup_steps must be an integer >= 0")
+        raise ValueError("optimizers.bc.warmup_steps must be an integer >= 0")
     return {
         "optimizer": optimizer,
         "learning_rate": learning_rate,
