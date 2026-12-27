@@ -327,7 +327,7 @@ def run_training(
             improves_best = best_benchmark_ppcd is None or benchmark_ppcd > best_benchmark_ppcd
             if improves_best:
                 best_benchmark_ppcd = benchmark_ppcd
-            epoch_name = f"epoch_{epoch:03d}.pt"
+            epoch_name = f"epoch_{epoch:03d}_ppcd_{benchmark_ppcd:.2f}.pt"
             best_names = ("best.pt",) if improves_best else ()
             if epoch == config.max_epochs:
                 # 末轮编号发布后不能继续优化，因此先保存 final 和更新后的 best。

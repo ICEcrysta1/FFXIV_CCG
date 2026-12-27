@@ -334,10 +334,10 @@ def test_run_training_orchestrates_checkpoint_saving(
     assert f"encoder_parameter_dtype={expected_parameter_dtype}" in model_log
     assert f"output_head_parameter_dtype={expected_parameter_dtype}" in model_log
     assert [entry[0].name for entry in calls["checkpoints"]] == [
-        "epoch_001.pt",
+        "epoch_001_ppcd_250.00.pt",
         "best.pt",
         "final.pt",
-        "epoch_002.pt",
+        "epoch_002_ppcd_200.00.pt",
     ]
     assert calls["checkpoints"][1][1:] == (1, 2.0, 250.0)
     assert calls["checkpoints"][3][1:] == (2, 1.0, 200.0)
@@ -424,7 +424,7 @@ def test_run_training_orchestrates_checkpoint_saving(
     assert [entry[0].name for entry in calls["checkpoints"]] == [
         "final.pt",
         *([] if has_matching_best else ["best.pt"]),
-        "epoch_002.pt",
+        "epoch_002_ppcd_260.00.pt",
     ]
 
 
@@ -540,9 +540,9 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
     assert writer.closed
     if failure_stage == "training_with_close":
         assert "close failed" in error.value.__notes__[0]
-    assert saved_names[:2] == ["epoch_001.pt", "best.pt"]
+    assert saved_names[:2] == ["epoch_001_ppcd_250.00.pt", "best.pt"]
     if failure_stage == "hparams":
-        assert saved_names[2:] == ["final.pt", "best.pt", "epoch_002.pt"]
+        assert saved_names[2:] == ["final.pt", "best.pt", "epoch_002_ppcd_260.00.pt"]
         assert len(writer.hparams) == 1
         assert writer.hparams[0][1]["训练/每轮/总损失"] == pytest.approx(1.0)
         assert writer.hparams[0][2]["global_step"] == 2
