@@ -77,6 +77,13 @@ def test_cuda_weight_transfer_oom_reloads_original_weights_on_cpu(tmp_path, monk
 
     monkeypatch.setattr(CausalPolicyModel, "to", exhaust_device_memory)
     backend = backends.load_backend(checkpoint)
+    move_batch = backends.move_batch
+
+    def move_to_cpu(inputs, device, *, non_blocking):
+        assert device == torch.device("cpu") and not non_blocking
+        return move_batch(inputs, device, non_blocking=non_blocking)
+
+    monkeypatch.setattr(backends, "move_batch", move_to_cpu)
 
     assert backend.input_device == torch.device("cpu")
     torch.testing.assert_close(backend.raw_logits(batch, spec.action_keys), expected, rtol=0, atol=0)

@@ -70,5 +70,5 @@ class _PolicyBackend:
             raise ValueError("action order differs from policy DataSpec")
         inputs = {name: batch[name] for name in MODEL_INPUT_NAMES if name in batch}
         with torch.inference_mode(), autocast_context(self.input_device, self.precision):
-            inputs = move_batch(inputs, self.input_device, non_blocking=True)
+            inputs = move_batch(inputs, self.input_device, non_blocking=self.input_device.type == "cuda")
             return self._model(inputs)["logits"]
