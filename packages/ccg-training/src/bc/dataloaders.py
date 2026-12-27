@@ -19,18 +19,18 @@ logger = logging.getLogger(__name__)
 
 
 def build_dataloader(
-    raw_paths: list[Path],
+    raw_paths: list[Path] | None,
     config: RunConfig,
     *,
     int_dtype,
     float_dtype,
     cache_dir: Path | None = None,
 ) -> tuple[DataLoader, TrainingDataset]:
-    if not raw_paths:
+    if raw_paths == []:
         raise ValueError("no raw JSON files found")
 
     train_paths = []
-    for source in map(Path, raw_paths):
+    for source in map(Path, raw_paths or ()):
         path = source.resolve()
         if is_validation_path(source.absolute()) or is_validation_path(path):
             raise ValueError(f"训练不能使用 VAL 对照数据：{source}")
@@ -38,7 +38,8 @@ def build_dataloader(
 
     action_space, skill_vocab = ActionSpace.from_job_tag_with_vocab(config.job_tag)
     dataset = TrainingDataset(
-        train_paths,
+        config.raw_data_dir if raw_paths is None else train_paths,
+        max_files=config.max_files,
         normalizer=Normalizer(),
         job_tag=config.job_tag,
         expected_action_space=action_space,
@@ -59,11 +60,12 @@ def build_dataloader(
         history_truncation_probability=config.history_truncation_probability,
         history_min_recent=config.history_min_recent,
     )
-    batch_sampler = WindowBatchSampler(dataset.supervision_windows(), batch_size=config.batch_size, seed=config.seed)
+    windows = dataset.supervision_windows()
+    batch_sampler = WindowBatchSampler(windows, batch_size=config.batch_size, seed=config.seed)
     loader = DataLoader(
         dataset, collate_fn=collator, batch_sampler=batch_sampler, **_dataloader_options(config),
     )
-    logger.info("训练文件: %d，样本: %d", len(train_paths), len(dataset))
+    logger.info("训练文件: %d，样本: %d", len(windows), len(dataset))
     return loader, dataset
 
 

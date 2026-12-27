@@ -13,7 +13,6 @@ from ccg_contracts.policy import (
     resolve_policy_model,
 )
 from ccg_contracts.tensorboard import resolve_tensorboard_root
-from ccg_data.cache.prepared_sources import load_training_sources
 from ccg_tensorboard import server as tensorboard_server
 from ccg_training.bc.config import load_run_config
 from ccg_training.bc.trainer import run_training
@@ -50,7 +49,6 @@ def run(args: argparse.Namespace, *, resume: bool) -> None:
     with tensorboard_server.training_monitor(config.tensorboard, event_root):
         result = run_training(
             config,
-            raw_paths=load_training_sources(config),
             output_dir=args.output_dir,
             max_epochs=args.epochs,
             batch_size=args.batch_size,

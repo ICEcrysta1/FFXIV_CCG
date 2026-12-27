@@ -7,6 +7,7 @@ from functools import cached_property
 from itertools import pairwise
 from pathlib import Path
 
+from ccg_config.versions import TRAINING_SAMPLE_SCHEMA_VERSION
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.context_fields import (
     HISTORY_BANK_FIELDS,
@@ -16,14 +17,17 @@ from ccg_contracts.context_fields import (
 )
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.backend import Dataset
+from ccg_runtime.data.file_inventory import FileInventory
 
 from .cache.compiled_cache import (
     DEFAULT_CACHE_MAX_SHARDS,
     DEFAULT_CACHE_SHARD_SIZE,
     CompiledCacheReader,
     CompiledShardCache,
+    cache_path_for_source,
     load_compiled_cache_for_source,
 )
+from .cache.source_selection import select_training_raw_path_groups
 from .encoding.history_window import (
     history_window_length,
     scene_window_end_times,
@@ -37,8 +41,9 @@ class TrainingDataset(Dataset):
 
     def __init__(
         self,
-        source_paths: list[Path],
+        source_paths: Path | list[Path],
         *,
+        max_files: int | None = None,
         expected_action_space: ActionSpace,
         normalizer: Normalizer,
         job_tag: str | None = None,
@@ -58,7 +63,6 @@ class TrainingDataset(Dataset):
         if cache_dir is None:
             raise ValueError("TrainingDataset requires a compiled cache directory")
 
-        self._source_paths = tuple(Path(source_path) for source_path in source_paths)
         self._int_dtype = int_dtype
         self._float_dtype = float_dtype
         self._normalizer = normalizer
@@ -82,11 +86,22 @@ class TrainingDataset(Dataset):
         self._compiled_cache_max_shards = int(compiled_cache_max_shards)
         self._cache_dir = Path(cache_dir).resolve()
         self._shard_cache = CompiledShardCache(self._compiled_cache_max_shards)
+        self._skill_vocab = skill_vocab
+        self._manifest_stamps = {}
+
+        if isinstance(source_paths, Path):
+            if job_tag is None:
+                raise ValueError("training job_tag is required for compiled cache loading")
+            selected = self._select_readers(source_paths, max_files, job_tag)
+            self._source_paths = tuple(selected)
+            readers = selected.values()
+        else:
+            self._source_paths = tuple(map(Path, source_paths))
+            readers = map(self._load_required_reader, self._source_paths)
 
         self._readers: list[CompiledCacheReader] = []
         reference_reader = None
-        for source_path in self._source_paths:
-            reader = self._load_required_reader(source_path)
+        for source_path, reader in zip(self._source_paths, readers, strict=True):
             if reference_reader is None:
                 reference_reader = reader
                 self._schema = reader.schema
@@ -184,43 +199,59 @@ class TrainingDataset(Dataset):
 
     def supervision_windows(self) -> tuple[tuple[range, ...], ...]:
         """每场独立规划监督窗口，存储分片不改变历史前缀和窗口边界。"""
+        inventory = FileInventory(self._cache_dir / ".training-windows.json", context={
+            "window_plan": 1,
+            "sample_schema": TRAINING_SAMPLE_SCHEMA_VERSION,
+            "context_capacity": self._context_capacity,
+            "history_reset_keep": self._history_reset_keep,
+            "max_history": self._max_history,
+        })
         groups = []
-        for shard in self.compiled_shard_indices():
-            reader_index, first = self._resolve_sample_ref(shard.start)
-            reader = self._readers[reader_index]
-            if first == 0:
-                groups.append([])
-            windows = groups[-1]
-            start = shard.start
+        for source, reader, offset in zip(self._source_paths, self._readers, self._sample_offsets[:-1], strict=True):
+            if not reader.num_samples:
+                continue
+            manifest = cache_path_for_source(self._cache_dir, source)
+            ends = inventory.check(
+                manifest, paths=(source, manifest, *reader.shard_paths),
+                validate=lambda reader=reader: (self._supervision_window_ends(reader), ()),
+                validate_cached=lambda value, count=reader.num_samples: _valid_window_ends(value, count),
+            )
+            if ends is None or FileInventory.snapshot((source, manifest)) != self._manifest_stamps[source]:
+                raise ValueError(f"规划训练窗口期间训练缓存发生变化：{source}")
+            groups.append(tuple(range(offset + a, offset + b) for a, b in pairwise((0, *ends))))
+        inventory.save()
+        return tuple(groups)
+
+    def _supervision_window_ends(self, reader: CompiledCacheReader) -> list[int]:
+        ends = []
+        for first in range(0, reader.num_samples, reader.shard_size):
+            stop = min(first + reader.shard_size, reader.num_samples)
             if first:
                 previous = self._prepare_sample(reader.sample(first - 1), reader, first - 1, targets=False)
                 current = self._prepare_sample(reader.sample(first), reader, first, previous, targets=False)
                 if _shares_prefix(previous, current):
-                    start = windows.pop().start
+                    ends.pop()
 
             if self._max_history is None and reader.has_aligned_history(first // reader.shard_size):
-                index = shard.start
-                while index < shard.stop:
-                    local = first + index - shard.start
-                    sample = self._prepare_sample(reader.sample(local), reader, local, targets=False)
+                index = first
+                while index < stop:
+                    sample = self._prepare_sample(reader.sample(index), reader, index, targets=False)
                     length = sample["history_length"]
                     visible = visible_scene_count(sample["_history_budget"], length)
                     capacity = (self._context_capacity - visible - 1) // 2
                     # 到下一次重置前，新增决策只占用一对状态和动作。
-                    index = min(shard.stop, index + capacity - length + 1)
-                    windows.append(range(start, index))
-                    start = index
+                    index = min(stop, index + capacity - length + 1)
+                    ends.append(index)
                 continue
 
             previous = None
-            for index, raw in enumerate(reader.samples(range(first, first + len(shard))), shard.start):
-                sample = self._prepare_sample(raw, reader, first + index - shard.start, previous, targets=False)
+            for index, raw in enumerate(reader.samples(range(first, stop)), first):
+                sample = self._prepare_sample(raw, reader, index, previous, targets=False)
                 if previous is not None and not _shares_prefix(previous, sample):
-                    windows.append(range(start, index))
-                    start = index
+                    ends.append(index)
                 previous = sample
-            windows.append(range(start, shard.stop))
-        return tuple(map(tuple, groups))
+            ends.append(stop)
+        return ends
 
     def __getstate__(self):
         """Windows worker 只传递 raw source 路径，避免 pickle 整份 cache payload。"""
@@ -234,7 +265,34 @@ class TrainingDataset(Dataset):
         self._shard_cache = CompiledShardCache(self._compiled_cache_max_shards)
         self._readers = [self._load_required_reader(source_path) for source_path in self._source_paths]
 
-    def _load_required_reader(self, source_path: Path) -> CompiledCacheReader:
+    def _select_readers(self, data_dir: Path, max_files: int | None, job_tag: str) -> dict[Path, CompiledCacheReader]:
+        groups = select_training_raw_path_groups(data_dir, max_files)
+        if not groups:
+            raise FileNotFoundError(f"没有训练 JSON：{data_dir}")
+
+        readers: dict[Path, CompiledCacheReader] = {}
+
+        def valid(source: Path) -> bool:
+            reader = self._load_reader(source)
+            if reader is None or reader.num_samples <= 0 or reader.job_tag != job_tag:
+                return False
+            readers[source] = reader
+            return True
+
+        missing = []
+        for group in groups:
+            available = len(group.select(valid))
+            if available < group.target_count:
+                missing.append(f"{group.directory_name}: {available}/{group.target_count}")
+        if missing:
+            raise FileNotFoundError(
+                "训练缓存缺失或已过期（" + ", ".join(missing) + "）；请先运行训练文件转换：./ffxiv_ccg.sh --action convert"
+            )
+        return readers
+
+    def _load_reader(self, source_path: Path) -> CompiledCacheReader | None:
+        manifest = cache_path_for_source(self._cache_dir, source_path)
+        stamp = FileInventory.snapshot((source_path, manifest))
         reader = load_compiled_cache_for_source(
             source_path,
             cache_dir=self._cache_dir,
@@ -243,9 +301,15 @@ class TrainingDataset(Dataset):
             normalizer=self._normalizer,
             shard_size=self._compiled_cache_shard_size,
             expected_action_space=self._expected_action_space,
+            expected_skill_vocab=self._skill_vocab,
             shard_cache=self._shard_cache,
         )
+        if reader is not None:
+            self._manifest_stamps[source_path] = stamp
+        return reader
 
+    def _load_required_reader(self, source_path: Path) -> CompiledCacheReader:
+        reader = self._load_reader(source_path)
         if reader is None:
             raise FileNotFoundError(
                 f"compiled cache not found or stale for raw source: {source_path}"
@@ -385,4 +449,11 @@ def _shares_prefix(previous, current):
         and current["history_bank_action_keys"][end] == previous["label_action_key"]
         and all(current[f.name].equal(previous[f.name]) for f in RAW_SCENE_FIELDS)
         and all(current[f"history_bank_{f.name}"][end].equal(previous[f"current_{f.name}"]) for f in STATE_BANK_FIELDS)
+    )
+
+
+def _valid_window_ends(value: object, count: int) -> bool:
+    return (
+        isinstance(value, list) and bool(value) and value[-1] == count
+        and all(type(end) is int and end > start for start, end in pairwise((0, *value)))
     )

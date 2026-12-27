@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 def run_training(
     config: RunConfig,
     *,
-    raw_paths: list[Path],
+    raw_paths: list[Path] | None = None,
     output_dir: Path | None = None,
     max_epochs: int | None = None,
     batch_size: int | None = None,
@@ -85,7 +85,7 @@ def run_training(
     if device_name == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA is required by TRAINING_DEVICE=cuda, but torch.cuda.is_available() is false")
     device = torch.device(device_name)
-    if not raw_paths:
+    if raw_paths == []:
         raise FileNotFoundError("no prepared raw JSON files supplied for training")
     model_variant = config.model_variant
     if not isinstance(model_variant, str) or not model_variant.strip():

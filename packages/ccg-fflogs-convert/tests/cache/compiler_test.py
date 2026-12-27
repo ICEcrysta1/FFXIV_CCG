@@ -15,7 +15,7 @@ from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
     load_compiled_cache_for_source,
 )
-from ccg_data.cache.prepared_sources import select_prepared_training_sources
+from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_fflogs_convert.cache import compiler, writer
 from ccg_fflogs_convert.cache.compiler import (
@@ -265,12 +265,18 @@ def test_raw_cache_compiler_only_writes_compiled_cache(
         int_dtype=torch.int32, float_dtype=torch.float32,
         cache_dir=cache_dir, shard_size=1, max_workers=1,
     ) == [raw_path]
-    assert select_prepared_training_sources(
+    action_space, skill_vocab = ActionSpace.from_job_tag_with_vocab("black_mage")
+    dataset = TrainingDataset(
         tmp_path / "raw",
         max_files=1, job_tag="black_mage",
+        expected_action_space=action_space, skill_vocab=skill_vocab,
+        normalizer=Normalizer(), context_capacity=256,
         int_dtype=torch.int32, float_dtype=torch.float32,
-        cache_dir=cache_dir, shard_size=1,
-    ) == [raw_path]
+        cache_dir=cache_dir, compiled_cache_shard_size=1,
+    )
+    assert dataset._source_paths == (raw_path,)
+    assert len(dataset) == 1
+    assert dataset[0]["label_action_key"] == "fire_iii"
     explicit_source = tmp_path / "raw" / "EX4" / "90-100" / "explicit.json.br"
     explicit_source.parent.mkdir(parents=True)
     explicit_source.touch()

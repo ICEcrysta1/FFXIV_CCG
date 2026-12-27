@@ -103,8 +103,9 @@ def test_dense_crop_keeps_the_supervised_suffix_across_shards(tmp_path, shard_si
 
     reader, = dataset._readers
     reader.sample(2)["current_state_skill_state"][0] += 1
-    windows, = dataset.supervision_windows()
-    assert windows == (range(3), range(3, 6))
+    boundary, end = dataset._supervision_window_ends(reader)
+    assert (boundary, end) == (3, 6)
+    windows = (range(boundary), range(boundary, end))
     collator = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0,
                                 history_min_recent=2)
     batch = collator(dataset.__getitems__(windows))

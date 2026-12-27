@@ -39,7 +39,6 @@ FFXIV_CCG/
 │   ├── ccg-data/tests/                               训练数据与输入编码测试
 │   │   ├── cache/
 │   │   │   ├── compiled_cache_test.py                缓存目录迁移、同名来源合批、清单损坏、历史数据及分片读取
-│   │   │   ├── prepared_sources_test.py              训练缓存的只读选择、补位与配额校验
 │   │   │   └── source_selection_test.py              副本分配、百分位区间均衡与候选排序
 │   │   ├── encoding/
 │   │   │   ├── context_encoding_test.py              绝对状态、时间重锚、场景裁剪与 FP32 精度
