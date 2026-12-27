@@ -1,9 +1,12 @@
-"""使用原生队列验证合法动作和战斗截止结算。"""
+"""通过正式 Benchmark 入口验证原生队列和战斗截止结算。"""
 
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
-from ccg_benchmark import rollout as benchmark
+from ccg_benchmark import evaluation
+from ccg_benchmark.rollout import OpeningRecovery
+from ccg_benchmark.suite import BenchmarkCase, BenchmarkCategory, BenchmarkSuite
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.output import ACTION_LEGAL_MASK_KEY
 from ccg_contracts.scene import (
@@ -17,18 +20,37 @@ from ccg_runtime.engine.backend import InProcessEngine
 @pytest.fixture
 def policy(monkeypatch):
     class Inputs:
-        def __init__(self, _policy, _scene):
+        def __init__(self):
             self.history_cursor = 0
 
         def build(self, canonical):
             assert canonical["history_start"] == self.history_cursor
             self.history_cursor = canonical["history_cursor"]
-            return {"history_cursor": canonical["history_cursor"]}, torch.tensor(
-                [canonical[ACTION_LEGAL_MASK_KEY]], dtype=torch.bool,
-            )
+            return {"history_cursor": canonical["history_cursor"]}
 
-    monkeypatch.setattr(benchmark, "BenchmarkInputs", Inputs)
-    monkeypatch.setattr(benchmark, "BenchmarkBatchEncoder", lambda _policy: SimpleNamespace(encode=lambda rows: rows[0]))
+    class Encoder:
+        def __init__(self, _policy):
+            pass
+
+        def new_scene(self, _scene):
+            return Inputs()
+
+        def legal_actions(self, canonical):
+            return canonical[ACTION_LEGAL_MASK_KEY]
+
+        def encode(self, rows):
+            return rows[0]
+
+    @contextmanager
+    def checked_engine(job_tag, *, capacity):
+        with InProcessEngine(job_tag, capacity=capacity) as engine:
+            try:
+                yield engine
+            finally:
+                assert engine.active_count == 0
+
+    monkeypatch.setattr(evaluation, "BenchmarkBatchEncoder", Encoder)
+    monkeypatch.setattr(evaluation, "InProcessEngine", checked_engine)
     action_space, _ = ActionSpace.from_job_tag_with_vocab("black_mage")
     action_keys = action_space.action_keys
     scores = torch.zeros((1, len(action_keys)))
@@ -36,46 +58,41 @@ def policy(monkeypatch):
     scores[0, action_keys.index("high_thunder")] = 3
     scores[0, action_keys.index("fire_iii")] = 2
     scores[0, action_keys.index("ogcd_wait")] = 1
-    return SimpleNamespace(data_spec=action_space, new_trajectory=object, raw_logits=lambda _batch, **_kwargs: scores)
+    spec = SimpleNamespace(job_tag="black_mage", action_keys=action_keys, action_is_gcd=action_space.action_is_gcd)
+    return SimpleNamespace(data_spec=spec, new_trajectory=object, raw_logits=lambda _batch, **_kwargs: scores)
+
+
+def _run_case(policy, duration, *, scene=None, opening=(), prepull=0.0):
+    case = BenchmarkCase("case", duration, 2.5, scene or {}, opening, prepull)
+    suite = BenchmarkSuite(1, (BenchmarkCategory("test", "单场", 1, (case,)),))
+    return evaluation.evaluate(policy, suite, batch_size=1).categories[0].cases[0]
 
 
 @pytest.mark.parametrize("duration, potency", [(2.99, 0.0), (3.0, 290.0), (6.54, 440.0), (6.55, 500.0)])
 def test_rollout_counts_direct_and_dot_potency_at_the_cutoff(policy, duration, potency):
-    with InProcessEngine("black_mage", capacity=1) as engine:
-        result = benchmark.rollout(
-            policy, engine, duration_seconds=duration, base_gcd_seconds=2.5, scene_context={},
-        )
-        assert result.total_potency == pytest.approx(potency)
-        assert result.opening_recovery is None
-        assert engine.active_count == 0
+    result = _run_case(policy, duration)
+    assert result.total_potency == pytest.approx(potency)
+    assert result.ppcd == pytest.approx(potency / duration * 2.5)
+    assert result.opening_recovery is None
 
 
 def test_rollout_with_no_legal_action_ends_before_next_event(policy):
-    policy.raw_logits = lambda _batch: pytest.fail("没有合法动作时不应调用模型")
+    policy.raw_logits = lambda *_args, **_kwargs: pytest.fail("没有合法动作时不应调用模型")
     scene = {TARGETABLE_WINDOW_CONTEXT_KEY: {
         "feature_keys": TARGETABLE_WINDOW_FEATURE_KEYS,
         "tokens": [[0.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0]],
     }}
-    with InProcessEngine("black_mage", capacity=1) as engine:
-        result = benchmark.rollout(
-            policy, engine, duration_seconds=2.0, base_gcd_seconds=2.5, scene_context=scene,
-        )
-        assert result.total_potency == 0.0
-        assert result.opening_recovery is None
-        assert engine.active_count == 0
+    result = _run_case(policy, 2.0, scene=scene)
+    assert result.total_potency == 0.0
+    assert result.opening_recovery is None
 
 
 @pytest.mark.parametrize("prepull, potency", [(3.0, 290.0), (3.5, 0.0)])
 def test_rollout_preserves_native_prepull_and_scores_only_from_zero(policy, prepull, potency):
-    policy.raw_logits = lambda _batch: pytest.fail("截止前没有模型决策")
-    with InProcessEngine("black_mage", capacity=1) as engine:
-        result = benchmark.rollout(
-            policy, engine, duration_seconds=0.01, base_gcd_seconds=2.5, scene_context={},
-            opening_actions=("blizzard_iii",), prepull_seconds=prepull,
-        )
-        assert result.total_potency == pytest.approx(potency)
-        assert result.opening_recovery == benchmark.OpeningRecovery(0.01, 10000, 0, ())
-        assert engine.active_count == 0
+    policy.raw_logits = lambda *_args, **_kwargs: pytest.fail("截止前没有模型决策")
+    result = _run_case(policy, 0.01, opening=("blizzard_iii",), prepull=prepull)
+    assert result.total_potency == pytest.approx(potency)
+    assert result.opening_recovery == OpeningRecovery(0.01, 10000, 0, ())
 
 
 def test_rollout_hands_off_after_opening_and_records_settled_model_actions(policy):
@@ -87,22 +104,17 @@ def test_rollout_hands_off_after_opening_and_records_settled_model_actions(polic
         return forward(batch, **kwargs)
 
     policy.raw_logits = raw_logits
-    with InProcessEngine("black_mage", capacity=1) as engine:
-        result = benchmark.rollout(
-            policy, engine, duration_seconds=14.0, base_gcd_seconds=2.5, scene_context={},
-            opening_actions=("fire_iii", "high_thunder", "fire_iv"), prepull_seconds=3.0,
-        )
-        recovery = result.opening_recovery
-        assert recovery is not None
-        assert min(cursors) == 3
-        assert recovery.timestamp >= 5.0
-        assert recovery.mp == 6400
-        assert recovery.astral_soul == 1
-        assert recovery.actions and all(action.timestamp >= recovery.timestamp for action in recovery.actions)
-        assert all(action.action != "ogcd_wait" for action in recovery.actions)
-        assert recovery.actions[0].preferred_action == "high_thunder"
-        assert not recovery.actions[0].preferred_is_legal
-        assert engine.active_count == 0
+    result = _run_case(policy, 14.0, opening=("fire_iii", "high_thunder", "fire_iv"), prepull=3.0)
+    recovery = result.opening_recovery
+    assert recovery is not None
+    assert min(cursors) == 3
+    assert recovery.timestamp >= 5.0
+    assert recovery.mp == 6400
+    assert recovery.astral_soul == 1
+    assert recovery.actions and all(action.timestamp >= recovery.timestamp for action in recovery.actions)
+    assert all(action.action != "ogcd_wait" for action in recovery.actions)
+    assert recovery.actions[0].preferred_action == "high_thunder"
+    assert not recovery.actions[0].preferred_is_legal
 
 
 @pytest.mark.parametrize("action, message", [
@@ -110,11 +122,6 @@ def test_rollout_hands_off_after_opening_and_records_settled_model_actions(polic
     ("fire_iv", "was not executed"),
 ])
 def test_rollout_rejects_unfinished_opening_and_releases_queue(policy, action, message):
-    policy.raw_logits = lambda _batch: pytest.fail("序列未完成时不得调用模型")
-    with InProcessEngine("black_mage", capacity=1) as engine:
-        with pytest.raises(RuntimeError, match=message):
-            benchmark.rollout(
-                policy, engine, duration_seconds=1.0, base_gcd_seconds=2.5, scene_context={},
-                opening_actions=(action,),
-            )
-        assert engine.active_count == 0
+    policy.raw_logits = lambda *_args, **_kwargs: pytest.fail("序列未完成时不得调用模型")
+    with pytest.raises(RuntimeError, match=message):
+        _run_case(policy, 1.0, opening=(action,))

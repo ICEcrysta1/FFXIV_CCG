@@ -337,7 +337,7 @@ def _compile_raw_source_worker(
         for start in range(0, reader.num_samples, shard_size):
             yield sample_builder.build_batch(reader, start, min(start + shard_size, reader.num_samples))
 
-    write_compiled_cache_stream(
+    compiled = write_compiled_cache_stream(
         cache_path_for_source(cache_dir, source_path),
         source_path,
         source_stamp=source_stamp,
@@ -350,8 +350,7 @@ def _compile_raw_source_worker(
         shard_size=shard_size,
         history_bank=history_bank,
     )
-    shard_count = (reader.num_samples + shard_size - 1) // shard_size
-    return reader.num_samples, shard_count
+    return compiled.num_samples, len(compiled.shard_paths)
 
 
 def _log_compile_failure(source_path: Path, exc: Exception) -> None:

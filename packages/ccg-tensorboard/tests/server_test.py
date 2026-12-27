@@ -9,6 +9,7 @@ import pytest
 from ccg_config.json import write_json
 from ccg_config.yaml import write_yaml
 from ccg_contracts import policy as policy_config
+from ccg_contracts.tensorboard import TensorBoardConfig
 from ccg_tensorboard import server as tensorboard_server
 
 
@@ -97,6 +98,21 @@ def test_server_does_not_import_training_package(monkeypatch, tmp_path):
     assert server.start(config=config, if_enabled=True) == 0
 
 
+def test_explicit_logdir_works_without_a_model_configuration(monkeypatch, tmp_path):
+    log_dir = tmp_path / "events"
+    monkeypatch.setattr(
+        tensorboard_server, "resolve_policy_model",
+        lambda *_args: pytest.fail("已指定事件目录，无需读取模型 YAML"),
+    )
+    monkeypatch.setattr(tensorboard_server, "resolve_tensorboard_port", lambda: 6017)
+    foreground = Mock(return_value=0)
+    monkeypatch.setattr(tensorboard_server.subprocess, "call", foreground)
+
+    assert tensorboard_server.start(logdir=log_dir) == 0
+    assert log_dir.is_dir()
+    assert foreground.call_args.args[0][4] == str(log_dir)
+
+
 def test_background_server_waits_for_readiness(monkeypatch, tmp_path):
     monkeypatch.setattr("ccg_config.project.PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(
@@ -131,7 +147,7 @@ def test_background_server_waits_for_readiness(monkeypatch, tmp_path):
 
 
 def test_training_monitor_closes_worker_pipe_and_reaps_on_error(monkeypatch, tmp_path):
-    monkeypatch.setattr(tensorboard_server, "_settings", lambda **_kw: (6017, tmp_path))
+    monkeypatch.setattr(tensorboard_server, "resolve_tensorboard_port", lambda: 6017)
     monkeypatch.setattr(tensorboard_server, "_check_existing_service", lambda *_args: False)
     monkeypatch.setattr(tensorboard_server, "_is_ready", lambda _port: True)
     monkeypatch.setattr(tensorboard_server, "_record_path", lambda _port: tmp_path / "service.json")
@@ -141,7 +157,9 @@ def test_training_monitor_closes_worker_pipe_and_reaps_on_error(monkeypatch, tmp
     popen = Mock(return_value=process)
     monkeypatch.setattr(tensorboard_server.subprocess, "Popen", popen)
 
-    with pytest.raises(RuntimeError, match="training failed"), tensorboard_server.training_monitor():
+    with pytest.raises(RuntimeError, match="training failed"), tensorboard_server.training_monitor(
+        TensorBoardConfig(enabled=True), tmp_path,
+    ):
         assert popen.call_args.args[0] == [
             tensorboard_server.sys.executable, "-m", "ccg_tensorboard.server",
             "--port", "6017", "--logdir", str(tmp_path),
@@ -222,9 +240,11 @@ def test_owned_worker_closes_tensorboard_when_parent_exits(monkeypatch, tmp_path
     assert not record.exists()
 
 
-def test_training_cannot_stop_an_existing_service(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(tensorboard_server, "_settings", lambda **_kw: (6017, tmp_path))
+def test_training_reuses_existing_service_without_owning_it(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(tensorboard_server, "resolve_tensorboard_port", lambda: 6017)
     monkeypatch.setattr(tensorboard_server, "_check_existing_service", lambda *_args: True)
     monkeypatch.setattr(tensorboard_server, "_stop", lambda *_args: pytest.fail("不能关闭其他入口的进程"))
-    with tensorboard_server.training_monitor():
-        assert "训练仍会继续" in capsys.readouterr().err
+    monkeypatch.setattr(tensorboard_server.subprocess, "Popen", lambda *_args, **_kwargs: pytest.fail("应复用同目录服务"))
+    monkeypatch.setattr(tensorboard_server.webbrowser, "open", lambda _url: True)
+    with tensorboard_server.training_monitor(TensorBoardConfig(enabled=True), tmp_path):
+        assert "已在 http://127.0.0.1:6017 运行" in capsys.readouterr().out

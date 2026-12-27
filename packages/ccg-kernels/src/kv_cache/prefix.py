@@ -11,14 +11,6 @@ from ..causal.encoder import run_causal_layer
 from ..cuda_graph.kv_cache import SuffixGraph
 
 
-@dataclass(eq=False)
-class KVCacheSlot:
-    """轨迹独占的缓存行。相邻决策仍在同一批次时，直接复用整批存储。"""
-
-    batch: TransformerKVCache | None = None
-    row: int = 0
-
-
 @dataclass
 class TransformerKVCache:
     """每行只保留稳定的场景和历史，不缓存当前请求状态。"""
@@ -31,30 +23,31 @@ class TransformerKVCache:
     graph: SuffixGraph | None = None
 
     @classmethod
-    def from_slots(cls, slots: list[KVCacheSlot]) -> TransformerKVCache | None:
-        """按本次请求的轨迹顺序取行，只有成员变动时才重新拼接。"""
-        previous = next((slot.batch for slot in slots if slot.batch is not None), None)
+    def from_rows(cls, rows: list[tuple[TransformerKVCache, int] | None]) -> TransformerKVCache | None:
+        """按请求顺序取缓存行，未缓存的行留空。"""
+        previous = next((row[0] for row in rows if row is not None), None)
         if previous is None:
             return None
         indices = None
-        if all(slot.batch is previous for slot in slots):
-            if previous.prefix_valid.shape[0] == len(slots) and all(slot.row == i for i, slot in enumerate(slots)):
+        if all(row is not None and row[0] is previous for row in rows):
+            if previous.prefix_valid.shape[0] == len(rows) and all(row[1] == i for i, row in enumerate(rows)):
                 return previous
             # 一批轨迹中有成员结束或重排时，每层只需一次整批选行。
-            indices = torch.tensor([slot.row for slot in slots], device=previous.prefix_valid.device)
-        width = max(slot.batch.prefix_valid.shape[1] for slot in slots if slot.batch is not None)
+            indices = torch.tensor([row[1] for row in rows], device=previous.prefix_valid.device)
+        width = max(row[0].prefix_valid.shape[1] for row in rows if row is not None)
 
         def gather(get, axis=1):
             template = get(previous)
             if indices is not None:
                 return template.index_select(0, indices)
             shape = list(template.shape)
-            shape[0], shape[axis] = len(slots), width
+            shape[0], shape[axis] = len(rows), width
             merged = template.new_zeros(shape)
-            for i, slot in enumerate(slots):
-                if slot.batch is not None:
-                    source = get(slot.batch)
-                    merged.narrow(axis, 0, source.shape[axis])[i].copy_(source[slot.row])
+            for i, row in enumerate(rows):
+                if row is not None:
+                    cache, source_row = row
+                    source = get(cache)
+                    merged.narrow(axis, 0, source.shape[axis])[i].copy_(source[source_row])
             return merged
 
         def layers(name):
@@ -67,7 +60,7 @@ class TransformerKVCache:
             gather(lambda cache: cache.prefix_valid),
             gather(lambda cache: cache.prefix_position_ids),
             layers("key_cache"), layers("value_cache"),
-            graph if graph is not None and graph.tokens.shape[0] >= len(slots) else None,
+            graph if graph is not None and graph.tokens.shape[0] >= len(rows) else None,
         )
 
     def reusable_lengths(self, tokens, valid, positions):

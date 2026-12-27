@@ -94,6 +94,7 @@ def test_training_excludes_validation_logs_from_recursive_discovery(tmp_path, in
         path.touch()
 
     assert _selected_paths(tmp_path / input_root) == [training]
+    assert [group.directory_name for group in select_training_raw_path_groups(tmp_path / input_root)] == ["FRU/90-100"]
     assert validation in find_dataset_json_files(tmp_path / input_root)
     with pytest.raises(ValueError, match="不能指向验证目录"):
         select_training_raw_path_groups(validation.parent)
@@ -126,7 +127,7 @@ def test_max_files_balances_buckets_and_keeps_fallback_within_bucket(tmp_path):
     assert all({path.parent.name for path in group.candidates} == {group.directory_name.split("/")[-1]} for group in groups)
 
 
-@pytest.mark.parametrize("input_root", ["raw", "raw/FRU"])
+@pytest.mark.parametrize("input_root", [".", "raw", "raw/FRU"])
 def test_encounter_root_and_stage_root_balance_the_same_buckets(tmp_path, input_root):
     stage_root = tmp_path / "raw"
     for bucket, count in (("90-100", 100), ("00-10", 10)):

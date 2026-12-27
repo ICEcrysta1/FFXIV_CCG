@@ -158,15 +158,16 @@ def _restore_best_benchmark(
     evaluate_best: Callable[[Mapping[str, object]], float],
 ) -> float:
     """用当前 Benchmark 比较续训权重和同目录已有的最佳权重。"""
-    def score_checkpoint(candidate: Mapping[str, object], evaluate: Callable[[], float]) -> tuple[float, bool]:
+    def saved_score(candidate: Mapping[str, object]) -> float | None:
         if candidate.get("benchmark_suite_fingerprint") == suite_fingerprint:
-            existing = _benchmark_score(candidate.get("benchmark_ppcd"))
-            if existing is not None:
-                return existing, False
+            return _benchmark_score(candidate.get("benchmark_ppcd"))
+        return None
+
+    def evaluate_score(evaluate: Callable[[], float]) -> float:
         score = _benchmark_score(evaluate())
         if score is None:
             raise ValueError("benchmark_ppcd must be finite and non-negative")
-        return score, True
+        return score
 
     def publish(candidate: Mapping[str, object], score: float) -> None:
         payload = dict(candidate)
@@ -174,38 +175,61 @@ def _restore_best_benchmark(
         payload.update(benchmark_ppcd=score, benchmark_suite_fingerprint=suite_fingerprint)
         write_pt(best_path, payload)
 
-    resume_score, resume_evaluated = score_checkpoint(checkpoint, evaluate_resume)
     resume_file = Path(resume_path).resolve()
     same_output_directory = resume_file.parent == best_path.parent.resolve()
+    resume_score = saved_score(checkpoint)
     if same_output_directory and resume_file == best_path.resolve():
-        if resume_evaluated:
+        if resume_score is None:
+            resume_score = evaluate_score(evaluate_resume)
             publish(checkpoint, resume_score)
         return resume_score
 
+    incumbent = None
     if same_output_directory and best_path.is_file():
         try:
-            best = safe_torch_load(best_path, mmap=True)
+            incumbent = safe_torch_load(best_path, mmap=True)
         except (EOFError, OSError, RuntimeError, TypeError, ValueError, pickle.UnpicklingError):
-            best = None
-        if isinstance(best, Mapping):
-            fields = (
-                "model_config", "data_spec", "input_contract", "model_variant",
-                "training_supervision", "training_precision", "training_parameter_precision",
-            )
-            weights, resume_weights = best.get("model_state_dict"), checkpoint.get("model_state_dict")
-            if (
-                all(best.get(field) == checkpoint.get(field) for field in fields)
-                and isinstance(weights, Mapping) and isinstance(resume_weights, Mapping)
-                and weights and weights.keys() == resume_weights.keys()
-                and all(isinstance(tensor, torch.Tensor) and tensor.shape == resume_weights[key].shape
-                        for key, tensor in weights.items())
-            ):
-                best_score, best_evaluated = score_checkpoint(best, lambda: evaluate_best(best))
-                if best_score >= resume_score:
-                    if best_evaluated:
-                        publish(best, best_score)
-                    return best_score
+            pass
 
+    fields = (
+        "model_config", "data_spec", "input_contract", "model_variant",
+        "training_supervision", "training_precision", "training_parameter_precision",
+    )
+    weights = incumbent.get("model_state_dict") if isinstance(incumbent, Mapping) else None
+    resume_weights = checkpoint.get("model_state_dict")
+    compatible = (
+        isinstance(incumbent, Mapping)
+        and all(incumbent.get(field) == checkpoint.get(field) for field in fields)
+        and isinstance(weights, Mapping) and isinstance(resume_weights, Mapping)
+        and bool(weights) and weights.keys() == resume_weights.keys()
+        and all(isinstance(tensor, torch.Tensor) and tensor.shape == resume_weights[key].shape
+                for key, tensor in weights.items())
+    )
+    best_score = saved_score(incumbent) if compatible else None
+
+    # 同轮的编号文件和 best.pt 可持有完全相同的策略权重。
+    same_weights = (
+        compatible and (resume_score is None or best_score is None)
+        and incumbent.get("epoch") == checkpoint.get("epoch")
+        and all(
+            tensor.dtype == resume_weights[key].dtype
+            and tensor.layout == resume_weights[key].layout == torch.strided
+            and torch.equal(tensor, resume_weights[key])
+            for key, tensor in weights.items()
+        )
+    )
+    if same_weights and best_score is not None:
+        return best_score
+    if resume_score is None:
+        resume_score = evaluate_score(evaluate_resume)
+    if compatible:
+        best_evaluated = best_score is None
+        if best_evaluated:
+            best_score = resume_score if same_weights else evaluate_score(lambda: evaluate_best(incumbent))
+        if best_score >= resume_score:
+            if best_evaluated:
+                publish(incumbent, best_score)
+            return best_score
     publish(checkpoint, resume_score)
     return resume_score
 

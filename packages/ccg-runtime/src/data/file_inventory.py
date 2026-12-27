@@ -48,7 +48,7 @@ class FileInventory:
 
     @staticmethod
     def snapshot(paths: Iterable[Path]) -> dict[str, list[int] | None]:
-        """供转换发布和回放复用检查文件是否变化。"""
+        """记录文件状态，供转换发布前核对源文件。"""
         return {os.path.abspath(path): _stamp(Path(path)) for path in paths}
 
     def check(

@@ -480,7 +480,7 @@ def test_valid_cache_does_not_start_engine(tmp_path, monkeypatch):
 
     source = tmp_path / "fight.json.br"
     monkeypatch.setattr(inventory, "load_compiled_cache_for_source", lambda *_args, **_kwargs:
-                        SimpleNamespace(num_samples=3, job_tag="black_mage", shard_paths=()))
+                        SimpleNamespace(num_samples=3, job_tag="black_mage", shard_paths=(), validate_shards=lambda: None))
 
     def unexpected_engine(*_args, **_kwargs):
         pytest.fail("有效缓存不应启动引擎")
@@ -702,11 +702,14 @@ def test_scene_execution_view_survives_real_compiled_cache_roundtrip(tmp_path, m
     assert precompile_raw_training_caches([source], job_tag="black_mage", max_workers=1, **cache_args) == [source]
     reader = load_compiled_cache_for_source(source, **cache_args)
     assert reader is not None
-    cs_backend.init(initial_timestamp=0.0, max_history=None, actual_base_gcd=reader.base_gcd)
-    assert reader.base_gcd == 2.435125
-    assert reader.step_metadata(1)["time_offset"] == 599.9
-    assert reader.step_metadata(2)["time_offset"] == 600.004
-    values, types = reader.scene_tokens(0, float_dtype=torch.float64, int_dtype=torch.int32)
+    timeline = safe_torch_load(cache_path_for_source(cache_args["cache_dir"], source))["timeline"]
+    cs_backend.init(initial_timestamp=0.0, max_history=None, actual_base_gcd=timeline["base_gcd"])
+    assert timeline["base_gcd"] == 2.435125
+    assert reader.sample(1)["metadata"]["time_offset"] == 599.9
+    assert reader.sample(2)["metadata"]["time_offset"] == 600.004
+    first_sample = reader.sample(0)
+    values, types = timeline["scene"], first_sample["scene_types"]
+    assert values.dtype == torch.float64 and values.float().equal(first_sample["scene_vectors"])
     restored = SceneFactScheduler({
         window.context_key: {
             "feature_keys": list(window.feature_keys),
@@ -780,6 +783,39 @@ def test_conversion_quota_rejects_stale_config_before_counting_cached_sources(sc
         root, max_files=1, job_tag="black_mage", int_dtype=torch.int32,
         float_dtype=torch.float32, cache_dir=cache_dir, shard_size=768,
     ) == [current]
+
+
+def test_conversion_rebuilds_corrupt_shard_after_inventory_hit(scene_cache, monkeypatch):
+    _, cache_dir, create = scene_cache
+    source = create("FRU/90-100/corrupt-shard.json.br")
+    manifest = cache_path_for_source(cache_dir, source)
+    payload = safe_torch_load(manifest)
+    payload["config_dependencies"] = {"movement": {"speed": 0.5}}
+    write_pt(manifest, payload)
+    shard = manifest.parent / payload["shard_files"][0]
+    valid_bytes = shard.read_bytes()
+    monkeypatch.setattr(compiler, "build_conversion_config_dependencies", lambda *_a, **_kw: payload["config_dependencies"])
+    compiled = []
+
+    def repair(path, **_kwargs):
+        compiled.append(path)
+        shard.write_bytes(valid_bytes)
+        return 1, 1
+
+    monkeypatch.setattr(compiler, "_compile_raw_source_worker", repair)
+    args = {
+        "job_tag": "black_mage", "normalizer": Normalizer(), "cache_dir": cache_dir, "shard_size": 768,
+        "int_dtype": torch.int32, "float_dtype": torch.float32,
+        "engine": SimpleNamespace(job_tag="black_mage", capacity=1),
+    }
+    assert precompile_raw_training_caches([source], **args) == [source]
+    assert compiled == []
+
+    shard.write_bytes(b"broken shard")
+    assert precompile_raw_training_caches([source], **args) == [source]
+    assert compiled == [source]
+    assert precompile_raw_training_caches([source], **args) == [source]
+    assert compiled == [source]
 
 
 def test_conversion_rebuilds_legacy_and_changed_maps_but_reuses_comment_changes(scene_cache, tmp_path, monkeypatch):

@@ -110,9 +110,9 @@ FFXIV_CCG/
 │   ├── src/
 │   │   ├── cases/                                    YAML 记录测试目录、用途和权重，各目录内保存 JSON 场景
 │   │   ├── suite.py                                  读取清单、时间窗口和基础 GCD
-│   │   ├── inputs.py                                 将场景与引擎观测编码成模型张量
-│   │   ├── rollout.py                                在原生状态机逐步执行合法 Top-1 动作并统计已结算威力
-│   │   └── evaluation.py                             计算每场 PPCD 与类别加权综合分
+│   │   ├── inputs.py                                 共享模型输入契约，按场景维护增量历史并合批编码
+│   │   ├── rollout.py                                推进单场原生队列并统计已结算威力与 PPCD
+│   │   └── evaluation.py                             统一调度场景、合批选择合法动作并汇总综合分
 │   └── tests/                                        张量输入、场景执行和权重汇总
 ├── packages/ccg-runtime/                             数据处理、训练和分析共享的运行工具
 │   ├── pyproject.toml                                声明配置、契约和原生引擎依赖

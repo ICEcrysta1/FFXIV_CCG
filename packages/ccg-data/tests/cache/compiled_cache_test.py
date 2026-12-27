@@ -302,7 +302,7 @@ def test_corrupt_history_bank_manifest_falls_back_to_recompile(
 
 @pytest.mark.parametrize("scene_case", ["empty", "missing_values", "missing_types"])
 def test_compiled_scene_reader_keeps_empty_scenes_and_rejects_missing_fields(tmp_path, scene_case):
-    """空场景保留宽度和请求 dtype；缺字段必须在读取 shard 时拒绝。"""
+    """空场景保留列宽与原始精度；缺字段必须在读取 shard 时拒绝。"""
 
     source_path = make_demo_pt(tmp_path, ["fire_iii"], fight_id="scene_reader_boundary")
     dataset = make_dataset([source_path])
@@ -317,15 +317,16 @@ def test_compiled_scene_reader_keeps_empty_scenes_and_rejects_missing_fields(tmp
     write_pt(shard_path, payload)
 
     if scene_case == "empty":
-        values, types = reader.scene_tokens(0, float_dtype=torch.float16, int_dtype=torch.int64)
+        sample = reader.sample(0)
+        values, types = sample["scene_vectors"], sample["scene_types"]
         assert values.shape == (0, dataset.scene_dim)
         assert types.shape == (0,)
-        assert values.dtype == torch.float16
-        assert types.dtype == torch.int64
+        assert values.dtype == torch.float32
+        assert types.dtype == torch.int32
     else:
         message = "scene_vectors must be raw finite FP32 values" if scene_case == "missing_values" else "scene_types shape or dtype mismatch"
         with pytest.raises(ValueError, match=message):
-            reader.scene_tokens(0, float_dtype=torch.float16, int_dtype=torch.int64)
+            reader.sample(0)
 
 
 def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatch):

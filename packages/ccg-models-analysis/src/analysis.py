@@ -56,6 +56,7 @@ def generate_analysis(
     checkpoint_path = checkpoint or resolve_policy_checkpoint_path(resolve_policy_output_dir(raw_config))
     runtime = load_model_analysis_context(
         checkpoint_path=checkpoint_path,
+        job_tag=job_tag,
         model_variant=model_variant,
         source_path=raw_json,
         cache_dir=resolve_policy_cache_dir(job_tag),

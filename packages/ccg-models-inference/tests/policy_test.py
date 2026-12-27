@@ -32,7 +32,7 @@ def test_shared_model_reuses_live_weights_and_skips_training_auxiliaries(tmp_pat
     write_pt(checkpoint, payload)
     saved = ModelCheckpoint.from_mapping(payload)
     repetition = RepetitionConfig(mode="blacklist", skills=(spec.action_keys[0],), penalty=3.0)
-    model = saved.load_model(parameter_dtype=torch.float32, repetition=repetition).to(device=device)
+    model, _ = saved.load_model(device=device, precision="float32", repetition=repetition)
     model.mtp = MultiTokenPrediction(saved.config, depth=1).to(device=device)
     model.mtp.register_forward_pre_hook(lambda *_args: pytest.fail("张量推理不得执行训练 MTP"))
     model.train()
@@ -106,27 +106,27 @@ def test_trajectory_slots_follow_rows_through_reordering_replacement_and_reset(t
     batch["history_state_vectors"][1].add_(0.25)
 
     torch.testing.assert_close(policy.raw_logits(batch, trajectories=(first, second)), policy.raw_logits(batch))
-    original = first._slot.batch
-    assert second._slot.batch is original
-    assert (first._slot.row, second._slot.row) == (0, 1)
+    original = first._cache
+    assert second._cache is original
+    assert (first._row, second._row) == (0, 1)
 
     reversed_batch = {name: batch[name].flip(0) for name in MODEL_INPUT_NAMES}
     reversed_batch["current_state_vectors"].add_(0.125)
     torch.testing.assert_close(
         policy.raw_logits(reversed_batch, trajectories=(second, first)), policy.raw_logits(reversed_batch),
     )
-    assert (first._slot.row, second._slot.row) == (1, 0)
-    first_cache = first._slot.batch
+    assert (first._row, second._row) == (1, 0)
+    first_cache = first._cache
 
     torch.testing.assert_close(
         policy.raw_logits(reversed_batch, trajectories=(second, replacement)), policy.raw_logits(reversed_batch),
     )
-    assert first._slot.batch is first_cache
-    assert second._slot.batch is replacement._slot.batch
+    assert first._cache is first_cache
+    assert second._cache is replacement._cache
     reset = make_batch(spec, history_length=0, scene_length=1)
     torch.testing.assert_close(policy.raw_logits(reset, trajectories=(second,)), policy.raw_logits(reset))
-    assert first._slot.batch is first_cache
-    assert second._slot.batch is not replacement._slot.batch
+    assert first._cache is first_cache
+    assert second._cache is not replacement._cache
 
     with pytest.raises(ValueError, match="distinct"):
         policy.raw_logits(batch, trajectories=(first, first))
@@ -139,7 +139,7 @@ def test_borrowed_weight_update_invalidates_trajectory_cache(tmp_path):
     checkpoint = tmp_path / "model.pt"
     spec, contract = write_small_checkpoint(checkpoint)
     saved = ModelCheckpoint.from_mapping(safe_torch_load(checkpoint))
-    model = saved.load_model(parameter_dtype=torch.float32)
+    model, _ = saved.load_model(device=torch.device("cpu"))
     policy = PolicyInference.from_model(model, data_spec=spec, input_contract=contract, precision="float32")
     trajectory = policy.new_trajectory()
     batch = make_batch(spec, history_length=2)

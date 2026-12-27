@@ -1,10 +1,9 @@
-"""Linux 操作入口的菜单选择、续训和监控生命周期回归测试。"""
+"""Linux 操作入口的菜单选择和续训分发回归测试。"""
 
 from __future__ import annotations
 
 import pickle
 import subprocess
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,48 +11,9 @@ import pytest
 from ccg_cli import menu, training
 from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models.checkpoint import checkpoint_epoch
-from ccg_tensorboard import server
 
 
-@pytest.fixture
-def monitor(monkeypatch):
-    calls = []
-
-    @contextmanager
-    def watch(*, config=None):
-        calls.append(("start", "bc"))
-        try:
-            yield
-        finally:
-            calls.append(("stop", "bc"))
-
-    monkeypatch.setattr(server, "training_monitor", watch)
-    return calls
-
-
-def test_resume_reaps_monitor_on_training_error(monkeypatch, monitor, tmp_path):
-    saved = tmp_path / "saved.pt"
-    write_pt(saved, {"epoch": 2})
-    selected = menu.CheckpointCandidate(saved, 2)
-    monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: selected)
-
-    def run(args):
-        monitor.append(args.resume)
-        raise RuntimeError("训练失败")
-
-    monkeypatch.setattr(training, "run", run)
-    with pytest.raises(RuntimeError, match="训练失败"):
-        menu.invoke_tool("resume", interactive=True)
-    assert monitor == [("start", "bc"), selected.path, ("stop", "bc")]
-
-
-def test_training_menu_uses_bc_tensorboard_scope(monkeypatch, monitor):
-    monkeypatch.setattr(training, "run", lambda args: monitor.append("train"))
-    assert menu.invoke_tool("train") == 0
-    assert monitor == [("start", "bc"), "train", ("stop", "bc")]
-
-
-def test_resume_menu_accepts_changed_data_counts_without_confirmation(monkeypatch, monitor, tmp_path, capsys):
+def test_resume_menu_accepts_changed_data_counts_without_confirmation(monkeypatch, tmp_path, capsys):
     saved = tmp_path / "saved.pt"
     write_pt(saved, {"epoch": 2, "run_config": {"max_files": 100}})
     write_pt(tmp_path / "final.pt", {"epoch": 3})
@@ -65,20 +25,20 @@ def test_resume_menu_accepts_changed_data_counts_without_confirmation(monkeypatc
     choices = iter(("4", "1"))
     monkeypatch.setattr("builtins.input", lambda _prompt: next(choices))
     calls = []
-    monkeypatch.setattr(training, "run", calls.append)
+    monkeypatch.setattr(training, "run", lambda args, *, resume: calls.append((args.checkpoint, resume)))
     assert menu.main([]) == 0
-    assert calls[0].resume == saved
+    assert calls == [(saved, True)]
     assert "已跳过不可续训的 checkpoint：final.pt" in capsys.readouterr().out
 
 
-def test_noninteractive_resume_never_reads_stdin(monkeypatch, monitor, tmp_path):
+def test_noninteractive_resume_never_reads_stdin(monkeypatch, tmp_path):
     saved = tmp_path / "saved.pt"
     write_pt(saved, {"epoch": 2})
     monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("非交互 action 禁止读取 stdin"))
     calls = []
-    monkeypatch.setattr(training, "run", calls.append)
+    monkeypatch.setattr(training, "run", lambda args, *, resume: calls.append((args.checkpoint, resume)))
     assert menu.main(["--action", "resume", "--checkpoint", str(saved)]) == 0
-    assert calls[0].resume == saved
+    assert calls == [(saved, True)]
 
 
 def test_training_rejects_checkpoint_without_resume(monkeypatch):
@@ -106,11 +66,10 @@ def test_interactive_analysis_uses_explicit_scene_and_checkpoint(monkeypatch):
     assert calls == [["--checkpoint", "model.pt", "--raw-json", "fight.json.br"]]
 
 
-def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, capsys, monitor):
-    def load(_args):
+def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, capsys):
+    def load(_args, *, resume):
         raise pickle.UnpicklingError("损坏的 checkpoint")
 
-    monkeypatch.setattr(menu, "configured_checkpoint", lambda *_args, **_kwargs: Path("saved.pt"))
     monkeypatch.setattr(training, "run", load)
     assert menu.main(["--action", "resume"]) == 1
     assert capsys.readouterr().err == "执行失败：损坏的 checkpoint\n"

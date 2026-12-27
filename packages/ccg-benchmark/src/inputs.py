@@ -49,14 +49,33 @@ _BENCHMARK_RAW_FIELDS = (
 
 
 class BenchmarkBatchEncoder:
-    """同一策略的所有场景共用一次 CPU 上下文编码。"""
+    """共用模型输入契约，每批只进行一次 CPU 上下文编码。"""
 
     def __init__(self, policy: PolicyInference):
         contract = policy.input_contract
-        schema = contract.schema
-        layout = schema.state_layout(policy.data_spec.action_keys)
+        self.schema = contract.schema
+        require_version(
+            self.schema.context_schema_version, CANONICAL_CONTEXT_SCHEMA_VERSION, "saved canonical context schema",
+        )
+        self.spec = policy.data_spec
+        self.config = policy.model_config
+        self.layout = self.schema.state_layout(self.spec.action_keys)
+        self.vocab = contract.create_skill_vocab()
+        self.normalizer = contract.create_normalizer()
         with torch.device("cpu"):
-            self._encoder = ContextEncoder(contract.create_normalizer(), schema, layout=layout)
+            self._encoder = ContextEncoder(self.normalizer, self.schema, layout=self.layout)
+
+    def new_scene(self, scene: SceneFactScheduler) -> _SceneInputs:
+        return _SceneInputs(self, scene)
+
+    def legal_actions(self, canonical: dict[str, object]) -> list[bool]:
+        require_version(canonical.get("schema_version"), CANONICAL_CONTEXT_SCHEMA_VERSION, "live canonical context schema")
+        if tuple(canonical[ACTION_KEYS_KEY]) != self.spec.action_keys:
+            raise ValueError("live action order differs from checkpoint action order")
+        legal = canonical[ACTION_LEGAL_MASK_KEY]
+        if not isinstance(legal, list) or len(legal) != self.spec.num_actions:
+            raise ValueError("live action legality width differs from checkpoint action order")
+        return legal
 
     def encode(self, rows: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
         if len(rows) == 1:
@@ -73,58 +92,46 @@ class BenchmarkBatchEncoder:
         return self._encoder.encode(batch)
 
 
-class BenchmarkInputs:
-    """按队列增量编码历史，使用当前模型的窗口规则构造决策张量。"""
+class _SceneInputs:
+    """单场的增量历史和场景窗口。"""
 
-    def __init__(self, policy: PolicyInference, scene: SceneFactScheduler):
-        contract = policy.input_contract
-        schema = contract.schema
-        require_version(schema.context_schema_version, CANONICAL_CONTEXT_SCHEMA_VERSION, "saved canonical context schema")
-        self._spec = policy.data_spec
-        self._config = policy.model_config
+    def __init__(self, encoder: BenchmarkBatchEncoder, scene: SceneFactScheduler):
+        self._encoder = encoder
         self._scene = scene
-        self._layout = schema.state_layout(self._spec.action_keys)
-        self._vocab = contract.create_skill_vocab()
-        self._normalizer = contract.create_normalizer()
         self._history_request_times: list[float] = []
 
         with torch.device("cpu"):
             self._history = {
-                "history_state_abs_values": torch.empty((0, self._layout.base_state_dim), dtype=torch.float32),
-                "history_state_null_mask": torch.empty((0, self._layout.base_state_dim), dtype=torch.bool),
-                "history_state_skill_state": torch.empty((0, self._layout.skill_state_dim), dtype=torch.float32),
+                "history_state_abs_values": torch.empty((0, encoder.layout.base_state_dim), dtype=torch.float32),
+                "history_state_null_mask": torch.empty((0, encoder.layout.base_state_dim), dtype=torch.bool),
+                "history_state_skill_state": torch.empty((0, encoder.layout.skill_state_dim), dtype=torch.float32),
                 "history_skill_ids": torch.empty(0, dtype=torch.long),
-                "history_skill_features": torch.empty((0, self._spec.skill_feature_dim), dtype=torch.float32),
+                "history_skill_features": torch.empty((0, encoder.spec.skill_feature_dim), dtype=torch.float32),
             }
-            values, types = _scene_tensors(schema, scene.scene_context or {})
+            values, types = _scene_tensors(encoder.schema, scene.scene_context or {})
             self._scene_batch = {
                 "scene_abs_values": values.unsqueeze(0),
                 "scene_types": types.unsqueeze(0),
                 "scene_mask": torch.ones((1, len(types)), dtype=torch.bool),
             }
-            self._scene_end_times = scene_window_end_times(values, types, schema)
+            self._scene_end_times = scene_window_end_times(values, types, encoder.schema)
 
     @property
     def history_cursor(self) -> int:
         return len(self._history_request_times)
 
-    def build(self, canonical: dict[str, object]) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-        """返回合批编码所需的 CPU 原料及与动作列对齐的合法掩码。"""
+    def build(self, canonical: dict[str, object]) -> dict[str, torch.Tensor]:
+        """返回合批所需的 CPU 张量。"""
         with torch.device("cpu"):
             return self._build(canonical)
 
-    def _build(self, canonical: dict[str, object]) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-        require_version(canonical.get("schema_version"), CANONICAL_CONTEXT_SCHEMA_VERSION, "live canonical context schema")
-        if tuple(canonical[ACTION_KEYS_KEY]) != self._spec.action_keys:
-            raise ValueError("live action order differs from checkpoint action order")
-        legal_mask = torch.tensor(canonical[ACTION_LEGAL_MASK_KEY], dtype=torch.bool)
-        if legal_mask.shape != (self._spec.num_actions,):
-            raise ValueError("live action legality width differs from checkpoint action order")
-
+    def _build(self, canonical: dict[str, object]) -> dict[str, torch.Tensor]:
+        encoder = self._encoder
+        layout = encoder.layout
         history_context = canonical[STATE_HISTORY_CONTEXT_KEY]
         current_context = canonical[CURRENT_STATE_CONTEXT_KEY]
-        validate_state_feature_keys(history_context, self._layout)
-        validate_state_feature_keys(current_context, self._layout)
+        validate_state_feature_keys(history_context, layout)
+        validate_state_feature_keys(current_context, layout)
         skills = canonical[SKILL_HISTORY_CONTEXT_KEY]
         start, cursor = canonical.get("history_start"), canonical.get("history_cursor")
         if type(start) is not int or type(cursor) is not int or start != self.history_cursor or cursor < start:
@@ -135,28 +142,28 @@ class BenchmarkInputs:
             raise ValueError("live context must contain exactly one current state")
 
         rewritten = rewrite_scene_player_state(canonical, scene_state_at=self._scene.state_at)
-        current = state_token_tensors(rewritten[CURRENT_STATE_CONTEXT_KEY]["tokens"], self._layout)
+        current = state_token_tensors(rewritten[CURRENT_STATE_CONTEXT_KEY]["tokens"], layout)
         history = self._history
         request_times = self._history_request_times
-        time_column = self._layout.request_time_index
+        time_column = layout.request_time_index
         if cursor > start:
-            rows = state_token_tensors(rewritten[STATE_HISTORY_CONTEXT_KEY]["tokens"], self._layout)
-            names = self._spec.skill_feature_names
-            skill_ids = [self._vocab.require_lookup(token.get("skill_id"), context="benchmark history") for token in skills]
+            rows = state_token_tensors(rewritten[STATE_HISTORY_CONTEXT_KEY]["tokens"], layout)
+            names = encoder.spec.skill_feature_names
+            skill_ids = [encoder.vocab.require_lookup(token.get("skill_id"), context="benchmark history") for token in skills]
             skill_rows = torch.tensor([skill_feature_row(token, names) for token in skills], dtype=torch.float32)
             added = {
                 "history_state_abs_values": rows.base_values,
                 "history_state_null_mask": rows.base_null_mask,
                 "history_state_skill_state": rows.skill_state,
                 "history_skill_ids": torch.tensor(skill_ids, dtype=torch.long),
-                "history_skill_features": self._normalizer.normalize_skill_features(skill_rows, names),
+                "history_skill_features": encoder.normalizer.normalize_skill_features(skill_rows, names),
             }
             history = {key: torch.cat((values, added[key])) for key, values in history.items()}
             request_times = request_times + rows.base_values[:, time_column].tolist()
 
         markers = canonical.get("history_markers", ())
         length = history_window_length(
-            cursor, self._config.context_capacity, self._config.history_reset_keep,
+            cursor, encoder.config.context_capacity, encoder.config.history_reset_keep,
             request_times=request_times, scene_end_times=self._scene_end_times,
             current_request_time=float(current.base_values[0, time_column]), history_markers=markers,
         )
@@ -189,7 +196,7 @@ class BenchmarkInputs:
         }
         self._history = history
         self._history_request_times = request_times
-        return raw_batch, legal_mask.unsqueeze(0)
+        return raw_batch
 
 
 def _scene_tensors(schema: TrainingSchema, scene_context: dict[str, object]) -> tuple[torch.Tensor, torch.Tensor]:

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import logging
 import subprocess
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from ccg_cli import menu
 from ccg_cli import training as train_cli
+from ccg_contracts.tensorboard import TensorBoardConfig, resolve_tensorboard_root
 from ccg_contracts.training import RunConfig
 from ccg_tensorboard import server
 
@@ -36,11 +37,14 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
     config_path = tmp_path / "job.yaml"
     raw_data_dir = tmp_path / "raw"
     output_dir = tmp_path / "checkpoints"
+    resume_path = tmp_path / "epoch_009.pt"
+    resume_path.touch()
     loaded_config = RunConfig(
         raw_data_dir=Path("configured-data"),
         output_dir=Path("configured-checkpoints"),
         job_tag=None,
         max_files=5,
+        tensorboard=TensorBoardConfig(enabled=True),
     )
     calls: dict[str, object] = {}
 
@@ -57,6 +61,7 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
         return "cuda:0"
 
     def fake_run_training(config, **kwargs):
+        assert calls["monitor"] == (loaded_config.tensorboard, resolve_tensorboard_root(loaded_config.output_dir, "artzip"))
         calls["config"] = config
         calls["training_kwargs"] = kwargs
         return {
@@ -82,7 +87,16 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
     monkeypatch.setattr(train_cli, "resolve_policy_device", resolve_device)
     monkeypatch.setattr(train_cli, "run_training", fake_run_training)
     monkeypatch.setattr(train_cli, "load_training_sources", fake_load_training_sources)
-    monkeypatch.setattr(menu, "configured_checkpoint", lambda path, **_kwargs: path)
+
+    @contextmanager
+    def watch(config, log_dir):
+        calls["monitor"] = config, log_dir
+        try:
+            yield
+        finally:
+            calls["closed_monitor"] = True
+
+    monkeypatch.setattr(server, "training_monitor", watch)
     argv = [
         "--action", "resume",
         "--config", str(config_path),
@@ -93,7 +107,7 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
         "--lr", "0.0005",
         "--max-files", "7",
         "--device", "cuda",
-        "--checkpoint", str(tmp_path / "epoch_009.pt"),
+        "--checkpoint", str(resume_path),
     ]
 
     with caplog.at_level(logging.INFO):
@@ -101,6 +115,7 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
 
     assert calls["config_arg"] == config_path
     assert calls["loaded_config_path"] == config_path
+    assert calls["closed_monitor"]
     assert calls["device_arg"] == "cuda"
     assert calls["config"].job_tag == "black_mage"
     assert calls["config"].raw_data_dir == raw_data_dir
@@ -114,7 +129,7 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
         "batch_size": 64,
         "learning_rate": 0.0005,
         "device_name": "cuda:0",
-        "resume_path": tmp_path / "epoch_009.pt",
+        "resume_path": resume_path,
     }
     assert any(
         record.name == "ccg_cli.training"

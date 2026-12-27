@@ -6,7 +6,7 @@ import pytest
 import torch
 from ccg_fixtures.model import make_kv_batch, make_kv_model
 from ccg_kernels.cuda_graph.kv_cache import SuffixGraph
-from ccg_kernels.kv_cache.prefix import KVCacheSlot, TransformerKVCache
+from ccg_kernels.kv_cache.prefix import TransformerKVCache
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="需要 CUDA 计算图")
@@ -26,7 +26,7 @@ def test_suffix_graph_replays_after_row_exit_and_reanchor(monkeypatch):
     monkeypatch.setattr(SuffixGraph, "replay", record)
     for step, (rows, length) in enumerate(((2, 0), (2, 1), (2, 2), (1, 3), (1, 1), (1, 2))):
         if step == 3:
-            cache = TransformerKVCache.from_slots([KVCacheSlot(cache, row=1)])
+            cache = TransformerKVCache.from_rows([(cache, 1)])
         batch = make_kv_batch(length, current_state_offset=float(step))
         # 单分量输入避免批量变化引入投影舍入误差，重锚时替换首个场景。
         batch["history_state_vectors"].zero_()

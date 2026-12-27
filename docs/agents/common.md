@@ -27,7 +27,7 @@ FFXIV_CCG/
 │   │   └── default.yaml                              FFLogs 转换全局 GCD 检测与连续速度阈值/采样参数；职业标签及转换 worker 分别读取根目录 `.env` 的 `FFXIV_JOB_TAG` 和 `CONVERT_FFLOGS_WORKERS`
 │   │   └── encounters.yaml                           副本代号到 Zone/Encounter ID 的映射，涵盖 FRU、M1s～M11s、M12sI/II、EX4～EX8 与 DancingMad
 │   ├── models/                                       训练与推理共用的策略模型配置，按 `.env` 的 `FFXIV_JOB_TAG` 与 `FFXIV_MODEL_VARIANT` 选择职业目录下的模型变体
-│   │   └── <job_tag>/<variant>/                      模型变体配置目录；`config.yaml` 是清单，`model.yaml` 提供模型架构、输入数据阶段/output 与统一 precision，`training.yaml` 提供训练文件上限、预训练/DataLoader/增强，`optimizer.yaml` 由清单的 `optimizer_config` 引用，通过 `optimizers.bc` 选择算法并维护学习率、权重衰减、warmup 和 Muon 参数。固定动作顺序由启用技能和 policy 配置生成并写入 cache 和 checkpoint
+│   │   └── <job_tag>/<variant>/                      模型变体配置目录；`config.yaml` 用相对路径引用模型、训练和优化器配置，每个顶层配置项只允许定义一次。`model.yaml` 提供模型架构、输入及输出目录和 precision，`training.yaml` 提供训练配额、预训练、DataLoader 和增强，`optimizer.yaml` 通过 `optimizers.bc` 指定算法及其参数。固定动作顺序由启用技能和 policy 配置生成并写入 cache 和 checkpoint
 │   ├── policy/                                       跨训练与策略运行时共享的策略输入配置
 │   │   └── normalizer.yaml                           训练、回放和部署共用的归一化尺度：MP 10000、相对时间与绝对时长分别为 270 秒、目标数 5、单次威力 2000
 │   ├── skills/                                       职业配置目录，每个职业一个 YAML，只写该职业自己的静态定义

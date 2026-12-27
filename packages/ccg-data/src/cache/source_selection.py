@@ -13,6 +13,7 @@ from ccg_runtime.data.layout import (
     PERCENTILE_BUCKETS,
     equal_quotas,
     find_dataset_json_files,
+    find_dataset_stage,
     is_validation_path,
 )
 
@@ -87,9 +88,11 @@ def select_training_raw_path_groups(
         raise ValueError(f"训练输入不能指向验证目录：{data_dir}")
     by_encounter: dict[str, dict[str | None, list[Path]]] = {}
     for source in find_dataset_json_files(data_dir):
-        if is_validation_path(source) or not source.is_file() or source.resolve() != source:
+        if is_validation_path(source) or source.resolve() != source:
             continue
-        encounter, bucket = _encounter_and_bucket(data_dir, source)
+        stage = find_dataset_stage(source.parent)
+        root = stage if stage is not None and stage.is_relative_to(data_dir) else data_dir
+        encounter, bucket = _encounter_and_bucket(root, source)
         by_encounter.setdefault(encounter, {}).setdefault(bucket, []).append(source)
 
     if not by_encounter:

@@ -39,6 +39,11 @@ def is_validation_path(path: Path) -> bool:
     return any(stage in DATASET_STAGES and name == "VAL" for stage, name in pairwise(path.parts))
 
 
+def find_dataset_stage(directory: Path) -> Path | None:
+    """从目录向上查找最近的数据阶段根。"""
+    return next((path for path in (directory, *directory.parents) if path.name in DATASET_STAGES), None)
+
+
 def map_dataset_output_path(
     source_path: str | Path, *, output_root: str | Path, source_root: str | Path | None = None,
 ) -> Path:
@@ -51,7 +56,7 @@ def map_dataset_output_path(
     """
     source = Path(source_path).resolve()
     if source_root is None:
-        source_root = next((parent for parent in source.parents if parent.name in DATASET_STAGES), source.parent)
+        source_root = find_dataset_stage(source.parent) or source.parent
     relative = source.relative_to(Path(source_root).resolve())
     if relative == Path("."):
         raise ValueError("source_path must be below source_root")
@@ -63,4 +68,4 @@ def map_dataset_output_path(
 
 def find_dataset_json_files(directory: str | Path) -> list[Path]:
     """递归发现副本和区间下的 Brotli JSON。"""
-    return sorted(Path(directory).rglob(f"*{JSON_BROTLI_SUFFIX}"))
+    return sorted(path for path in Path(directory).rglob(f"*{JSON_BROTLI_SUFFIX}") if path.is_file())

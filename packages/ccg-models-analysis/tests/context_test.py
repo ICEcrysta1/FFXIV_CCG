@@ -37,26 +37,26 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     payload = safe_torch_load(checkpoint)
     payload.update(metadata)
     write_pt(checkpoint, payload)
+    monkeypatch.setenv("FFXIV_JOB_TAG", "machinist")
     seen = {}
 
-    expected_device = torch.device("cuda:2" if expected_precision == "bf16" else "cpu")
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: expected_device.type == "cuda")
-    if expected_device.type == "cuda":
+    requested_cuda = expected_precision == "bf16"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: requested_cuda)
+    if requested_cuda:
         # 模拟 CUDA 设备选择，用 CPU BF16 实际执行前向。
-        monkeypatch.setattr(torch.cuda, "current_device", lambda: expected_device.index)
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: 2)
         monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
         monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *, including_emulation: not including_emulation)
         original_to = torch.nn.Module.to
 
         def to_cpu(module, *, device, **kwargs):
-            assert device == expected_device
+            assert device == torch.device("cuda:2")
             return original_to(module, device="cpu", **kwargs)
 
         monkeypatch.setattr(analysis_context.CausalPolicyModel, "to", to_cpu)
-        monkeypatch.setattr(analysis_context.ContextEncoder, "to", to_cpu)
 
         def cpu_autocast(device, compute_precision):
-            assert device == expected_device
+            assert device == torch.device("cpu")
             seen["compute_precision"] = compute_precision
             return torch.autocast(device_type="cpu", dtype=torch.bfloat16)
 
@@ -82,7 +82,7 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     monkeypatch.setattr(analysis_context, "TrainingDataset", Dataset)
     monkeypatch.setattr(analysis_context, "Normalizer", lambda: pytest.fail("分析不得从当前 YAML 重建归一化器"))
     monkeypatch.setattr(SkillVocab, "build_from_job_tag", lambda *_a, **_kw: pytest.fail("分析不得重建当前技能词表"))
-    kwargs = {"checkpoint_path": checkpoint, "model_variant": "artzip", "source_path": tmp_path / "source.json.br",
+    kwargs = {"checkpoint_path": checkpoint, "job_tag": "black_mage", "model_variant": "artzip", "source_path": tmp_path / "source.json.br",
               "cache_dir": tmp_path / ".cache", "max_history": 4, "cache_shard_size": 512,
               "cache_max_shards": 2, "output_dir": tmp_path / "analysis", "device_name": device_name, "precision": precision}
     if reordered_schema:
@@ -97,7 +97,7 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
     assert context.context_encoder.state_divisors[time_index] == pytest.approx(normalizer.time_scale)
     assert tuple(seen["dataset"]["skill_vocab"]) == tuple(context.vocab)
     assert context.model.input_encoder.skill_embed.weight.shape[0] == 8
-    assert context.device == expected_device
+    assert context.device == torch.device("cpu")
     assert context.precision == expected_precision
     for name, parameter in context.model.named_parameters():
         parameter_dtype = torch.float32 if name.startswith(('input_encoder.', 'encoder.residual_mix.')) else expected_dtype
@@ -118,22 +118,26 @@ def test_analysis_restores_saved_input_contract_without_current_yaml(
         assert seen["compute_precision"] == "bf16"
 
 
-@pytest.mark.parametrize("parameter_precision", [None, True, 0, "float64", "bfloat16", []])
-def test_analysis_rejects_invalid_saved_parameter_precision(monkeypatch, tmp_path, parameter_precision):
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("training_parameter_precision", value) for value in (None, True, 0, "float64", "bfloat16", [])]
+    + [("training_precision", "invalid")],
+)
+def test_analysis_rejects_invalid_saved_precision(monkeypatch, tmp_path, field, value):
     from ccg_fixtures.model import write_small_checkpoint
 
     checkpoint = tmp_path / "model.pt"
     write_small_checkpoint(checkpoint)
     payload = safe_torch_load(checkpoint)
-    payload["training_parameter_precision"] = parameter_precision
+    payload[field] = value
     write_pt(checkpoint, payload)
     monkeypatch.setattr(analysis_context, "_load_analysis_dataset", lambda *_args, **_kwargs: pytest.fail(
         "参数精度元数据损坏时应先拒绝 checkpoint，不加载分析数据"
     ))
 
-    with pytest.raises(ValueError, match="training_parameter_precision"):
+    with pytest.raises(ValueError, match=field):
         analysis_context.load_model_analysis_context(
-            model_variant="artzip", checkpoint_path=checkpoint, source_path=tmp_path / "unused.json.br",
+            job_tag="black_mage", model_variant="artzip", checkpoint_path=checkpoint, source_path=tmp_path / "unused.json.br",
             cache_dir=tmp_path / ".cache", max_history=4, cache_shard_size=512,
             cache_max_shards=2, output_dir=tmp_path / "analysis", device_name="cpu", precision="float32",
         )
@@ -198,7 +202,7 @@ def test_model_analysis_rejects_old_checkpoint_contract_before_old_fields(monkey
     })
     with pytest.raises(ValueError, match="unsupported input contract version"):
         analysis_context.load_model_analysis_context(
-            model_variant="artzip", checkpoint_path=tmp_path / "old.pt", source_path=tmp_path / "source.json",
+            job_tag="black_mage", model_variant="artzip", checkpoint_path=tmp_path / "old.pt", source_path=tmp_path / "source.json",
             cache_dir=tmp_path, max_history=1,
             cache_shard_size=1, cache_max_shards=1, output_dir=tmp_path,
             device_name="cpu", precision="float32",

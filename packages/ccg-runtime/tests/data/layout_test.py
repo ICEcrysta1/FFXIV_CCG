@@ -52,9 +52,13 @@ def test_mapping_preserves_existing_layout_and_filename(tmp_path, relative):
     assert output == tmp_path / ".cache" / relative
 
 
-def test_dataset_discovery_ignores_plain_json(tmp_path):
+def test_dataset_discovery_ignores_plain_json_and_directories(tmp_path):
     write_json(tmp_path / "old.json", {})
-    assert find_dataset_json_files(tmp_path) == []
+    compressed_name = tmp_path / "directory.json.br"
+    compressed_name.mkdir()
+    source = compressed_name / "fight.json.br"
+    source.touch()
+    assert find_dataset_json_files(tmp_path) == [source]
 
 
 @pytest.mark.parametrize("stage", ["raw", ".cache"])

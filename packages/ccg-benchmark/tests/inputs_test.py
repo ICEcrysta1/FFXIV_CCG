@@ -5,7 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from ccg_benchmark.inputs import BenchmarkBatchEncoder, BenchmarkInputs
+from ccg_benchmark.inputs import BenchmarkBatchEncoder
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.context_fields import MODEL_INPUT_FIELDS, MODEL_INPUT_NAMES
 from ccg_contracts.data_spec import DataSpec
@@ -26,7 +26,7 @@ from ccg_runtime.engine.backend import InProcessEngine
 from ccg_runtime.scene.state import SceneFactScheduler
 
 
-def _make_inputs(canonical, scene):
+def _make_policy(canonical, scene):
     action_space, vocab = ActionSpace.from_job_tag_with_vocab("black_mage")
     normalizer = Normalizer()
     normalizer.configure_job_resources("black_mage")
@@ -54,7 +54,7 @@ def _make_inputs(canonical, scene):
     contract = ModelInputContract.from_training(data_spec=spec, schema=schema, normalizer=normalizer, skill_vocab=vocab)
     config = ModelConfig(context_capacity=9, history_reset_keep=1)
     policy = SimpleNamespace(input_contract=contract, data_spec=spec, model_config=config)
-    return BenchmarkInputs(policy, scene), policy
+    return policy
 
 
 def _targetable_window():
@@ -72,10 +72,11 @@ def test_benchmark_inputs_encode_native_scene_history_and_death():
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None, initial_timestamp=-4.0) as queue:
         scene.sync_through(queue, -3.5)
         initial = queue.observe_vector_delta_at(-3.5, after_sequence=0).context
-        inputs, policy = _make_inputs(initial, scene)
+        policy = _make_policy(initial, scene)
         encoder = BenchmarkBatchEncoder(policy)
+        inputs = encoder.new_scene(scene)
         spec = policy.data_spec
-        first_raw, _ = inputs.build(initial)
+        first_raw = inputs.build(initial)
         first = encoder.encode([first_raw])
         assert first["history_skill_ids"].shape == (1, 0)
         assert first["scene_types"].tolist() == [[0, 1]]
@@ -91,23 +92,23 @@ def test_benchmark_inputs_encode_native_scene_history_and_death():
         observation = queue.observe_vector_delta_at(1.0, after_sequence=inputs.history_cursor).context
         assert observation["state_history_context"]["tokens"] == []
         original = deepcopy(observation)
-        raw, mask = inputs.build(observation)
+        raw = inputs.build(observation)
         complete = queue.observe_vector_delta_at(1.0, after_sequence=0).context
 
-    rebuilt = BenchmarkInputs(policy, scene).build(complete)
-    torch.testing.assert_close((raw, mask), rebuilt, rtol=0, atol=0)
+    rebuilt = encoder.new_scene(scene).build(complete)
+    torch.testing.assert_close(raw, rebuilt, rtol=0, atol=0)
     batch = encoder.encode([raw])
 
     assert set(batch) == set(MODEL_INPUT_NAMES)
     assert all(tensor.is_cpu for tensor in batch.values())
-    assert mask.dtype == torch.bool and mask.tolist() == [observation["action_legal_mask"]]
+    assert encoder.legal_actions(observation) == observation["action_legal_mask"]
     assert batch["history_skill_ids"].tolist() == [[spec.action_to_vocab_id[spec.action_keys.index("fire_iii")]]]
     assert batch["history_dead_positions"].tolist() == [[1]]
     assert batch["history_dead_mask"].tolist() == [[True]]
     assert observation == original
 
     reduced_scene = SceneFactScheduler(_targetable_window())
-    reduced_raw, _ = BenchmarkInputs(policy, reduced_scene).build(complete)
+    reduced_raw = encoder.new_scene(reduced_scene).build(complete)
     reduced = encoder.encode([reduced_raw])
     collated = encoder.encode([first_raw, reduced_raw])
     assert collated["scene_mask"].tolist() == [[True, True], [True, False]]
@@ -140,7 +141,8 @@ def test_benchmark_inputs_rebuild_shared_history_window():
     with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as queue:
         assert queue.submit_action(0.0, "fire_iii").accepted
         canonical = queue.observe_vector_delta_at(5.0, after_sequence=0).context
-        inputs, policy = _make_inputs(canonical, scene)
+        encoder = BenchmarkBatchEncoder(_make_policy(canonical, scene))
+        inputs = encoder.new_scene(scene)
 
     history = canonical["state_history_context"]
     history["tokens"] = [deepcopy(history["tokens"][0]) for _ in range(5)]
@@ -169,11 +171,11 @@ def test_benchmark_inputs_rebuild_shared_history_window():
         "skill_history_context": canonical["skill_history_context"][2:],
         "history_start": 2,
     }
-    raw, mask = inputs.build(rest)
-    rebuilt = BenchmarkInputs(policy, scene).build(canonical)
-    torch.testing.assert_close((raw, mask), rebuilt, rtol=0, atol=0)
+    raw = inputs.build(rest)
+    rebuilt = encoder.new_scene(scene).build(canonical)
+    torch.testing.assert_close(raw, rebuilt, rtol=0, atol=0)
     assert inputs.history_cursor == 5
-    batch = BenchmarkBatchEncoder(policy).encode([raw])
+    batch = encoder.encode([raw])
 
     assert batch["history_mask"].tolist() == [[True, True]]
     assert batch["history_dead_positions"].tolist() == [[1, 1, 2]]
@@ -181,4 +183,4 @@ def test_benchmark_inputs_rebuild_shared_history_window():
     assert batch["history_state_reset_mask"][0, 0, time_column]
     assert not batch["history_state_reset_mask"][0, 1, time_column]
     with pytest.raises(ValueError, match="live action order"):
-        inputs.build({**canonical, "action_keys": canonical["action_keys"][::-1]})
+        encoder.legal_actions({**canonical, "action_keys": canonical["action_keys"][::-1]})

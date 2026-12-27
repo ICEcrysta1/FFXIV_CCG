@@ -13,7 +13,7 @@ from ccg_fixtures.model import (
     make_kv_model,
     make_state_groups,
 )
-from ccg_kernels.kv_cache.prefix import KVCacheSlot, TransformerKVCache
+from ccg_kernels.kv_cache.prefix import TransformerKVCache
 from ccg_models.model import CausalPolicyModel
 
 
@@ -256,7 +256,7 @@ def test_kv_cache_keeps_shorter_row_when_the_longest_fight_finishes():
         batch[key][1].zero_()
         following[key].zero_()
     previous = model(batch, kv_cache=None)["kv_cache"]
-    cache = TransformerKVCache.from_slots([KVCacheSlot(previous, row=1)])
+    cache = TransformerKVCache.from_rows([(previous, 1)])
 
     widths = _record_query_widths(model)
     torch.testing.assert_close(
@@ -269,10 +269,11 @@ def test_kv_cache_keeps_shorter_row_when_the_longest_fight_finishes():
 def test_independent_slots_survive_regrouping_reordering_and_one_fight_reset():
     model, full = _make_model_pair()
     widths = _record_query_widths(model)
-    first, second = KVCacheSlot(), KVCacheSlot()
+    first, second = object(), object()
+    cache_rows = {}
 
     def check(expected_width, *rows):
-        slots, markers, lengths = zip(*rows, strict=True)
+        trajectories, markers, lengths = zip(*rows, strict=True)
         batch = {key: value.repeat_interleave(len(rows), dim=0) for key, value in make_kv_batch(max(lengths)).items()}
         batch["history_mask"] = torch.arange(max(lengths)) < torch.tensor(lengths)[:, None]
         batch["history_state_vectors"].zero_()
@@ -280,9 +281,9 @@ def test_independent_slots_survive_regrouping_reordering_and_one_fight_reset():
         batch["scene_vectors"].zero_()
         batch["scene_vectors"][:, 0, 0] = torch.tensor(markers)
         widths.clear()
-        result = model(batch, kv_cache=TransformerKVCache.from_slots(list(slots)))
-        for row, slot in enumerate(slots):
-            slot.batch, slot.row = result["kv_cache"], row
+        result = model(batch, kv_cache=TransformerKVCache.from_rows([cache_rows.get(key) for key in trajectories]))
+        for row, key in enumerate(trajectories):
+            cache_rows[key] = (result["kv_cache"], row)
         torch.testing.assert_close(result["logits"], full(batch)["logits"], rtol=1e-5, atol=2e-6)
         assert widths == [expected_width] * model.config.n_layers
 
@@ -291,7 +292,7 @@ def test_independent_slots_survive_regrouping_reordering_and_one_fight_reset():
     check(3, (first, 1.0, 5), (second, 2.0, 2))
     check(1, (second, 2.0, 2), (first, 1.0, 5))
     # 新轨迹即使输入相同也要重新计算自己的前缀，另一条轨迹继续复用。
-    check(7, (KVCacheSlot(), 2.0, 2), (first, 1.0, 5))
+    check(7, (object(), 2.0, 2), (first, 1.0, 5))
     check(1, (second, 2.0, 2))
 
 

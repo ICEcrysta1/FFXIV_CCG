@@ -220,12 +220,12 @@ def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, 
     """读取训练分片大小和内存缓存上限。"""
     if "compiled_cache_workers" in training:
         raise ValueError("training.compiled_cache_workers is removed; set CONVERT_FFLOGS_WORKERS in .env")
-    shard_size = int(training.get("compiled_cache_shard_size", DEFAULT_CACHE_SHARD_SIZE))
-    max_shards = int(training.get("compiled_cache_max_shards", DEFAULT_CACHE_MAX_SHARDS))
-    if shard_size < 1:
-        raise ValueError("training.compiled_cache_shard_size must be >= 1")
-    if max_shards < 1:
-        raise ValueError("training.compiled_cache_max_shards must be >= 1")
+    shard_size = training.get("compiled_cache_shard_size", DEFAULT_CACHE_SHARD_SIZE)
+    max_shards = training.get("compiled_cache_max_shards", DEFAULT_CACHE_MAX_SHARDS)
+    if type(shard_size) is not int or shard_size < 1:
+        raise ValueError("training.compiled_cache_shard_size must be >= 1 and an integer")
+    if type(max_shards) is not int or max_shards < 1:
+        raise ValueError("training.compiled_cache_max_shards must be >= 1 and an integer")
     return shard_size, max_shards
 
 
@@ -239,7 +239,11 @@ def policy_training_section(raw: Mapping[str, object]) -> dict[str, object]:
 
 
 def resolve_policy_precision(raw: Mapping[str, object], training: Mapping[str, object]) -> str:
-    return normalize_model_precision(raw.get("precision", training.get("precision", PRECISION_FLOAT32)))
+    if "precision" in raw:
+        if "precision" in training:
+            raise ValueError("precision conflicts with training.precision")
+        return normalize_model_precision(raw["precision"], field_name="precision")
+    return normalize_model_precision(training.get("precision", PRECISION_FLOAT32))
 
 
 def parse_policy_data_settings(
@@ -262,27 +266,12 @@ def parse_policy_data_settings(
     }
 
 
-def _merge_policy_config(
-    base: Mapping[str, object],
-    overlay: Mapping[str, object],
-) -> dict[str, object]:
-    """递归合并模型、训练和优化器配置。"""
-    merged = dict(base)
-    for key, value in overlay.items():
-        previous = merged.get(key)
-        if isinstance(previous, Mapping) and isinstance(value, Mapping):
-            merged[key] = _merge_policy_config(previous, value)
-        else:
-            merged[key] = value
-    return merged
-
-
 def load_policy_config(
     path: Path | None = None,
     *,
     description: str = "policy model config",
 ) -> dict[str, object]:
-    """按清单顺序合并策略配置，子文件路径相对于声明它的 YAML。"""
+    """汇集清单和相对路径引用，每个顶层配置项只允许定义一次。"""
     resolved_path = resolve_policy_model()[0] if path is None else Path(path).resolve()
     raw = read_yaml(resolved_path, description=description)
     references = (
@@ -295,11 +284,21 @@ def load_policy_config(
         reference = raw.get(reference_key)
         if reference is None:
             continue
-        if not isinstance(reference, (str, Path)) or not str(reference).strip():
+        if (
+            not isinstance(reference, (str, Path))
+            or not str(reference).strip()
+            or Path(reference).is_absolute()
+        ):
             raise ValueError(f"{reference_key} must be a non-empty relative path")
-        child_path = (resolved_path.parent / str(reference)).resolve()
+        child_path = (resolved_path.parent / reference).resolve()
         child = read_yaml(child_path, description=reference_key)
-        merged = _merge_policy_config(merged, child)
+        duplicates = merged.keys() & child.keys()
+        if duplicates:
+            raise ValueError(
+                f"{reference_key} duplicates policy settings: "
+                + ", ".join(sorted(map(str, duplicates)))
+            )
+        merged.update(child)
     return merged
 
 

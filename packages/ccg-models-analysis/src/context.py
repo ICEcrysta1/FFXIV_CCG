@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from ccg_config.project import resolve_project_job_tag, resolve_project_path
+from ccg_config.project import resolve_project_path
 from ccg_contracts.action_space import ActionSpace
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import validate_policy_model_variant
@@ -20,7 +21,6 @@ from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import (
     autocast_context,
-    inference_precision,
     move_batch,
     preferred_torch_device,
 )
@@ -28,7 +28,6 @@ from ccg_kernels.pytorch.precision import load_tensor_dtypes
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.model import CausalPolicyModel
-from ccg_models.precision import checkpoint_parameter_dtype
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +76,7 @@ def analysis_batches(dataset: TrainingDataset, sample_count: int, batch_size: in
 def load_model_analysis_context(
     *,
     checkpoint_path: Path,
+    job_tag: str,
     model_variant: str,
     source_path: Path,
     cache_dir: Path,
@@ -90,15 +90,12 @@ def load_model_analysis_context(
     """同训练计算精度时恢复参数精度；覆盖计算精度时同步转换参数。"""
     checkpoint_path = Path(checkpoint_path)
     device = preferred_torch_device() if device_name in ("auto", "cuda") else torch.device(device_name)
-    precision = inference_precision(device, precision)
     checkpoint = safe_torch_load(checkpoint_path)
-    if not isinstance(checkpoint, dict):
+    if not isinstance(checkpoint, Mapping):
         raise TypeError(f"checkpoint must be a mapping: {checkpoint_path}")
     validate_policy_model_variant(checkpoint, model_variant, artifact_name="checkpoint")
     saved = ModelCheckpoint.from_mapping(checkpoint)
     data_spec, input_contract, model_config = saved.data_spec, saved.input_contract, saved.config
-    parameter_dtype = checkpoint_parameter_dtype(checkpoint, precision=precision)
-    job_tag = resolve_project_job_tag()
     if job_tag != data_spec.job_tag:
         raise ValueError(
             f"configured job_tag {job_tag!r} does not match checkpoint job_tag {data_spec.job_tag!r}"
@@ -107,9 +104,10 @@ def load_model_analysis_context(
     normalizer = input_contract.create_normalizer()
     action_space = ActionSpace.from_data_spec(data_spec)
     source_path = resolve_project_path(source_path)
-    model = saved.load_model(
-        parameter_dtype=parameter_dtype, repetition=repetition_config_from_checkpoint(checkpoint),
-    ).to(device=device)
+    model, precision = saved.load_model(
+        device=device, precision=precision, repetition=repetition_config_from_checkpoint(checkpoint),
+    )
+    device = model.output_head.weight.device
     del checkpoint, saved
     dataset = _load_analysis_dataset(
         source_path=source_path,

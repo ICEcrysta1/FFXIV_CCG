@@ -79,7 +79,7 @@ BC 每轮训练后运行默认 Benchmark 中适用于当前职业的全部合成
 
 `ccg-tensorboard` 提供本机 TensorBoard 服务。运行 `./ffxiv_ccg.sh --action tensorboard` 可手动启动，端口由 `.env` 的 `TENSORBOARD_PORT` 指定。手动启动的后台服务需自行关闭。
 
-BC 训练和恢复训练按 `training.yaml` 中的 `training.tensorboard.enabled` 决定是否自动启动 TensorBoard。训练入口自动启动的服务会在就绪后打开浏览器，并在训练结束或中断后关闭。若该端口上的旧服务读取其他模型的事件目录，启动器会报错并提示关闭旧服务或换端口。
+BC 训练和恢复训练根据 `training.tensorboard.enabled` 打开 TensorBoard。端口上已有服务读取相同事件目录时会复用。训练入口启动的服务会在训练结束或中断后关闭。若端口上的旧服务读取其他模型的事件目录，启动器会提示关闭旧服务或更换端口。
 
 新训练 run 会写入以下面板，已有日志不会自动补齐缺少的数据：
 

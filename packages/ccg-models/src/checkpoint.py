@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
+from ccg_contracts.precision import (
+    PRECISION_FLOAT32,
+    checkpoint_parameter_precision,
+    require_model_precision,
+)
 from ccg_contracts.repetition import RepetitionConfig
 from ccg_kernels.pytorch.backend import torch
+from ccg_kernels.pytorch.execution import inference_precision
+from ccg_kernels.pytorch.precision import model_dtype
 
 from .input_contract import ModelInputContract
 from .model import CausalPolicyModel
 from .precision import set_parameter_dtype
+
+logger = logging.getLogger(__name__)
 
 
 def checkpoint_epoch(checkpoint: Mapping[str, object]) -> int:
@@ -34,9 +44,13 @@ class ModelCheckpoint:
     input_contract: ModelInputContract
     state_dict: Mapping[str, torch.Tensor]
     vocab_size: int
+    training_precision: str | None
+    parameter_precision: str | None
 
     @classmethod
     def from_mapping(cls, checkpoint: Mapping[str, object]) -> ModelCheckpoint:
+        if not isinstance(checkpoint, Mapping):
+            raise TypeError("model checkpoint must be a mapping")
         # 先检查输入版本，旧字段不能按当前 DataSpec 解释。
         contract = ModelInputContract.from_checkpoint(checkpoint)
         config = ModelConfig.from_saved(checkpoint.get("model_config"))
@@ -51,13 +65,42 @@ class ModelCheckpoint:
             raise ValueError("checkpoint missing skill embedding weight")
         vocab_size = int(embedding.shape[0])
         contract.assert_matches_embedding(vocab_size)
-        return cls(config, data_spec, contract, weights, vocab_size)
+        precision = (
+            require_model_precision(checkpoint["training_precision"], field_name="checkpoint training_precision")
+            if "training_precision" in checkpoint else None
+        )
+        return cls(config, data_spec, contract, weights, vocab_size, precision, checkpoint_parameter_precision(checkpoint))
 
     def load_model(
-        self, *, parameter_dtype: torch.dtype, repetition: RepetitionConfig | None = None,
-    ) -> CausalPolicyModel:
+        self,
+        *,
+        device: torch.device,
+        precision: str | None = None,
+        repetition: RepetitionConfig | None = None,
+    ) -> tuple[CausalPolicyModel, str]:
+        """恢复策略与实际计算精度，CUDA 显存不足时从原权重在 CPU 重建。"""
+        requested = (self.training_precision or PRECISION_FLOAT32) if precision is None else precision
+        precision = inference_precision(device, requested)
+        parameter_dtype = model_dtype(precision)
+        if self.parameter_precision == PRECISION_FLOAT32 and self.training_precision in (None, precision):
+            parameter_dtype = torch.float32
+        model = self._load_weights(parameter_dtype, repetition)
+        if device.type == "cpu":
+            return model, precision
+        try:
+            model.to(device=device)
+        except torch.cuda.OutOfMemoryError:
+            if device.type != "cuda":
+                raise
+        else:
+            return model, precision
+        logger.warning("模型无法装入 CUDA 显存，改用 CPU")
+        del model
+        return self._load_weights(torch.float32, repetition), PRECISION_FLOAT32
+
+    def _load_weights(self, dtype: torch.dtype, repetition: RepetitionConfig | None) -> CausalPolicyModel:
         with torch.device("cpu"):
             model = CausalPolicyModel(self.data_spec, self.config, self.vocab_size, repetition=repetition).float()
-        set_parameter_dtype(model, parameter_dtype)
+        set_parameter_dtype(model, dtype)
         model.load_state_dict(self.state_dict, strict=True)
         return model.eval()

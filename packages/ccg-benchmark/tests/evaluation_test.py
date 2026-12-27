@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_benchmark import evaluation
-from ccg_benchmark.rollout import DecisionRequest
+from ccg_benchmark.rollout import CaseResult, DecisionRequest
 from ccg_benchmark.suite import (
     BenchmarkCase,
     BenchmarkCategory,
@@ -16,6 +16,13 @@ from ccg_config.json import write_json
 from ccg_config.yaml import write_yaml
 from ccg_fixtures.model import make_batch, make_data_spec
 from ccg_kernels.pytorch.backend import torch
+
+
+def _case_result(case, potency):
+    pps = potency / case.duration_seconds
+    return CaseResult(
+        case.id, case.duration_seconds, case.base_gcd_seconds, potency, pps, pps * case.base_gcd_seconds, None,
+    )
 
 
 def test_evaluate_weights_category_means_with_each_cases_base_gcd(tmp_path, monkeypatch):
@@ -30,13 +37,14 @@ def test_evaluate_weights_category_means_with_each_cases_base_gcd(tmp_path, monk
         {"id": "b", "description": "乙", "weight": 80, "folder": "b"},
     ]})
 
-    def rollout_requests(_policy, _engine, *, duration_seconds, base_gcd_seconds, scene_context, opening_actions, prepull_seconds):
-        assert scene_context == {}
-        assert opening_actions == () and prepull_seconds == 0.0
+    def rollout_requests(_policy, _engine, case, *, encoder):
+        assert encoder is None
+        assert case.scene_context == {}
+        assert case.opening_actions == () and case.prepull_seconds == 0.0
         _, duration, base_gcd, potency = next(pending)
-        assert (duration_seconds, base_gcd_seconds) == (duration, base_gcd)
+        assert (case.duration_seconds, case.base_gcd_seconds) == (duration, base_gcd)
         yield from ()
-        return SimpleNamespace(total_potency=potency, opening_recovery=None)
+        return _case_result(case, potency)
 
     pending = iter(inputs)
     monkeypatch.setattr(evaluation, "BenchmarkBatchEncoder", lambda _policy: None)
@@ -70,11 +78,11 @@ def test_evaluate_batches_16_independent_decisions_and_preserves_scores(monkeypa
         capacities.append(capacity)
         yield SimpleNamespace(capacity=capacity)
 
-    def rollout_requests(_policy, _engine, *, scene_context, **_kwargs):
-        index = scene_context["index"]
+    def rollout_requests(_policy, _engine, case, *, encoder):
+        index = case.scene_context["index"]
         batch = make_batch(spec, history_length=index % 3)
         batch["current_state_vectors"][0, 0] = index
-        legal = torch.tensor([[index % 2 == 0, True]])
+        legal = [index % 2 == 0, True]
         record_preferred = index % 3 == 0
         trajectory = object()
         handles[index] = trajectory
@@ -82,7 +90,7 @@ def test_evaluate_batches_16_independent_decisions_and_preserves_scores(monkeypa
             selected, preferred = yield DecisionRequest(batch, legal, record_preferred, trajectory)
             assert selected == index % 2
             assert preferred == (0 if record_preferred else None)
-        return SimpleNamespace(total_potency=10.0 * (index + selected), opening_recovery=None)
+        return _case_result(case, 10.0 * (index + selected))
 
     def raw_logits(batch, *, trajectories):
         row_indices = batch["current_state_vectors"][:, 0]

@@ -15,7 +15,11 @@ from ccg_config.versions import DOWNLOAD_SCHEMA_VERSION
 from ccg_contracts.policy import load_policy_config
 from ccg_fflogs_download.config import resolve_download_encounter
 from ccg_runtime.data.file_inventory import FileInventory
-from ccg_runtime.data.layout import percentile_directory
+from ccg_runtime.data.layout import (
+    find_dataset_stage,
+    is_validation_path,
+    percentile_directory,
+)
 
 from ..api.client import FFLogsV2Client
 from ..api.validation import validate_integer
@@ -40,9 +44,10 @@ REPORT_WORKERS = 10
 def resolve_batch_target(alias: str) -> tuple[int, Path]:
     """按副本代号和当前模型定位战斗与下载目录。"""
     target = resolve_download_encounter(alias)
-    configured_source = resolve_project_path(load_policy_config()["raw_data_dir"])
-    stage = next((path for path in (configured_source, *configured_source.parents) if path.name == "raw"), None)
-    if stage is None:
+    input_path = resolve_project_path(load_policy_config()["raw_data_dir"])
+    configured_source = input_path.resolve()
+    stage = find_dataset_stage(configured_source)
+    if stage is None or stage.name != "raw" or any(is_validation_path(path) for path in (input_path, configured_source)):
         raise ValueError(f"模型输入目录不属于 raw 阶段：{configured_source}")
     logger.info("副本 %s：Zone %d / Encounter %d / %s",
                 target.alias, target.zone_id, target.encounter_id, target.group)
@@ -57,7 +62,8 @@ def download_batch(
     """国服日志均分十个历史百分位档，失败只在同档补位。"""
     if client.server_region != "CN":
         raise ValueError("批量下载需要绑定国服数据源")
-    if output.parent.name != "raw" or output.name == "VAL":
+    destination = output.resolve()
+    if any(path.parent.name != "raw" or is_validation_path(path) for path in (output, destination)):
         raise ValueError("--output 必须指向 raw/<副本> 目录")
     encounter = validate_integer(encounter, "encounter", minimum=1)
     if spec_name is None:
@@ -73,7 +79,7 @@ def download_batch(
     }
     if not client._cancelled:
         reports = _iter_historical_reports(client, **selection, max_pages=max_pages)
-        _stratified_batch_download(client, reports, quotas, output, mode, selection=selection)
+        _stratified_batch_download(client, reports, quotas, destination, mode, selection=selection)
 
 
 def _read_local_download(path: Path, selection: dict) -> tuple[tuple[str, int, str], dict] | None:
@@ -195,8 +201,11 @@ def _stratified_batch_download(
     """分档下载；失败不占配额，不挪用其他区间填补缺额。"""
     selection = {**selection, "server_region": client.server_region}
     statistics = {"success": 0, "existing": 0, "failed": 0, "anonymous": 0}
-    output_dir = Path(output_dir)
+    output_dir = Path(output_dir).resolve()
     directories = {bucket: percentile_directory(output_dir, bucket) for bucket in quotas}
+    for directory in directories.values():
+        if directory.resolve() != directory:
+            raise ValueError(f"百分位目录不能指向其他路径：{directory}")
     # 保持分档下载的索引签名，已有文件无需重新解压验证。
     context = {
         "schema": DOWNLOAD_SCHEMA_VERSION, "mode": mode, "ranking": selection,

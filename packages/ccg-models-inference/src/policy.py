@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING
 
 from ccg_contracts.context_fields import MODEL_INPUT_NAMES
-from ccg_contracts.precision import PRECISION_FLOAT32, require_model_precision
-from ccg_kernels.kv_cache.prefix import KVCacheSlot, TransformerKVCache
+from ccg_contracts.precision import PRECISION_FLOAT32
+from ccg_kernels.kv_cache.prefix import TransformerKVCache
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.execution import (
     autocast_context,
@@ -22,22 +21,19 @@ from ccg_kernels.pytorch.execution import (
 )
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.checkpoint import ModelCheckpoint
-from ccg_models.precision import checkpoint_parameter_dtype
 
 if TYPE_CHECKING:
     from ccg_contracts.data_spec import DataSpec
     from ccg_models.input_contract import ModelInputContract
     from ccg_models.model import CausalPolicyModel
 
-logger = logging.getLogger(__name__)
-
-
 @dataclass(eq=False)
 class InferenceTrajectory:
     """调用方持有的轨迹标识，缓存状态由创建它的推理实例维护。"""
 
     _owner: object
-    _slot: KVCacheSlot = field(default_factory=KVCacheSlot)
+    _cache: TransformerKVCache | None = None
+    _row: int = 0
     _generation: int = -1
     _stream: torch.cuda.Stream | None = None
 
@@ -46,30 +42,8 @@ class PolicyInference:
     """在固定设备和精度上反复执行策略张量前向。"""
 
     def __init__(self, checkpoint_path: str | Path):
-        checkpoint = safe_torch_load(Path(checkpoint_path).expanduser().resolve(strict=True))
-        if not isinstance(checkpoint, Mapping):
-            raise TypeError("model checkpoint must be a mapping")
-        saved = ModelCheckpoint.from_mapping(checkpoint)
-
-        trained_precision = require_model_precision(
-            checkpoint.get("training_precision", PRECISION_FLOAT32),
-            field_name="checkpoint training_precision",
-        )
-        device = preferred_torch_device()
-        precision = inference_precision(device, trained_precision)
-        dtype = checkpoint_parameter_dtype(checkpoint, precision=precision)
-        model = saved.load_model(parameter_dtype=dtype)
-        if device.type == "cuda":
-            try:
-                model.to(device=device)
-            except torch.cuda.OutOfMemoryError:
-                logger.warning("模型无法装入 CUDA 显存，改用 CPU")
-                precision = PRECISION_FLOAT32
-                device = torch.device("cpu")
-            if device.type == "cpu":
-                # CUDA 搬运可能已经修改部分参数，重新使用原始权重。
-                del model
-                model = saved.load_model(parameter_dtype=torch.float32)
+        saved = ModelCheckpoint.from_mapping(safe_torch_load(Path(checkpoint_path).expanduser().resolve(strict=True)))
+        model, precision = saved.load_model(device=preferred_torch_device())
         self._bind_model(model, data_spec=saved.data_spec, input_contract=saved.input_contract, precision=precision)
 
     @classmethod
@@ -159,15 +133,17 @@ class PolicyInference:
             with self._cache_lock:
                 self._refresh_weight_generation()
                 stream = torch.cuda.current_stream(self.input_device) if self.input_device.type == "cuda" else None
-                slots = []
-                for trajectory in trajectories:
-                    if trajectory._generation != self._generation or trajectory._stream != stream:
-                        trajectory._slot.batch = None
-                    slots.append(trajectory._slot)
-                result = self._model(inputs, kv_cache=TransformerKVCache.from_slots(slots))
+                rows = [
+                    (trajectory._cache, trajectory._row)
+                    if trajectory._cache is not None
+                    and trajectory._generation == self._generation
+                    and trajectory._stream == stream else None
+                    for trajectory in trajectories
+                ]
+                result = self._model(inputs, kv_cache=TransformerKVCache.from_rows(rows))
                 for row, trajectory in enumerate(trajectories):
-                    trajectory._slot.batch = result["kv_cache"]
-                    trajectory._slot.row = row
+                    trajectory._cache = result["kv_cache"]
+                    trajectory._row = row
                     trajectory._generation = self._generation
                     trajectory._stream = stream
                 return result["logits"]

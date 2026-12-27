@@ -12,10 +12,12 @@ from ccg_contracts.policy import (
     HYPER_CONNECTION_CONFIG_FIELDS,
     ModelConfig,
     load_policy_config,
+    parse_compiled_cache_settings,
     resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
     resolve_policy_device,
     resolve_policy_model,
+    resolve_policy_precision,
 )
 from ccg_training.bc.config import load_run_config
 
@@ -85,6 +87,40 @@ def test_optimizer_reference_rejects_non_mapping_file(tmp_path):
 
     with pytest.raises(TypeError, match="optimizer_config must be a mapping"):
         load_policy_config(manifest)
+
+
+def test_manifest_rejects_sections_overwritten_by_a_reference(tmp_path):
+    manifest = tmp_path / "config.yaml"
+    write_yaml(manifest, {
+        "model_config": "model.yaml",
+        "training_config": "training.yaml",
+        "raw_data_dir": "raw",
+    })
+    write_yaml(tmp_path / "model.yaml", {"model": {"d_model": 256}})
+    write_yaml(tmp_path / "training.yaml", {"model": {"ff_dim": 2048}, "raw_data_dir": "other"})
+    with pytest.raises(ValueError, match=r"training_config duplicates policy settings: model, raw_data_dir"):
+        load_policy_config(manifest)
+
+
+def test_manifest_rejects_absolute_references(tmp_path):
+    manifest = tmp_path / "config.yaml"
+    training = tmp_path / "training.yaml"
+    write_yaml(manifest, {"training_config": str(training)})
+    write_yaml(training, {"training": {}})
+    with pytest.raises(ValueError, match="training_config must be a non-empty relative path"):
+        load_policy_config(manifest)
+
+
+def test_model_precision_has_one_configuration_authority():
+    with pytest.raises(ValueError, match=r"precision conflicts with training\.precision"):
+        resolve_policy_precision({"precision": "bf16"}, {"precision": "float32"})
+
+
+@pytest.mark.parametrize("value", [True, 2.5, "4"])
+@pytest.mark.parametrize("field", ["compiled_cache_shard_size", "compiled_cache_max_shards"])
+def test_compiled_cache_settings_reject_nonintegers(field, value):
+    with pytest.raises(ValueError, match=rf"{field} must be >= 1 and an integer"):
+        parse_compiled_cache_settings({field: value})
 
 
 def test_qk_norm_scale_defaults_and_artzip_architecture():

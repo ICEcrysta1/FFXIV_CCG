@@ -303,6 +303,26 @@ def test_download_batch_validates_destination_and_region_before_api_call(monkeyp
         )
 
 
+@pytest.mark.parametrize("bucket_alias", [False, True])
+def test_download_cannot_follow_destination_alias_into_val(monkeypatch, tmp_path, bucket_alias):
+    raw = tmp_path / "raw"
+    validation = raw / "VAL" / "FRU"
+    validation.mkdir(parents=True)
+    output = raw / "FRU"
+    alias = output / "90-100" if bucket_alias else output
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    alias.symlink_to(validation, target_is_directory=True)
+    client = FFLogsV2Client("id", "secret", server_region="CN")
+    monkeypatch.setattr(client, "query", lambda *args: pytest.fail("无效目录不应请求 API"))
+
+    with pytest.raises(ValueError, match="百分位目录" if bucket_alias else "raw/<副本>"):
+        batch.download_batch(
+            client, encounter=1079, count=10, output=output, spec_name="BlackMage",
+            metric="rdps", partition=None, bracket=0, max_pages=10, mode="events-only",
+        )
+    assert not list(validation.iterdir())
+
+
 @pytest.mark.parametrize("alias,encounter_id", [
     ("FRU", 1079), ("65", 1079),
 ])

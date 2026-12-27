@@ -11,28 +11,15 @@ from typing import TYPE_CHECKING
 
 from ccg_config.json import json_payload_sha256
 from ccg_config.project import load_root_dotenv, resolve_env_int
+from ccg_kernels.pytorch.backend import torch
 from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
 from .inputs import BenchmarkBatchEncoder
-from .rollout import DecisionRequest, RolloutResult, rollout_requests, select_actions
+from .rollout import CaseResult, DecisionRequest, rollout_requests
 from .suite import BenchmarkCase, BenchmarkSuite, load_suite
 
 if TYPE_CHECKING:
     from ccg_models_inference.policy import PolicyInference
-
-    from .rollout import OpeningRecovery
-
-
-@dataclass(frozen=True)
-class CaseResult:
-    id: str
-    duration_seconds: float
-    base_gcd_seconds: float
-    total_potency: float
-    pps: float
-    ppcd: float
-    opening_recovery: OpeningRecovery | None
-
 
 @dataclass(frozen=True)
 class CategoryResult:
@@ -49,14 +36,6 @@ class BenchmarkResult:
     job_tag: str
     ppcd: float
     categories: tuple[CategoryResult, ...]
-
-
-def _case_result(case: BenchmarkCase, result: RolloutResult) -> CaseResult:
-    pps = result.total_potency / case.duration_seconds
-    return CaseResult(
-        case.id, case.duration_seconds, case.base_gcd_seconds,
-        result.total_potency, pps, pps * case.base_gcd_seconds, result.opening_recovery,
-    )
 
 
 def resolve_benchmark_batch_size(batch_size: int | None = None) -> int:
@@ -78,8 +57,31 @@ def benchmark_fingerprint(suite: BenchmarkSuite, *, device: str, precision: str,
 @dataclass
 class _ActiveCase:
     index: int
-    rollout: Generator[DecisionRequest, tuple[int, int | None] | None, RolloutResult]
+    rollout: Generator[DecisionRequest, tuple[int, int | None] | None, CaseResult]
     request: DecisionRequest
+
+
+def _select_actions(
+    policy: PolicyInference, encoder: BenchmarkBatchEncoder, requests: list[DecisionRequest],
+) -> list[tuple[int, int | None]]:
+    logits = policy.raw_logits(
+        encoder.encode([request.batch for request in requests]),
+        trajectories=[request.trajectory for request in requests],
+    )
+    legal = torch.tensor([request.legal_actions for request in requests], dtype=torch.bool, device="cpu")
+    selected = logits.masked_fill(~legal.to(logits.device, non_blocking=True), -torch.inf).argmax(dim=1)
+    if any(request.record_preferred for request in requests):
+        selected_indices, preferred_indices = torch.stack((selected, logits.argmax(dim=1))).tolist()
+    else:
+        selected_indices = selected.tolist()
+        preferred_indices = [None] * len(requests)
+    actions = []
+    for request, selected_index, preferred in zip(requests, selected_indices, preferred_indices, strict=True):
+        if not request.legal_actions[selected_index]:
+            # 合法动作全是负无穷时，仍按合法子集的列顺序取首项。
+            selected_index = request.legal_actions.index(True)
+        actions.append((selected_index, preferred if request.record_preferred else None))
+    return actions
 
 
 def _score_cases(
@@ -95,24 +97,20 @@ def _score_cases(
 
     def advance(
         index: int,
-        rollout: Generator[DecisionRequest, tuple[int, int | None] | None, RolloutResult],
+        rollout: Generator[DecisionRequest, tuple[int, int | None] | None, CaseResult],
         choice: tuple[int, int | None] | None,
     ) -> _ActiveCase | None:
         try:
             return _ActiveCase(index, rollout, rollout.send(choice))
         except StopIteration as stopped:
-            completed[index] = _case_result(cases[index], stopped.value)
+            completed[index] = stopped.value
             if on_progress is not None:
                 on_progress(len(completed), len(cases))
             return None
 
     def start_next(stack: ExitStack) -> _ActiveCase | None:
         for index, case in waiting:
-            rollout = rollout_requests(
-                policy, engine, duration_seconds=case.duration_seconds,
-                base_gcd_seconds=case.base_gcd_seconds, scene_context=case.scene_context,
-                opening_actions=case.opening_actions, prepull_seconds=case.prepull_seconds,
-            )
+            rollout = rollout_requests(policy, engine, case, encoder=encoder)
             stack.callback(rollout.close)
             if (active := advance(index, rollout, None)) is not None:
                 return active
@@ -121,7 +119,7 @@ def _score_cases(
     with ExitStack() as stack:
         active = [case for _ in range(batch_size) if (case := start_next(stack)) is not None]
         while active:
-            choices = select_actions(policy, encoder, [case.request for case in active])
+            choices = _select_actions(policy, encoder, [case.request for case in active])
             next_batch = []
             for case, choice in zip(active, choices, strict=True):
                 following = advance(case.index, case.rollout, choice) or start_next(stack)

@@ -120,24 +120,6 @@ def select_checkpoint(candidates: tuple[CheckpointCandidate, ...]) -> Checkpoint
     return entries[choice]
 
 
-def configured_checkpoint(requested: Path | None, *, config: Path | None = None) -> Path:
-    from ccg_config.project import resolve_project_path
-    from ccg_contracts.policy import resolve_policy_checkpoint_path
-
-    if requested is not None:
-        path = resolve_project_path(requested)
-    elif config is not None:
-        from ccg_contracts.policy import load_policy_config, resolve_policy_output_dir
-
-        settings = load_policy_config(resolve_project_path(config))
-        path = resolve_policy_checkpoint_path(resolve_policy_output_dir(settings))
-    else:
-        path = resolve_policy_checkpoint_path()
-    if not path.is_file():
-        raise ValueError(f"checkpoint 不存在：{path}")
-    return path
-
-
 def run_bc(argv: list[str], *, resume: bool) -> None:
     action = "resume" if resume else "train"
     parser = argparse.ArgumentParser(
@@ -157,13 +139,9 @@ def run_bc(argv: list[str], *, resume: bool) -> None:
         parser.add_argument("--checkpoint", type=Path, help=CHECKPOINT_HELP)
     args = parser.parse_args(argv)
 
-    from ccg_tensorboard.server import training_monitor
-
     from . import training
 
-    args.resume = configured_checkpoint(args.checkpoint, config=args.config) if resume else None
-    with training_monitor(config=args.config):
-        training.run(args)
+    training.run(args, resume=resume)
 
 
 def run_download(argv: list[str]) -> None:

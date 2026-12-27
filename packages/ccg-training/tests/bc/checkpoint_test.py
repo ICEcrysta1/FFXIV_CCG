@@ -404,7 +404,7 @@ def test_mtp_checkpoint_keeps_policy_loadable_and_resumes_training(
     trainer.run_training(config, **paths, device_name="cpu", max_epochs=1)
     path = config.output_dir / "final.pt"
     saved = safe_torch_load(path)
-    policy = ModelCheckpoint.from_mapping(saved).load_model(parameter_dtype=torch.float32)
+    policy, _ = ModelCheckpoint.from_mapping(saved).load_model(device=torch.device("cpu"))
     assert policy.state_dict().keys() == saved["model_state_dict"].keys()
     assert saved["mtp_state_dict"]
     assert saved["train_metrics"] == metrics
@@ -719,6 +719,32 @@ def test_restore_best_benchmark_scores_old_resume_best_only_once(tmp_path, bench
     assert saved["benchmark_ppcd"] == restored
     assert saved["benchmark_suite_fingerprint"] == _BENCHMARK_SUITE
     assert "best_train_cross_entropy_loss" not in saved
+
+
+@pytest.mark.parametrize(("resume_cached", "best_cached"), [(False, False), (True, False), (False, True)])
+def test_restore_best_benchmark_reuses_score_for_equal_weight_aliases(
+    tmp_path, benchmark_checkpoint, resume_cached, best_cached,
+):
+    resume_path = tmp_path / "epoch_002_ppcd_650.00.pt"
+    best_path = tmp_path / "best.pt"
+    old_score = {"benchmark_suite_fingerprint": "previous-suite"}
+    resume = benchmark_checkpoint if resume_cached else benchmark_checkpoint | old_score
+    best = benchmark_checkpoint if best_cached else benchmark_checkpoint | old_score
+    write_pt(resume_path, resume)
+    write_pt(best_path, best)
+    evaluate_resume = Mock(return_value=650.0)
+    evaluate_best = Mock(side_effect=AssertionError("同轮相同权重不得重复评估"))
+
+    assert checkpoint_module._restore_best_benchmark(
+        resume, resume_path, best_path,
+        suite_fingerprint=_BENCHMARK_SUITE,
+        evaluate_resume=evaluate_resume, evaluate_best=evaluate_best,
+    ) == 650.0
+
+    assert evaluate_resume.call_count == (0 if resume_cached or best_cached else 1)
+    evaluate_best.assert_not_called()
+    assert safe_torch_load(best_path)["benchmark_suite_fingerprint"] == _BENCHMARK_SUITE
+    assert safe_torch_load(resume_path)["benchmark_suite_fingerprint"] == resume["benchmark_suite_fingerprint"]
 
 
 @pytest.mark.parametrize("incompatible", [

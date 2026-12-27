@@ -137,6 +137,7 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
     assert len(runtime_calls) == 1
     assert runtime_calls[0]["precision"] == "float32"
     assert runtime_calls[0]["device_name"] == "cpu"
+    assert runtime_calls[0]["job_tag"] == "black_mage"
     assert runtime_calls[0]["model_variant"] == "artzip"
     assert runtime_calls[0]["source_path"] == fake_context.source_path
     assert runtime_calls[0]["checkpoint_path"] == tmp_path / "best.pt"
