@@ -24,7 +24,7 @@ from ccg_data.cache.compiled_cache import (
 from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_data.sampler import build_batch_sampler
+from ccg_data.sampler import WindowBatchSampler
 from ccg_fixtures import scene_cache as fixtures
 from ccg_fixtures.model import (
     make_data_spec,
@@ -401,7 +401,8 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
     )
     assert len(dataset) == 0
     assert dataset.compiled_shard_indices() == ()
-    assert build_batch_sampler(dataset, batch_size=2, seed=42) is None
+    with pytest.raises(ValueError, match="no supervision windows"):
+        WindowBatchSampler(dataset.supervision_windows(), batch_size=2, seed=42)
 
 
 @pytest.mark.parametrize("null_anchor", [False, True])

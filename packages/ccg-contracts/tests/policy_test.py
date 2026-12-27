@@ -11,7 +11,6 @@ from ccg_contracts import policy
 from ccg_contracts.policy import (
     HYPER_CONNECTION_CONFIG_FIELDS,
     ModelConfig,
-    load_model_config,
     load_policy_config,
     resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
@@ -92,7 +91,7 @@ def test_qk_norm_scale_defaults_and_artzip_architecture():
     assert ModelConfig().qk_norm_scale == 1.2
     assert ModelConfig.from_mapping({}).qk_norm_scale == 1.2
     root = PROJECT_ROOT
-    config = load_model_config(root / "config/models/black_mage/artzip/model.yaml")
+    config = ModelConfig.from_mapping(load_policy_config(root / "config/models/black_mage/artzip/config.yaml")["model"])
     assert config.qk_norm_scale == 1.2
     assert config.logit_softcap == 15.0
     assert (config.swiglu_limit, config.hc_mult, config.hc_sinkhorn_iters, config.hc_eps) == (
@@ -142,7 +141,7 @@ def test_removed_residual_mix_fields_are_rejected_from_yaml(tmp_path):
     config_path = tmp_path / "model.yaml"
     write_yaml(config_path, {"model": {"residual_mix_r_start": True}})
     with pytest.raises(ValueError, match="residual_mix_r_start"):
-        load_model_config(config_path)
+        load_run_config(config_path)
 
 
 def test_hyper_connection_and_swiglu_config_round_trip(tmp_path):

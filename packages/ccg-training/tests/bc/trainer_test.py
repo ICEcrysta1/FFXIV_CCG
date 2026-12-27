@@ -284,9 +284,9 @@ def test_run_training_orchestrates_checkpoint_saving(
     assert [entry[0].name for entry in calls["checkpoints"]] == [
         "epoch_001.pt",
         "best.pt",
-        "epoch_002.pt",
-        "best.pt",
         "final.pt",
+        "best.pt",
+        "epoch_002.pt",
     ]
     assert calls["checkpoints"][0][1] == 1
     assert calls["checkpoints"][1][1] == 1
@@ -369,13 +369,13 @@ def test_run_training_orchestrates_checkpoint_saving(
     assert resumed["last_train_metrics"]["top1_accuracy"] == pytest.approx(0.6)
     assert calls["train_step_offsets"] == [saved_scheduler_step if saved_scheduler_step is not None else 1]
     assert [entry[0].name for entry in calls["checkpoints"]] == [
-        "epoch_002.pt",
-        *([] if has_matching_best else ["best.pt"]),
         "final.pt",
+        *([] if has_matching_best else ["best.pt"]),
+        "epoch_002.pt",
     ]
 
 
-@pytest.mark.parametrize("failure_stage", ("training", "hparams"))
+@pytest.mark.parametrize("failure_stage", ("training", "training_with_close", "epoch_summary", "final", "best", "hparams"))
 def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_raises(
     tmp_path,
     monkeypatch,
@@ -390,8 +390,9 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
             self.closed = False
             self.hparams = []
 
-        def add_scalar(self, *_args):
-            pass
+        def add_scalar(self, tag, _value, step):
+            if failure_stage == "epoch_summary" and tag.startswith("训练/每轮/") and step == 1:
+                raise RuntimeError("epoch_summary failed")
 
         def add_hparams(self, config, metrics, **kwargs):
             self.hparams.append((config, metrics, kwargs))
@@ -400,6 +401,8 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
 
         def close(self):
             self.closed = True
+            if failure_stage == "training_with_close":
+                raise OSError("close failed")
 
     dataset.skill_vocab = SkillVocab.from_entries([(1001, 1), (1002, 2)])
 
@@ -422,7 +425,7 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
         output_dir=tmp_path / "output",
         job_tag="black_mage",
         model_variant="artzip",
-        max_epochs=1,
+        max_epochs=2,
         tensorboard=TensorBoardConfig(enabled=True),
         model=ModelConfig(
             d_model=8,
@@ -443,20 +446,27 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
         trainer, "build_dataloader",
         lambda *_args, **_kwargs: ([0], dataset),
     )
-    def train_one_step(_model, _loader, optimizer, scheduler, *_args, **_kwargs):
-        if failure_stage == "training":
+    def train_one_step(_model, _loader, optimizer, scheduler, *_args, epoch, **_kwargs):
+        if failure_stage in ("training", "training_with_close") and epoch == 2:
             raise RuntimeError("training failed")
         optimizer.step()
         scheduler.step()
-        return metrics
+        return metrics | {"cross_entropy_loss": 1.0 / epoch}
+
+    saved_names = []
+
+    def save_checkpoint(path, _model, _optimizer, epoch, *_args, **_kwargs):
+        if epoch == 2 and path.name == f"{failure_stage}.pt":
+            raise RuntimeError(f"{failure_stage} failed")
+        saved_names.append(path.name)
 
     monkeypatch.setattr(trainer, "train_epoch", train_one_step)
     monkeypatch.setattr(trainer, "resolve_registered_job_tags", lambda: ("black_mage",))
     monkeypatch.setattr(trainer, "CausalPolicyModel", FakeModel)
-    monkeypatch.setattr(trainer, "_save_checkpoint", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(trainer, "_save_checkpoint", save_checkpoint)
 
-    expected_error = f"{failure_stage} failed"
-    with pytest.raises(RuntimeError, match=expected_error):
+    expected_error = f"{failure_stage.removesuffix('_with_close')} failed"
+    with pytest.raises(RuntimeError, match=expected_error) as error:
         trainer.run_training(
             config,
             raw_paths=[tmp_path / "scene.json"],
@@ -464,12 +474,17 @@ def test_run_training_closes_tensorboard_writer_when_monitoring_or_training_rais
         )
 
     assert writer.closed
+    if failure_stage == "training_with_close":
+        assert "close failed" in error.value.__notes__[0]
+    assert saved_names[:2] == ["epoch_001.pt", "best.pt"]
     if failure_stage == "hparams":
+        assert saved_names[2:] == ["final.pt", "best.pt", "epoch_002.pt"]
         assert len(writer.hparams) == 1
         assert writer.hparams[0][1]["训练/每轮/总损失"] == pytest.approx(1.0)
-        assert writer.hparams[0][2]["global_step"] == 1
+        assert writer.hparams[0][2]["global_step"] == 2
     else:
         assert not writer.hparams
+        assert saved_names[2:] == (["final.pt"] if failure_stage == "best" else [])
 
 
 def test_run_training_rejects_empty_prepared_paths(tmp_path):

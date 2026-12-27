@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .optimizer import OptimizerConfig
-from .policy import PolicyRunConfig
+from .policy import DEFAULT_CACHE_MAX_SHARDS, DEFAULT_CACHE_SHARD_SIZE, ModelConfig
 from .precision import PRECISION_FLOAT32
 from .repetition import RepetitionConfig
 from .tensorboard import TensorBoardConfig
@@ -45,9 +46,20 @@ class MTPConfig:
 
 
 @dataclass(frozen=True)
-class RunConfig(PolicyRunConfig):
+class RunConfig:
     """职业配置文件对应的训练运行参数。"""
 
+    raw_data_dir: Path
+    output_dir: Path
+    job_tag: str | None
+    max_files: int | None = None
+    model_variant: str | None = None
+    seed: int = 42
+    precision: str = PRECISION_FLOAT32
+    compiled_cache_shard_size: int = DEFAULT_CACHE_SHARD_SIZE
+    compiled_cache_max_shards: int = DEFAULT_CACHE_MAX_SHARDS
+    model: ModelConfig = field(default_factory=ModelConfig)
+    config_path: Path | None = None
     batch_size: int = 32
     max_epochs: int = 50
     history_truncation_enabled: bool = False

@@ -88,7 +88,9 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
     monkeypatch.setattr(analysis_main, "resolve_policy_model", lambda _path: (tmp_path / "config.yaml", "black_mage", "artzip"))
     monkeypatch.setattr(analysis_main, "resolve_policy_checkpoint_path", lambda output_dir: output_dir / "best.pt")
     monkeypatch.setattr(analysis_main, "load_policy_config", lambda _path: {
-        "raw_data_dir": str(tmp_path), "output_dir": str(tmp_path),
+        "output_dir": str(tmp_path),
+        "model": {"d_model": -1},
+        "training": {"max_files": 0, "compiled_cache_shard_size": 64, "compiled_cache_max_shards": 3},
     })
     monkeypatch.setattr(analysis_main, "resolve_policy_cache_dir", lambda _job: tmp_path / ".cache")
     runtime_calls = []
@@ -137,11 +139,15 @@ def test_model_analysis_attention_output_and_main(monkeypatch, tmp_path, make_an
     assert runtime_calls[0]["device_name"] == "cpu"
     assert runtime_calls[0]["model_variant"] == "artzip"
     assert runtime_calls[0]["source_path"] == fake_context.source_path
+    assert runtime_calls[0]["checkpoint_path"] == tmp_path / "best.pt"
+    assert runtime_calls[0]["cache_shard_size"] == 64
+    assert runtime_calls[0]["cache_max_shards"] == 3
 
     assert menu.main([
         "--action", "analysis", "--raw-json", str(fake_context.source_path),
-        "--loss-landscape-only", "--output", str(output_dir),
+        "--loss-landscape-only", "--output", str(output_dir), "--checkpoint", str(fake_context.checkpoint_path),
     ]) == 0
     assert feature_calls == [fake_context]
     assert len(runtime_calls) == 2
     assert runtime_calls[1]["device_name"] == "auto"
+    assert runtime_calls[1]["checkpoint_path"] == fake_context.checkpoint_path

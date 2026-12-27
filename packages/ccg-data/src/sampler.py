@@ -23,7 +23,7 @@ class WindowBatchSampler(Sampler[list[range]]):
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1")
         if not groups:
-            raise ValueError("groups must not be empty")
+            raise ValueError("training dataset has no supervision windows")
         self._groups = tuple(tuple(indices) for indices in groups)
         if any(not indices for indices in self._groups):
             raise ValueError("groups must not contain empty groups")
@@ -51,19 +51,3 @@ class WindowBatchSampler(Sampler[list[range]]):
 
     def __len__(self) -> int:
         return math.ceil(sum(map(len, self._groups)) / self._batch_size)
-
-
-def build_batch_sampler(
-    dataset,
-    *,
-    batch_size: int,
-    seed: int,
-):
-    groups = dataset.supervision_windows()
-    if not groups:
-        return None
-    return WindowBatchSampler(
-        groups,
-        batch_size=batch_size,
-        seed=seed,
-    )

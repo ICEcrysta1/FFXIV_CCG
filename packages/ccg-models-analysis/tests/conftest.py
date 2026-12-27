@@ -15,7 +15,6 @@ from ccg_models.input_encoder import (
     ROLE_SCENE,
     ROLE_SKILL,
     ROLE_STATE,
-    build_role_ids,
 )
 from ccg_models_analysis.token_metadata import ROLE_CURRENT_STATE
 
@@ -116,7 +115,6 @@ def make_history_input_encoding():
             'scene_length': scene_length, 'history_length': history_length,
             'history_token_length': 2 * history_length, 'prefix_length': current,
             'position_ids': build_position_ids(prefix_valid=prefix_valid),
-            'role_ids': build_role_ids(scene_mask=scene_mask, history_mask=history_mask, prefix_width=current),
             'history_skill_positions': skill_positions, 'history_state_positions': state_positions,
             'current_state_position': current,
             'current_state_positions': torch.full((batch_size,), current, dtype=torch.long),

@@ -10,7 +10,7 @@ import pytest
 from ccg_config.project import PROJECT_ROOT
 from ccg_config.yaml import read_yaml, write_yaml
 from ccg_contracts.optimizer import OptimizerConfig
-from ccg_contracts.policy import ModelConfig, load_model_config
+from ccg_contracts.policy import ModelConfig
 from ccg_contracts.training import MTPConfig, RunConfig
 from ccg_training.bc.config import load_run_config
 
@@ -285,7 +285,7 @@ def test_artzip_optimizer_settings_are_centralized():
     ("payload", "message"),
     [
         (["invalid"], "training config must be a mapping"),
-        ({"model": [1]}, "model and training config sections must be mappings"),
+        ({"model": [1]}, "model config section must be a mapping"),
         ({"training": [1]}, "model and training config sections must be mappings"),
         ({"model": {"state_dim": 1}}, "cache-derived dimensions"),
         ({"model": {"pair_embedding_dim": 0}}, "model.pair_embedding_dim is removed"),
@@ -374,6 +374,7 @@ def test_artzip_optimizer_settings_are_centralized():
 def test_load_run_config_rejects_invalid_values(tmp_path, payload, message):
     error_type = TypeError if message in {
         "training config must be a mapping",
+        "model config section must be a mapping",
         "model and training config sections must be mappings",
         "history_truncation must be a mapping",
         "value_preference must be a mapping",
@@ -470,7 +471,7 @@ def test_black_mage_artzip_uses_manifest_model():
     directory = PROJECT_ROOT / "config/models/black_mage/artzip"
     config = load_run_config(directory / "config.yaml")
 
-    assert config.model == load_model_config(directory / "model.yaml")
+    assert config.model == ModelConfig.from_mapping(read_yaml(directory / "model.yaml")["model"])
     assert config.model.transformer_norm_first is True
     assert config.model.transformer_activation == "swiglu"
     assert config.model.context_capacity == 2560

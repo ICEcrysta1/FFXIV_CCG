@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-import pickle
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -28,7 +27,7 @@ from ccg_contracts.context_fields import (
 )
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.game import decision_timing
-from ccg_contracts.policy import PolicyRunConfig
+from ccg_contracts.policy import DEFAULT_CACHE_MAX_SHARDS, DEFAULT_CACHE_SHARD_SIZE
 from ccg_contracts.schema import (
     TrainingSchema,
     read_history_markers,
@@ -42,8 +41,6 @@ from ..encoding.normalizer import Normalizer
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CACHE_SHARD_SIZE = PolicyRunConfig.compiled_cache_shard_size
-DEFAULT_CACHE_MAX_SHARDS = PolicyRunConfig.compiled_cache_max_shards
 _TENSOR_COLUMNS = ("action_values", "action_legal_mask", *(field.name for field in CURRENT_STATE_RAW_FIELDS))
 _SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action_key", "raw_event_index")
 
@@ -322,17 +319,6 @@ class CompiledCacheReader:
     def shard_paths(self) -> tuple[Path, ...]:
         """返回 manifest 引用的分片，供调用方监测文件失效。"""
         return self._shard_paths
-
-    def has_readable_shards(self) -> bool:
-        """逐片验证列式数据，避免在预检时还原所有样本或占用训练 LRU。"""
-        for index, path in enumerate(self._shard_paths):
-            try:
-                self._load_shard(index)
-            except (OSError, RuntimeError, ValueError, TypeError, LookupError,
-                    EOFError, pickle.UnpicklingError) as error:
-                logger.warning("缓存分片不可读取 %s: %s", path, error)
-                return False
-        return True
 
     @property
     def skill_feature_names(self) -> tuple[str, ...]:

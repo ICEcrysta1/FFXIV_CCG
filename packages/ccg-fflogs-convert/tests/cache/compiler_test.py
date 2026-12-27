@@ -120,17 +120,25 @@ def test_default_training_conversion_accepts_single_training_source(tmp_path, mo
     ) == [source]
 
 
-def test_precompile_rejects_workers_above_engine_capacity_before_loading_conversion(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("options", "message"), [
+    ({"max_workers": 101}, "100"),
+    ({"shard_size": 0}, "shard_size must be a positive integer"),
+    ({"downtime_gap_seconds": float("nan")}, "downtime gap must be finite and non-negative"),
+    ({"downtime_gap_seconds": float("inf")}, "downtime gap must be finite and non-negative"),
+    ({"downtime_gap_seconds": -1}, "downtime gap must be finite and non-negative"),
+])
+def test_precompile_rejects_invalid_options_before_loading_conversion(tmp_path, monkeypatch, options, message):
     def reject_work(*_args, **_kwargs):
-        pytest.fail("越界并发数不得读取转换配置或创建引擎")
+        pytest.fail("无效转换参数不得读取转换配置或创建引擎")
 
     monkeypatch.setattr(compiler, "build_conversion_config_dependencies", reject_work)
     monkeypatch.setattr(compiler, "InProcessEngine", reject_work)
-    with pytest.raises(ValueError, match="100"):
+    with pytest.raises(ValueError, match=message):
         precompile_raw_training_caches(
-            [tmp_path / "fight.json.br"], job_tag="black_mage", max_workers=101,
+            [tmp_path / "fight.json.br"], job_tag="black_mage",
             normalizer=SimpleNamespace(ensure_job_resources=reject_work),
             int_dtype="int32", float_dtype="float32", cache_dir=tmp_path / ".cache",
+            **options,
         )
 
 

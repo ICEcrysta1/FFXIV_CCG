@@ -7,12 +7,14 @@ from pathlib import Path
 
 from ccg_config.json import write_json
 from ccg_contracts.policy import (
-    PolicyRunConfig,
     load_policy_config,
-    parse_policy_run_settings,
+    parse_compiled_cache_settings,
+    policy_training_section,
     resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
     resolve_policy_model,
+    resolve_policy_output_dir,
+    resolve_policy_precision,
 )
 from ccg_kernels.pytorch.backend import torch
 
@@ -48,20 +50,21 @@ def generate_analysis(
     """生成分析图和元数据，按输出顺序返回文件路径。"""
     configure_matplotlib()
     model_config_path, job_tag, model_variant = resolve_policy_model(model_config)
-    _, settings = parse_policy_run_settings(load_policy_config(model_config_path), config_path=model_config_path)
-    run_config = PolicyRunConfig(**settings)
-    checkpoint_path = checkpoint or resolve_policy_checkpoint_path(run_config.output_dir)
+    raw_config = load_policy_config(model_config_path)
+    training = policy_training_section(raw_config)
+    shard_size, max_shards = parse_compiled_cache_settings(training)
+    checkpoint_path = checkpoint or resolve_policy_checkpoint_path(resolve_policy_output_dir(raw_config))
     runtime = load_model_analysis_context(
         checkpoint_path=checkpoint_path,
         model_variant=model_variant,
         source_path=raw_json,
         cache_dir=resolve_policy_cache_dir(job_tag),
         max_history=None,
-        cache_shard_size=run_config.compiled_cache_shard_size,
-        cache_max_shards=run_config.compiled_cache_max_shards,
+        cache_shard_size=shard_size,
+        cache_max_shards=max_shards,
         output_dir=output,
         device_name=device,
-        precision=run_config.precision,
+        precision=resolve_policy_precision(raw_config, training),
     )
     landscape_samples = max_samples if loss_landscape_max_samples is None else loss_landscape_max_samples
     landscape_options = {

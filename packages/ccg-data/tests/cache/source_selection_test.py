@@ -85,6 +85,33 @@ def test_quota_ignores_file_and_directory_symlinks(tmp_path):
     assert [group.directory_name for group in select_training_raw_path_groups(root)] == ["FRU/90-100"]
 
 
+@pytest.mark.parametrize("input_root", [".", "job", "job/raw"])
+def test_training_excludes_validation_logs_from_recursive_discovery(tmp_path, input_root):
+    training = tmp_path / "job/raw/FRU/90-100/training.json.br"
+    validation = tmp_path / "job/raw/VAL/FRU/reference.json.br"
+    for path in (training, validation):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    assert _selected_paths(tmp_path / input_root) == [training]
+    assert validation in find_dataset_json_files(tmp_path / input_root)
+    with pytest.raises(ValueError, match="不能指向验证目录"):
+        select_training_raw_path_groups(validation.parent)
+
+
+def test_training_rejects_input_directory_links_crossing_the_validation_boundary(tmp_path):
+    training = tmp_path / "raw/FRU"
+    validation = tmp_path / "raw/VAL"
+    training.mkdir(parents=True)
+    validation.mkdir()
+    links = (tmp_path / "reference", validation / "training")
+    links[0].symlink_to(validation, target_is_directory=True)
+    links[1].symlink_to(training, target_is_directory=True)
+    for path in links:
+        with pytest.raises(ValueError, match="不能指向验证目录"):
+            select_training_raw_path_groups(path)
+
+
 def test_max_files_balances_buckets_and_keeps_fallback_within_bucket(tmp_path):
     for bucket, count in (("90-100", 4), ("00-10", 4), ("40-50", 1)):
         directory = tmp_path / "FRU" / bucket

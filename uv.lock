@@ -339,6 +339,7 @@ dependencies = [
     { name = "ccg-data" },
     { name = "ccg-kernels" },
     { name = "ccg-models" },
+    { name = "ccg-runtime" },
     { name = "ccg-tensorboard" },
 ]
 
@@ -349,6 +350,7 @@ requires-dist = [
     { name = "ccg-data", editable = "packages/ccg-data" },
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },
     { name = "ccg-models", editable = "packages/ccg-models" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "ccg-tensorboard", editable = "packages/ccg-tensorboard" },
 ]
 

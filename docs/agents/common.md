@@ -19,12 +19,12 @@ FFXIV_CCG/
 │   ├── checkpoints/                                  训练中间检查点（断点续训用）
 │   └── model_analysis/                               科研模型分析 PNG 与 metadata 输出
 ├── config/                                           模拟器 YAML 配置目录，存放项目级、系统级和职业级静态定义
-│   ├── convert_fflogs/                               ccg-fflogs-convert 使用的转换配置，包含全局检测参数和职业日志解释
+│   ├── ccg-fflogs-convert/                           转换使用的全局检测参数和职业日志解释
+│   ├── ccg-fflogs-download/                          批量下载使用的副本代号和战斗 ID
 │   │   ├── jobs/                                     FFLogs 转换职业配置目录，每个职业一个 YAML，只写该职业的日志解释与 GCD 探针规则
 │   │   │   ├── black_mage.yaml                       黑魔 FFLogs 转换配置，定义基础 GCD 探针技能、`probe_skill_cast_time_seconds` 与需排除的加速 Buff ID
 │   │   │   └── machinist.yaml                        机工 FFLogs 转换配置，定义机工基础 GCD 探针技能与职业专用日志解释参数
 │   │   └── default.yaml                              FFLogs 转换全局 GCD 检测与连续速度阈值/采样参数；职业标签及转换 worker 分别读取根目录 `.env` 的 `FFXIV_JOB_TAG` 和 `CONVERT_FFLOGS_WORKERS`
-│   ├── fflogs_scraper/                               ccg-fflogs-download 使用的批量下载比例与副本目标配置
 │   │   └── encounters.yaml                           副本代号到 Zone/Encounter ID 的映射，涵盖 FRU、M1s～M11s、M12sI/II、EX4～EX8 与 DancingMad
 │   ├── models/                                       训练与推理共用的策略模型配置，按 `.env` 的 `FFXIV_JOB_TAG` 与 `FFXIV_MODEL_VARIANT` 选择职业目录下的模型变体
 │   │   └── <job_tag>/<variant>/                      模型变体配置目录；`config.yaml` 是清单，`model.yaml` 提供模型架构、输入数据阶段/output 与统一 precision，`training.yaml` 提供训练文件上限、预训练/DataLoader/增强，`optimizer.yaml` 由清单的 `optimizer_config` 引用，通过 `optimizers.bc` 选择算法并维护学习率、权重衰减、warmup 和 Muon 参数。固定动作顺序由启用技能和 policy 配置生成并写入 cache 和 checkpoint

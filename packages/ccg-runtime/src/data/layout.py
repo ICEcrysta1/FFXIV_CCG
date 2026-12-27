@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Sequence
+from itertools import pairwise
 from pathlib import Path
 
 from ccg_config.json_br import JSON_BROTLI_SUFFIX
@@ -33,12 +34,9 @@ def percentile_directory(encounter_dir: str | Path, bucket: str) -> Path:
     return Path(encounter_dir) / bucket
 
 
-def find_source_stage(directory: Path) -> Path | None:
-    """从源目录或下级副本、区间目录定位最近的 raw 根目录。"""
-    return next(
-        (path for path in (directory, *directory.parents) if path.name == "raw"),
-        None,
-    )
+def is_validation_path(path: Path) -> bool:
+    """识别数据阶段目录下保留的人类对照数据。"""
+    return any(stage in DATASET_STAGES and name == "VAL" for stage, name in pairwise(path.parts))
 
 
 def map_dataset_output_path(

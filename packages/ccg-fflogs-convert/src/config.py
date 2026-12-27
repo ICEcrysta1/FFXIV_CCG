@@ -11,7 +11,7 @@ from ccg_config.yaml import read_yaml
 
 DEFAULT_DOWNTIME_GAP_SECONDS = 6.0
 
-CONVERT_CONFIG_ROOT = PROJECT_ROOT / "config" / "convert_fflogs"
+CONVERT_CONFIG_ROOT = PROJECT_ROOT / "config" / "ccg-fflogs-convert"
 CONVERT_DEFAULT_CONFIG_PATH = CONVERT_CONFIG_ROOT / "default.yaml"
 CONVERT_JOB_CONFIG_DIR = CONVERT_CONFIG_ROOT / "jobs"
 

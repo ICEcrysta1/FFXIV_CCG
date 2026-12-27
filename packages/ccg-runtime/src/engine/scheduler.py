@@ -6,8 +6,6 @@ from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
 from ccg_runtime.engine.backend import decision_clock
 from ccg_runtime.scene.state import SceneFactScheduler
 
-DECISION_TIME_EPSILON = 1e-6
-
 
 def is_gcd_decision(state) -> bool:
     return (

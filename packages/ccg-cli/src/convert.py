@@ -52,10 +52,10 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         if args.cache_root is not None
         else resolve_policy_cache_dir(resolved_job_tag)
     )
-    shard_size = data["compiled_cache_shard_size"] if args.shard_size is None else int(args.shard_size)
+    shard_size = data["compiled_cache_shard_size"] if args.shard_size is None else args.shard_size
     workers = (
         resolve_env_int("CONVERT_FFLOGS_WORKERS", default=1)
-        if args.workers is None else int(args.workers)
+        if args.workers is None else args.workers
     )
     if not 1 <= workers <= MAX_QUEUE_CAPACITY:
         parameter = "CONVERT_FFLOGS_WORKERS" if args.workers is None else "--workers"

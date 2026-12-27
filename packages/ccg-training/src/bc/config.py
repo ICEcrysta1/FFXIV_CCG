@@ -12,8 +12,11 @@ from ccg_config.project import (
 )
 from ccg_contracts.optimizer import parse_optimizer_settings
 from ccg_contracts.policy import (
+    ModelConfig,
     load_policy_config,
-    parse_policy_run_settings,
+    parse_policy_data_settings,
+    resolve_policy_output_dir,
+    resolve_policy_precision,
 )
 from ccg_contracts.repetition import parse_repetition_config
 from ccg_contracts.tensorboard import TensorBoardConfig
@@ -96,7 +99,7 @@ def load_run_config(path: Path) -> RunConfig:
     path = Path(path).resolve()
     raw = load_policy_config(path, description="training config")
 
-    training_raw, settings = parse_policy_run_settings(raw, config_path=path)
+    training_raw, settings = parse_policy_data_settings(raw)
     fp32_gradients = training_raw.get("fp32_gradients", RunConfig.fp32_gradients)
     if not isinstance(fp32_gradients, bool):
         raise TypeError("training.fp32_gradients must be a boolean")
@@ -134,6 +137,12 @@ def load_run_config(path: Path) -> RunConfig:
 
     return RunConfig(
         **settings,
+        output_dir=resolve_policy_output_dir(raw),
+        job_tag=None if raw.get("job_tag") is None else str(raw["job_tag"]),
+        seed=int(training_raw.get("seed", RunConfig.seed)),
+        precision=resolve_policy_precision(raw, training_raw),
+        model=ModelConfig.from_mapping(raw.get("model")),
+        config_path=path,
         batch_size=int(training_raw.get("batch_size", RunConfig.batch_size)),
         max_epochs=int(training_raw.get("max_epochs", RunConfig.max_epochs)),
         history_truncation_enabled=history_truncation_enabled,

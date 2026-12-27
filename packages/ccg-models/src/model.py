@@ -135,9 +135,7 @@ class CausalPolicyModel(nn.Module):
             return nullcontext()
         return self._runtime_debug.stage(name)
 
-    def forward(
-        self, batch: dict[str, torch.Tensor], *, validate_context: bool = False,
-    ) -> dict[str, torch.Tensor]:
+    def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """执行前向传播；没有 label 时只返回 logits。"""
         with self._debug_stage("input_encoder"):
             packed = (
@@ -145,7 +143,7 @@ class CausalPolicyModel(nn.Module):
                 and batch["history_mask"].is_cuda and torch.is_autocast_enabled("cuda")
                 and not torch.jit.is_tracing()
             )
-            encoded = self.input_encoder(batch, packed=packed, validate_context=validate_context)
+            encoded = self.input_encoder(batch, packed=packed)
             if "decision_rows" in batch:
                 encoded["decision_rows"] = batch["decision_rows"]
                 encoded["decision_offsets"] = batch["decision_offsets"]

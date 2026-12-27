@@ -267,9 +267,6 @@ def test_missing_bucket_does_not_borrow_surplus_from_another(monkeypatch, tmp_pa
 def test_download_batch_uses_api_default_or_explicit_partition(monkeypatch, tmp_path, partition):
     monkeypatch.setenv("FFXIV_JOB_TAG", "machinist")
     client = FFLogsV2Client("id", "secret", server_region="CN")
-    monkeypatch.setattr(client, "get_encounter_details", lambda encounter: {
-        "name": "Futures Rewritten", "zone": {"partitions": [{"id": 1}, {"id": 25}]},
-    })
     calls = []
     def discover(*args, **kwargs):
         calls.append(kwargs)
@@ -297,7 +294,7 @@ def test_download_batch_uses_api_default_or_explicit_partition(monkeypatch, tmp_
 ])
 def test_download_batch_validates_destination_and_region_before_api_call(monkeypatch, tmp_path, region, directory, error):
     client = FFLogsV2Client("id", "secret", server_region=region)
-    monkeypatch.setattr(client, "get_encounter_details", lambda *args: pytest.fail("无效批量参数不应请求 API"))
+    monkeypatch.setattr(client, "query", lambda *args: pytest.fail("无效批量参数不应请求 API"))
     with pytest.raises(ValueError, match=error):
         batch.download_batch(
             client,
@@ -309,9 +306,10 @@ def test_download_batch_validates_destination_and_region_before_api_call(monkeyp
 @pytest.mark.parametrize("alias,encounter_id", [
     ("FRU", 1079), ("65", 1079),
 ])
-def test_named_batch_resolves_encounter_and_output_directory(monkeypatch, tmp_path, alias, encounter_id):
+@pytest.mark.parametrize("configured_source", ["raw", "raw/M1s/90-100"])
+def test_named_batch_resolves_encounter_and_output_directory(monkeypatch, tmp_path, alias, encounter_id, configured_source):
     monkeypatch.setattr(batch, "load_policy_config", lambda: {
-        "raw_data_dir": str(tmp_path / "raw"),
+        "raw_data_dir": str(tmp_path / configured_source),
     })
     assert batch.resolve_batch_target(alias) == (encounter_id, tmp_path / "raw/FRU")
 
@@ -422,6 +420,25 @@ def test_existing_valid_inventory_fills_quota_without_querying_reports(monkeypat
     )
     assert second["counts"] == {"90-100": 1}
     assert second["existing"] == 1 and second["success"] == 0
+
+
+def test_complete_batch_does_not_query_encounter_or_rankings(monkeypatch, tmp_path, analysis_meta, capsys):
+    client = FFLogsV2Client("id", "secret", server_region="CN")
+    _stub_report_download(monkeypatch, client, analysis_meta)
+    output = tmp_path / "raw" / "FRU"
+    batch._stratified_batch_download(
+        client, [_record("EXISTING", 95)], {"90-100": 1}, output, "events-only",
+        selection=SELECTION,
+    )
+    monkeypatch.setattr(client, "query", lambda *args: pytest.fail("配额已满时不应请求 API"))
+    capsys.readouterr()
+
+    batch.download_batch(
+        client, encounter=1079, output=output, spec_name="BlackMage", count=1,
+        metric="rdps", partition=None, bracket=0, max_pages=10, mode="events-only",
+    )
+
+    assert "新下载=0 已有=1 失败=0" in capsys.readouterr().out
 
 
 def test_percentile_drift_does_not_download_same_report_into_another_bucket(

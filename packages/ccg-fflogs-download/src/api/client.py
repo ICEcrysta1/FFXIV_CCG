@@ -334,22 +334,13 @@ class FFLogsV2Client:
         }}
         """
         data = self.query(gql)
-        enc = data.get("worldData", {}).get("encounter", {})
-        rankings = enc.get("characterRankings", {}) if enc else {}
+        encounter = (data.get("worldData") or {}).get("encounter")
+        if not encounter:
+            raise ValueError(f"副本不存在: {encounter_id}")
+        rankings = encounter.get("characterRankings", {})
         if isinstance(rankings, dict) and rankings.get("error"):
             raise RuntimeError(f"FFLogs rankings: {rankings['error']}")
         return rankings if isinstance(rankings, dict) else {}
-
-    def get_encounter_details(self, encounter_id: int) -> dict:
-        """获取副本的基础信息。"""
-        encounter_id = validate_integer(encounter_id, "encounter_id", minimum=1)
-        data = self.query(f"""query {{ worldData {{ encounter(id: {encounter_id}) {{
-            id name
-        }} }} }}""")
-        encounter = data.get("worldData", {}).get("encounter")
-        if not encounter:
-            raise ValueError(f"副本不存在: {encounter_id}")
-        return encounter
 
     def resolve_ranking_character_id(self, report_code: str, player_name: str, server_id: int) -> int | None:
         """无 Lodestone ID 的公开角色按姓名与服务器定位，避免同名角色混淆。"""

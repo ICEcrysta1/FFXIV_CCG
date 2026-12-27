@@ -8,7 +8,7 @@ from pathlib import Path
 from ccg_config.project import PROJECT_ROOT
 from ccg_config.yaml import read_yaml
 
-DOWNLOAD_CONFIG_ROOT = PROJECT_ROOT / "config" / "fflogs_scraper"
+DOWNLOAD_CONFIG_ROOT = PROJECT_ROOT / "config" / "ccg-fflogs-download"
 ENCOUNTERS_PATH = DOWNLOAD_CONFIG_ROOT / "encounters.yaml"
 
 
@@ -59,8 +59,8 @@ def resolve_download_encounter(target: str, *, path: Path = ENCOUNTERS_PATH) -> 
         if matches:
             options = ", ".join(entry.alias for entry in matches)
             raise ValueError(f"Zone {zone_id} 含多个战斗，请输入副本代号：{options}")
-        raise ValueError(f"未配置 Zone {zone_id}；请在 config/fflogs_scraper/encounters.yaml 中添加")
+        raise ValueError(f"未配置 Zone {zone_id}；请在 {path} 中添加")
     entry = entries.get(target.casefold())
     if entry is None:
-        raise ValueError(f"未配置副本 {target!r}；请在 config/fflogs_scraper/encounters.yaml 中添加")
+        raise ValueError(f"未配置副本 {target!r}；请在 {path} 中添加")
     return entry

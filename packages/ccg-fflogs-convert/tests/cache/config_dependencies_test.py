@@ -19,13 +19,13 @@ def config_root(tmp_path, monkeypatch):
     root = tmp_path / "project"
     paths = (
         "default.yaml", "system.yaml", "skills/black_mage.yaml", "schema.yaml",
-        "gcd-ogcd.yaml", "convert_fflogs/default.yaml",
-        "convert_fflogs/jobs/black_mage.yaml",
-        "convert_fflogs/jobs/machinist.yaml",
+        "gcd-ogcd.yaml", "ccg-fflogs-convert/default.yaml",
+        "ccg-fflogs-convert/jobs/black_mage.yaml",
+        "ccg-fflogs-convert/jobs/machinist.yaml",
         "skills/machinist.yaml", "precision.yaml", "policy/normalizer.yaml",
         "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
         "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
-        "fflogs_scraper/encounters.yaml",
+        "ccg-fflogs-download/encounters.yaml",
     )
     for name in paths:
         target = root / "config" / name
@@ -34,8 +34,8 @@ def config_root(tmp_path, monkeypatch):
     monkeypatch.setattr(project, "PROJECT_ROOT", root)
     monkeypatch.setattr(project_config, "DEFAULT_CONFIG_PATH", root / "config/default.yaml")
     monkeypatch.setattr(config_dependencies, "SCHEMA_CONFIG_PATH", root / "config/schema.yaml")
-    monkeypatch.setattr(convert_config, "CONVERT_DEFAULT_CONFIG_PATH", root / "config/convert_fflogs/default.yaml")
-    monkeypatch.setattr(convert_config, "CONVERT_JOB_CONFIG_DIR", root / "config/convert_fflogs/jobs")
+    monkeypatch.setattr(convert_config, "CONVERT_DEFAULT_CONFIG_PATH", root / "config/ccg-fflogs-convert/default.yaml")
+    monkeypatch.setattr(convert_config, "CONVERT_JOB_CONFIG_DIR", root / "config/ccg-fflogs-convert/jobs")
     return root
 
 
@@ -55,9 +55,9 @@ def rewrite(path: Path, keys: tuple[str, ...], value: object):
 
 
 @pytest.mark.parametrize("filename,keys,value,dependency", [
-    ("convert_fflogs/default.yaml", ("convert_fflogs", "movement_detection", "speed_threshold"), 0.5, "convert_fflogs.movement_detection"),
-    ("convert_fflogs/default.yaml", ("convert_fflogs", "gcd_detection_defaults", "min_probe_casts"), 5, "convert_fflogs.gcd_detection"),
-    ("convert_fflogs/jobs/black_mage.yaml", ("gcd_detection", "probe_skill_cast_time_seconds"), 2.2, "convert_fflogs.gcd_detection"),
+    ("ccg-fflogs-convert/default.yaml", ("convert_fflogs", "movement_detection", "speed_threshold"), 0.5, "convert_fflogs.movement_detection"),
+    ("ccg-fflogs-convert/default.yaml", ("convert_fflogs", "gcd_detection_defaults", "min_probe_casts"), 5, "convert_fflogs.gcd_detection"),
+    ("ccg-fflogs-convert/jobs/black_mage.yaml", ("gcd_detection", "probe_skill_cast_time_seconds"), 2.2, "convert_fflogs.gcd_detection"),
     ("gcd-ogcd.yaml", ("engine_timing", "action_queue_window_seconds"), 0.7, "engine"),
     ("system.yaml", ("potency", "burst_potion_multiplier"), 1.09, "system"),
     ("system.yaml", ("mp_recovery", "revival_ratio"), 0.3, "system"),
@@ -133,8 +133,8 @@ def test_read_side_training_settings_and_other_job_routing_are_excluded(config_r
 @pytest.mark.parametrize("filename", [
     "models/black_mage/artzip/config.yaml", "models/black_mage/artzip/model.yaml",
     "models/black_mage/artzip/training.yaml", "models/black_mage/artzip/optimizer.yaml",
-    "fflogs_scraper/encounters.yaml",
-    "skills/machinist.yaml", "convert_fflogs/jobs/machinist.yaml",
+    "ccg-fflogs-download/encounters.yaml",
+    "skills/machinist.yaml", "ccg-fflogs-convert/jobs/machinist.yaml",
 ])
 def test_unrelated_yaml_is_not_loaded(config_root, filename):
     """真正破坏现有文件，确认白名单之外的 YAML 不影响转换依赖收集。"""

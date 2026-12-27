@@ -20,13 +20,11 @@ def checkpoint_epoch(checkpoint: Mapping[str, object]) -> int:
     epoch = checkpoint.get("epoch")
     if isinstance(epoch, bool):
         raise TypeError("resume checkpoint epoch must be an integer")
-    try:
-        normalized_epoch = int(epoch)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("resume checkpoint epoch must be an integer") from exc
-    if normalized_epoch < 1:
+    if not isinstance(epoch, int):
+        raise ValueError("resume checkpoint epoch must be an integer")  # noqa: TRY004 -- 保留已保存无效轮次的异常契约。
+    if epoch < 1:
         raise ValueError("resume checkpoint epoch must be >= 1")
-    return normalized_epoch
+    return epoch
 
 
 @dataclass(frozen=True)
@@ -56,12 +54,10 @@ class ModelCheckpoint:
         return cls(config, data_spec, contract, weights, vocab_size)
 
     def load_model(
-        self, *, parameter_dtype: torch.dtype, device: torch.device | None = None,
-        repetition: RepetitionConfig | None = None,
+        self, *, parameter_dtype: torch.dtype, repetition: RepetitionConfig | None = None,
     ) -> CausalPolicyModel:
-        model = CausalPolicyModel(self.data_spec, self.config, self.vocab_size, repetition=repetition)
-        model.load_state_dict(self.state_dict, strict=True)
+        with torch.device("cpu"):
+            model = CausalPolicyModel(self.data_spec, self.config, self.vocab_size, repetition=repetition).float()
         set_parameter_dtype(model, parameter_dtype)
-        if device is not None:
-            model.to(device=device)
+        model.load_state_dict(self.state_dict, strict=True)
         return model.eval()

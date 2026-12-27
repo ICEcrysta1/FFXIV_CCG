@@ -31,8 +31,10 @@ def monitor(monkeypatch):
     return calls
 
 
-def test_resume_reaps_monitor_on_training_error(monkeypatch, monitor):
-    selected = menu.CheckpointCandidate(Path("unused.pt"), 2)
+def test_resume_reaps_monitor_on_training_error(monkeypatch, monitor, tmp_path):
+    saved = tmp_path / "saved.pt"
+    write_pt(saved, {"epoch": 2})
+    selected = menu.CheckpointCandidate(saved, 2)
     monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: selected)
 
     def run(args):
@@ -86,15 +88,22 @@ def test_training_rejects_checkpoint_without_resume(monkeypatch):
     assert error.value.code == 2
 
 
+def test_fflogs_requires_a_subcommand_in_noninteractive_mode(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("非交互 action 禁止读取 stdin"))
+    with pytest.raises(SystemExit) as error:
+        menu.main(["--action", "fflogs"])
+    assert error.value.code == 2
+
+
 def test_interactive_analysis_uses_explicit_scene_and_checkpoint(monkeypatch):
     selected = menu.CheckpointCandidate(Path("model.pt"), 2)
     monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: selected)
     monkeypatch.setattr("builtins.input", lambda _prompt: "fight.json.br")
     calls = []
-    monkeypatch.setattr(menu, "run_analysis", lambda args, **options: calls.append((args, options)))
+    monkeypatch.setattr(menu, "run_analysis", calls.append)
 
     assert menu.invoke_tool("analysis", interactive=True) == 0
-    assert calls == [(["--raw-json", "fight.json.br"], {"checkpoint": selected.path})]
+    assert calls == [["--checkpoint", "model.pt", "--raw-json", "fight.json.br"]]
 
 
 def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, capsys, monitor):

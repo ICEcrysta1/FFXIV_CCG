@@ -138,7 +138,7 @@ def configured_checkpoint(requested: Path | None, *, config: Path | None = None)
     return path
 
 
-def run_bc(argv: list[str], *, resume: bool, checkpoint: Path | None) -> None:
+def run_bc(argv: list[str], *, resume: bool) -> None:
     action = "resume" if resume else "train"
     parser = argparse.ArgumentParser(
         prog=f"./ffxiv_ccg.sh --action {action}",
@@ -161,9 +161,7 @@ def run_bc(argv: list[str], *, resume: bool, checkpoint: Path | None) -> None:
 
     from . import training
 
-    if resume and checkpoint is None:
-        checkpoint = configured_checkpoint(args.checkpoint, config=args.config)
-    args.resume = checkpoint if resume else None
+    args.resume = configured_checkpoint(args.checkpoint, config=args.config) if resume else None
     with training_monitor(config=args.config):
         training.run(args)
 
@@ -257,7 +255,7 @@ def run_conversion(argv: list[str]) -> None:
     convert.run(args, parser)
 
 
-def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
+def run_analysis(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action analysis", description="生成模型科研分析 PNG")
     parser.add_argument("--checkpoint", type=Path, help=CHECKPOINT_HELP)
     parser.add_argument("--model-config", type=Path, default=None, help="模型 YAML，默认读取根目录 .env")
@@ -309,10 +307,7 @@ def run_analysis(argv: list[str], *, checkpoint: Path | None = None) -> None:
     from ccg_models_analysis.analysis import generate_analysis
 
     args.output = resolve_project_path(args.output)
-    options = vars(args)
-    requested_checkpoint = options.pop("checkpoint")
-
-    for path in generate_analysis(checkpoint=checkpoint or requested_checkpoint, **options):
+    for path in generate_analysis(**vars(args)):
         print(path)
 
 
@@ -334,43 +329,40 @@ def run_tensorboard(argv: list[str]) -> int:
 
 
 def invoke_tool(action: str, *, interactive: bool = False, action_args: list[str] | None = None) -> int:
+    action_args = action_args or []
     if action == "tensorboard":
-        return run_tensorboard(action_args or [])
+        return run_tensorboard(action_args)
     if action == "fflogs":
-        if not action_args:
+        if interactive:
             target = input("请输入副本代号（如 FRU、M1s）或 Zone ID（直接回车取消）：").strip()
             if not target:
                 return 0
             value = input("请输入目标下载份数（直接回车取消）：").strip()
             if not value:
                 return 0
-            count = int(value)
-            if count < 1:
-                raise ValueError("训练集目标份数必须是正整数。")
-            action_args = ["batch", target, "--count", str(count)]
+            action_args = ["batch", target, "--count", value]
         run_download(action_args)
         return 0
     if action == "convert":
-        run_conversion(action_args or [])
+        run_conversion(action_args)
         return 0
-    checkpoint = None
     if interactive and action in {"resume", "analysis"}:
         selected = interactive_checkpoint(resumable_only=action == "resume")
         if selected is None:
             print("已取消操作。")
             return 0
-        checkpoint = selected.path
-    if action == "analysis":
-        if interactive and not action_args:
+        action_args = ["--checkpoint", str(selected.path)]
+        if action == "analysis":
             source = input("请输入参考战斗 JSON 路径（直接回车取消）：").strip()
             if not source:
                 return 0
-            action_args = ["--raw-json", source]
-        run_analysis(action_args or [], checkpoint=checkpoint)
+            action_args.extend(("--raw-json", source))
+    if action == "analysis":
+        run_analysis(action_args)
         return 0
 
     if action in {"train", "resume"}:
-        run_bc(action_args or [], resume=action == "resume", checkpoint=checkpoint)
+        run_bc(action_args, resume=action == "resume")
         return 0
     raise ValueError(f"未知操作：{action}")
 

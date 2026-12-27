@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ccg_contracts.training import RunConfig
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_data.sampler import WindowBatchSampler, build_batch_sampler
+from ccg_data.sampler import WindowBatchSampler
 from ccg_fixtures.training_cache import (
     _TEST_TRAINING_PAYLOADS,
     make_demo_pt,
@@ -81,17 +81,3 @@ def test_dense_sampling_fills_across_shards_and_visits_each_decision_once():
     assert sorted(indices) == list(range(13))
     sampler.set_epoch(0)
     assert list(sampler) == batches
-
-
-def test_build_batch_sampler_selects_windows():
-    class Dataset:
-        windows = ()
-
-        def supervision_windows(self):
-            return self.windows
-
-    dataset = Dataset()
-    assert build_batch_sampler(dataset, batch_size=2, seed=1) is None
-    dataset.windows = ((range(2),),)
-    plain = build_batch_sampler(dataset, batch_size=2, seed=1)
-    assert isinstance(plain, WindowBatchSampler)

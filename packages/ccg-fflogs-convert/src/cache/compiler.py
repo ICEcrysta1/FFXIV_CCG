@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import nullcontext
@@ -136,6 +137,10 @@ def _compile_groups(
     """一次预检所有组，缺额仅从同组未尝试的候选补编译。"""
     if cache_dir is None:
         raise ValueError("compiled cache directory is required for training selection")
+    if isinstance(shard_size, bool) or not isinstance(shard_size, int) or shard_size < 1:
+        raise ValueError("compiled cache shard_size must be a positive integer")
+    if not math.isfinite(downtime_gap_seconds) or downtime_gap_seconds < 0:
+        raise ValueError("downtime gap must be finite and non-negative")
     if (
         isinstance(max_workers, bool) or not isinstance(max_workers, int)
         or not 1 <= max_workers <= MAX_QUEUE_CAPACITY

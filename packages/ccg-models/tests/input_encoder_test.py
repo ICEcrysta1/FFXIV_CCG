@@ -179,9 +179,6 @@ def test_shared_capacity_counts_scene_state_and_action_tokens(history_length):
     encoded = model.input_encoder(batch)
     assert model.config.context_capacity == capacity
     assert encoded["tokens"].shape[1] == capacity
-    excessive = make_batch(model.data_spec, history_length=history_length + 1, scene_length=4)
-    with pytest.raises(ValueError, match="model.context_capacity"):
-        model.input_encoder(excessive)
 
 
 @pytest.mark.parametrize("scene_length,history_length", [(7, 0), (1, 3), (3, 2)])
@@ -198,8 +195,6 @@ def test_current_state_is_included_in_scene_only_budget():
     model = _model(context_capacity=5)
     encoded = model.input_encoder(make_batch(model.data_spec, scene_length=4, history_length=0))
     assert encoded["tokens"].shape[1] == 5
-    with pytest.raises(ValueError, match="model.context_capacity"):
-        model.input_encoder(make_batch(model.data_spec, scene_length=5, history_length=0))
 
 
 def test_complementary_batch_padding_is_compacted_within_shared_budget():
@@ -303,16 +298,6 @@ def test_multiple_deaths_without_any_action_have_independent_tokens():
     assert torch.count_nonzero(model.input_encoder.dead_embed.weight.grad) > 0
 
 
-@pytest.mark.parametrize("positions", [[-1], [3], [1, 0]])
-def test_invalid_death_boundaries_are_rejected(positions):
-    model = _model()
-    batch = make_batch(model.data_spec)
-    batch["history_dead_positions"] = torch.tensor([positions])
-    batch["history_dead_mask"] = torch.ones((1, len(positions)), dtype=torch.bool)
-    with pytest.raises(ValueError, match="history dead positions"):
-        model(batch)
-
-
 def test_death_tokens_count_towards_capacity_and_ignore_padded_boundaries():
     model = _model(context_capacity=8)
     batch = make_batch(model.data_spec)
@@ -320,10 +305,6 @@ def test_death_tokens_count_towards_capacity_and_ignore_padded_boundaries():
     batch["history_dead_mask"] = torch.tensor([[True, True, False]])
     encoded = model.input_encoder(batch)
     assert encoded["valid"].sum() == 8
-    batch["history_dead_positions"][0, 2] = 2
-    batch["history_dead_mask"].fill_(True)
-    with pytest.raises(ValueError, match="context_capacity"):
-        model(batch)
 
 
 def test_death_embedding_only_affects_its_token_and_later_context():

@@ -15,9 +15,10 @@ from ccg_config.versions import DOWNLOAD_SCHEMA_VERSION
 from ccg_contracts.policy import load_policy_config
 from ccg_fflogs_download.config import resolve_download_encounter
 from ccg_runtime.data.file_inventory import FileInventory
-from ccg_runtime.data.layout import find_source_stage, percentile_directory
+from ccg_runtime.data.layout import percentile_directory
 
 from ..api.client import FFLogsV2Client
+from ..api.validation import validate_integer
 from ..contracts.rankings import (
     HistoricalReport,
     _is_anonymous_name,
@@ -40,7 +41,7 @@ def resolve_batch_target(alias: str) -> tuple[int, Path]:
     """按副本代号和当前模型定位战斗与下载目录。"""
     target = resolve_download_encounter(alias)
     configured_source = resolve_project_path(load_policy_config()["raw_data_dir"])
-    stage = find_source_stage(configured_source)
+    stage = next((path for path in (configured_source, *configured_source.parents) if path.name == "raw"), None)
     if stage is None:
         raise ValueError(f"模型输入目录不属于 raw 阶段：{configured_source}")
     logger.info("副本 %s：Zone %d / Encounter %d / %s",
@@ -58,12 +59,12 @@ def download_batch(
         raise ValueError("批量下载需要绑定国服数据源")
     if output.parent.name != "raw" or output.name == "VAL":
         raise ValueError("--output 必须指向 raw/<副本> 目录")
+    encounter = validate_integer(encounter, "encounter", minimum=1)
     if spec_name is None:
         job_tag = resolve_project_job_tag()
         spec_name = "".join(part.capitalize() for part in job_tag.split("_"))
     quotas = _allocate_percentile_quotas(count)
-    details = client.get_encounter_details(encounter)
-    print(f"\n{details['name']}（{spec_name}）：下载目标 {count} 份，按历史百分位分配：")
+    print(f"\n{output.name}（{spec_name}，战斗 ID {encounter}）：下载目标 {count} 份，按历史百分位分配：")
     for bucket, target in quotas.items():
         print(f"  {bucket}: {target}")
     selection = {

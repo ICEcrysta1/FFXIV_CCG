@@ -12,10 +12,11 @@ from ccg_fixtures.training_cache import make_demo_pt
 from ccg_kernels.pytorch.backend import torch
 
 
-def test_build_dataloader_covers_single_file_empty_shard_and_value_paths(
+def test_build_dataloader_uses_dense_windows_for_single_file(
     tmp_path, monkeypatch,
 ):
     dataset = make_training_dataset()
+    dataset.supervision_windows = lambda: ((range(2),),)
     collators = []
 
     monkeypatch.setattr(dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: dataset)
@@ -38,7 +39,7 @@ def test_build_dataloader_covers_single_file_empty_shard_and_value_paths(
         float_dtype=torch.float32,
     )
 
-    assert train_loader.batch_size == config.batch_size
+    assert list(train_loader.batch_sampler) == [[range(2)]]
     assert train_dataset is dataset
     assert "skill_values" not in collators[0]
 
@@ -68,6 +69,32 @@ def test_build_dataloader_rejects_empty_inputs(tmp_path):
             [], config,
             int_dtype=torch.int32, float_dtype=torch.float32
         )
+
+
+@pytest.mark.parametrize("alias", ["direct", "to_val", "from_val"])
+def test_build_dataloader_rejects_val_before_opening_caches(tmp_path, monkeypatch, alias):
+    training_path = tmp_path / "raw" / "M11s" / "fight.json.br"
+    validation_path = tmp_path / "raw" / "VAL" / "M11s" / "fight.json.br"
+    for path in (training_path, validation_path):
+        path.parent.mkdir(parents=True)
+    if alias == "to_val":
+        training_path.symlink_to(validation_path)
+        source = training_path
+    elif alias == "from_val":
+        validation_path.symlink_to(training_path)
+        source = validation_path
+    else:
+        source = validation_path
+    config = RunConfig(raw_data_dir=tmp_path / "raw", output_dir=tmp_path, job_tag="black_mage")
+    monkeypatch.setattr(
+        dataloaders_module, "TrainingDataset", lambda *_args, **_kwargs: pytest.fail("VAL 打开了训练缓存"),
+    )
+    with pytest.raises(ValueError, match="训练不能使用 VAL 对照数据"):
+        dataloaders_module.build_dataloader(
+            [source], config, int_dtype=torch.int32, float_dtype=torch.float32,
+        )
+
+
 def test_worker_options_only_enable_prefetch_for_workers(tmp_path):
     config = RunConfig(raw_data_dir=tmp_path, output_dir=tmp_path, job_tag="black_mage")
     assert dataloaders_module._dataloader_options(config) == {"num_workers": 0, "pin_memory": True}

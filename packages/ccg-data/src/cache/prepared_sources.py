@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 
 from ccg_contracts.action_space import ActionSpace
-from ccg_contracts.policy import PolicyRunConfig, resolve_policy_cache_dir
+from ccg_contracts.policy import resolve_policy_cache_dir
+from ccg_contracts.training import RunConfig
 from ccg_kernels.pytorch.precision import load_tensor_dtypes
 
 from ..encoding.normalizer import Normalizer
@@ -19,33 +19,7 @@ from .compiled_cache import (
 from .source_selection import select_training_raw_path_groups
 
 
-def _cache_filter(
-    *,
-    job_tag: str,
-    int_dtype,
-    float_dtype,
-    cache_dir: Path,
-    shard_size: int,
-    max_shards: int,
-) -> Callable[[Path], bool]:
-    """只从原始候选定位缓存，每个 manifest 交给统一读取入口校验一次。"""
-    normalizer = Normalizer()
-    normalizer.ensure_job_resources(job_tag)
-    action_space, skill_vocab = ActionSpace.from_job_tag_with_vocab(job_tag)
-    shard_cache = CompiledShardCache(max_shards)
-
-    def valid(source: Path) -> bool:
-        cached = load_compiled_cache_for_source(
-            source, cache_dir=cache_dir, shard_cache=shard_cache,
-            int_dtype=int_dtype, float_dtype=float_dtype, normalizer=normalizer, shard_size=shard_size,
-            expected_action_space=action_space, expected_skill_vocab=skill_vocab,
-        )
-        return cached is not None and cached.num_samples > 0 and cached.job_tag == job_tag
-
-    return valid
-
-
-def load_training_sources(config: PolicyRunConfig) -> list[Path]:
+def load_training_sources(config: RunConfig) -> list[Path]:
     """只读选择已编译的训练文件；转换必须由独立入口先完成。"""
     if config.job_tag is None:
         raise ValueError("training job_tag is required for compiled cache loading")
@@ -78,12 +52,22 @@ def select_prepared_training_sources(
     groups = select_training_raw_path_groups(data_dir, max_files)
     if not groups:
         raise FileNotFoundError(f"没有训练 JSON：{data_dir}")
+
+    normalizer = Normalizer()
+    normalizer.ensure_job_resources(job_tag)
+    action_space, skill_vocab = ActionSpace.from_job_tag_with_vocab(job_tag)
+    shard_cache = CompiledShardCache(max_shards)
+
+    def valid(source: Path) -> bool:
+        cached = load_compiled_cache_for_source(
+            source, cache_dir=cache_dir, shard_cache=shard_cache,
+            int_dtype=int_dtype, float_dtype=float_dtype, normalizer=normalizer, shard_size=shard_size,
+            expected_action_space=action_space, expected_skill_vocab=skill_vocab,
+        )
+        return cached is not None and cached.num_samples > 0 and cached.job_tag == job_tag
+
     selected: list[Path] = []
     missing: list[str] = []
-    valid = _cache_filter(
-        job_tag=job_tag, int_dtype=int_dtype, float_dtype=float_dtype,
-        cache_dir=cache_dir, shard_size=shard_size, max_shards=max_shards,
-    )
     for group in groups:
         cached_paths = group.select(valid)
         selected.extend(cached_paths)

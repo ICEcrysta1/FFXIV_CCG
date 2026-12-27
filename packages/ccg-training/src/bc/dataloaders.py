@@ -11,8 +11,9 @@ from ccg_contracts.training import RunConfig
 from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_data.sampler import build_batch_sampler
+from ccg_data.sampler import WindowBatchSampler
 from ccg_kernels.pytorch.backend import DataLoader
+from ccg_runtime.data.layout import is_validation_path
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,12 @@ def build_dataloader(
     if not raw_paths:
         raise ValueError("no raw JSON files found")
 
-    train_paths = [Path(path).resolve() for path in raw_paths]
+    train_paths = []
+    for source in map(Path, raw_paths):
+        path = source.resolve()
+        if is_validation_path(source.absolute()) or is_validation_path(path):
+            raise ValueError(f"训练不能使用 VAL 对照数据：{source}")
+        train_paths.append(path)
 
     action_space, skill_vocab = ActionSpace.from_job_tag_with_vocab(config.job_tag)
     dataset = TrainingDataset(
@@ -53,13 +59,10 @@ def build_dataloader(
         history_truncation_probability=config.history_truncation_probability,
         history_min_recent=config.history_min_recent,
     )
-    batch_sampler = build_batch_sampler(dataset, batch_size=config.batch_size, seed=config.seed)
-    batch_options = (
-        {"batch_size": config.batch_size, "shuffle": True}
-        if batch_sampler is None
-        else {"batch_sampler": batch_sampler}
+    batch_sampler = WindowBatchSampler(dataset.supervision_windows(), batch_size=config.batch_size, seed=config.seed)
+    loader = DataLoader(
+        dataset, collate_fn=collator, batch_sampler=batch_sampler, **_dataloader_options(config),
     )
-    loader = DataLoader(dataset, collate_fn=collator, **batch_options, **_dataloader_options(config))
     logger.info("训练文件: %d，样本: %d", len(train_paths), len(dataset))
     return loader, dataset
 

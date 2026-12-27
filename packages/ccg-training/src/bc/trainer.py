@@ -6,6 +6,7 @@ import logging
 import math
 import random
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 
 from ccg_contracts.data_spec import DataSpec
@@ -64,6 +65,8 @@ def run_training(
         config = replace(config, batch_size=batch_size)
     if learning_rate is not None:
         config = replace(config, learning_rate=learning_rate)
+    if config.max_epochs < 1:
+        raise ValueError("training.max_epochs must be >= 1")
 
     resume_checkpoint = _load_resume_checkpoint(resume_path) if resume_path is not None else None
 
@@ -211,8 +214,6 @@ def run_training(
         tensorboard_output_dir,
         model_variant=config.model_variant,
     )
-    tensorboard_monitor = None
-    last_train_metrics: dict[str, float] = {}
     try:
         if tensorboard_writer is not None:
             logger.info("TensorBoard events: %s", tensorboard_writer.log_dir)
@@ -251,25 +252,11 @@ def run_training(
             if tensorboard_writer is not None
             else None
         )
+        mtp_schedule = (
+            partial(_mtp_weight, warmup_steps=config.warmup_steps, total_steps=total_steps, mtp=config.mtp)
+            if config.mtp.enabled else None
+        )
         for epoch in range(start_epoch, config.max_epochs + 1):
-            train_epoch_kwargs = {
-                "value_preference": config.value_preference,
-                "runtime_debug": debug_recorder,
-                "epoch": epoch,
-                "max_epochs": config.max_epochs,
-                "context_encoder": context_encoder,
-            }
-            if config.mtp.enabled:
-                train_epoch_kwargs["mtp_schedule"] = lambda step: _mtp_weight(
-                    step, config.warmup_steps, total_steps, config.mtp,
-                )
-            if tensorboard_writer is not None:
-                train_epoch_kwargs.update(
-                    tensorboard_writer=tensorboard_writer,
-                    tensorboard_monitor=tensorboard_monitor,
-                    tensorboard_log_every_steps=config.tensorboard.log_every_steps,
-                    global_step_offset=global_step,
-                )
             train_metrics = train_epoch(
                 model,
                 train_loader,
@@ -277,27 +264,30 @@ def run_training(
                 scheduler,
                 device,
                 config.precision,
-                **train_epoch_kwargs,
+                value_preference=config.value_preference,
+                mtp_schedule=mtp_schedule,
+                runtime_debug=debug_recorder,
+                epoch=epoch,
+                max_epochs=config.max_epochs,
+                tensorboard_writer=tensorboard_writer,
+                tensorboard_monitor=tensorboard_monitor,
+                tensorboard_log_every_steps=config.tensorboard.log_every_steps,
+                global_step_offset=global_step,
+                context_encoder=context_encoder,
             )
             global_step = scheduler.last_epoch
             last_train_metrics = train_metrics
-            if tensorboard_writer is not None:
-                epoch_step = global_step
-                write_scalar_metrics(
-                    tensorboard_writer,
-                    train_metrics,
-                    prefix="train/epoch",
-                    global_step=epoch_step,
-                )
-                write_scalar_metrics(
-                    tensorboard_writer, {"index": epoch}, prefix="epoch", global_step=epoch_step,
-                )
-                tensorboard_monitor.log_epoch(global_step=epoch_step)
-            checkpoint_names = [f"epoch_{epoch:03d}.pt"]
             train_ce = train_metrics["cross_entropy_loss"]
-            if math.isfinite(train_ce) and (best_train_ce is None or train_ce < best_train_ce):
+            improves_best = math.isfinite(train_ce) and (best_train_ce is None or train_ce < best_train_ce)
+            if improves_best:
                 best_train_ce = train_ce
-                checkpoint_names.append("best.pt")
+            epoch_name = f"epoch_{epoch:03d}.pt"
+            best_names = ("best.pt",) if improves_best else ()
+            if epoch == config.max_epochs:
+                # 末轮编号发布后不能继续优化，因此先保存 final 和更新后的 best。
+                checkpoint_names = ("final.pt", *best_names, epoch_name)
+            else:
+                checkpoint_names = (epoch_name, *best_names)
             for checkpoint_name in checkpoint_names:
                 _save_checkpoint(
                     config.output_dir / checkpoint_name,
@@ -311,34 +301,33 @@ def run_training(
                     scheduler=scheduler,
                     best_train_cross_entropy_loss=best_train_ce,
                 )
-
-        _save_checkpoint(
-            config.output_dir / "final.pt",
-            model,
-            optimizer,
-            config.max_epochs,
-            config,
-            data_spec,
-            last_train_metrics,
-            input_contract=input_contract,
-            scheduler=scheduler,
-            best_train_cross_entropy_loss=best_train_ce,
-        )
-        return {
-            "data_spec": data_spec,
-            "best_train_cross_entropy_loss": best_train_ce,
-            "last_train_metrics": last_train_metrics,
-            "output_dir": config.output_dir,
-        }
-    finally:
-        try:
             if tensorboard_monitor is not None:
-                tensorboard_monitor.finish(
-                    {f"train/epoch/{key}": value for key, value in last_train_metrics.items()},
-                    global_step=scheduler.last_epoch,
+                write_scalar_metrics(
+                    tensorboard_writer, train_metrics, prefix="train/epoch", global_step=global_step,
                 )
-        finally:
+                write_scalar_metrics(
+                    tensorboard_writer, {"index": epoch}, prefix="epoch", global_step=global_step,
+                )
+                tensorboard_monitor.log_epoch(global_step=global_step)
+
+        if tensorboard_monitor is not None:
+            tensorboard_monitor.finish(
+                {f"train/epoch/{key}": value for key, value in last_train_metrics.items()},
+                global_step=global_step,
+            )
+    except BaseException as training_error:
+        try:
             close_tensorboard_writer(tensorboard_writer)
+        except Exception as close_error:  # noqa: BLE001 -- 清理异常不能替换训练失败。
+            training_error.add_note(f"关闭 TensorBoard 事件写入器时出错：{close_error}")
+        raise
+    close_tensorboard_writer(tensorboard_writer)
+    return {
+        "data_spec": data_spec,
+        "best_train_cross_entropy_loss": best_train_ce,
+        "last_train_metrics": last_train_metrics,
+        "output_dir": config.output_dir,
+    }
 
 
 def _seed_everything(seed: int) -> None:

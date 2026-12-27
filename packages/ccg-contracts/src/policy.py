@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from ccg_config.project import (
@@ -19,12 +19,19 @@ from ccg_config.project import (
     resolve_project_path,
 )
 from ccg_config.yaml import read_yaml
-from ccg_contracts.precision import FP32_MAX, FP32_MIN_NORMAL, normalize_model_precision
+from ccg_contracts.precision import (
+    FP32_MAX,
+    FP32_MIN_NORMAL,
+    PRECISION_FLOAT32,
+    normalize_model_precision,
+)
 
 POLICY_MODEL_ROOT = PROJECT_ROOT / "config" / "models"
 POLICY_MODEL_CHECKPOINT_ENV = "TRAINING_MODEL_CHECKPOINT"
 POLICY_DEVICE_ENV = "TRAINING_DEVICE"
 POLICY_CACHE_ROOT_ENV = "TRAINING_CACHE_ROOT"
+DEFAULT_CACHE_SHARD_SIZE = 512
+DEFAULT_CACHE_MAX_SHARDS = 8
 
 # Transformer 主干 FFN 的激活选项；独立输入编码只使用线性投影与归一化。
 TRANSFORMER_ACTIVATIONS = ("gelu", "relu", "swiglu")
@@ -204,29 +211,6 @@ class ModelConfig:
         return cls(**options)
 
 
-def load_model_config(path: Path | None = None) -> ModelConfig:
-    """读取只包含策略模型架构部分的项目 YAML。"""
-    raw = load_policy_config(path)
-    return ModelConfig.from_mapping(raw.get("model"))
-
-
-@dataclass(frozen=True)
-class PolicyRunConfig:
-    """策略模型和训练的运行参数。"""
-
-    raw_data_dir: Path
-    output_dir: Path
-    job_tag: str | None
-    max_files: int | None = None
-    model_variant: str | None = None
-    seed: int = 42
-    precision: str = "float32"
-    compiled_cache_shard_size: int = 512
-    compiled_cache_max_shards: int = 8
-    model: ModelConfig = field(default_factory=ModelConfig)
-    config_path: Path | None = None
-
-
 def resolve_policy_output_dir(raw: Mapping[str, object]) -> Path:
     """从已读取的策略配置定位 BC 的 checkpoint 目录。"""
     return resolve_project_path(raw.get("output_dir", "artifacts/checkpoints"))
@@ -236,8 +220,8 @@ def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, 
     """读取训练分片大小和内存缓存上限。"""
     if "compiled_cache_workers" in training:
         raise ValueError("training.compiled_cache_workers is removed; set CONVERT_FFLOGS_WORKERS in .env")
-    shard_size = int(training.get("compiled_cache_shard_size", PolicyRunConfig.compiled_cache_shard_size))
-    max_shards = int(training.get("compiled_cache_max_shards", PolicyRunConfig.compiled_cache_max_shards))
+    shard_size = int(training.get("compiled_cache_shard_size", DEFAULT_CACHE_SHARD_SIZE))
+    max_shards = int(training.get("compiled_cache_max_shards", DEFAULT_CACHE_MAX_SHARDS))
     if shard_size < 1:
         raise ValueError("training.compiled_cache_shard_size must be >= 1")
     if max_shards < 1:
@@ -245,15 +229,24 @@ def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, 
     return shard_size, max_shards
 
 
+def policy_training_section(raw: Mapping[str, object]) -> dict[str, object]:
+    training = raw.get("training")
+    if training is None:
+        return {}
+    if not isinstance(training, dict):
+        raise TypeError("model and training config sections must be mappings")
+    return training
+
+
+def resolve_policy_precision(raw: Mapping[str, object], training: Mapping[str, object]) -> str:
+    return normalize_model_precision(raw.get("precision", training.get("precision", PRECISION_FLOAT32)))
+
+
 def parse_policy_data_settings(
     raw: Mapping[str, object],
 ) -> tuple[dict[str, object], dict[str, object]]:
     """转换和训练共用数据目录、配额和分片配置。"""
-    training = raw.get("training")
-    if training is None:
-        training = {}
-    if not isinstance(training, dict):
-        raise TypeError("model and training config sections must be mappings")
+    training = policy_training_section(raw)
     shard_size, max_shards = parse_compiled_cache_settings(training)
     max_files = training.get("max_files")
     if max_files is not None:
@@ -266,29 +259,6 @@ def parse_policy_data_settings(
         "max_files": max_files,
         "compiled_cache_shard_size": shard_size,
         "compiled_cache_max_shards": max_shards,
-    }
-
-
-def parse_policy_run_settings(
-    raw: Mapping[str, object],
-    *,
-    config_path: Path,
-) -> tuple[dict[str, object], dict[str, object]]:
-    """校验共享配置，返回 training 节和构造运行配置所需的公共参数。"""
-    model = raw.get("model")
-    if model is not None and not isinstance(model, Mapping):
-        raise TypeError("model and training config sections must be mappings")
-    training, data = parse_policy_data_settings(raw)
-    return training, {
-        **data,
-        "output_dir": resolve_policy_output_dir(raw),
-        "job_tag": None if raw.get("job_tag") is None else str(raw["job_tag"]),
-        "seed": int(training.get("seed", PolicyRunConfig.seed)),
-        "precision": normalize_model_precision(
-            raw.get("precision", training.get("precision", PolicyRunConfig.precision))
-        ),
-        "model": ModelConfig.from_mapping(model),
-        "config_path": config_path,
     }
 
 

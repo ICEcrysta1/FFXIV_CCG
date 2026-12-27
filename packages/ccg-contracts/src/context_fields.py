@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from types import MappingProxyType
 from typing import Literal
 
 
@@ -92,6 +91,5 @@ MODEL_INPUT_FIELDS = (
     TensorField("history_dead_positions", ("raw", "model"), "index", ("batch", "dead")),
     TensorField("history_dead_mask", ("raw", "model"), "bool", ("batch", "dead"), False, semantic="mask"),
 )
-MODEL_INPUT_FIELDS_BY_NAME = MappingProxyType({field.name: field for field in MODEL_INPUT_FIELDS})
 MODEL_INPUT_NAMES = tuple(field.name for field in MODEL_INPUT_FIELDS)
 RAW_ONLY_FIELD_NAMES = frozenset(_RAW_FIELDS_BY_NAME).difference(MODEL_INPUT_NAMES)

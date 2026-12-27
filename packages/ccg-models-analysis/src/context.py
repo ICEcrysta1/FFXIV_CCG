@@ -108,8 +108,8 @@ def load_model_analysis_context(
     action_space = ActionSpace.from_data_spec(data_spec)
     source_path = resolve_project_path(source_path)
     model = saved.load_model(
-        parameter_dtype=parameter_dtype, device=device, repetition=repetition_config_from_checkpoint(checkpoint),
-    )
+        parameter_dtype=parameter_dtype, repetition=repetition_config_from_checkpoint(checkpoint),
+    ).to(device=device)
     del checkpoint, saved
     dataset = _load_analysis_dataset(
         source_path=source_path,

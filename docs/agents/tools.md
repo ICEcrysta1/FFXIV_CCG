@@ -51,7 +51,7 @@ FFXIV_CCG/
 │   │   │   ├── replay_samples.py                     按日志生效顺序预览并修正排队冲突，按整场真实插入间隔规划等待，按请求序号关联决策、历史增量和死亡标记
 │   │   │   └── sample_builder.py                     把内存 training source 编码为最终 compiled cache 样本；历史只写完整 bank 的 end/length 引用；编译侧按分片批量编码当前状态、固定动作监督与 scene，样本行互不重叠
 │   │   ├── __init__.py                               转换包入口
-│   │   ├── config.py                                 加载职业日志转换、GCD 检测和移动窗口配置
+│   │   ├── config.py                                 从 config/ccg-fflogs-convert/ 加载全局与职业转换配置
 │   │   └── pipeline.py                               从日志还原请求、读条和基础 GCD，将最早请求对齐到 0。有可回放动作时按实测 GCD 和战斗时长创建完整历史队列，导出样本后释放队列
 │   └── tests/                                        日志提取、场景、训练样本和缓存读写测试
 ├── packages/ccg-fflogs-download/                     FFLogs 报告、事件下载和副本查询包
@@ -76,7 +76,7 @@ FFXIV_CCG/
 │   │   │   ├── filenames.py                          单场与批量文件名构造及路径字符隔离
 │   │   │   └── urls.py                               FFLogs URL 的 report、fight 和 source 解析
 │   │   ├── __init__.py                               FFLogs 下载包入口
-│   │   └── config.py                                 加载 FFLogs 下载目标，按代号或 Zone ID 解析副本
+│   │   └── config.py                                 从 config/ccg-fflogs-download/ 加载按代号或 Zone ID 解析的副本
 │   └── tests/                                        与 src/ 对应的下载、配置、格式契约及 I/O 测试
 ├── packages/ccg-models-analysis/                     模型分析与图表输出包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-models-analysis 的包配置，setuptools 将 ccg_models_analysis 映射到 src/
@@ -139,6 +139,6 @@ FFXIV_CCG/
 
 ## 张量推理与转换
 
-使用 `ccg_models_inference.backends.load_backend` 加载显式模型路径，以 `raw_logits(batch, action_keys)` 执行前向。调用方组装模型输入、决定历史窗口和动作后处理。
+使用 `ccg_models_inference.backends.load_backend` 加载显式模型路径，以 `raw_logits(batch, action_keys)` 执行前向。调用方负责准备符合契约的张量、确定历史窗口和执行动作后处理。模型校验张量形状和数据类型。
 
 显式日志回放属于 FFLogs 转换。转换入口以序列提交输入，按 `CONVERT_FFLOGS_WORKERS` 或 `--workers` 分配引擎队列，已有有效缓存时复用。

@@ -8,6 +8,7 @@ dependencies = [
     "ccg-data",
     "ccg-kernels",
     "ccg-models",
+    "ccg-runtime",
     "ccg-tensorboard",
 ]
 
@@ -17,6 +18,7 @@ ccg-contracts = { workspace = true }
 ccg-data = { workspace = true }
 ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }
+ccg-runtime = { workspace = true }
 ccg-tensorboard = { workspace = true }
 
 [build-system]

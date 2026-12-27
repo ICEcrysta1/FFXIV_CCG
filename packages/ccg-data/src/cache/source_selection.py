@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -13,7 +13,7 @@ from ccg_runtime.data.layout import (
     PERCENTILE_BUCKETS,
     equal_quotas,
     find_dataset_json_files,
-    find_source_stage,
+    is_validation_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,12 +45,7 @@ def _encounter_and_bucket(root: Path, source: Path) -> tuple[str, str | None]:
     return encounter, bucket
 
 
-def _group_files(paths: Iterable[Path]) -> list[Path]:
-    """根目录已解析，只计入本组的真实文件，避免软链接跨组或重复占用配额。"""
-    return [path for path in paths if path.is_file() and path.resolve() == path]
-
-
-def evenly_spaced_paths(files: list[Path], count: int) -> tuple[Path, ...]:
+def _evenly_spaced_paths(files: list[Path], count: int) -> tuple[Path, ...]:
     """把有序候选分成等长区间，各取中点。"""
     return tuple(files[(2 * index + 1) * len(files) // (2 * count)] for index in range(count))
 
@@ -86,18 +81,14 @@ def select_training_raw_path_groups(
     max_files: int | None = None,
 ) -> tuple[RawTrainingPathGroup, ...]:
     """先按副本均分总额，再按已有区间均分。失败只在同区间补位。"""
-    data_dir = Path(data_dir).resolve()
-    stage = find_source_stage(data_dir)
-    if stage is not None and data_dir.is_relative_to(stage / "VAL"):
+    source_dir = Path(data_dir).absolute()
+    data_dir = source_dir.resolve()
+    if is_validation_path(source_dir) or is_validation_path(data_dir):
         raise ValueError(f"训练输入不能指向验证目录：{data_dir}")
-    discovered = find_dataset_json_files(data_dir)
-    if data_dir.name in DATASET_STAGES:
-        discovered = [
-            source for source in discovered
-            if source.relative_to(data_dir).parts[0] != "VAL"
-        ]
     by_encounter: dict[str, dict[str | None, list[Path]]] = {}
-    for source in _group_files(discovered):
+    for source in find_dataset_json_files(data_dir):
+        if is_validation_path(source) or not source.is_file() or source.resolve() != source:
+            continue
         encounter, bucket = _encounter_and_bucket(data_dir, source)
         by_encounter.setdefault(encounter, {}).setdefault(bucket, []).append(source)
 
@@ -121,7 +112,7 @@ def select_training_raw_path_groups(
         for bucket, allocation in zip(ordered_buckets, bucket_targets, strict=True):
             name = encounter if bucket is None else f"{encounter}/{bucket}"
             files = buckets[bucket]
-            primary = evenly_spaced_paths(files, allocation)
+            primary = _evenly_spaced_paths(files, allocation)
             groups.append(RawTrainingPathGroup(name, allocation, tuple(dict.fromkeys((*primary, *files)))))
     logger.info(
         "按副本/区间选择 JSON: %s",

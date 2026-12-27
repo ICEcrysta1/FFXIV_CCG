@@ -70,6 +70,7 @@ class TensorBoardMonitor:
         self._finished = False
         self._epoch = 0
         self._last_embedding_step = None
+        self._last_parameter_step = None
         self.action_keys = tuple(getattr(getattr(model, "data_spec", None), "action_keys", ()))
         self._run_config = {
             "model": _serializable(getattr(model, "config", {})),
@@ -219,8 +220,15 @@ class TensorBoardMonitor:
         self._histogram("train/predicted_action", logits.argmax(dim=-1), global_step)
         if labels is not None:
             self._histogram("train/label_action", labels, global_step)
+        self._log_parameters(global_step)
+
+    def _log_parameters(self, global_step: int) -> None:
+        # 区间末步和轮末可能是同一次更新，只记录一份权重分布。
+        if self._last_parameter_step == global_step or not self._supports("add_histogram"):
+            return
         for name, parameter in self.model.named_parameters():
             self._histogram(f"parameters/{name}", parameter, global_step)
+        self._last_parameter_step = global_step
 
     def _log_embeddings(self, *, global_step):
         if not self._supports("add_embedding") or self._last_embedding_step == global_step:
@@ -259,8 +267,7 @@ class TensorBoardMonitor:
         if not self.enabled:
             return
         self._epoch += 1
-        for name, parameter in self.model.named_parameters():
-            self._histogram(f"parameters/{name}", parameter, global_step)
+        self._log_parameters(global_step)
         if self._epoch % self.config.embedding_every_epochs == 0:
             self._log_embeddings(global_step=global_step)
 

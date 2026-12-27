@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from contextlib import nullcontext
+from contextlib import contextmanager
 
 import torch
 from ccg_contracts.precision import (
@@ -56,10 +56,18 @@ def move_batch(
 
 
 def autocast_context(device: torch.device, precision: str):
-    """按统一精度配置创建前向 autocast 上下文。"""
+    """按指定设备与精度执行前向。"""
     dtype = model_dtype(precision)
-    if dtype == torch.float32:
-        return nullcontext()
-    if device.type != "cuda":
+    enabled = dtype != torch.float32
+    if enabled and device.type != "cuda":
         raise ValueError(f"precision {precision} requires a CUDA device")
-    return torch.autocast(device_type=device.type, dtype=dtype)
+    if device.type == "cuda" and device.index is not None and torch.cuda.current_device() != device.index:
+        return _cuda_autocast_context(device, dtype=dtype, enabled=enabled)
+    return torch.autocast(device_type=device.type, dtype=dtype, enabled=enabled)
+
+
+@contextmanager
+def _cuda_autocast_context(device: torch.device, *, dtype: torch.dtype, enabled: bool):
+    # Triton 在发射 kernel 时使用调用线程当前设备的 stream。
+    with torch.cuda.device(device), torch.autocast(device_type="cuda", dtype=dtype, enabled=enabled):
+        yield

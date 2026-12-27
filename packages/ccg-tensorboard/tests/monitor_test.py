@@ -201,6 +201,26 @@ def test_nonfinite_histogram_diagnostics_use_the_same_chinese_source_label():
     torch.testing.assert_close(writer.histograms["训练/动作原始得分"], torch.tensor([1.]))
 
 
+def test_parameter_histograms_are_written_once_when_interval_and_epoch_end_together():
+    class Writer:
+        def __init__(self):
+            self.writes = []
+
+        def add_histogram(self, tag, _values, step, **_kwargs):
+            self.writes.append((tag, step))
+
+    writer = Writer()
+    monitor = TensorBoardMonitor(
+        writer, TensorBoardConfig(enabled=True, histogram_every_steps=2), model=_model(),
+    )
+    monitor.log_step(torch.zeros(1, 2), global_step=2)
+    monitor.log_epoch(global_step=2)
+    monitor.log_epoch(global_step=3)
+
+    assert writer.writes.count(("参数/输出动作头/权重（output_head.weight）", 2)) == 1
+    assert writer.writes.count(("参数/输出动作头/权重（output_head.weight）", 3)) == 1
+
+
 @pytest.mark.parametrize(
     ("device", "dtype"),
     [("cpu", torch.float32), ("cuda", torch.bfloat16), ("cuda", torch.float32)],
