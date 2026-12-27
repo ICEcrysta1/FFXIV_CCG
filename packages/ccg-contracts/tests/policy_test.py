@@ -34,13 +34,14 @@ def _round_trip(tmp_path: Path, config: ModelConfig) -> ModelConfig:
 
 
 def test_artzip_manifest_loads_raw_training_quota():
-    root = PROJECT_ROOT
-    config = load_policy_config(root / "config/models/black_mage/artzip/config.yaml")
+    directory = PROJECT_ROOT / "config/models/black_mage/artzip"
+    config = load_policy_config(directory / "config.yaml")
+    training = read_yaml(directory / "training.yaml")["training"]
 
     assert {"model", "training"} <= config.keys()
     assert "optimizer_config" not in config
     assert config["raw_data_dir"] == "data/human/job/black_mage/raw"
-    assert config["training"]["max_files"] == 6600
+    assert config["training"]["max_files"] == training["max_files"]
     assert config["optimizers"]["bc"]["name"] == "muon"
 
 
