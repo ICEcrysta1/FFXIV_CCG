@@ -29,7 +29,7 @@ def test_load_category_cases_only_reads_requested_scenes(tmp_path, monkeypatch):
         "version": 1,
         "categories": [
             {"id": "dummy", "description": "木桩", "weight": 10, "folder": "missing"},
-            {"id": "mixed", "description": "混合机制", "weight": 90, "folder": "mixed", "job_tag": "black_mage"},
+            {"id": "mixed", "weight": "仅演示", "folder": "mixed", "job_tag": "black_mage"},
         ],
     })
     monkeypatch.setattr(suite, "DEFAULT_GCD_CONFIG", tmp_path / "missing-gcd.yaml")

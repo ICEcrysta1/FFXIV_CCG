@@ -12,8 +12,7 @@ from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
 from ccg_data.sampler import WindowBatchSampler
-from ccg_kernels.pytorch.backend import DataLoader
-from ccg_runtime.data.layout import is_validation_path
+from ccg_kernels.pytorch.backend import DataLoader, torch
 
 logger = logging.getLogger(__name__)
 
@@ -26,19 +25,9 @@ def build_dataloader(
     float_dtype,
     cache_dir: Path | None = None,
 ) -> tuple[DataLoader, TrainingDataset]:
-    if raw_paths == []:
-        raise ValueError("no raw JSON files found")
-
-    train_paths = []
-    for source in map(Path, raw_paths or ()):
-        path = source.resolve()
-        if is_validation_path(source.absolute()) or is_validation_path(path):
-            raise ValueError(f"训练不能使用 VAL 对照数据：{source}")
-        train_paths.append(path)
-
     action_space, skill_vocab = ActionSpace.from_job_tag_with_vocab(config.job_tag)
     dataset = TrainingDataset(
-        config.raw_data_dir if raw_paths is None else train_paths,
+        config.raw_data_dir if raw_paths is None else raw_paths,
         max_files=config.max_files,
         normalizer=Normalizer(),
         job_tag=config.job_tag,
@@ -62,8 +51,10 @@ def build_dataloader(
     )
     windows = dataset.supervision_windows()
     batch_sampler = WindowBatchSampler(windows, batch_size=config.batch_size, seed=config.seed)
+    # 启动 worker 时使用独立随机源，避免推进模型的随机状态。
     loader = DataLoader(
-        dataset, collate_fn=collator, batch_sampler=batch_sampler, **_dataloader_options(config),
+        dataset, collate_fn=collator, batch_sampler=batch_sampler,
+        generator=torch.Generator().manual_seed(config.seed), **_dataloader_options(config),
     )
     logger.info("训练文件: %d，样本: %d", len(windows), len(dataset))
     return loader, dataset

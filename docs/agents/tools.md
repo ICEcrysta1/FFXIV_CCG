@@ -13,7 +13,7 @@ FFXIV_CCG/
 │   ├── src/
 │   │   ├── __init__.py                               ccg_cli 包入口
 │   │   ├── __main__.py                               python3 -m ccg_cli 入口，调用 menu.main
-│   │   ├── menu.py                                   解析命令和训练选项，扫描并选择 checkpoint，在进程内分发五项菜单操作，管理 BC 的 TensorBoard 监控
+│   │   ├── menu.py                                   分发菜单并共用 checkpoint 扫描。分析按模型配置定位权重目录，续训另读训练配置并筛选可恢复轮次
 │   │   ├── convert.py                                解析输入路径、数据配额与分片参数，按配额或指定文件调用转换器
 │   │   ├── download.py                               校验 single、batch、encounters 参数，展示副本列表，管理认证、请求中断和连接释放，调用下载包的业务接口
 │   │   └── training.py                               应用 BC 参数覆盖，选择已编译的训练数据，启动训练或续训
@@ -80,7 +80,7 @@ FFXIV_CCG/
 │   └── tests/                                        与 src/ 对应的下载、配置、格式契约及 I/O 测试
 ├── packages/ccg-models-analysis/                     模型分析与图表输出包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-models-analysis 的包配置，setuptools 将 ccg_models_analysis 映射到 src/
-│   ├── src/                                          按 YAML 精度加载 checkpoint，回放 Benchmark 的 12 个混合场景并使用首场生成分析图
+│   ├── src/                                          按 YAML 精度加载 checkpoint，调用 Benchmark 回放 12 个混合场景，使用首场生成分析图
 │   │   ├── job_labels/                               模型分析使用的职业状态标签
 │   │   │   ├── __init__.py                           职业标签子包入口
 │   │   │   └── black_mage.py                         按特征名从批量原始绝对状态提取黑魔 AF/UI 和 MP
@@ -94,7 +94,7 @@ FFXIV_CCG/
 │   │   │   └── skill_embedding.py                    原始技能 ID embedding PCA 图
 │   │   ├── __init__.py                               分析包入口
 │   │   ├── analysis.py                               调度混合场景分析，导出动作序列、基础图、损失地形和元数据
-│   │   ├── context.py                                恢复 checkpoint 的模型与输入契约，记录各场自回归动作并为首场提供分析批次
+│   │   ├── context.py                                调用 Benchmark 回放和编码，记录各场动作，采集首场的分析样本
 │   │   ├── features.py                               提取逐层特征和技能标签，按 token 预算采样并计算 PCA 投影
 │   │   ├── plotting.py                               统一分析图表的配色、网格布局与文件输出
 │   │   └── token_metadata.py                         每个决策记录一次动作索引、预测、威力、GCD 类型、职业状态和标签分数
@@ -103,16 +103,16 @@ FFXIV_CCG/
 │   ├── pyproject.toml                                将 ccg_models_inference 映射到 src/
 │   ├── src/
 │   │   ├── __init__.py                               轻量包入口
-│   │   └── policy.py                                 加载 PyTorch checkpoint 或复用训练中的策略模型，提供批量张量前向
+│   │   └── policy.py                                 加载或复用策略模型，提供批量张量前向并维护独立的轨迹 KV 缓存
 │   └── tests/                                        checkpoint 加载、设备回退、张量前向和输入结构校验
 ├── packages/ccg-benchmark/                           在合成场景中统一评估策略模型
 │   ├── pyproject.toml                                声明评估依赖及随包发布的场景文件
 │   ├── src/
 │   │   ├── cases/                                    套件 YAML 记录类别与权重，gcd.yaml 记录共享基础 GCD 档位，各目录内保存 JSON 场景
-│   │   ├── suite.py                                  读取清单、共享基础 GCD 档位和 JSON 场景
-│   │   ├── inputs.py                                 共享模型输入契约，按场景维护增量历史并合批编码
+│   │   ├── suite.py                                  读取 JSON 场景，整套评分时同时解析权重与基础 GCD 档位
+│   │   ├── inputs.py                                 按场景维护增量历史，为回放和模型分析提供 FP32 合批与上下文编码
 │   │   ├── rollout.py                                推进单场原生队列并统计已结算威力与 PPCD
-│   │   └── evaluation.py                             合批调度各场景的 GCD 档位，为分析提供决策记录入口，再按场景均分和类别权重计分
+│   │   └── evaluation.py                             管理共享引擎和回放队列，合批执行场景。分析可读取决策，正式评估按场景均分和类别权重计分
 │   └── tests/                                        张量输入、场景执行和权重汇总
 ├── packages/ccg-runtime/                             数据处理、训练和分析共享的运行工具
 │   ├── pyproject.toml                                声明配置、契约和原生引擎依赖

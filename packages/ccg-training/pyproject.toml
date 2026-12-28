@@ -10,7 +10,6 @@ dependencies = [
     "ccg-kernels",
     "ccg-models",
     "ccg-models-inference",
-    "ccg-runtime",
     "ccg-tensorboard",
 ]
 
@@ -22,7 +21,6 @@ ccg-data = { workspace = true }
 ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }
 ccg-models-inference = { workspace = true }
-ccg-runtime = { workspace = true }
 ccg-tensorboard = { workspace = true }
 
 [build-system]

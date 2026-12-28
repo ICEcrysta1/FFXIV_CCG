@@ -25,7 +25,6 @@ from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.model import CausalPolicyModel
 from ccg_models_inference.policy import PolicyInference
-from ccg_runtime.engine.backend import InProcessEngine
 
 
 @dataclass(frozen=True)
@@ -62,7 +61,7 @@ class ModelAnalysisContext:
 
     def encode_batch(self, batch):
         """沿用自回归推理的 FP32 上下文编码。"""
-        return move_batch(self.batch_encoder.context_encoder.encode(batch), self.device)
+        return move_batch(self.batch_encoder.encode(batch), self.device)
 
     def autocast(self):
         """按设备实际采用的精度执行前向计算。"""
@@ -79,17 +78,15 @@ class AnalysisContext(ModelAnalysisContext):
 
 
 def select_analysis_samples(dataset: Sequence[dict[str, object]], sample_count: int) -> Sequence[dict[str, object]]:
-    if sample_count >= len(dataset):
+    if not 0 < sample_count < len(dataset):
         return dataset
     indices = np.linspace(0, len(dataset) - 1, sample_count, dtype=int)
     return tuple(dataset[index] for index in indices)
 
 
-def analysis_batches(
-    dataset: Sequence[dict[str, object]], sample_count: int, batch_size: int, encoder: BenchmarkBatchEncoder,
-):
+def analysis_batches(dataset: Sequence[dict[str, object]], batch_size: int, encoder: BenchmarkBatchEncoder):
     """将同一轨迹采样中的输入和模型选择的动作重新合批。"""
-    remaining = iter(select_analysis_samples(dataset, sample_count))
+    remaining = iter(dataset)
     while rows := list(islice(remaining, batch_size)):
         yield {
             **encoder.collate(rows),
@@ -125,42 +122,39 @@ def load_model_analysis_context(
     model, precision = saved.load_model(device=device, precision=precision)
     policy = PolicyInference.from_model(model, data_spec=saved.data_spec, input_contract=saved.input_contract,
                                         precision=precision)
-    batch_encoder = BenchmarkBatchEncoder(policy)
     del checkpoint, saved
 
     cases = load_category_cases("mixed", job_tag=job_tag)
     base_gcd = load_project_config(job_tag=job_tag).system.skill_table_base_gcd
-    capacity = min(batch_size, len(cases))
     actions: list[list[AnalysisAction]] = [[] for _ in cases]
     samples: list[dict[str, object]] = []
     last_slot = -1
 
-    def observe(index, _gcd, request, action):
+    def observe(index, _gcd, timestamp, batch, action):
         nonlocal last_slot
         sequence = actions[index]
-        sequence.append(AnalysisAction(request.timestamp, policy.data_spec.action_keys[action]))
+        sequence.append(AnalysisAction(timestamp, policy.data_spec.action_keys[action]))
         if index:
             return
         if max_samples > 0:
             # 图表采样覆盖首场的整段时间轴，包括停手后的恢复。
-            slot = min(max_samples - 1, int(request.timestamp * max_samples / cases[0].duration_seconds))
+            slot = min(max_samples - 1, int(timestamp * max_samples / cases[0].duration_seconds))
             if slot == last_slot:
                 return
             last_slot = slot
         samples.append({
-            **{key: value.clone() for key, value in request.batch.items()},
+            **{key: value.clone() for key, value in batch.items()},
             "label_index": action,
             "step_index": len(sequence),
         })
 
-    with InProcessEngine(job_tag, capacity=capacity) as engine:
-        results = rollout_cases(policy, engine, cases, (base_gcd,), capacity, encoder=batch_encoder, on_decision=observe)
+    rollout = rollout_cases(policy, cases, (base_gcd,), batch_size, on_decision=observe)
     if not samples:
         raise ValueError(f"benchmark scenario {cases[0].id} produced no model decisions")
     scenarios = tuple(
         AnalysisScenario(case.id, case.duration_seconds, result.base_gcd_seconds, result.ppcd,
                          tuple(sequence), len(samples) if index == 0 else 0)
-        for index, (case, (result,), sequence) in enumerate(zip(cases, results, actions, strict=True))
+        for index, (case, (result,), sequence) in enumerate(zip(cases, rollout.results, actions, strict=True))
     )
     output_dir.mkdir(parents=True, exist_ok=True)
     return ModelAnalysisContext(
@@ -169,10 +163,10 @@ def load_model_analysis_context(
         model=model,
         dataset=tuple(samples),
         data_spec=policy.data_spec,
-        vocab=batch_encoder.vocab,
+        vocab=rollout.encoder.vocab,
         device=policy.input_device,
         precision=policy.precision,
-        batch_encoder=batch_encoder,
-        rollout_batch_size=capacity,
+        batch_encoder=rollout.encoder,
+        rollout_batch_size=rollout.batch_size,
         scenarios=scenarios,
     )

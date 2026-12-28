@@ -16,7 +16,7 @@ from ccg_runtime.engine.backend import MAX_QUEUE_CAPACITY, InProcessEngine
 
 from .inputs import BenchmarkBatchEncoder
 from .rollout import DecisionRequest, OpeningRecovery, RolloutResult, rollout_requests
-from .suite import BenchmarkCase, BenchmarkSuite, load_suite
+from .suite import BenchmarkCase, BenchmarkSuite, load_suite, parse_base_gcd_seconds
 
 if TYPE_CHECKING:
     from ccg_models_inference.policy import PolicyInference
@@ -49,6 +49,13 @@ class BenchmarkResult:
     categories: tuple[CategoryResult, ...]
 
 
+@dataclass(frozen=True)
+class RolloutBatchResult:
+    results: tuple[tuple[RolloutResult, ...], ...]
+    batch_size: int
+    encoder: BenchmarkBatchEncoder
+
+
 def resolve_benchmark_batch_size(batch_size: int | None = None) -> int:
     if batch_size is None:
         load_root_dotenv()
@@ -76,8 +83,9 @@ class _ActiveRollout:
 def _select_actions(
     policy: PolicyInference, encoder: BenchmarkBatchEncoder, requests: list[DecisionRequest],
 ) -> list[tuple[int, int | None]]:
+    batch = encoder.collate([request.batch for request in requests])
     logits = policy.raw_logits(
-        encoder.encode([request.batch for request in requests]),
+        encoder.encode(batch),
         trajectories=[request.trajectory for request in requests],
     ).cpu()
     legal = torch.tensor([request.legal_actions for request in requests], dtype=torch.bool, device="cpu")
@@ -98,16 +106,24 @@ def _select_actions(
 @torch.inference_mode()
 def rollout_cases(
     policy: PolicyInference,
-    engine: InProcessEngine,
     cases: tuple[BenchmarkCase, ...],
     base_gcd_seconds: tuple[float, ...],
-    batch_size: int,
+    batch_size: int | None = None,
     *,
-    encoder: BenchmarkBatchEncoder,
     on_progress: Callable[[int, int], None] | None = None,
-    on_decision: Callable[[int, float, DecisionRequest, int], None] | None = None,
-) -> tuple[tuple[RolloutResult, ...], ...]:
-    """按输入的场景和 GCD 顺序返回回放结果，推进前可读取当步决策。"""
+    on_decision: Callable[[int, float, float, dict[str, torch.Tensor], int], None] | None = None,
+) -> RolloutBatchResult:
+    """按场景和 GCD 顺序返回回放结果，推进前交出当步决策。
+
+    回调若需保留原始张量，应自行复制，因为后续决策可能复用存储。
+    """
+    if not cases:
+        raise ValueError("benchmark rollout requires at least one case")
+    base_gcd_seconds = parse_base_gcd_seconds(base_gcd_seconds)
+    batch_size = min(resolve_benchmark_batch_size(batch_size), len(cases) * len(base_gcd_seconds))
+    if on_progress is not None:
+        on_progress(0, len(cases))
+    encoder = BenchmarkBatchEncoder(policy)
     waiting = ((index, case, gcd) for index, case in enumerate(cases) for gcd in base_gcd_seconds)
     completed: list[dict[float, RolloutResult]] = [{} for _ in cases]
     finished_cases = 0
@@ -139,42 +155,29 @@ def rollout_cases(
                 return active
         return None
 
-    with ExitStack() as stack:
+    with InProcessEngine(policy.data_spec.job_tag, capacity=batch_size) as engine, ExitStack() as stack:
         active = [case for _ in range(batch_size) if (case := start_next(stack)) is not None]
         while active:
             choices = _select_actions(policy, encoder, [case.request for case in active])
             next_batch = []
             for case, choice in zip(active, choices, strict=True):
                 if on_decision is not None:
-                    on_decision(case.index, case.base_gcd_seconds, case.request, choice[0])
+                    on_decision(case.index, case.base_gcd_seconds, case.request.timestamp, case.request.batch, choice[0])
                 following = advance(case.index, case.base_gcd_seconds, case.rollout, choice) or start_next(stack)
                 if following is not None:
                     next_batch.append(following)
             active = next_batch
-    return tuple(tuple(scored[gcd] for gcd in base_gcd_seconds) for scored in completed)
+    results = tuple(tuple(scored[gcd] for gcd in base_gcd_seconds) for scored in completed)
+    return RolloutBatchResult(results, batch_size, encoder)
 
 
-def _score_cases(
-    policy: PolicyInference,
-    engine: InProcessEngine,
-    cases: tuple[BenchmarkCase, ...],
-    base_gcd_seconds: tuple[float, ...],
-    batch_size: int,
-    on_progress: Callable[[int, int], None] | None,
-) -> tuple[CaseResult, ...]:
-    rollouts = rollout_cases(
-        policy, engine, cases, base_gcd_seconds, batch_size,
-        encoder=BenchmarkBatchEncoder(policy), on_progress=on_progress,
+def _score_case(case: BenchmarkCase, runs: tuple[RolloutResult, ...]) -> CaseResult:
+    recovery = {run.base_gcd_seconds: run.opening_recovery for run in runs if run.opening_recovery is not None}
+    return CaseResult(
+        case.id, case.duration_seconds,
+        fmean(run.total_potency for run in runs), fmean(run.pps for run in runs),
+        fmean(run.ppcd for run in runs), recovery or None,
     )
-    results = []
-    for case, runs in zip(cases, rollouts, strict=True):
-        recovery = {run.base_gcd_seconds: run.opening_recovery for run in runs if run.opening_recovery is not None}
-        results.append(CaseResult(
-            case.id, case.duration_seconds,
-            fmean(run.total_potency for run in runs), fmean(run.pps for run in runs),
-            fmean(run.ppcd for run in runs), recovery or None,
-        ))
-    return tuple(results)
 
 
 def evaluate(
@@ -185,21 +188,22 @@ def evaluate(
     on_progress: Callable[[int, int], None] | None = None,
 ) -> BenchmarkResult:
     """合批执行各场景的 GCD 档位，先求场景均分再按类别加权。"""
-    batch_size = resolve_benchmark_batch_size(batch_size)
     suite = load_suite() if suite is None else suite
     job_tag = policy.data_spec.job_tag
     included = suite.categories_for_job(job_tag)
     if not any(category.weight > 0 for category in included):
         raise ValueError(f"benchmark suite has no scored category for {job_tag}")
     cases = tuple(case for category in included for case in category.cases)
-    batch_size = min(batch_size, len(cases) * len(suite.base_gcd_seconds))
-    if on_progress is not None:
-        on_progress(0, len(cases))
-    with InProcessEngine(job_tag, capacity=batch_size) as engine:
-        results = iter(_score_cases(policy, engine, cases, suite.base_gcd_seconds, batch_size, on_progress))
+    rollout = rollout_cases(
+        policy, cases, suite.base_gcd_seconds, batch_size, on_progress=on_progress,
+    )
+    runs = iter(rollout.results)
     categories = []
     for category in included:
-        scored = tuple(islice(results, len(category.cases)))
+        scored = tuple(
+            _score_case(case, case_runs)
+            for case, case_runs in zip(category.cases, islice(runs, len(category.cases)), strict=True)
+        )
         categories.append(CategoryResult(
             category.id, category.description, category.weight,
             fmean(case.ppcd for case in scored), scored,

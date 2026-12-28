@@ -103,7 +103,7 @@ def test_evaluate_batches_16_independent_decisions_and_preserves_scores(monkeypa
         assert torch.equal(batch["history_mask"].sum(dim=1), row_indices.long() % 3)
         return torch.stack((row_indices + 1.0, row_indices), dim=1)
 
-    def encode_model_rows(rows):
+    def collate_model_rows(rows):
         assert torch.is_inference_mode_enabled()
         return {
             "current_state_vectors": torch.cat([row["current_state_vectors"] for row in rows]),
@@ -114,7 +114,9 @@ def test_evaluate_batches_16_independent_decisions_and_preserves_scores(monkeypa
 
     monkeypatch.setattr(evaluation, "InProcessEngine", open_engine)
     monkeypatch.setattr(evaluation, "rollout_requests", rollout_requests)
-    monkeypatch.setattr(evaluation, "BenchmarkBatchEncoder", lambda _policy: SimpleNamespace(encode=encode_model_rows))
+    monkeypatch.setattr(evaluation, "BenchmarkBatchEncoder", lambda _policy: SimpleNamespace(
+        collate=collate_model_rows, encode=lambda batch: batch,
+    ))
     policy = SimpleNamespace(data_spec=spec, raw_logits=raw_logits, input_device=torch.device("cpu"))
 
     serial = evaluation.evaluate(policy, suite, batch_size=1)

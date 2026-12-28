@@ -401,7 +401,6 @@ def test_empty_compiled_cache_accepts_sentinel_history_bank(tmp_path, monkeypatc
         cache_dir=tmp_path, compiled_cache_shard_size=1,
     )
     assert len(dataset) == 0
-    assert dataset.compiled_shard_indices() == ()
     with pytest.raises(ValueError, match="no supervision windows"):
         WindowBatchSampler(dataset.supervision_windows(), batch_size=2, seed=42)
 

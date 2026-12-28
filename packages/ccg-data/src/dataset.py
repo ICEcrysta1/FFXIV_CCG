@@ -18,6 +18,7 @@ from ccg_contracts.context_fields import (
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.backend import Dataset
 from ccg_runtime.data.file_inventory import FileInventory
+from ccg_runtime.data.layout import is_validation_path
 
 from .cache.compiled_cache import (
     DEFAULT_CACHE_MAX_SHARDS,
@@ -34,6 +35,7 @@ from .encoding.history_window import (
     visible_scene_count,
 )
 from .encoding.normalizer import Normalizer
+from .sampler import TrainingWindow
 
 
 class TrainingDataset(Dataset):
@@ -96,7 +98,13 @@ class TrainingDataset(Dataset):
             self._source_paths = tuple(selected)
             readers = selected.values()
         else:
-            self._source_paths = tuple(map(Path, source_paths))
+            paths = []
+            for source in map(Path, source_paths):
+                path = source.resolve()
+                if is_validation_path(source.absolute()) or is_validation_path(path):
+                    raise ValueError(f"训练不能使用 VAL 对照数据：{source}")
+                paths.append(path)
+            self._source_paths = tuple(paths)
             readers = map(self._load_required_reader, self._source_paths)
 
         self._readers: list[CompiledCacheReader] = []
@@ -188,14 +196,6 @@ class TrainingDataset(Dataset):
 
     def __len__(self) -> int:
         return self._sample_offsets[-1]
-
-    def compiled_shard_indices(self) -> tuple[range, ...]:
-        """返回按源缓存 shard 分组的全局样本索引。"""
-        return tuple(
-            range(start, min(start + reader.shard_size, stop))
-            for reader, (first, stop) in zip(self._readers, pairwise(self._sample_offsets), strict=True)
-            for start in range(first, stop, reader.shard_size)
-        )
 
     def supervision_windows(self) -> tuple[tuple[range, ...], ...]:
         """每场独立规划监督窗口，存储分片不改变历史前缀和窗口边界。"""
@@ -329,22 +329,27 @@ class TrainingDataset(Dataset):
         if reader.action_keys != self._action_keys or reader.action_to_vocab_id != self._action_to_vocab_id or reader.action_is_gcd != self._action_is_gcd:
             raise ValueError("compiled cache action output mapping mismatch")
 
-    def __getitem__(self, index: int | range) -> dict[str, object]:
+    def __getitem__(self, index: int | range | TrainingWindow) -> dict[str, object]:
+        crop_seed = None
+        if isinstance(index, TrainingWindow):
+            index, crop_seed = index
         if isinstance(index, range):
             reader_index, last = self._resolve_sample_ref(index.stop - 1)
             reader = self._readers[reader_index]
             window = self._prepare_sample(reader.sample(last), reader, last)
             window["_decisions"] = reader.decision_rows(last + 1 - len(index), last + 1)
+            if crop_seed is not None:
+                window["_crop_seed"] = crop_seed
             return window
         reader_index, sample_idx = self._resolve_sample_ref(index)
         reader = self._readers[reader_index]
         return self._prepare_sample(reader.sample(sample_idx), reader, sample_idx)
 
-    def __getitems__(self, indices: list[int] | list[range]) -> list[dict[str, object]]:
+    def __getitems__(self, indices: list[int] | list[range] | list[TrainingWindow]) -> list[dict[str, object]]:
         """批量读取 DataLoader 请求，避免同一 shard 重复执行单样本查找。"""
         if not indices:
             return []
-        if isinstance(indices[0], range):
+        if isinstance(indices[0], (range, TrainingWindow)):
             return [self[index] for index in indices]
         references = [self._resolve_sample_ref(index) for index in indices]
         grouped: dict[int, list[tuple[int, int]]] = {}

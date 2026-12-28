@@ -63,10 +63,10 @@ def test_window_batch_sampler_shuffles_sources_and_windows_each_epoch():
     second_epoch = list(sampler)
 
     assert len(sampler) == 4
-    assert sorted(window.start for batch in first_epoch for window in batch) == list(range(8))
+    assert sorted(window.indices.start for batch in first_epoch for window in batch) == list(range(8))
     assert first_epoch != second_epoch
-    assert [[window.start for window in batch] for batch in first_epoch] == [[7, 5], [6, 4], [3, 2], [0, 1]]
-    assert [[window.start for window in batch] for batch in second_epoch] == [[5, 4], [7, 6], [2, 0], [1, 3]]
+    assert [[window.indices.start for window in batch] for batch in first_epoch] == [[7, 5], [6, 4], [3, 2], [0, 1]]
+    assert [[window.indices.start for window in batch] for batch in second_epoch] == [[5, 4], [7, 6], [2, 0], [1, 3]]
     sampler.set_epoch(1)
     assert list(sampler) == second_epoch
 
@@ -77,7 +77,7 @@ def test_dense_sampling_fills_across_shards_and_visits_each_decision_once():
     batches = list(sampler)
     assert len(sampler) == len(batches) == 2
     assert list(map(len, batches)) == [3, 1]
-    indices = [index for batch in batches for window in batch for index in window]
+    indices = [index for batch in batches for window in batch for index in window.indices]
     assert sorted(indices) == list(range(13))
     sampler.set_epoch(0)
     assert list(sampler) == batches

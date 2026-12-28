@@ -78,12 +78,11 @@ def test_dense_decisions_keep_early_weave_as_label_and_mtp_target(tmp_path, cs_b
     source.write_text("{}")
     write_test_compiled_cache(source, payload, tmp_path / ".cache", {})
     dataset = make_dataset([source], mtp_depth=2)
-    shard, = dataset.compiled_shard_indices()
     windows = dataset.supervision_windows()[0]
     assert windows == (range(len(dataset)),)
     collate = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0)
     dense = collate(dataset.__getitems__(list(windows)))
-    plain = collate(dataset.__getitems__(list(shard)))
+    plain = collate(dataset.__getitems__(list(range(len(dataset)))))
     assert dense["history_action_keys"][0][:2] == ["fire_iii", "amplifier"]
     assert dense["decision_offsets"][0] - dense["decision_offsets"][1] == 2
     assert dense["label_action_key"][1] == "amplifier"
@@ -170,7 +169,7 @@ def test_random_history_crop_also_rechecks_budget_without_mutating_the_source():
         },
     }
     collator = TrainingCollator(history_truncation_enabled=True, history_truncation_probability=1.0)
-    assert collator._truncate_early_history(sample)["history_length"] == 0
+    assert collator._truncate_early_history(sample, random.Random(0))["history_length"] == 0
     assert sample["history_length"] == 2
 
 

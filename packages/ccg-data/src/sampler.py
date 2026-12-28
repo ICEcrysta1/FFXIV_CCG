@@ -6,11 +6,17 @@ import math
 import random
 from collections.abc import Iterator, Sequence
 from itertools import batched
+from typing import NamedTuple
 
 from ccg_kernels.pytorch.backend import Sampler
 
 
-class WindowBatchSampler(Sampler[list[range]]):
+class TrainingWindow(NamedTuple):
+    indices: range
+    crop_seed: int
+
+
+class WindowBatchSampler(Sampler[list[TrainingWindow]]):
     """按整场和场内窗口洗牌，跨分片凑齐训练批次。"""
 
     def __init__(
@@ -35,8 +41,11 @@ class WindowBatchSampler(Sampler[list[range]]):
         """在续训时按已完成的轮数恢复下一轮的洗牌顺序。"""
         self._iteration = epoch
 
-    def __iter__(self) -> Iterator[list[range]]:
-        rng = random.Random(self._seed + self._iteration)
+    def __iter__(self) -> Iterator[list[TrainingWindow]]:
+        epoch_seed = self._seed + self._iteration
+        rng = random.Random(epoch_seed)
+        # 裁剪和洗牌独立，续训只需恢复轮次。
+        crop_rng = random.Random(f"history:{epoch_seed}")
         self._iteration += 1
         groups = list(self._groups)
         rng.shuffle(groups)
@@ -47,7 +56,9 @@ class WindowBatchSampler(Sampler[list[range]]):
                 rng.shuffle(shuffled)
                 yield from shuffled
 
-        yield from map(list, batched(windows(), self._batch_size))
+        for batch in batched(windows(), self._batch_size):
+            crop_seed = crop_rng.getrandbits(64)
+            yield [TrainingWindow(window, crop_seed) for window in batch]
 
     def __len__(self) -> int:
         return math.ceil(sum(map(len, self._groups)) / self._batch_size)

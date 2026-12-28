@@ -36,7 +36,7 @@ MODEL_BACKENDS = {"ccg_kernels"}
     "ccg_contracts.context_fields",
     "ccg_contracts.data_spec",
     "ccg_contracts.skill_vocab",
-    "ccg_data.cache.prepared_sources",
+    "ccg_data.cache.source_selection",
     "ccg_models.input_contract",
     "ccg_config.project",
     "ccg_config.pt",

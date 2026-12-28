@@ -15,7 +15,7 @@ from matplotlib import colormaps
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 
-from ..context import ModelAnalysisContext, analysis_batches
+from ..context import ModelAnalysisContext, analysis_batches, select_analysis_samples
 from ..plotting import (
     SUPTITLE_FONTSIZE,
     create_grid_figure,
@@ -67,14 +67,11 @@ def plot_loss_landscape(
     if not layers:
         raise ValueError("loss landscape requires at least one Transformer layer")
 
-    sample_count = (
-        len(context.dataset)
-        if max_samples <= 0
-        else min(max_samples, len(context.dataset))
-    )
-    if sample_count <= 0:
+    dataset = select_analysis_samples(context.dataset, max_samples)
+    if not dataset:
         raise ValueError("dataset is empty, cannot compute loss landscape")
-    batches = tuple(analysis_batches(context.dataset, sample_count, batch_size, context.batch_encoder))
+    batches = tuple(analysis_batches(dataset, batch_size, context.batch_encoder))
+    sample_count = len(dataset)
     coordinates = np.linspace(-radius, radius, resolution, dtype=np.float64)
     center_index = resolution // 2
     evaluated_points = len(layers) * (resolution * resolution - 1) + 1

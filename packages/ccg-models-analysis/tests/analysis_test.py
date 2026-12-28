@@ -15,7 +15,7 @@ from ccg_models_analysis.context import AnalysisAction, AnalysisScenario
 from ccg_models_analysis.outputs import attention as attention_output
 
 
-def test_model_analysis_attention_output(monkeypatch, tmp_path, make_analysis_context):
+def test_model_analysis_attention_output(tmp_path, make_analysis_context):
     standard_context = make_analysis_context(tmp_path / "standard")
     standard_context.output_dir.mkdir(parents=True)
     standard_context.dataset = [
@@ -32,7 +32,7 @@ def test_model_analysis_attention_output(monkeypatch, tmp_path, make_analysis_co
             role_ids = torch.tensor([[ROLE_SCENE, ROLE_STATE, ROLE_SKILL, ROLE_STATE, ROLE_SKILL, ROLE_STATE]])
             attention_mask = torch.zeros((6, 6), dtype=torch.bool)
             attention_mask[2, 0] = True
-            padding_mask = torch.zeros((1, 6), dtype=torch.bool)
+            padding_mask = torch.tensor([[False, True, False, False, False, False]])
             attention = torch.ones((1, 2, 6, 6), dtype=torch.float32) / 6.0
             return SimpleNamespace(
                 encoded={
@@ -44,7 +44,6 @@ def test_model_analysis_attention_output(monkeypatch, tmp_path, make_analysis_co
             )
 
     standard_context.model = StandardFakeAttentionModel()
-    monkeypatch.setattr(attention_output, "analysis_batches", lambda *_args: iter(({},)))
     with pytest.raises(ValueError, match="steps"):
         attention_output.plot_standard_attention_outputs(standard_context, steps=0)
     standard_paths = attention_output.plot_standard_attention_outputs(

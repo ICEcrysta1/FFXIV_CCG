@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
+from ccg_benchmark.evaluation import RolloutBatchResult
 from ccg_benchmark.rollout import RolloutResult
 from ccg_contracts.skill_vocab import SkillVocab
 from ccg_kernels.pytorch.backend import torch
@@ -58,17 +59,19 @@ def test_analysis_restores_saved_input_contract(monkeypatch, tmp_path, device_na
 
         monkeypatch.setattr(analysis_context, "autocast_context", cpu_autocast)
 
-    def rollout(policy, _engine, cases, gcds, batch_size, *, encoder, on_decision):
+    def rollout(policy, cases, gcds, batch_size, *, on_decision):
         assert policy.input_contract == saved
-        assert encoder.vocab.to_dict() == saved.create_skill_vocab().to_dict()
         assert len(cases) == 12 and all(case.duration_seconds == 480 for case in cases)
         assert gcds == (2.5,) and batch_size == 4
         values = torch.zeros((1, 1))
         for index in range(len(cases)):
             for timestamp in (0.0, 120.0, 300.0, 470.0):
                 values.fill_(timestamp)
-                on_decision(index, 2.5, SimpleNamespace(timestamp=timestamp, batch={"test_value": values}), 0)
-        return tuple((RolloutResult(2.5, 240.0, 0.5, 1.25, None),) for _ in cases)
+                on_decision(index, 2.5, timestamp, {"test_value": values}, 0)
+        return RolloutBatchResult(
+            results=tuple((RolloutResult(2.5, 240.0, 0.5, 1.25, None),) for _ in cases), batch_size=4,
+            encoder=analysis_context.BenchmarkBatchEncoder(policy),
+        )
 
     monkeypatch.setattr(analysis_context, "rollout_cases", rollout)
     monkeypatch.setattr("ccg_data.encoding.normalizer.load_normalizer_config", lambda *_args: pytest.fail(
@@ -80,10 +83,6 @@ def test_analysis_restores_saved_input_contract(monkeypatch, tmp_path, device_na
         device_name=device_name, precision=precision, batch_size=4, max_samples=2,
     )
     assert context.vocab.to_dict() == saved.create_skill_vocab().to_dict()
-    time_index = saved.schema.state_layout(spec.action_keys).base_feature_keys.index("previous_action_after.time_seconds")
-    assert context.batch_encoder.context_encoder.state_divisors[time_index] == pytest.approx(
-        saved.create_normalizer().time_scale
-    )
     assert context.model.input_encoder.skill_embed.weight.shape[0] == 8
     assert context.device == torch.device("cpu")
     assert context.precision == expected_precision

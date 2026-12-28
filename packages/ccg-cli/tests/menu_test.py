@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_cli import menu, training
+from ccg_config.yaml import write_yaml
 from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models.checkpoint import checkpoint_epoch
 
@@ -55,15 +56,19 @@ def test_fflogs_requires_a_subcommand_in_noninteractive_mode(monkeypatch):
     assert error.value.code == 2
 
 
-def test_interactive_analysis_uses_selected_checkpoint_without_scene_prompt(monkeypatch):
-    selected = menu.CheckpointCandidate(Path("model.pt"), 2)
-    monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: selected)
-    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("选择 checkpoint 后应直接启动分析"))
+def test_interactive_analysis_uses_model_directory_without_validating_training(monkeypatch, tmp_path):
+    config_path = tmp_path / "config.yaml"
+    write_yaml(config_path, {"output_dir": str(tmp_path), "training": {"max_files": 0, "max_epochs": 2}})
+    checkpoint = tmp_path / "epoch_002.pt"
+    write_pt(checkpoint, {"epoch": 2})
+    monkeypatch.setattr("ccg_contracts.policy.resolve_policy_model", lambda: (config_path, "black_mage", "artzip"))
+    choices = iter(("5", "1"))
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(choices))
     calls = []
     monkeypatch.setattr(menu, "run_analysis", calls.append)
 
-    assert menu.invoke_tool("analysis", interactive=True) == 0
-    assert calls == [["--checkpoint", "model.pt"]]
+    assert menu.main([]) == 0
+    assert calls == [["--checkpoint", str(checkpoint)]]
 
 
 def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, capsys):
@@ -110,29 +115,20 @@ def test_linux_shell_entrypoints_syntax_help_and_permissions(tmp_path):
 
 
 def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
-    """续训候选项按 checkpoint 载荷里的真实 epoch 判定，而不是文件名或命名约定。"""
+    """checkpoint 轮次由载荷确定。"""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    # best.pt 恰好在当前 max_epochs 生成时不可续训。
     write_pt(output_dir / "best.pt", {"epoch": 12})
-    # final.pt 的 epoch 是 8，把 max_epochs 提高到 12 后即可合法续训。
     write_pt(output_dir / "final.pt", {"epoch": 8})
-    # 文件名看起来是第 5 轮，载荷却是 20 轮，应按载荷判定。
     write_pt(output_dir / "epoch_005.pt", {"epoch": 20})
-    # 正常中间 checkpoint 仍然可续训。
     write_pt(output_dir / "epoch_003.pt", {"epoch": 3})
 
-    resumable, rejected, skipped = menu.collect_checkpoint_candidates(
-        output_dir,
-        max_epochs=12,
-    )
+    candidates, skipped = menu.collect_checkpoint_candidates(output_dir)
 
     assert skipped == ()
-    assert {item.path.name: item.epoch for item in resumable} == {
+    assert {item.path.name: item.epoch for item in candidates} == {
         "epoch_003.pt": 3,
         "final.pt": 8,
-    }
-    assert {item.path.name: item.epoch for item in rejected} == {
         "best.pt": 12,
         "epoch_005.pt": 20,
     }
@@ -150,7 +146,7 @@ def test_read_checkpoint_epoch_uses_mmap_without_loading_storages(tmp_path, monk
 
     checkpoint_path = tmp_path / "epoch_004.pt"
     checkpoint_path.touch()
-    candidates, _, _ = menu.collect_checkpoint_candidates(tmp_path, max_epochs=5)
+    candidates, _ = menu.collect_checkpoint_candidates(tmp_path)
     assert candidates[0].epoch == 4
     assert calls["path"] == checkpoint_path
     assert calls["mmap"] is True
@@ -158,23 +154,16 @@ def test_read_checkpoint_epoch_uses_mmap_without_loading_storages(tmp_path, monk
 
 
 def test_collect_checkpoint_candidates_rejects_invalid_inputs(tmp_path):
-    """非法 checkpoint 载荷不中断扫描，非法轮数上限要直接报错。"""
+    """非法 checkpoint 载荷不中断扫描。"""
     broken = tmp_path / "broken.pt"
     write_pt(broken, {"epoch": 0})
 
     with pytest.raises(ValueError, match="epoch must be >= 1"):
         checkpoint_epoch({"epoch": 0})
 
-    resumable, rejected, skipped = menu.collect_checkpoint_candidates(
-        tmp_path,
-        max_epochs=2,
-    )
+    candidates, skipped = menu.collect_checkpoint_candidates(tmp_path)
 
     # 单个不可读 `.pt` 只登记为跳过，菜单仍可继续列出其余候选项。
-    assert resumable == ()
-    assert rejected == ()
+    assert candidates == ()
     assert [item.path.name for item in skipped] == ["broken.pt"]
     assert "epoch must be >= 1" in skipped[0].error
-
-    with pytest.raises(ValueError, match="max_epochs must be >= 1"):
-        menu.collect_checkpoint_candidates(tmp_path, max_epochs=0)

@@ -54,21 +54,12 @@ class SkippedCheckpoint:
 
 def collect_checkpoint_candidates(
     output_dir: Path,
-    *,
-    max_epochs: int,
-) -> tuple[
-    tuple[CheckpointCandidate, ...],
-    tuple[CheckpointCandidate, ...],
-    tuple[SkippedCheckpoint, ...],
-]:
-    """按载荷真实 epoch 分组 `.pt`；无法读取的文件单列，不中断目录扫描。"""
+) -> tuple[tuple[CheckpointCandidate, ...], tuple[SkippedCheckpoint, ...]]:
+    """从 `.pt` 载荷读取真实轮次，另列无法读取的文件。"""
     from ccg_kernels.pytorch.serialization import read_checkpoint_metadata
     from ccg_models.checkpoint import checkpoint_epoch
 
-    if max_epochs < 1:
-        raise ValueError("max_epochs must be >= 1")
-    resumable: list[CheckpointCandidate] = []
-    rejected: list[CheckpointCandidate] = []
+    candidates: list[CheckpointCandidate] = []
     skipped: list[SkippedCheckpoint] = []
     for path in sorted(Path(output_dir).glob("*.pt")):
         try:
@@ -77,31 +68,48 @@ def collect_checkpoint_candidates(
         except Exception as exc:  # noqa: BLE001 -- 单个损坏的文件不应中断扫描
             skipped.append(SkippedCheckpoint(path=path, error=str(exc)))
             continue
-        target = rejected if candidate.epoch >= max_epochs else resumable
-        target.append(candidate)
-    return tuple(resumable), tuple(rejected), tuple(skipped)
+        candidates.append(candidate)
+    return tuple(candidates), tuple(skipped)
 
 
 def interactive_checkpoint(*, resumable_only: bool) -> CheckpointCandidate | None:
-    from ccg_contracts.policy import resolve_policy_model
-    from ccg_training.bc.config import load_run_config
+    from ccg_contracts.policy import (
+        load_policy_config,
+        resolve_policy_model,
+        resolve_policy_output_dir,
+    )
 
     config_path, job_tag, model_variant = resolve_policy_model()
-    config = load_run_config(config_path)
-    print(f"\n当前配置：FFXIV_JOB_TAG={job_tag}，FFXIV_MODEL_VARIANT={model_variant}")
-    print(f"模型配置：{config_path}\nBC checkpoint 目录：{config.output_dir}")
-    print(f"训练数据上限为 {config.max_files}（来自模型 YAML）")
+    max_epochs = None
+    if resumable_only:
+        from ccg_training.bc.config import load_run_config
 
-    allowed, completed, invalid = collect_checkpoint_candidates(config.output_dir, max_epochs=config.max_epochs)
+        config = load_run_config(config_path)
+        output_dir = config.output_dir
+        max_epochs = config.max_epochs
+        if max_epochs < 1:
+            raise ValueError("max_epochs must be >= 1")
+    else:
+        output_dir = resolve_policy_output_dir(load_policy_config(config_path))
+    print(f"\n当前配置：FFXIV_JOB_TAG={job_tag}，FFXIV_MODEL_VARIANT={model_variant}")
+    print(f"模型配置：{config_path}\nBC checkpoint 目录：{output_dir}")
+    if resumable_only:
+        print(f"训练数据上限为 {config.max_files}（来自模型 YAML）")
+
+    candidates, invalid = collect_checkpoint_candidates(output_dir)
     for item in invalid:
         print(f"跳过无法读取的 checkpoint：{item.path.name}（{item.error}）", file=sys.stderr)
-    if resumable_only:
-        for item in completed:
-            print(f"已跳过不可续训的 checkpoint：{item.path.name}（epoch {item.epoch} 已达 training.max_epochs）")
+    if max_epochs is not None:
+        allowed = []
+        for item in candidates:
+            if item.epoch >= max_epochs:
+                print(f"已跳过不可续训的 checkpoint：{item.path.name}（epoch {item.epoch} 已达 training.max_epochs）")
+            else:
+                allowed.append(item)
         if not allowed:
-            raise ValueError(f"没有可恢复的 BC checkpoint，需检查文件或提高 training.max_epochs={config.max_epochs}。")
-        return select_checkpoint(allowed)
-    return select_checkpoint(allowed + completed)
+            raise ValueError(f"没有可恢复的 BC checkpoint，需检查文件或提高 training.max_epochs={max_epochs}。")
+        candidates = tuple(allowed)
+    return select_checkpoint(candidates)
 
 
 def select_checkpoint(candidates: tuple[CheckpointCandidate, ...]) -> CheckpointCandidate | None:

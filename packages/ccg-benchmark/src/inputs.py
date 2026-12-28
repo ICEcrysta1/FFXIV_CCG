@@ -62,10 +62,10 @@ class BenchmarkBatchEncoder:
         self.config = policy.model_config
         self.layout = self.schema.state_layout(self.spec.action_keys)
         self.vocab = contract.create_skill_vocab()
-        self.normalizer = contract.create_normalizer()
+        normalizer = contract.create_normalizer()
         with torch.device("cpu"):
-            self.context_encoder = ContextEncoder(self.normalizer, self.schema, layout=self.layout)
-        normalizer, names = self.normalizer, self.spec.skill_feature_names
+            self._context_encoder = ContextEncoder(normalizer, self.schema, layout=self.layout)
+        names = self.spec.skill_feature_names
 
         @lru_cache(maxsize=128)
         def normalize_skill_row(row: tuple[float, ...]) -> torch.Tensor:
@@ -86,8 +86,8 @@ class BenchmarkBatchEncoder:
             raise ValueError("live action legality width differs from checkpoint action order")
         return legal
 
-    def encode(self, rows: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
-        return self.context_encoder.encode(self.collate(rows))
+    def encode(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        return self._context_encoder.encode(batch)
 
     @staticmethod
     def collate(rows: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:

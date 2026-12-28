@@ -288,7 +288,6 @@ dependencies = [
     { name = "ccg-kernels" },
     { name = "ccg-models" },
     { name = "ccg-models-inference" },
-    { name = "ccg-runtime" },
     { name = "matplotlib" },
     { name = "numpy" },
 ]
@@ -301,7 +300,6 @@ requires-dist = [
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },
     { name = "ccg-models", editable = "packages/ccg-models" },
     { name = "ccg-models-inference", editable = "packages/ccg-models-inference" },
-    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },
 ]
@@ -371,7 +369,6 @@ dependencies = [
     { name = "ccg-kernels" },
     { name = "ccg-models" },
     { name = "ccg-models-inference" },
-    { name = "ccg-runtime" },
     { name = "ccg-tensorboard" },
 ]
 
@@ -384,7 +381,6 @@ requires-dist = [
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },
     { name = "ccg-models", editable = "packages/ccg-models" },
     { name = "ccg-models-inference", editable = "packages/ccg-models-inference" },
-    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "ccg-tensorboard", editable = "packages/ccg-tensorboard" },
 ]
 

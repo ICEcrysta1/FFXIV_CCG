@@ -54,7 +54,7 @@ def extract_layer_features(
 ) -> AnalysisContext:
     """提取每层的有效 token 表征与对应的动作元数据。"""
     model = runtime.model
-    dataset = runtime.dataset
+    dataset = select_analysis_samples(runtime.dataset, max_samples)
     data_spec = runtime.data_spec
     device = runtime.device
     project_config = load_project_config(job_tag=data_spec.job_tag)
@@ -64,14 +64,13 @@ def extract_layer_features(
     }
     action_potencies.update((action.key, 0.0) for action in project_config.policy_actions)
     label_potencies = tuple(action_potencies[key] for key in data_spec.action_keys)
-    sample_count = min(max_samples, len(dataset)) if max_samples > 0 else len(dataset)
-    dataset = select_analysis_samples(dataset, sample_count)
+    sample_count = len(dataset)
     layer_rows: list[list[np.ndarray]] = [[] for _ in model.encoder.layers]
     role_rows: list[np.ndarray] = []
     metadata_rows = {feature: [] for feature in ANALYSIS_FEATURES}
     collected = 0
     with torch.no_grad():
-        for index, batch in enumerate(analysis_batches(dataset, sample_count, batch_size, runtime.batch_encoder)):
+        for index, batch in enumerate(analysis_batches(dataset, batch_size, runtime.batch_encoder)):
             # 随决策进度释放预算，避免前几批的长前缀耗尽全部名额。
             stop = min((index + 1) * batch_size, sample_count)
             remaining = max_tokens * stop // sample_count - collected

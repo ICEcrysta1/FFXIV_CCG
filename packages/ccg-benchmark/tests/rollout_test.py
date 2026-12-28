@@ -38,8 +38,11 @@ def policy(monkeypatch):
         def legal_actions(self, canonical):
             return canonical[ACTION_LEGAL_MASK_KEY]
 
-        def encode(self, rows):
+        def collate(self, rows):
             return rows[0]
+
+        def encode(self, batch):
+            return batch
 
     @contextmanager
     def checked_engine(job_tag, *, capacity):
@@ -87,28 +90,45 @@ def test_rollout_with_no_legal_action_ends_before_next_event(policy):
     assert result.opening_recovery is None
 
 
-def test_rollout_cases_reports_legal_decision_before_action_enters_history(policy):
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_rollout_cases_reports_legal_decision_before_action_enters_history(policy, interrupt):
     cases = (BenchmarkCase("observed", 5.0, {}),)
     gcds = (2.0, 2.5)
     decisions = {gcd: [] for gcd in gcds}
 
-    def record(case_index, gcd, request, selected_index):
+    def record(case_index, gcd, timestamp, batch, selected_index):
+        if interrupt:
+            raise RuntimeError("observation interrupted")
         assert case_index == 0
-        assert request.legal_actions[selected_index]
         action = policy.data_spec.action_keys[selected_index]
-        decisions[gcd].append((request.timestamp, request.batch["history_cursor"], action))
+        decisions[gcd].append((timestamp, batch["history_cursor"], action))
 
-    with InProcessEngine("black_mage", capacity=1) as engine:
-        (results,) = evaluation.rollout_cases(
-            policy, engine, cases, gcds, 1, encoder=evaluation.BenchmarkBatchEncoder(policy), on_decision=record,
-        )
-        assert engine.active_count == 0
+    if interrupt:
+        with pytest.raises(RuntimeError, match="observation interrupted"):
+            evaluation.rollout_cases(policy, cases, gcds, 16, on_decision=record)
+        return
+
+    rollout = evaluation.rollout_cases(policy, cases, gcds, 16, on_decision=record)
+    assert rollout.batch_size == 2
+    (results,) = rollout.results
 
     assert tuple(result.base_gcd_seconds for result in results) == gcds
     for observed in decisions.values():
         assert observed[0] == (0.0, 0, "fire_iii")
         assert observed[1][0] > 0.0
         assert observed[1][1] == 1
+
+
+@pytest.mark.parametrize(("gcds", "batch_size", "error"), [
+    ((), 1, "nonempty"),
+    ((2.5, 2.5), 1, "duplicates"),
+    ((2.5,), True, "BENCHMARK_BATCH_SIZE"),
+    ((2.5,), 101, "BENCHMARK_BATCH_SIZE"),
+])
+def test_rollout_cases_validates_batch_and_gcds_before_starting(policy, gcds, batch_size, error):
+    cases = (BenchmarkCase("validation", 5.0, {}),)
+    with pytest.raises(ValueError, match=error):
+        evaluation.rollout_cases(policy, cases, gcds, batch_size)
 
 
 @pytest.mark.parametrize("prepull, potency", [(3.0, 290.0), (3.5, 0.0)])

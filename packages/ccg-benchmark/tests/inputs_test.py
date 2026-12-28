@@ -78,7 +78,7 @@ def test_benchmark_inputs_encode_native_scene_history_and_death():
         inputs = encoder.new_scene(scene)
         spec = policy.data_spec
         first_raw = inputs.build(initial)
-        first = encoder.encode([first_raw])
+        first = encoder.encode(first_raw)
         assert first["history_skill_ids"].shape == (1, 0)
         assert first["scene_types"].tolist() == [[0, 1]]
         torch.testing.assert_close(first["scene_vectors"][0, 1, 3:], torch.zeros(spec.scene_dim - 3))
@@ -98,7 +98,7 @@ def test_benchmark_inputs_encode_native_scene_history_and_death():
 
     rebuilt = encoder.new_scene(scene).build(complete)
     torch.testing.assert_close(raw, rebuilt, rtol=0, atol=0)
-    batch = encoder.encode([raw])
+    batch = encoder.encode(raw)
 
     assert set(batch) == set(MODEL_INPUT_NAMES)
     assert all(tensor.is_cpu for tensor in batch.values())
@@ -110,8 +110,8 @@ def test_benchmark_inputs_encode_native_scene_history_and_death():
 
     reduced_scene = SceneFactScheduler(_targetable_window())
     reduced_raw = encoder.new_scene(reduced_scene).build(complete)
-    reduced = encoder.encode([reduced_raw])
-    collated = encoder.encode([first_raw, reduced_raw])
+    reduced = encoder.encode(reduced_raw)
+    collated = encoder.encode(encoder.collate([first_raw, reduced_raw]))
     assert collated["scene_mask"].tolist() == [[True, True], [True, False]]
     assert collated["history_mask"].tolist() == [[False], [True]]
     assert collated["history_dead_mask"].tolist() == [[False], [True]]
@@ -176,7 +176,7 @@ def test_benchmark_inputs_rebuild_shared_history_window():
     rebuilt = encoder.new_scene(scene).build(canonical)
     torch.testing.assert_close(raw, rebuilt, rtol=0, atol=0)
     assert inputs.history_cursor == 5
-    batch = encoder.encode([raw])
+    batch = encoder.encode(raw)
 
     assert batch["history_mask"].tolist() == [[True, True]]
     assert batch["history_dead_positions"].tolist() == [[1, 1, 2]]
@@ -232,8 +232,8 @@ def test_incremental_history_matches_full_history_across_reanchors_and_growth():
         torch.testing.assert_close(actual["history_state_delta_reset_mask"][0], reset, atol=0, rtol=0)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
         if previous_raw is not None:
-            torch.testing.assert_close(
-                encoder.encode([previous_raw, actual]), encoder.encode([previous_raw, expected]), atol=0, rtol=0,
-            )
+            actual_batch = encoder.encode(encoder.collate([previous_raw, actual]))
+            expected_batch = encoder.encode(encoder.collate([previous_raw, expected]))
+            torch.testing.assert_close(actual_batch, expected_batch, atol=0, rtol=0)
         previous_cursor = cursor
         previous_raw = actual
