@@ -33,65 +33,80 @@ def read_state_tokens(state_context: Mapping[str, object], layout: StateFeatureL
     return state_token_tensors(state_context.get("tokens"), layout)
 
 
-def state_token_tensors(tokens, layout: StateFeatureLayout) -> StateTokenTensors:
+def state_token_tensors(tokens, layout: StateFeatureLayout, *, device=None) -> StateTokenTensors:
     """已校验列顺序后，批量读取原始 FP32 状态行。"""
     from ccg_kernels.pytorch.backend import torch
 
     if not isinstance(tokens, (list, tuple)):
         raise TypeError("state context tokens must be a list")
+    base_groups = layout.base_groups
+    skill_group, = layout.skill_state_groups
+    skill_width = len(skill_group.feature_keys)
+    skill_stride = len(SKILL_STATE_FIELDS)
+    available_index = SKILL_STATE_FIELDS.index("available")
+    charges_index = SKILL_STATE_FIELDS.index("current_charges")
+    time_index = layout.request_time_index
     values, nulls, skill_states = [], [], []
     for token in tokens:
         if not isinstance(token, Mapping):
             raise TypeError("state token must be a mapping")
         row, missing, skills = [], [], []
-        for group in layout.groups:
+        for group in base_groups:
             items = token.get(group.group_key)
             if not isinstance(items, (list, tuple)) or len(items) != len(group.feature_keys):
                 raise ValueError(f"state group width mismatch: {group.group_key}")
-            for index, item in enumerate(items):
-                if group.encoding == "absolute_numeric":
-                    if isinstance(item, bool) or not isinstance(item, (int, float)):
-                        raise ValueError("skill state must contain finite non-negative numbers without nulls")
-                    try:
-                        numeric = float(item)
-                    except (ValueError, OverflowError) as exc:
-                        raise ValueError("skill state must contain finite non-negative numbers without nulls") from exc
-                    if not math.isfinite(numeric) or numeric < 0:
-                        raise ValueError("skill state must contain finite non-negative numbers without nulls")
-                    field = SKILL_STATE_FIELDS[index % len(SKILL_STATE_FIELDS)]
-                    if field == "available" and numeric not in (0.0, 1.0):
-                        raise ValueError("skill availability must contain numeric 0/1")
-                    if field == "current_charges" and not numeric.is_integer():
-                        raise ValueError("skill current_charges must contain whole numbers")
-                    skills.append(numeric)
+            for item in items:
+                if item is None:
+                    numeric = 0.0
                 else:
-                    if item is None:
-                        numeric = 0.0
+                    if type(item) is float:
+                        numeric = item
+                    elif not isinstance(item, (bool, int, float)):
+                        raise ValueError("state values must contain finite numbers or null")
                     else:
-                        if not isinstance(item, (bool, int, float)):
-                            raise ValueError("state values must contain finite numbers or null")
                         try:
                             numeric = float(item)
                         except (ValueError, OverflowError) as exc:
                             raise ValueError("state values must contain finite numbers or null") from exc
-                        if not math.isfinite(numeric):
-                            raise ValueError("state values must contain finite numbers or null")
-                    row.append(numeric)
-                    missing.append(item is None)
-        if missing[layout.request_time_index]:
+                    if not math.isfinite(numeric):
+                        raise ValueError("state values must contain finite numbers or null")
+                row.append(numeric)
+                missing.append(item is None)
+
+        items = token.get(skill_group.group_key)
+        if not isinstance(items, (list, tuple)) or len(items) != skill_width:
+            raise ValueError(f"state group width mismatch: {skill_group.group_key}")
+        for item in items:
+            if type(item) is float:
+                numeric = item
+            elif isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise ValueError("skill state must contain finite non-negative numbers without nulls")
+            else:
+                try:
+                    numeric = float(item)
+                except (ValueError, OverflowError) as exc:
+                    raise ValueError("skill state must contain finite non-negative numbers without nulls") from exc
+            if not math.isfinite(numeric) or numeric < 0:
+                raise ValueError("skill state must contain finite non-negative numbers without nulls")
+            skills.append(numeric)
+        if any(value not in (0.0, 1.0) for value in skills[available_index::skill_stride]):
+            raise ValueError("skill availability must contain numeric 0/1")
+        if any(not value.is_integer() for value in skills[charges_index::skill_stride]):
+            raise ValueError("skill current_charges must contain whole numbers")
+        if missing[time_index]:
             raise ValueError("request_state.time_seconds must be known and finite")
         values.append(row)
         nulls.append(missing)
         skill_states.append(skills)
-    base = torch.tensor(values, dtype=torch.float32).reshape(len(tokens), layout.base_state_dim)
+    base = torch.tensor(values, dtype=torch.float32, device=device).reshape(len(tokens), layout.base_state_dim)
     if not bool(torch.isfinite(base).all()):
         raise ValueError("state values must remain finite after conversion to FP32")
-    skill_state = torch.tensor(skill_states, dtype=torch.float32).reshape(len(tokens), layout.skill_state_dim)
+    skill_state = torch.tensor(skill_states, dtype=torch.float32, device=device).reshape(len(tokens), skill_width)
     if not bool(torch.isfinite(skill_state).all()):
         raise ValueError("skill state must remain finite after conversion to FP32")
     return StateTokenTensors(
         base,
-        torch.tensor(nulls, dtype=torch.bool).reshape(len(tokens), layout.base_state_dim),
+        torch.tensor(nulls, dtype=torch.bool, device=device).reshape(len(tokens), layout.base_state_dim),
         skill_state,
     )
 
@@ -109,5 +124,5 @@ def assemble_state_inputs(encoded_base_values, skill_state, history_mask, layout
     if history_mask is not None:
         if history_mask.dtype != torch.bool or history_mask.shape != combined.shape[:-1]:
             raise ValueError("history mask must match assembled state rows")
-        combined = combined.masked_fill(~history_mask[..., None], 0.0)
+        combined.masked_fill_(~history_mask[..., None], 0.0)
     return combined

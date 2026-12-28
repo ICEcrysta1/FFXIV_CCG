@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from ccg_config.versions import CANONICAL_CONTEXT_SCHEMA_VERSION, require_version
@@ -64,6 +65,14 @@ class BenchmarkBatchEncoder:
         self.normalizer = contract.create_normalizer()
         with torch.device("cpu"):
             self._encoder = ContextEncoder(self.normalizer, self.schema, layout=self.layout)
+        normalizer, names = self.normalizer, self.spec.skill_feature_names
+
+        @lru_cache(maxsize=128)
+        def normalize_skill_row(row: tuple[float, ...]) -> torch.Tensor:
+            features = torch.tensor(row, dtype=torch.float32, device="cpu")
+            return normalizer.normalize_skill_features(features, names)
+
+        self._normalize_skill_row = normalize_skill_row
 
     def new_scene(self, scene: SceneFactScheduler) -> _SceneInputs:
         return _SceneInputs(self, scene)
@@ -104,10 +113,15 @@ class _SceneInputs:
             self._history = {
                 "history_state_abs_values": torch.empty((0, encoder.layout.base_state_dim), dtype=torch.float32),
                 "history_state_null_mask": torch.empty((0, encoder.layout.base_state_dim), dtype=torch.bool),
+                "history_state_delta_values": torch.empty((0, encoder.layout.base_state_dim), dtype=torch.float32),
+                "history_state_delta_reset_mask": torch.empty((0, encoder.layout.base_state_dim), dtype=torch.bool),
                 "history_state_skill_state": torch.empty((0, encoder.layout.skill_state_dim), dtype=torch.float32),
                 "history_skill_ids": torch.empty(0, dtype=torch.long),
                 "history_skill_features": torch.empty((0, encoder.spec.skill_feature_dim), dtype=torch.float32),
             }
+            self._history_mask = torch.empty((1, 0), dtype=torch.bool)
+            self._no_deaths = torch.empty((1, 0), dtype=torch.long)
+            self._no_deaths_mask = torch.empty((1, 0), dtype=torch.bool)
             values, types = _scene_tensors(encoder.schema, scene.scene_context or {})
             self._scene_batch = {
                 "scene_abs_values": values.unsqueeze(0),
@@ -122,10 +136,6 @@ class _SceneInputs:
 
     def build(self, canonical: dict[str, object]) -> dict[str, torch.Tensor]:
         """返回合批所需的 CPU 张量。"""
-        with torch.device("cpu"):
-            return self._build(canonical)
-
-    def _build(self, canonical: dict[str, object]) -> dict[str, torch.Tensor]:
         encoder = self._encoder
         layout = encoder.layout
         history_context = canonical[STATE_HISTORY_CONTEXT_KEY]
@@ -142,38 +152,58 @@ class _SceneInputs:
             raise ValueError("live context must contain exactly one current state")
 
         rewritten = rewrite_scene_player_state(canonical, scene_state_at=self._scene.state_at)
-        current = state_token_tensors(rewritten[CURRENT_STATE_CONTEXT_KEY]["tokens"], layout)
-        history = self._history
+        tokens = rewritten[CURRENT_STATE_CONTEXT_KEY]["tokens"] + rewritten[STATE_HISTORY_CONTEXT_KEY]["tokens"]
+        states = state_token_tensors(tokens, layout, device="cpu")
+        current_base = states.base_values[:1]
+        current_null = states.base_null_mask[:1]
         request_times = self._history_request_times
         time_column = layout.request_time_index
         if cursor > start:
-            rows = state_token_tensors(rewritten[STATE_HISTORY_CONTEXT_KEY]["tokens"], layout)
+            base, null = states.base_values[1:], states.base_null_mask[1:]
             names = encoder.spec.skill_feature_names
             skill_ids = [encoder.vocab.require_lookup(token.get("skill_id"), context="benchmark history") for token in skills]
-            skill_rows = torch.tensor([skill_feature_row(token, names) for token in skills], dtype=torch.float32)
+            features = torch.stack([encoder._normalize_skill_row(skill_feature_row(token, names)) for token in skills])
+            self._reserve_history(cursor)
+            history = self._history
+            if start:
+                previous_values = history["history_state_abs_values"][start - 1:start]
+                previous_nulls = history["history_state_null_mask"][start - 1:start]
+                if cursor > start + 1:
+                    previous_values = torch.cat((previous_values, base[:-1]))
+                    previous_nulls = torch.cat((previous_nulls, null[:-1]))
+                delta, reset = raw_state_delta(base, null, previous_values, previous_nulls)
+            else:
+                delta, reset = raw_history_delta(base, null)
             added = {
-                "history_state_abs_values": rows.base_values,
-                "history_state_null_mask": rows.base_null_mask,
-                "history_state_skill_state": rows.skill_state,
-                "history_skill_ids": torch.tensor(skill_ids, dtype=torch.long),
-                "history_skill_features": encoder.normalizer.normalize_skill_features(skill_rows, names),
+                "history_state_abs_values": base,
+                "history_state_null_mask": null,
+                "history_state_delta_values": delta,
+                "history_state_delta_reset_mask": reset,
+                "history_state_skill_state": states.skill_state[1:],
+                "history_skill_ids": torch.tensor(skill_ids, dtype=torch.long, device="cpu"),
+                "history_skill_features": features,
             }
-            history = {key: torch.cat((values, added[key])) for key, values in history.items()}
-            request_times = request_times + rows.base_values[:, time_column].tolist()
+            for key, values in added.items():
+                history[key][start:cursor].copy_(values)
+            request_times = request_times + base[:, time_column].tolist()
 
         markers = canonical.get("history_markers", ())
         length = history_window_length(
             cursor, encoder.config.context_capacity, encoder.config.history_reset_keep,
             request_times=request_times, scene_end_times=self._scene_end_times,
-            current_request_time=float(current.base_values[0, time_column]), history_markers=markers,
+            current_request_time=float(current_base[0, time_column]), history_markers=markers,
         )
         start = cursor - length
-        window = {key: values[start:] for key, values in history.items()}
+        window = {key: values[start:cursor] for key, values in self._history.items()}
         history_base = window["history_state_abs_values"]
         history_null = window["history_state_null_mask"]
-        history_delta, history_reset = raw_history_delta(history_base, history_null)
+        if start and length:
+            # 裁剪只改变首行的前驱，其他行继续复用写入时的差分。
+            first_delta, first_reset = raw_state_delta(history_base[:1], history_null[:1])
+            for key, first in (("history_state_delta_values", first_delta), ("history_state_delta_reset_mask", first_reset)):
+                window[key] = torch.cat((first, window[key][1:]))
         current_delta, current_reset = raw_state_delta(
-            current.base_values, current.base_null_mask,
+            current_base, current_null,
             history_base[-1:] if length else None,
             history_null[-1:] if length else None,
         )
@@ -183,20 +213,28 @@ class _SceneInputs:
         raw_batch = {
             **self._scene_batch,
             **{key: values.unsqueeze(0) for key, values in window.items()},
-            "history_state_delta_values": history_delta.unsqueeze(0),
-            "history_state_delta_reset_mask": history_reset.unsqueeze(0),
-            "history_mask": torch.ones((1, length), dtype=torch.bool),
-            "history_dead_positions": torch.tensor([deaths], dtype=torch.long),
-            "history_dead_mask": torch.ones((1, len(deaths)), dtype=torch.bool),
-            "current_state_abs_values": current.base_values,
+            "history_mask": self._history_mask[:, :length],
+            "history_dead_positions": torch.tensor([deaths], dtype=torch.long, device="cpu") if deaths else self._no_deaths,
+            "history_dead_mask": torch.ones((1, len(deaths)), dtype=torch.bool, device="cpu") if deaths else self._no_deaths_mask,
+            "current_state_abs_values": current_base,
             "current_state_delta_values": current_delta,
-            "current_state_null_mask": current.base_null_mask,
+            "current_state_null_mask": current_null,
             "current_state_delta_reset_mask": current_reset,
-            "current_state_skill_state": current.skill_state,
+            "current_state_skill_state": states.skill_state[:1],
         }
-        self._history = history
         self._history_request_times = request_times
         return raw_batch
+
+    def _reserve_history(self, length: int) -> None:
+        capacity = self._history_mask.shape[1]
+        if length <= capacity:
+            return
+        capacity = max(length, capacity * 2, 16)
+        for key, values in self._history.items():
+            expanded = values.new_empty((capacity, *values.shape[1:]))
+            expanded[:self.history_cursor].copy_(values[:self.history_cursor])
+            self._history[key] = expanded
+        self._history_mask = torch.ones((1, capacity), dtype=torch.bool, device="cpu")
 
 
 def _scene_tensors(schema: TrainingSchema, scene_context: dict[str, object]) -> tuple[torch.Tensor, torch.Tensor]:

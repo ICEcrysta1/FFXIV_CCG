@@ -82,6 +82,7 @@ def test_evaluate_batches_16_independent_decisions_and_preserves_scores(monkeypa
         yield SimpleNamespace(capacity=capacity)
 
     def rollout_requests(_policy, _engine, case, *, base_gcd_seconds, encoder):
+        assert torch.is_inference_mode_enabled()
         index = case.scene_context["index"] * len(gcds) + gcds.index(base_gcd_seconds)
         batch = make_batch(spec, history_length=index % 3)
         batch["current_state_vectors"][0, 0] = index
@@ -103,6 +104,7 @@ def test_evaluate_batches_16_independent_decisions_and_preserves_scores(monkeypa
         return torch.stack((row_indices + 1.0, row_indices), dim=1)
 
     def encode_model_rows(rows):
+        assert torch.is_inference_mode_enabled()
         return {
             "current_state_vectors": torch.cat([row["current_state_vectors"] for row in rows]),
             "history_mask": torch.nn.utils.rnn.pad_sequence(

@@ -64,7 +64,7 @@ def _check_smoke(backend):
         observation = scheduler.step(observation, action)
         if not is_gcd_decision(observation):
             observation = scheduler.step(observation, None)
-    state = observation.context
+    state = backend.observe_at(observation.timestamp).context
     return {"time": observation.timestamp,
             **{key: int(state.get(key, 0)) for key in
                ("mp", "astral_fire", "umbral_ice", "umbral_hearts", "astral_soul", "polyglot")}}

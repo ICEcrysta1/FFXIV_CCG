@@ -38,12 +38,14 @@ struct HistoryCache {
     entries: BTreeMap<usize, (Arc<ActionHistoryEntry>, Arc<ModelHistoryRow>)>,
     tokens: BTreeMap<usize, (Arc<ModelHistoryRow>, Value)>,
     action_keys: Vec<String>,
+    state_metadata: Option<Map<String, Value>>,
 }
 
 pub struct OutputContextBuilder {
     state: StateContextBuilder,
     pub(super) job: Arc<dyn JobStateMachine>,
     schema: Arc<SchemaConfig>,
+    scene_metadata: Value,
     history_limit: Option<usize>,
     tokens: tokens::StateTokens,
     cache: Mutex<HistoryCache>,
@@ -59,6 +61,7 @@ impl OutputContextBuilder {
     ) -> Result<Self, String> {
         Ok(Self {
             tokens: tokens::StateTokens::new(schema.clone(), &system, job.as_ref())?,
+            scene_metadata: scene_context(&schema)?,
             state: StateContextBuilder::new(project, system, job.clone()),
             job,
             schema,
@@ -154,8 +157,6 @@ impl OutputContextBuilder {
             owned = self.collect_history(state)?;
             &owned
         };
-        let mut history_context = self.tokens.metadata(action_keys)?;
-        let mut current_context = history_context.clone();
         let mut cache = self
             .cache
             .lock()
@@ -163,7 +164,17 @@ impl OutputContextBuilder {
         if cache.action_keys != action_keys {
             cache.tokens.clear();
             cache.action_keys = action_keys.to_vec();
+            cache.state_metadata = None;
         }
+        let mut history_context = match &cache.state_metadata {
+            Some(metadata) => metadata.clone(),
+            None => {
+                let metadata = self.tokens.metadata(action_keys)?;
+                cache.state_metadata = Some(metadata.clone());
+                metadata
+            }
+        };
+        let mut current_context = history_context.clone();
         let mut retained = BTreeMap::new();
         let mut history_tokens = Vec::with_capacity(history.len());
         for row in history {
@@ -216,7 +227,7 @@ impl OutputContextBuilder {
                 json!(self.schema.canonical_schema_version),
             ),
             ("history_cursor".into(), state.last_history_sequence.into()),
-            ("scene_context".into(), scene_context(&self.schema)?),
+            ("scene_context".into(), self.scene_metadata.clone()),
             (
                 "skill_history_context".into(),
                 Value::Array(history.iter().map(|row| row.skill.clone()).collect()),

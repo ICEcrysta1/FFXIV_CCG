@@ -19,6 +19,7 @@ from ccg_contracts.scene import (
 )
 from ccg_contracts.schema import SceneWindowSchema, StateFeatureGroup, TrainingSchema
 from ccg_data.encoding.normalizer import Normalizer
+from ccg_kernels.normalization.state import raw_history_delta
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_contract import ModelInputContract
 from ccg_models.model import CausalPolicyModel
@@ -184,3 +185,55 @@ def test_benchmark_inputs_rebuild_shared_history_window():
     assert not batch["history_state_reset_mask"][0, 1, time_column]
     with pytest.raises(ValueError, match="live action order"):
         encoder.legal_actions({**canonical, "action_keys": canonical["action_keys"][::-1]})
+
+
+def test_incremental_history_matches_full_history_across_reanchors_and_growth():
+    scene = SceneFactScheduler(_targetable_window())
+    with InProcessEngine("black_mage") as engine, engine.create_backend(max_history=None) as queue:
+        assert queue.submit_action(0.0, "fire_iii").accepted
+        canonical = queue.observe_vector_delta_at(5.0, after_sequence=0).context
+    encoder = BenchmarkBatchEncoder(_make_policy(canonical, scene))
+    live = encoder.new_scene(scene)
+    context = canonical["state_history_context"]
+    keys = context["player_state_feature_keys"]
+    time_column = keys.index("request_state.time_seconds")
+    nullable_column = next(index for index, key in enumerate(keys) if key.endswith(".mp"))
+    history = [deepcopy(context["tokens"][0]) for _ in range(36)]
+    skills = [dict(canonical["skill_history_context"][0]) for _ in history]
+    for index, (token, skill) in enumerate(zip(history, skills, strict=True)):
+        token["player_state"][time_column] = float(index)
+        token["player_state"][nullable_column] = None if index % 2 == 0 else float(index)
+        skill["potency"] = float(index % 3)
+
+    previous_cursor = 0
+    previous_raw = None
+    for cursor in (0, 1, 2, 2, 7, 17, 18, 31, 32, 36):
+        markers = [
+            {"token": "<dead/>", "timestamp": float(at), "after_history_length": at}
+            for at in (2, 2, 11, 31) if at <= cursor
+        ]
+        complete = {
+            **canonical,
+            "state_history_context": {**context, "tokens": history[:cursor]},
+            "skill_history_context": skills[:cursor],
+            "history_cursor": cursor,
+            "history_markers": markers,
+        }
+        delta = {
+            **complete,
+            "state_history_context": {**context, "tokens": history[previous_cursor:cursor]},
+            "skill_history_context": skills[previous_cursor:cursor],
+            "history_start": previous_cursor,
+        }
+        actual = live.build(delta)
+        expected = encoder.new_scene(scene).build(complete)
+        difference, reset = raw_history_delta(actual["history_state_abs_values"][0], actual["history_state_null_mask"][0])
+        torch.testing.assert_close(actual["history_state_delta_values"][0], difference, atol=0, rtol=0)
+        torch.testing.assert_close(actual["history_state_delta_reset_mask"][0], reset, atol=0, rtol=0)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        if previous_raw is not None:
+            torch.testing.assert_close(
+                encoder.encode([previous_raw, actual]), encoder.encode([previous_raw, expected]), atol=0, rtol=0,
+            )
+        previous_cursor = cursor
+        previous_raw = actual

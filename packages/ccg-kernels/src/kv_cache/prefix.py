@@ -66,6 +66,31 @@ class TransformerKVCache:
     def reusable_lengths(self, tokens, valid, positions):
         """输入编码器将每行前缀左对齐，首个空位或不匹配的位置终止复用。"""
         width = min(self.prefix_valid.shape[1], valid.shape[1])
+        if (
+            width and tokens.shape[0] and tokens.shape[-1]
+            and tokens.is_cuda and tokens.dtype == self.prefix_tokens.dtype == torch.float32
+            and self.prefix_tokens.shape[0] == tokens.shape[0]
+            and self.prefix_tokens.shape[-1] == tokens.shape[-1]
+            and min(self.prefix_tokens.shape[1], tokens.shape[1]) >= width
+            and self.prefix_tokens.stride()[1:] == tokens.stride()[1:] == (tokens.shape[-1], 1)
+            and self.prefix_tokens.device == tokens.device
+            and all(
+                tensor.ndim == 2 and tensor.shape[0] == tokens.shape[0] and tensor.shape[1] >= width
+                and tensor.device == tokens.device and tensor.dtype == dtype and tensor.stride(1) == 1
+                for tensor, dtype in (
+                    (self.prefix_valid, torch.bool), (valid, torch.bool),
+                    (self.prefix_position_ids, torch.long), (positions, torch.long),
+                )
+            )
+        ):
+            from torch.utils._triton import has_triton
+
+            if has_triton():
+                from .prefix_cuda import reusable_lengths
+
+                return reusable_lengths(
+                    self.prefix_tokens, tokens, self.prefix_valid, valid, self.prefix_position_ids, positions, width,
+                )
         matches = (
             self.prefix_valid[:, :width] & valid[:, :width]
             & (self.prefix_position_ids[:, :width] == positions[:, :width])

@@ -78,13 +78,12 @@ def _select_actions(
     logits = policy.raw_logits(
         encoder.encode([request.batch for request in requests]),
         trajectories=[request.trajectory for request in requests],
-    )
+    ).cpu()
     legal = torch.tensor([request.legal_actions for request in requests], dtype=torch.bool, device="cpu")
-    selected = logits.masked_fill(~legal.to(logits.device, non_blocking=True), -torch.inf).argmax(dim=1)
+    selected_indices = logits.masked_fill(~legal, -torch.inf).argmax(dim=1).tolist()
     if any(request.record_preferred for request in requests):
-        selected_indices, preferred_indices = torch.stack((selected, logits.argmax(dim=1))).tolist()
+        preferred_indices = logits.argmax(dim=1).tolist()
     else:
-        selected_indices = selected.tolist()
         preferred_indices = [None] * len(requests)
     actions = []
     for request, selected_index, preferred in zip(requests, selected_indices, preferred_indices, strict=True):
@@ -156,6 +155,7 @@ def _score_cases(
     return tuple(results)
 
 
+@torch.inference_mode()
 def evaluate(
     policy: PolicyInference,
     suite: BenchmarkSuite | None = None,

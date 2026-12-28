@@ -17,7 +17,6 @@ if TYPE_CHECKING:
     from ccg_kernels.pytorch.backend import torch
     from ccg_models_inference.policy import InferenceTrajectory, PolicyInference
     from ccg_runtime.engine.backend import InProcessBackend, InProcessEngine
-    from ccg_runtime.engine.types import ObservationResult
 
     from .inputs import BenchmarkBatchEncoder
     from .suite import BenchmarkCase
@@ -56,11 +55,6 @@ class DecisionRequest:
     trajectory: InferenceTrajectory
 
 
-def _total_potency(state: ObservationResult) -> float:
-    metrics = state.context["execution_metrics"]
-    return float(metrics["cumulative_potency"]) + float(metrics["cumulative_dot_potency"])
-
-
 class _ScoreBoundaryScheduler(DecisionScheduler):
     def __init__(self, backend: InProcessBackend, scene: SceneFactScheduler, *, has_prepull: bool):
         super().__init__(backend, scene)
@@ -69,7 +63,7 @@ class _ScoreBoundaryScheduler(DecisionScheduler):
     def observe_at(self, timestamp: float):
         if timestamp >= 0.0 and self.prepull_potency is None:
             # 截止到 0 之前读一次基线，保留正好在 0 秒结算的威力。
-            self.prepull_potency = _total_potency(super().observe_at(math.nextafter(0.0, -math.inf)))
+            self.prepull_potency = super().observe_at(math.nextafter(0.0, -math.inf)).total_potency
         return super().observe_at(timestamp)
 
 
@@ -137,7 +131,7 @@ def rollout_requests(
                 if pending_action is None:
                     if state.timestamp < 0.0:
                         state = scheduler.observe_at(0.0)
-                    handoff = state
+                    handoff = backend.observe_at(state.timestamp)
                 continue
 
             if not any(legal):
@@ -167,6 +161,6 @@ def rollout_requests(
                 None if astral_soul is None else int(astral_soul), tuple(recovery_actions),
             )
         assert scheduler.prepull_potency is not None
-        potency = _total_potency(state) - scheduler.prepull_potency
+        potency = state.total_potency - scheduler.prepull_potency
         pps = potency / duration_seconds
         return RolloutResult(base_gcd_seconds, potency, pps, pps * base_gcd_seconds, recovery)

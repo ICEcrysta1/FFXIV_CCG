@@ -100,16 +100,18 @@ class ContextEncoder(nn.Module):
         validate_raw_state(history_abs, history_null)
         if history_abs.shape != (*history_mask.shape, self.base_state_dim):
             raise ValueError("history raw states must have shape [batch, history, base_state_dim]")
-        has_history = history_mask.any(dim=1)
-        first = history_mask & (history_mask.to(torch.long).cumsum(dim=1) == 1)
         anchor = current_abs[:, self.request_time_index]
         anchor_null = current_null[:, self.request_time_index]
         if history_mask.shape[1]:
-            first_indices = history_mask.to(torch.long).argmax(dim=1)
-            first_values = history_abs.gather(1, first_indices[:, None, None].expand(-1, 1, self.base_state_dim)).squeeze(1)
-            anchor = torch.where(has_history, first_values[:, self.request_time_index], anchor)
+            has_history, first_indices = history_mask.max(dim=1)
+            first = torch.zeros_like(history_mask).scatter_(1, first_indices[:, None], has_history[:, None])
+            first_times = history_abs[..., self.request_time_index].gather(1, first_indices[:, None]).squeeze(1)
+            anchor = torch.where(has_history, first_times, anchor)
             first_null = history_null[..., self.request_time_index].gather(1, first_indices[:, None]).squeeze(1)
             anchor_null = torch.where(has_history, first_null, anchor_null)
+        else:
+            first = history_mask
+            has_history = history_mask.any(dim=1)
         # CPU 实时入口拒绝坏锚点；CUDA bank 已在 cache reader 验证已知时间和有限值，
         # 不在热路径读取设备标量，也不以失败后破坏 CUDA context 的设备断言做输入检查。
         if anchor.device.type == "cpu" and not bool((~anchor_null & torch.isfinite(anchor)).all()):
@@ -162,7 +164,7 @@ class ContextEncoder(nn.Module):
             raise ValueError("state reset masks must be boolean with matching shape and device")
         reset = reset & self.state_time_mask & ~nulls
         absolute = torch.where(self.state_time_mask, absolute - anchor, absolute)
-        bounded = torch.minimum(torch.maximum(absolute, self.state_absolute_lower), self.state_absolute_upper)
+        bounded = absolute.clamp(min=self.state_absolute_lower, max=self.state_absolute_upper)
         values = torch.where(self.state_time_mask & ~reset, delta, bounded)
         values = normalize_values(values, self.state_divisors)
         return values.masked_fill(nulls, -1.0), reset

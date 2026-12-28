@@ -145,6 +145,10 @@ impl Simulator {
         self.timeline.get_state()
     }
 
+    pub(crate) fn state(&self) -> &CombatState {
+        self.timeline.state()
+    }
+
     pub fn get_state_without_history(&self) -> CombatState {
         self.timeline.state().clone_without_history()
     }

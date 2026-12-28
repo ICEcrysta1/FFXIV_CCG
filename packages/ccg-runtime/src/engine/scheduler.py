@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from ccg_contracts.policy_actions import OGCD_WAIT_ACTION_KEY
 from ccg_runtime.engine.backend import decision_clock
+from ccg_runtime.engine.types import DecisionObservation
 from ccg_runtime.scene.state import SceneFactScheduler
 
 
-def is_gcd_decision(state) -> bool:
-    return (
-        decision_clock().gcd_request_delay(state.context["gcd_remaining_seconds"])
-        == 0.0
-    )
+def is_gcd_decision(state: DecisionObservation) -> bool:
+    return decision_clock().gcd_request_delay(state.gcd_remaining_seconds) == 0.0
 
 
 class DecisionScheduler:
@@ -26,23 +24,23 @@ class DecisionScheduler:
         self._scene = scene
         self.clock = decision_clock()
 
-    def observe_at(self, timestamp: float):
+    def observe_at(self, timestamp: float) -> DecisionObservation:
         # 场景按边界逐批提交，确保同戳外部事实先于内部事件结算。
         if self._scene is not None:
             self._scene.sync_through(self._backend, timestamp)
-        return self._backend.observe_at(timestamp)
+        return self._backend.observe_decision_at(timestamp)
 
     def step(
         self,
-        state,
+        state: DecisionObservation,
         action: str | None,
         *,
         end_time: float | None = None,
         actual_cast_seconds: float | None = None,
-    ):
+    ) -> DecisionObservation:
         """提交一次动作并推进到下一次观测。无合法动作时只推进时间。"""
         now = state.timestamp
-        remaining = state.context["gcd_remaining_seconds"]
+        remaining = state.gcd_remaining_seconds
         if action is None or action == OGCD_WAIT_ACTION_KEY:
             if action == OGCD_WAIT_ACTION_KEY:
                 self._backend.record_policy_action(now, action)
@@ -68,9 +66,9 @@ class DecisionScheduler:
             state = self.observe_at(result.accepted_timestamp)
             target = self.clock.after_action(
                 state.timestamp,
-                state.context["cast_remaining_seconds"],
-                state.context["gcd_remaining_seconds"],
-                state.context["weave_window_seconds"],
+                state.cast_remaining_seconds,
+                state.gcd_remaining_seconds,
+                state.weave_window_seconds,
                 result.is_gcd,
             )
         return self.observe_at(

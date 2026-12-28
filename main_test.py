@@ -54,6 +54,17 @@ class _FakeBackend:
             }
         )
 
+    def observe_decision_at(self, timestamp: float) -> SimpleNamespace:
+        self.calls.append(("observe_decision_at", timestamp))
+        remaining = max(0, self.ready - timestamp)
+        return SimpleNamespace(
+            timestamp=timestamp,
+            next_scheduled_event_time=None,
+            cast_remaining_seconds=0.0,
+            gcd_remaining_seconds=remaining,
+            weave_window_seconds=remaining,
+        )
+
     def submit_action(self, timestamp: float, action: str, **kwargs) -> SimpleNamespace:
         self.calls.append(("submit_action", (timestamp, action)))
         accepted = max(self.ready, timestamp)
@@ -99,4 +110,5 @@ def test_smoke_uses_absolute_time_protocol(monkeypatch, capsys):
     assert output["time"] == 14.95
     calls = _FakeBackend.instances[0].calls
     assert sum(call[0] == "submit_action" for call in calls) == 6
+    assert [call for call in calls if call[0] == "observe_at"] == [("observe_at", (14.95, "seconds"))]
     assert not any(call[0] in {"step", "advance", "format_vector_state"} for call in calls)

@@ -15,6 +15,7 @@ from ccg_fixtures.model import (
 )
 from ccg_kernels.kv_cache.prefix import TransformerKVCache
 from ccg_models.model import CausalPolicyModel
+from torch.utils._triton import has_triton
 
 
 def _make_model_pair(**options):
@@ -28,6 +29,39 @@ def _record_query_widths(model):
         lambda _module, args: widths.append(args[0].shape[2]),
     )
     return widths
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or not has_triton(), reason="需要 CUDA Triton 前缀比较")
+def test_first_prefix_mismatch_preserves_rows_and_positions(monkeypatch):
+    from ccg_kernels.kv_cache import prefix_cuda
+
+    compare = prefix_cuda.reusable_lengths
+    launches = []
+
+    def record(*args):
+        launches.append(args[-1])
+        return compare(*args)
+
+    monkeypatch.setattr(prefix_cuda, "reusable_lengths", record)
+    width = 73
+    original = torch.randn(5, width, 24)
+    tokens = torch.cat((original, torch.zeros(5, 1, 24)), dim=1)
+    previous_valid = torch.ones(5, width, dtype=torch.bool)
+    valid = previous_valid.clone()
+    previous_positions = torch.arange(width).repeat(5, 1)
+    positions = torch.cat((previous_positions, torch.zeros(5, 1, dtype=torch.long)), dim=1)
+    tokens[0, 46, 23] += 1
+    tokens[0, 15, 20] += 1
+    tokens[1, 61, 0] = float("nan")
+    positions[2, 47] = 0
+    valid[3, 11] = False
+    previous_valid[3, 25] = False
+
+    cache = TransformerKVCache(original.cuda(), previous_valid.cuda(), previous_positions.cuda(), (), ())
+
+    assert cache.reusable_lengths(tokens.cuda(), valid.cuda(), positions.cuda()).tolist() == [15, 61, 47, 11, width]
+    assert cache.reusable_lengths(tokens.cuda(), valid[-1:].cuda(), positions.cuda()).tolist() == [15, 61, 47, 25, width]
+    assert launches == [width]
 
 
 @torch.no_grad()

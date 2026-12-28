@@ -43,6 +43,7 @@ type ExternalInput = (
 );
 type ExternalReceipt = (bool, String, f64, Option<f64>, Option<String>, Option<u64>);
 type Observation<'py> = (f64, Option<f64>, Bound<'py, PyBytes>);
+type DecisionObservation = (f64, Option<f64>, f64, f64, f64, f64);
 
 fn observation_packet<'py>(
     py: Python<'py>,
@@ -353,6 +354,20 @@ impl PythonSession {
         format: String,
     ) -> PyResult<Observation<'py>> {
         observation_packet(py, || self.inner.observe_at(timestamp, &format))
+    }
+
+    fn observe_decision_at(&self, py: Python<'_>, timestamp: f64) -> PyResult<DecisionObservation> {
+        let result = py
+            .detach(|| self.inner.observe_decision_at(timestamp))
+            .map_err(PyRuntimeError::new_err)?;
+        Ok((
+            result.timestamp,
+            result.next_scheduled_event_time,
+            result.value.gcd_remaining_seconds,
+            result.value.cast_remaining_seconds,
+            result.value.weave_window_seconds,
+            result.value.total_potency,
+        ))
     }
 
     fn observe_vector_delta_at<'py>(
