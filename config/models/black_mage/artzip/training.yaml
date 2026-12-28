@@ -56,8 +56,8 @@ training:
   # DataLoader 与 CPU/GPU 传输
   # ----------------------------
 
-  # Windows 下 DataLoader worker 数量；0 表示主进程加载，通常更稳定。
-  num_workers: 0
+  # 让缓存解码和合批与 GPU 训练并行，0 表示由主进程加载。
+  num_workers: 4
 
   # num_workers > 0 时，每个 worker 预取的 batch 数。
   prefetch_factor: 2

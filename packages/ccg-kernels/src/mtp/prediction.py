@@ -83,11 +83,10 @@ class MultiTokenPrediction(nn.Module):
         outputs = []
         for stage, teacher in zip(self.stages, normalize_tokens(teachers).unbind(dim=2), strict=True):
             previous = stage(previous, teacher, positions, rotary, prefix, mask)
-            outputs.append(previous)
+            outputs.append(previous[:, 0] if rows is None else previous[rows, columns])
             # 历史按状态、动作交替编号。跳过未来状态的位置，不引入它的值。
             positions = positions + 2
-        future = torch.stack(outputs, dim=2)
-        return future[:, 0] if rows is None else future[rows, columns]
+        return torch.stack(outputs, dim=1)
 
 
 def mtp_loss(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
