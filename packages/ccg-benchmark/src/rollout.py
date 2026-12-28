@@ -53,6 +53,7 @@ class DecisionRequest:
     legal_actions: list[bool]
     record_preferred: bool
     trajectory: InferenceTrajectory
+    timestamp: float
 
 
 class _ScoreBoundaryScheduler(DecisionScheduler):
@@ -140,6 +141,7 @@ def rollout_requests(
             request = DecisionRequest(
                 inputs.build(canonical), legal,
                 handoff is not None and len(recovery_actions) < 24, trajectory,
+                timestamp=now,
             )
             selected_index, preferred_index = yield request
             action = action_keys[selected_index]

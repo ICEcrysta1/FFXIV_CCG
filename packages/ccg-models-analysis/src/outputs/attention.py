@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
-from ccg_data.collator import TrainingCollator
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_encoder import ROLE_SCENE
 from matplotlib import colormaps
-from matplotlib.colors import Normalize
+from matplotlib.colors import LogNorm
 
-from ..context import AnalysisContext
+from ..context import AnalysisContext, analysis_batches
 from ..plotting import (
     ATTENTION_CMAP_NAME,
     HEATMAP_CELL_SIZE,
@@ -34,11 +32,12 @@ def plot_standard_attention_outputs(
     if sample_count == 0:
         raise ValueError("dataset is empty, cannot plot standard attention")
 
-    samples = [context.dataset[index] for index in range(sample_count)]
+    indices = np.linspace(0, len(context.dataset) - 1, sample_count, dtype=int)
+    samples = [context.dataset[index] for index in indices]
     # 选择上下文最长的样本，避免短样本把 history 的结构性区域截掉。
     representative = max(samples, key=_sample_token_count)
-    collator = TrainingCollator()
-    batch = context.encode_batch(collator([representative]))
+    raw = next(analysis_batches([representative], 1, 1, context.batch_encoder))
+    batch = context.encode_batch(raw)
     with torch.no_grad(), context.autocast():
         trace = context.model.trace(batch)
 
@@ -70,55 +69,26 @@ def plot_standard_attention_outputs(
 
     matrix_path = context.output_dir / "08_attention_matrix_by_layer.png"
     heads_path = context.output_dir / "09_attention_matrix_last_layer_heads.png"
-    _plot_attention_matrix_grid(attention_arrays, blocked, role_ids, matrix_path)
-    _plot_attention_head_grid(attention_arrays[-1], blocked, role_ids, heads_path)
+    _plot_attention_grid(
+        tuple(attention.mean(axis=0) for attention in attention_arrays),
+        tuple(f"Layer {index + 1} · head mean" for index in range(len(attention_arrays))),
+        blocked, role_ids, matrix_path,
+        title="Attention by layer",
+    )
+    heads = tuple(attention_arrays[-1])
+    _plot_attention_grid(
+        heads,
+        tuple(f"Last layer · head {index + 1}" for index in range(len(heads))),
+        blocked, role_ids, heads_path,
+        title="Attention heads in the last layer",
+    )
     return matrix_path, heads_path
 
 
-def _sample_token_count(sample: object) -> int:
-    """按 dataset 的 raw 字段估算样本 token 数，供代表样本选择使用。"""
-    if not isinstance(sample, Mapping):
-        raise TypeError(
-            "expected mapping sample for representative selection, "
-            f"got {type(sample).__name__}"
-        )
-    total = 1  # 显式最新状态 token。
-    for key in ("scene_abs_values",):
-        values = sample.get(key)
-        if values is None:
-            continue
-        try:
-            total += len(values)
-        except TypeError as exc:
-            raise TypeError(
-                f"sample field {key!r} must be sized for representative selection"
-            ) from exc
-
-    history_values = sample.get("history_skill_ids")
-    if history_values is not None:
-        try:
-            total += 2 * len(history_values)
-        except TypeError as exc:
-            raise TypeError(
-                "sample field 'history_skill_ids' must be sized for representative selection"
-            ) from exc
-    else:
-        # 增量 history bank 只保留 bank 游标和 history_length，模型装配前没有显式历史张量。
-        history_length = sample.get("history_length")
-        if history_length is not None:
-            try:
-                total += 2 * int(history_length)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise TypeError(
-                    "sample field 'history_length' must be an integer for representative selection"
-                ) from exc
-    # Dataset 的死亡标记仍在独立元数据中，代表样本选择也应计入实际可见 token。
-    markers = sample.get("_history_markers", ())
-    if markers:
-        end = int(sample["history_end"]) - 1
-        start = end - int(sample["history_length"])
-        total += sum(start <= marker["after_history_length"] <= end for marker in markers)
-    return total
+def _sample_token_count(sample: dict[str, object]) -> int:
+    """按单场尚未补齐的输入宽度估算代表样本的上下文大小。"""
+    return (1 + sample["scene_mask"].shape[1] + 2 * sample["history_mask"].shape[1]
+            + sample["history_dead_mask"].shape[1])
 
 
 def _single_sample_attention(attention: torch.Tensor) -> np.ndarray:
@@ -173,36 +143,6 @@ def _to_block_mask(attention_mask: torch.Tensor) -> np.ndarray:
     return attention_mask.numpy().astype(bool)
 
 
-def _attention_cmap():
-    cmap = colormaps[ATTENTION_CMAP_NAME]
-    cmap.set_bad("#d0d0d0")
-    return cmap
-
-
-def _attention_color_norm() -> Normalize:
-    """使用固定 0~1 线性色阶映射相对注意力热图。"""
-    return Normalize(vmin=0.0, vmax=1.0)
-
-
-def _row_relative_attention(matrix: np.ndarray, blocked: np.ndarray) -> np.ndarray:
-    """按每个 query 行的最大有效权重归一化，供热图增强结构可读性。"""
-    if matrix.shape != blocked.shape:
-        raise ValueError(
-            "attention matrix and blocked mask must have the same shape, "
-            f"got {matrix.shape} != {blocked.shape}"
-        )
-    valid_values = np.where(blocked, 0.0, matrix)
-    row_maximum = valid_values.max(axis=1, keepdims=True)
-    normalized = np.zeros_like(valid_values, dtype=np.float32)
-    np.divide(
-        valid_values,
-        row_maximum,
-        out=normalized,
-        where=row_maximum > np.finfo(np.float32).eps,
-    )
-    return normalized
-
-
 def _context_spans(role_ids: np.ndarray) -> list[tuple[int, int, str]]:
     """按场景、交错历史、当前状态分区，不按每次 state/skill 切换分区。"""
     if role_ids.size == 0:
@@ -237,7 +177,7 @@ def _draw_attention_structure(ax, role_ids: np.ndarray) -> None:
     if centers:
         ax.set_xticks(centers, labels, fontsize=8)
         ax.set_yticks(centers, labels, fontsize=8)
-    # 完全因果布局下对角线即 mask 边界：query 只能读取左上三角。
+    # 对角线标出 query 与 key 的同位关系，实际屏蔽区由 mask 决定。
     diagonal_end = max(role_ids.size - 0.5, 0.5)
     ax.plot(
         [-0.5, diagonal_end],
@@ -249,76 +189,33 @@ def _draw_attention_structure(ax, role_ids: np.ndarray) -> None:
     )
 
 
-def _plot_attention_matrix_grid(
-    attentions: tuple[np.ndarray, ...],
+def _plot_attention_grid(
+    matrices: tuple[np.ndarray, ...],
+    panel_titles: tuple[str, ...],
     blocked: np.ndarray,
     role_ids: np.ndarray,
     path: Path,
+    *,
+    title: str,
 ) -> None:
-    matrices = [
-        _row_relative_attention(attention.mean(axis=0), blocked)
-        for attention in attentions
-    ]
-    color_norm = _attention_color_norm()
+    color_norm = LogNorm(vmin=1e-5, vmax=1.0, clip=True)
+    cmap = colormaps[ATTENTION_CMAP_NAME].with_extremes(bad="#d0d0d0")
     fig, axes = create_grid_figure(len(matrices), cell_size=HEATMAP_CELL_SIZE)
-    cmap = _attention_cmap()
-    image = None
-    display_mask = blocked
-    for index, matrix in enumerate(matrices):
+    for index, (matrix, panel_title) in enumerate(zip(matrices, panel_titles, strict=True)):
         ax = axes.flat[index]
-        display = np.ma.masked_where(display_mask, matrix)
-        image = ax.imshow(display, cmap=cmap, norm=color_norm, aspect="equal", interpolation="nearest")
+        display = np.ma.masked_where(blocked, matrix)
+        ax.imshow(display, cmap=cmap, norm=color_norm, origin="upper", interpolation="nearest", aspect="equal")
         _draw_attention_structure(ax, role_ids)
-        ax.set_title(f"Layer {index + 1} · head mean")
+        ax.set_title(panel_title)
         ax.set_xlabel("Key tokens (valid sequence order)")
         ax.set_ylabel("Query tokens (valid sequence order)")
     hide_empty_tiles(axes, len(matrices))
-    assert image is not None
-    fig.suptitle(
-        "Full attention matrix by layer — valid tokens only\n"
-        "Gray = blocked by mask; each query row normalized independently"
-    )
+    fig.suptitle(f"{title} — valid tokens only\nGray = blocked by mask")
     fig.colorbar(
-        image,
+        axes.flat[0].images[0],
         ax=list(axes.flat),
-        label="row-relative attention (row maximum = 1.0)",
-        shrink=0.82,
-    )
-    save_figure(fig, path)
-
-
-def _plot_attention_head_grid(
-    attention: np.ndarray,
-    blocked: np.ndarray,
-    role_ids: np.ndarray,
-    path: Path,
-) -> None:
-    color_norm = _attention_color_norm()
-    head_count = attention.shape[0]
-    fig, axes = create_grid_figure(head_count, cell_size=HEATMAP_CELL_SIZE)
-    cmap = _attention_cmap()
-    image = None
-    for index, matrix in enumerate(attention):
-        ax = axes.flat[index]
-        display = np.ma.masked_where(
-            blocked,
-            _row_relative_attention(matrix, blocked),
-        )
-        image = ax.imshow(display, cmap=cmap, norm=color_norm, aspect="equal", interpolation="nearest")
-        _draw_attention_structure(ax, role_ids)
-        ax.set_title(f"Last layer · head {index + 1}")
-        ax.set_xlabel("Key tokens (valid sequence order)")
-        ax.set_ylabel("Query tokens (valid sequence order)")
-    hide_empty_tiles(axes, head_count)
-    assert image is not None
-    fig.suptitle(
-        "Full attention matrix by head — valid tokens only\n"
-        "Gray = blocked by mask; each query row normalized independently"
-    )
-    fig.colorbar(
-        image,
-        ax=list(axes.flat),
-        label="row-relative attention (row maximum = 1.0)",
+        ticks=np.geomspace(color_norm.vmin, color_norm.vmax, num=6),
+        label="Attention probability (log scale)",
         shrink=0.82,
     )
     save_figure(fig, path)

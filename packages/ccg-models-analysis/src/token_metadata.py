@@ -11,15 +11,15 @@ ANALYSIS_MP_MAX = 10000.0
 # 仅用于分析显示，不写回模型的 role_ids。
 ROLE_CURRENT_STATE = 4
 ANALYSIS_FEATURES = {
-    "step_index": "step index",
-    "label_index": "label action index",
-    "prediction_index": "predicted action index",
-    "potency": "label skill base potency",
-    "gcd_type": "label skill GCD / oGCD",
+    "step_index": "rollout step index",
+    "label_index": "rollout action index",
+    "prediction_index": "unmasked top action index",
+    "potency": "rollout action base potency",
+    "gcd_type": "rollout action GCD / oGCD",
     "elemental_state": "AF/UI",
     "mp_bucket": "MP",
-    "label_rank": "label rank",
-    "model_logit": "model logit",
+    "label_rank": "rollout action rank before legality mask",
+    "model_logit": "rollout action logit",
 }
 
 
@@ -32,7 +32,7 @@ def build_decision_metadata(
     action_is_gcd: tuple[bool, ...],
     logits: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """每个样本只有一个决策，直接从 CPU 原始批次读取标签和绝对状态。"""
+    """从 CPU 原始批次读取模型执行的动作和决策时的绝对状态。"""
     labels = batch["label_index"].numpy()
     scores = logits[np.arange(len(labels)), labels]
     if job_tag == "black_mage":
@@ -41,7 +41,7 @@ def build_decision_metadata(
         states = np.full(len(labels), "unknown")
         mp = np.full(len(labels), np.nan)
     return {
-        "step_index": np.array([item.get("step", np.nan) for item in batch["metadata"]], dtype=float),
+        "step_index": np.asarray(batch["step_index"], dtype=float),
         "label_index": labels,
         "prediction_index": logits.argmax(axis=1),
         "potency": np.asarray(action_potencies)[labels],

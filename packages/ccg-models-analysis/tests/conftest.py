@@ -77,10 +77,11 @@ def make_analysis_context():
         model.input_encoder.skill_embed.weight.data.copy_(torch.arange(20, dtype=torch.float32).reshape(5, 4))
         return SimpleNamespace(
             checkpoint_path=tmp_path / "checkpoint.pt",
-            source_path=tmp_path / "data.json",
             output_dir=tmp_path / "plots",
             model=model,
-            dataset=[object(), object()],
+            dataset=[{"label_index": 0, "step_index": index} for index in (1, 2)],
+            batch_encoder=SimpleNamespace(),
+            scenarios=(),
             data_spec=SimpleNamespace(job_tag="black_mage", action_keys=("fire_iii", "fire_iv")),
             vocab=SkillVocab(),
             device=torch.device("cpu"),

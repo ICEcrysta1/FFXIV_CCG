@@ -59,7 +59,7 @@ def test_loss_landscape_directions_are_filter_normalized_and_orthogonal():
     ("float16", "float32"),
 ])
 def test_loss_landscape_exports_every_layer_and_restores_parameters(
-    monkeypatch, tmp_path, precision, parameter_precision,
+    tmp_path, precision, parameter_precision,
 ):
     model = make_kv_model()
     set_parameter_dtype(model, model_dtype(parameter_precision))
@@ -70,10 +70,13 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
     }
     dataset = [make_kv_batch(2, current_state_offset=offset) for offset in range(3)]
     for index, sample in enumerate(dataset):
-        sample["label_index"] = torch.tensor([index])
+        sample["label_index"] = index
+        sample["step_index"] = index + 1
     context = SimpleNamespace(
         model=model,
         dataset=dataset,
+        checkpoint_path=tmp_path / "checkpoint.pt",
+        scenarios=(SimpleNamespace(id="fru_01"),),
         device=torch.device("cpu"),
         output_dir=tmp_path,
         precision=precision,
@@ -85,9 +88,10 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
     )
 
     def collate(samples):
-        return {key: torch.cat([sample[key] for sample in samples]) for key in samples[0]}
+        return {key: torch.cat([sample[key] for sample in samples])
+                for key, value in samples[0].items() if isinstance(value, torch.Tensor)}
 
-    monkeypatch.setattr("ccg_models_analysis.context.TrainingCollator", lambda: collate)
+    context.batch_encoder = SimpleNamespace(collate=collate)
     paths = loss_output.plot_loss_landscape(
         context,
         resolution=3,
@@ -111,6 +115,8 @@ def test_loss_landscape_exports_every_layer_and_restores_parameters(
         )
     metadata = read_json(tmp_path / "11_loss_landscape_metadata.json")
     assert metadata["prefix_cache"] is True
+    assert metadata["scenario_id"] == "fru_01"
+    assert metadata["loss_target"] == "fixed model-selected rollout actions"
     assert metadata["precision"] == precision
     assert metadata["model_forward_dtype"] == str(model_dtype(precision)).removeprefix("torch.")
     assert metadata["model_parameter_dtypes"] == {
@@ -137,12 +143,11 @@ def test_loss_landscape_rejects_invalid_options(kwargs, message):
     options = {
         "resolution": 3,
         "radius": 0.1,
-        "max_samples": 1,
         "batch_size": 1,
     }
     options.update(kwargs)
     with pytest.raises(ValueError, match=message):
-        loss_output._validate_options(**options)
+        loss_output.validate_loss_landscape_options(**options)
 
 
 def test_loss_landscape_cached_grid_matches_full_forward():

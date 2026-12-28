@@ -282,22 +282,26 @@ name = "ccg-models-analysis"
 version = "0.2.0"
 source = { editable = "packages/ccg-models-analysis" }
 dependencies = [
+    { name = "ccg-benchmark" },
     { name = "ccg-config" },
     { name = "ccg-contracts" },
-    { name = "ccg-data" },
     { name = "ccg-kernels" },
     { name = "ccg-models" },
+    { name = "ccg-models-inference" },
+    { name = "ccg-runtime" },
     { name = "matplotlib" },
     { name = "numpy" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "ccg-benchmark", editable = "packages/ccg-benchmark" },
     { name = "ccg-config", editable = "packages/ccg-config" },
     { name = "ccg-contracts", editable = "packages/ccg-contracts" },
-    { name = "ccg-data", editable = "packages/ccg-data" },
     { name = "ccg-kernels", editable = "packages/ccg-kernels" },
     { name = "ccg-models", editable = "packages/ccg-models" },
+    { name = "ccg-models-inference", editable = "packages/ccg-models-inference" },
+    { name = "ccg-runtime", editable = "packages/ccg-runtime" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.24" },
 ]

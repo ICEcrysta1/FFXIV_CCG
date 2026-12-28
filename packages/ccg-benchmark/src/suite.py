@@ -55,14 +55,90 @@ def _text(entry: dict[str, object], field: str) -> str:
     return value.strip()
 
 
-def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
-    """按清单顺序读入场景，供多个模型在同一批数据上评分。"""
-    manifest = Path(path).resolve()
+def _read_suite_manifest(manifest: Path) -> tuple[int, dict[str, object]]:
     raw = read_yaml(manifest, description="benchmark suite")
     reject_unknown_keys(raw, {"version", "categories"}, section=f"{manifest} benchmark suite")
     version = raw.get("version")
     if type(version) is not int or version < 1:
         raise ValueError("benchmark version must be a positive integer")
+    return version, raw
+
+
+def _load_category(
+    manifest: Path,
+    category: dict[str, object],
+    category_id: str,
+    *,
+    job_tag: str | None = None,
+) -> BenchmarkCategory:
+    reject_unknown_keys(
+        category, {"id", "description", "weight", "folder", "job_tag"}, section=f"{manifest} category {category_id}",
+    )
+    description = _text(category, "description")
+    weight = parse_positive_number(category.get("weight"), f"category {category_id} weight", allow_zero=True)
+    category_job = _text(category, "job_tag") if "job_tag" in category else None
+    if job_tag is not None and category_job not in (None, job_tag):
+        raise ValueError(f"benchmark category {category_id!r} is not available for job {job_tag!r}")
+    folder = manifest.parent / _text(category, "folder")
+    scene_paths = sorted(path for path in folder.glob("*.json") if path.is_file())
+    if not scene_paths:
+        raise FileNotFoundError(f"benchmark category {category_id} has no JSON scenes: {folder}")
+    cases = []
+    window_keys = {key for key, _ in SCENE_WINDOW_ORDER}
+    for scene_path in scene_paths:
+        scene = read_json(scene_path)
+        if not isinstance(scene, dict) or not isinstance(scene.get("scene_context"), dict):
+            raise TypeError(f"benchmark scene requires a scene_context mapping: {scene_path}")
+        reject_unknown_keys(
+            scene, {"duration_seconds", "scene_context", "opening_actions", "prepull_seconds"},
+            section=str(scene_path),
+        )
+        scene_context = scene["scene_context"]
+        reject_unknown_keys(scene_context, window_keys, section=f"{scene_path} scene_context")
+        for key, window in scene_context.items():
+            if window is not None:
+                reject_unknown_keys(window, {"feature_keys", "tokens"}, section=f"{scene_path} scene_context.{key}")
+        opening_actions = scene.get("opening_actions", [])
+        if not isinstance(opening_actions, list) or not all(
+            isinstance(action, str) and action.strip() for action in opening_actions
+        ):
+            raise ValueError(f"benchmark opening_actions must be a list of action keys: {scene_path}")
+        prepull_seconds = parse_positive_number(
+            scene.get("prepull_seconds", 0), f"{scene_path} prepull_seconds", allow_zero=True,
+        )
+        if prepull_seconds and not opening_actions:
+            raise ValueError(f"benchmark prepull requires opening_actions: {scene_path}")
+        cases.append(BenchmarkCase(
+            id=scene_path.stem,
+            duration_seconds=parse_positive_number(scene.get("duration_seconds"), f"{scene_path} duration_seconds"),
+            scene_context=scene_context,
+            opening_actions=tuple(action.strip() for action in opening_actions),
+            prepull_seconds=prepull_seconds,
+        ))
+    return BenchmarkCategory(category_id, description, weight, tuple(cases), category_job)
+
+
+def load_category_cases(
+    category_id: str, *, job_tag: str, path: str | Path = DEFAULT_SUITE,
+) -> tuple[BenchmarkCase, ...]:
+    """按清单定位单个类别的场景，供使用自身 GCD 的回放调用。"""
+    manifest = Path(path).resolve()
+    _, raw = _read_suite_manifest(manifest)
+    matches = [
+        category for category in _entries(raw.get("categories"), "benchmark categories")
+        if isinstance(key := category.get("id"), str) and key.strip() == category_id
+    ]
+    if not matches:
+        raise ValueError(f"benchmark category not found: {category_id}")
+    if len(matches) > 1:
+        raise ValueError(f"duplicate benchmark category: {category_id}")
+    return _load_category(manifest, matches[0], category_id, job_tag=job_tag).cases
+
+
+def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
+    """按清单顺序读入场景，供多个模型在同一批数据上评分。"""
+    manifest = Path(path).resolve()
+    version, raw = _read_suite_manifest(manifest)
     gcd_config = read_yaml(DEFAULT_GCD_CONFIG, description="benchmark GCD configuration")
     reject_unknown_keys(gcd_config, {"base_gcd_seconds"}, section=str(DEFAULT_GCD_CONFIG))
     gcd_values = gcd_config.get("base_gcd_seconds")
@@ -73,54 +149,12 @@ def load_suite(path: str | Path = DEFAULT_SUITE) -> BenchmarkSuite:
         raise ValueError("benchmark base_gcd_seconds must not contain duplicates")
     categories = []
     category_ids: set[str] = set()
-    window_keys = {key for key, _ in SCENE_WINDOW_ORDER}
     for category in _entries(raw.get("categories"), "benchmark categories"):
         category_id = _text(category, "id")
-        reject_unknown_keys(
-            category, {"id", "description", "weight", "folder", "job_tag"}, section=f"{manifest} category {category_id}",
-        )
         if category_id in category_ids:
             raise ValueError(f"duplicate benchmark category: {category_id}")
         category_ids.add(category_id)
-        description = _text(category, "description")
-        weight = parse_positive_number(category.get("weight"), f"category {category_id} weight", allow_zero=True)
-        folder = manifest.parent / _text(category, "folder")
-        scene_paths = sorted(path for path in folder.glob("*.json") if path.is_file())
-        if not scene_paths:
-            raise FileNotFoundError(f"benchmark category {category_id} has no JSON scenes: {folder}")
-        cases = []
-        for scene_path in scene_paths:
-            scene = read_json(scene_path)
-            if not isinstance(scene, dict) or not isinstance(scene.get("scene_context"), dict):
-                raise TypeError(f"benchmark scene requires a scene_context mapping: {scene_path}")
-            reject_unknown_keys(
-                scene, {"duration_seconds", "scene_context", "opening_actions", "prepull_seconds"},
-                section=str(scene_path),
-            )
-            scene_context = scene["scene_context"]
-            reject_unknown_keys(scene_context, window_keys, section=f"{scene_path} scene_context")
-            for key, window in scene_context.items():
-                if window is not None:
-                    reject_unknown_keys(window, {"feature_keys", "tokens"}, section=f"{scene_path} scene_context.{key}")
-            opening_actions = scene.get("opening_actions", [])
-            if not isinstance(opening_actions, list) or not all(
-                isinstance(action, str) and action.strip() for action in opening_actions
-            ):
-                raise ValueError(f"benchmark opening_actions must be a list of action keys: {scene_path}")
-            prepull_seconds = parse_positive_number(
-                scene.get("prepull_seconds", 0), f"{scene_path} prepull_seconds", allow_zero=True,
-            )
-            if prepull_seconds and not opening_actions:
-                raise ValueError(f"benchmark prepull requires opening_actions: {scene_path}")
-            cases.append(BenchmarkCase(
-                id=scene_path.stem,
-                duration_seconds=parse_positive_number(scene.get("duration_seconds"), f"{scene_path} duration_seconds"),
-                scene_context=scene_context,
-                opening_actions=tuple(action.strip() for action in opening_actions),
-                prepull_seconds=prepull_seconds,
-            ))
-        job_tag = _text(category, "job_tag") if "job_tag" in category else None
-        categories.append(BenchmarkCategory(category_id, description, weight, tuple(cases), job_tag))
+        categories.append(_load_category(manifest, category, category_id))
     if not any(category.weight > 0 for category in categories):
         raise ValueError("benchmark requires a positive category weight")
     return BenchmarkSuite(version, tuple(categories), base_gcd_seconds)

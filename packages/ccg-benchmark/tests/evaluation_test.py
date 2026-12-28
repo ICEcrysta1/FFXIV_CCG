@@ -91,7 +91,7 @@ def test_evaluate_batches_16_independent_decisions_and_preserves_scores(monkeypa
         trajectory = object()
         handles[index] = trajectory
         for _ in range(2 if index == 0 else 1):
-            selected, preferred = yield DecisionRequest(batch, legal, record_preferred, trajectory)
+            selected, preferred = yield DecisionRequest(batch, legal, record_preferred, trajectory, timestamp=0.0)
             assert selected == index % 2
             assert preferred == (0 if record_preferred else None)
         return _rollout_result(case, base_gcd_seconds, 10.0 * (index + selected))

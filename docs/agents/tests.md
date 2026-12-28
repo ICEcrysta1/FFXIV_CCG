@@ -197,7 +197,7 @@ FFXIV_CCG/
 │   │   ├── job_labels/
 │   │   │   └── black_mage_test.py                    黑魔 AF/UI 状态和 MP 标签
 │   │   ├── outputs/
-│   │   │   ├── attention_test.py                     token 计数、历史分组和注意力矩阵双轴去除 padding
+│   │   │   ├── attention_test.py                     token 分组、双轴去除 padding 和原始注意力概率的共用对数色标
 │   │   │   ├── hidden_statistics_test.py             隐藏层统计和多种分析图的 PNG 输出
 │   │   │   ├── history_embedding_test.py             历史向量与有效位置筛选
 │   │   │   ├── loss_landscape_test.py                损失曲面计算和输出

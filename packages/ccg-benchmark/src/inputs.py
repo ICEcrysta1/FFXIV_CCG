@@ -64,7 +64,7 @@ class BenchmarkBatchEncoder:
         self.vocab = contract.create_skill_vocab()
         self.normalizer = contract.create_normalizer()
         with torch.device("cpu"):
-            self._encoder = ContextEncoder(self.normalizer, self.schema, layout=self.layout)
+            self.context_encoder = ContextEncoder(self.normalizer, self.schema, layout=self.layout)
         normalizer, names = self.normalizer, self.spec.skill_feature_names
 
         @lru_cache(maxsize=128)
@@ -87,8 +87,13 @@ class BenchmarkBatchEncoder:
         return legal
 
     def encode(self, rows: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
+        return self.context_encoder.encode(self.collate(rows))
+
+    @staticmethod
+    def collate(rows: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
+        """沿各字段的时间轴补齐场景和历史，保持绝对值为 FP32。"""
         if len(rows) == 1:
-            return self._encoder.encode(rows[0])
+            return rows[0]
         batch = {}
         for field in _BENCHMARK_RAW_FIELDS:
             values = [row[field.name] for row in rows]
@@ -98,7 +103,7 @@ class BenchmarkBatchEncoder:
                 batch[field.name] = torch.nn.utils.rnn.pad_sequence(
                     [value[0] for value in values], batch_first=True, padding_value=field.padding_value,
                 )
-        return self._encoder.encode(batch)
+        return batch
 
 
 class _SceneInputs:

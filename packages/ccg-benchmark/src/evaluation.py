@@ -68,6 +68,7 @@ def benchmark_fingerprint(suite: BenchmarkSuite, *, device: str, precision: str,
 @dataclass
 class _ActiveRollout:
     index: int
+    base_gcd_seconds: float
     rollout: Generator[DecisionRequest, tuple[int, int | None] | None, RolloutResult]
     request: DecisionRequest
 
@@ -94,27 +95,32 @@ def _select_actions(
     return actions
 
 
-def _score_cases(
+@torch.inference_mode()
+def rollout_cases(
     policy: PolicyInference,
     engine: InProcessEngine,
     cases: tuple[BenchmarkCase, ...],
     base_gcd_seconds: tuple[float, ...],
     batch_size: int,
-    on_progress: Callable[[int, int], None] | None,
-) -> tuple[CaseResult, ...]:
-    encoder = BenchmarkBatchEncoder(policy)
+    *,
+    encoder: BenchmarkBatchEncoder,
+    on_progress: Callable[[int, int], None] | None = None,
+    on_decision: Callable[[int, float, DecisionRequest, int], None] | None = None,
+) -> tuple[tuple[RolloutResult, ...], ...]:
+    """按输入的场景和 GCD 顺序返回回放结果，推进前可读取当步决策。"""
     waiting = ((index, case, gcd) for index, case in enumerate(cases) for gcd in base_gcd_seconds)
     completed: list[dict[float, RolloutResult]] = [{} for _ in cases]
     finished_cases = 0
 
     def advance(
         index: int,
+        gcd: float,
         rollout: Generator[DecisionRequest, tuple[int, int | None] | None, RolloutResult],
         choice: tuple[int, int | None] | None,
     ) -> _ActiveRollout | None:
         nonlocal finished_cases
         try:
-            return _ActiveRollout(index, rollout, rollout.send(choice))
+            return _ActiveRollout(index, gcd, rollout, rollout.send(choice))
         except StopIteration as stopped:
             result: RolloutResult = stopped.value
             scored = completed[index]
@@ -129,7 +135,7 @@ def _score_cases(
         for index, case, gcd in waiting:
             rollout = rollout_requests(policy, engine, case, base_gcd_seconds=gcd, encoder=encoder)
             stack.callback(rollout.close)
-            if (active := advance(index, rollout, None)) is not None:
+            if (active := advance(index, gcd, rollout, None)) is not None:
                 return active
         return None
 
@@ -139,13 +145,29 @@ def _score_cases(
             choices = _select_actions(policy, encoder, [case.request for case in active])
             next_batch = []
             for case, choice in zip(active, choices, strict=True):
-                following = advance(case.index, case.rollout, choice) or start_next(stack)
+                if on_decision is not None:
+                    on_decision(case.index, case.base_gcd_seconds, case.request, choice[0])
+                following = advance(case.index, case.base_gcd_seconds, case.rollout, choice) or start_next(stack)
                 if following is not None:
                     next_batch.append(following)
             active = next_batch
+    return tuple(tuple(scored[gcd] for gcd in base_gcd_seconds) for scored in completed)
+
+
+def _score_cases(
+    policy: PolicyInference,
+    engine: InProcessEngine,
+    cases: tuple[BenchmarkCase, ...],
+    base_gcd_seconds: tuple[float, ...],
+    batch_size: int,
+    on_progress: Callable[[int, int], None] | None,
+) -> tuple[CaseResult, ...]:
+    rollouts = rollout_cases(
+        policy, engine, cases, base_gcd_seconds, batch_size,
+        encoder=BenchmarkBatchEncoder(policy), on_progress=on_progress,
+    )
     results = []
-    for case, scored in zip(cases, completed, strict=True):
-        runs = tuple(scored[gcd] for gcd in base_gcd_seconds)
+    for case, runs in zip(cases, rollouts, strict=True):
         recovery = {run.base_gcd_seconds: run.opening_recovery for run in runs if run.opening_recovery is not None}
         results.append(CaseResult(
             case.id, case.duration_seconds,
@@ -155,7 +177,6 @@ def _score_cases(
     return tuple(results)
 
 
-@torch.inference_mode()
 def evaluate(
     policy: PolicyInference,
     suite: BenchmarkSuite | None = None,

@@ -55,15 +55,15 @@ def test_fflogs_requires_a_subcommand_in_noninteractive_mode(monkeypatch):
     assert error.value.code == 2
 
 
-def test_interactive_analysis_uses_explicit_scene_and_checkpoint(monkeypatch):
+def test_interactive_analysis_uses_selected_checkpoint_without_scene_prompt(monkeypatch):
     selected = menu.CheckpointCandidate(Path("model.pt"), 2)
     monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: selected)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "fight.json.br")
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("选择 checkpoint 后应直接启动分析"))
     calls = []
     monkeypatch.setattr(menu, "run_analysis", calls.append)
 
     assert menu.invoke_tool("analysis", interactive=True) == 0
-    assert calls == [["--checkpoint", "model.pt", "--raw-json", "fight.json.br"]]
+    assert calls == [["--checkpoint", "model.pt"]]
 
 
 def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, capsys):
@@ -105,7 +105,8 @@ def test_linux_shell_entrypoints_syntax_help_and_permissions(tmp_path):
         [str(tmp_path / "ffxiv_ccg.sh"), "--action", "analysis", "--help"],
         capture_output=True, text=True, check=True,
     )
-    assert "--raw-json" in result.stdout
+    assert "--raw-json" not in result.stdout
+    assert "Benchmark 混合场景" in result.stdout
 
 
 def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):

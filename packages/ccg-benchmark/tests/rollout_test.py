@@ -87,6 +87,30 @@ def test_rollout_with_no_legal_action_ends_before_next_event(policy):
     assert result.opening_recovery is None
 
 
+def test_rollout_cases_reports_legal_decision_before_action_enters_history(policy):
+    cases = (BenchmarkCase("observed", 5.0, {}),)
+    gcds = (2.0, 2.5)
+    decisions = {gcd: [] for gcd in gcds}
+
+    def record(case_index, gcd, request, selected_index):
+        assert case_index == 0
+        assert request.legal_actions[selected_index]
+        action = policy.data_spec.action_keys[selected_index]
+        decisions[gcd].append((request.timestamp, request.batch["history_cursor"], action))
+
+    with InProcessEngine("black_mage", capacity=1) as engine:
+        (results,) = evaluation.rollout_cases(
+            policy, engine, cases, gcds, 1, encoder=evaluation.BenchmarkBatchEncoder(policy), on_decision=record,
+        )
+        assert engine.active_count == 0
+
+    assert tuple(result.base_gcd_seconds for result in results) == gcds
+    for observed in decisions.values():
+        assert observed[0] == (0.0, 0, "fire_iii")
+        assert observed[1][0] > 0.0
+        assert observed[1][1] == 1
+
+
 @pytest.mark.parametrize("prepull, potency", [(3.0, 290.0), (3.5, 0.0)])
 @pytest.mark.parametrize("gcd", [2.00, 2.15, 2.30, 2.45, 2.50])
 def test_rollout_preserves_native_prepull_and_scores_only_from_zero(policy, prepull, potency, gcd):

@@ -212,7 +212,7 @@ FFXIV_CCG/
 │   │   │   ├── precision.py                          选择 checkpoint 参数精度，转换主干和输出头，保留输入投影与 mHC 系数的 FP32 精度
 │   │   │   └── repetition.py                         根据各决策之前最近的非等待动作生成重复惩罚掩码，缓存并调整分数
 │   │   └── tests/                                    模型输入、权重、推理与动作输出测试
-│   ├── ccg-models-analysis/                          uv 工作区成员，读取已编译的参考战斗并生成模型分析图
+│   ├── ccg-models-analysis/                          uv 工作区成员，复用 Benchmark 混合场景采集自回归序列，使用首场生成模型分析图
 │   ├── ccg-models-inference/                         加载指定 PyTorch checkpoint，对调用方提供的张量执行推理
 │   ├── ccg-runtime/                                  uv 工作区成员，提供数据文件处理、战斗引擎适配及场景调度
 │   ├── ccg-tensorboard/                              训练事件写入、监控和 TensorBoard 服务

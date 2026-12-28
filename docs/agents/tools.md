@@ -80,21 +80,21 @@ FFXIV_CCG/
 │   └── tests/                                        与 src/ 对应的下载、配置、格式契约及 I/O 测试
 ├── packages/ccg-models-analysis/                     模型分析与图表输出包
 │   ├── pyproject.toml                                uv 工作区成员 ccg-models-analysis 的包配置，setuptools 将 ccg_models_analysis 映射到 src/
-│   ├── src/                                          按 YAML 精度加载 checkpoint 和原始 JSON 对应的编译缓存，补齐缺失或过期的缓存，各输出模块独立生成分析图
+│   ├── src/                                          按 YAML 精度加载 checkpoint，回放 Benchmark 的 12 个混合场景并使用首场生成分析图
 │   │   ├── job_labels/                               模型分析使用的职业状态标签
 │   │   │   ├── __init__.py                           职业标签子包入口
 │   │   │   └── black_mage.py                         按特征名从批量原始绝对状态提取黑魔 AF/UI 和 MP
 │   │   ├── outputs/                                  分析图输出模块目录
 │   │   │   ├── __init__.py                           分析输出子包入口
-│   │   │   ├── attention.py                          基于显式最新状态 query 对上下文的注意力热图、逐层完整 query-key 矩阵、最后一层逐 head 矩阵和 scene/state/skill 类型块汇总；mask 区域灰显，矩阵热图使用线性色阶与逐 query 行最大有效权重归一化，类型块汇总保留原始权重语义
+│   │   │   ├── attention.py                          逐层头平均和最后一层逐头的完整 query-key 概率矩阵，共用 10^-5 到 1 的对数色标，低于下限的有效值显示为最低档颜色，掩码区域灰显
 │   │   │   ├── hidden_statistics.py                  hidden 分布和按 token role 的范数统计图，历史状态与最新请求状态分别统计
 │   │   │   ├── history_embedding.py                  正式输入编码后历史技能与状态 token 的 PCA 图，使用显式位置和有效历史过滤 padding，支持空历史与单条历史
-│   │   │   ├── loss_landscape.py                     逐 Transformer 层 filter-normalized 正交参数方向的高精度交叉熵曲面/等高线、float64 数值网格与方法元数据导出
+│   │   │   ├── loss_landscape.py                     以原策略选择的动作作为固定目标，输出逐层参数扰动下的交叉熵曲面、等高线、数值网格和方法元数据
 │   │   │   ├── pca_layers.py                         每层 hidden 的 2D/3D PCA 在原图中将历史状态与最新请求状态列为独立显示组，沿用普通 token 样式
 │   │   │   └── skill_embedding.py                    原始技能 ID embedding PCA 图
 │   │   ├── __init__.py                               分析包入口
-│   │   ├── analysis.py                               生成基础图、损失地形和元数据。同次分析只加载一次模型和数据，绘制损失地形前释放基础图的各层表征
-│   │   ├── context.py                                通过 ccg-models 恢复分析模型和参数精度，读取已编译的参考战斗并提供顺序批次
+│   │   ├── analysis.py                               调度混合场景分析，导出动作序列、基础图、损失地形和元数据
+│   │   ├── context.py                                恢复 checkpoint 的模型与输入契约，记录各场自回归动作并为首场提供分析批次
 │   │   ├── features.py                               提取逐层特征和技能标签，按 token 预算采样并计算 PCA 投影
 │   │   ├── plotting.py                               统一分析图表的配色、网格布局与文件输出
 │   │   └── token_metadata.py                         每个决策记录一次动作索引、预测、威力、GCD 类型、职业状态和标签分数
@@ -112,7 +112,7 @@ FFXIV_CCG/
 │   │   ├── suite.py                                  读取清单、共享基础 GCD 档位和 JSON 场景
 │   │   ├── inputs.py                                 共享模型输入契约，按场景维护增量历史并合批编码
 │   │   ├── rollout.py                                推进单场原生队列并统计已结算威力与 PPCD
-│   │   └── evaluation.py                             合批调度各场景的 GCD 档位，先平均场景分数再加权
+│   │   └── evaluation.py                             合批调度各场景的 GCD 档位，为分析提供决策记录入口，再按场景均分和类别权重计分
 │   └── tests/                                        张量输入、场景执行和权重汇总
 ├── packages/ccg-runtime/                             数据处理、训练和分析共享的运行工具
 │   ├── pyproject.toml                                声明配置、契约和原生引擎依赖

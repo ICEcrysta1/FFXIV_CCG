@@ -6,7 +6,12 @@ import numpy as np
 from ccg_contracts.game import load_project_config
 from ccg_kernels.pytorch.backend import torch
 
-from .context import AnalysisContext, ModelAnalysisContext, analysis_batches
+from .context import (
+    AnalysisContext,
+    ModelAnalysisContext,
+    analysis_batches,
+    select_analysis_samples,
+)
 from .token_metadata import (
     ANALYSIS_FEATURES,
     ROLE_CURRENT_STATE,
@@ -60,12 +65,13 @@ def extract_layer_features(
     action_potencies.update((action.key, 0.0) for action in project_config.policy_actions)
     label_potencies = tuple(action_potencies[key] for key in data_spec.action_keys)
     sample_count = min(max_samples, len(dataset)) if max_samples > 0 else len(dataset)
+    dataset = select_analysis_samples(dataset, sample_count)
     layer_rows: list[list[np.ndarray]] = [[] for _ in model.encoder.layers]
     role_rows: list[np.ndarray] = []
     metadata_rows = {feature: [] for feature in ANALYSIS_FEATURES}
     collected = 0
     with torch.no_grad():
-        for index, batch in enumerate(analysis_batches(dataset, sample_count, batch_size)):
+        for index, batch in enumerate(analysis_batches(dataset, sample_count, batch_size, runtime.batch_encoder)):
             # 随决策进度释放预算，避免前几批的长前缀耗尽全部名额。
             stop = min((index + 1) * batch_size, sample_count)
             remaining = max_tokens * stop // sample_count - collected
@@ -90,7 +96,7 @@ def extract_layer_features(
                 values.append(trace.layer_hidden[layer_index][positions].float().cpu().numpy())
 
             metadata = build_decision_metadata(
-                batch, layout=runtime.context_encoder.layout, job_tag=data_spec.job_tag,
+                batch, layout=runtime.batch_encoder.layout, job_tag=data_spec.job_tag,
                 action_potencies=label_potencies, action_is_gcd=data_spec.action_is_gcd,
                 logits=logits.float().cpu().numpy(),
             )
@@ -102,7 +108,6 @@ def extract_layer_features(
 
     return AnalysisContext(
         checkpoint_path=runtime.checkpoint_path,
-        source_path=runtime.source_path,
         output_dir=runtime.output_dir,
         model=model,
         dataset=dataset,
@@ -110,7 +115,9 @@ def extract_layer_features(
         vocab=runtime.vocab,
         device=device,
         precision=runtime.precision,
-        context_encoder=runtime.context_encoder,
+        batch_encoder=runtime.batch_encoder,
+        rollout_batch_size=runtime.rollout_batch_size,
+        scenarios=runtime.scenarios,
         layer_vectors=[
             _concat_arrays(rows, empty_shape=(0, 0), dtype=np.float32) for rows in layer_rows
         ],

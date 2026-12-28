@@ -234,12 +234,13 @@ def run_conversion(argv: list[str]) -> None:
 
 
 def run_analysis(argv: list[str]) -> None:
-    parser = argparse.ArgumentParser(prog="./ffxiv_ccg.sh --action analysis", description="生成模型科研分析 PNG")
+    parser = argparse.ArgumentParser(
+        prog="./ffxiv_ccg.sh --action analysis", description="回放 Benchmark 混合场景并使用第一场生成模型分析图。",
+    )
     parser.add_argument("--checkpoint", type=Path, help=CHECKPOINT_HELP)
     parser.add_argument("--model-config", type=Path, default=None, help="模型 YAML，默认读取根目录 .env")
-    parser.add_argument("--raw-json", type=Path, required=True, help="调用方指定的参考战斗 JSON")
     parser.add_argument("--output", type=Path, default=Path("artifacts/model_analysis"))
-    parser.add_argument("--max-samples", type=int, default=256, help="用于分析的样本数，<=0 表示整份 compiled cache")
+    parser.add_argument("--max-samples", type=int, default=256, help="首场用于绘图的自回归决策数，<=0 表示全部决策")
     parser.add_argument("--max-tokens", type=int, default=20000, help="每层最多保留的有效 token 数")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument(
@@ -247,7 +248,7 @@ def run_analysis(argv: list[str]) -> None:
         action="store_true",
         help="导出逐 Transformer 层损失地图，计算量与层数和分辨率平方成正比",
     )
-    parser.add_argument("--loss-landscape-only", action="store_true", help="仅导出损失地图，跳过其他分析图")
+    parser.add_argument("--loss-landscape-only", action="store_true", help="只绘制损失地形图，跳过其他分析图")
     parser.add_argument(
         "--loss-landscape-resolution",
         type=int,
@@ -264,7 +265,7 @@ def run_analysis(argv: list[str]) -> None:
         "--loss-landscape-max-samples",
         type=int,
         default=None,
-        help="损失地图固定样本数，默认复用 --max-samples，0 表示完整数据集",
+        help="损失地图使用的自回归决策数，默认复用 --max-samples，0 表示全部决策",
     )
     parser.add_argument(
         "--loss-landscape-seed",
@@ -276,7 +277,7 @@ def run_analysis(argv: list[str]) -> None:
         "--attention-steps",
         type=int,
         default=28,
-        help="从 compiled cache 前 N 个真实决策中选取最长上下文绘制注意力矩阵，默认 28",
+        help="选取代表性注意力矩阵时考虑的自回归决策数，默认 28",
     )
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     args = parser.parse_args(argv)
@@ -363,11 +364,6 @@ def invoke_tool(action: str, *, interactive: bool = False, action_args: list[str
             print("已取消操作。")
             return 0
         action_args = ["--checkpoint", str(selected.path)]
-        if action == "analysis":
-            source = input("请输入参考战斗 JSON 路径（直接回车取消）：").strip()
-            if not source:
-                return 0
-            action_args.extend(("--raw-json", source))
     if action == "analysis":
         run_analysis(action_args)
         return 0

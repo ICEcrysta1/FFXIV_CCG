@@ -58,10 +58,9 @@ def plot_loss_landscape(
     filter 内分别按 checkpoint 权重范数归一化并正交化；偏置和 LayerNorm
     这类一维参数保持不变，避免尺度很小的参数主导坐标轴。
     """
-    _validate_options(
+    validate_loss_landscape_options(
         resolution=resolution,
         radius=radius,
-        max_samples=max_samples,
         batch_size=batch_size,
     )
     layers = tuple(context.model.encoder.layers)
@@ -75,7 +74,7 @@ def plot_loss_landscape(
     )
     if sample_count <= 0:
         raise ValueError("dataset is empty, cannot compute loss landscape")
-    batches = tuple(analysis_batches(context.dataset, sample_count, batch_size))
+    batches = tuple(analysis_batches(context.dataset, sample_count, batch_size, context.batch_encoder))
     coordinates = np.linspace(-radius, radius, resolution, dtype=np.float64)
     center_index = resolution // 2
     evaluated_points = len(layers) * (resolution * resolution - 1) + 1
@@ -146,10 +145,11 @@ def plot_loss_landscape(
         "total_seconds": perf_counter() - started,
         "prefix_cache": True,
         "batch_schedule": "one device transfer per batch per layer; GPU grid accumulation",
-        "checkpoint": str(getattr(context, "checkpoint_path", "")),
-        "source": str(getattr(context, "source_path", "")),
+        "checkpoint": str(context.checkpoint_path),
+        "scenario_id": context.scenarios[0].id,
         "method": "per-layer filter-normalized orthogonal parameter directions",
         "loss": "mean cross entropy",
+        "loss_target": "fixed model-selected rollout actions",
         "precision": context.precision,
         "loss_accumulation_dtype": "float64",
         # 前向精度由 autocast 配置决定，混合参数模型不能用首个参数代表整体精度。
@@ -171,11 +171,10 @@ def plot_loss_landscape(
     return [surface_path, contour_path, values_path, metadata_path]
 
 
-def _validate_options(
+def validate_loss_landscape_options(
     *,
     resolution: int,
     radius: float,
-    max_samples: int,
     batch_size: int,
 ) -> None:
     if resolution < 3 or resolution % 2 == 0:
@@ -479,7 +478,7 @@ def _plot_surface_grid(
         )
         ax.set_xlabel("direction x")
         ax.set_ylabel("direction y")
-        ax.set_zlabel("cross entropy")
+        ax.set_zlabel("rollout action cross entropy")
         ax.view_init(elev=28, azim=-58)
     hide_empty_tiles(axes, layer_count)
     scalar_map = ScalarMappable(norm=Normalize(0.0, 1.0), cmap=color_map)
@@ -495,7 +494,7 @@ def _plot_surface_grid(
     )
     fig.suptitle(
         "Per-layer Loss Landscape — Filter-normalized Orthogonal Directions\n"
-        "color normalized independently per layer; z axis shows absolute cross entropy",
+        "Colors normalize per layer. Height shows cross entropy against fixed rollout actions.",
         fontsize=SUPTITLE_FONTSIZE,
     )
     save_figure(fig, path, dpi=LOSS_LANDSCAPE_DPI)
@@ -559,7 +558,7 @@ def _plot_contour_grid(
     )
     fig.suptitle(
         "Per-layer Loss Landscape — Contours\n"
-        "color normalized independently per layer; titles show absolute cross entropy",
+        "Colors normalize per layer. Titles show cross entropy against fixed rollout actions.",
         fontsize=SUPTITLE_FONTSIZE,
     )
     save_figure(fig, path, dpi=LOSS_LANDSCAPE_DPI)
