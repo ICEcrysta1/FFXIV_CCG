@@ -199,7 +199,6 @@ class CausalInputEncoder(nn.Module):
         }
 
     def _embed_scene(self, vectors, types):
-        # 所有场景都先投影，再用张量索引选择，保留导出图中动态的场景类型。
         projected = torch.stack([projection(vectors) for projection in self.scene_proj], dim=-2)
         index = types[..., None, None].expand(*types.shape, 1, self.config.d_model)
         return projected.gather(-2, index).squeeze(-2)
@@ -230,49 +229,26 @@ class CausalInputEncoder(nn.Module):
             )
 
     def _validate_batch(self, batch: dict[str, torch.Tensor]) -> None:
-        expected = self.data_spec
-        scene_length = batch["scene_vectors"].shape[1]
-        history_length = batch["history_skill_ids"].shape[1]
-        dead = batch.get("history_dead_positions")
-        dead_length = dead.shape[1] if isinstance(dead, torch.Tensor) and dead.ndim == 2 else None
-        dimensions = tensor_dimensions(expected, batch=batch["scene_vectors"].shape[0], scene=scene_length, history=history_length, dead=dead_length)
+        scene = batch.get("scene_vectors")
+        history = batch.get("history_skill_ids")
+        deaths = batch.get("history_dead_positions")
+        scene_shape = scene.shape if isinstance(scene, torch.Tensor) and scene.ndim == 3 else (None, None)
+        if scene_shape[0] == 0:
+            raise ValueError("model batch must contain at least one sample")
+        dimensions = tensor_dimensions(
+            self.data_spec, batch=scene_shape[0], scene=scene_shape[1],
+            history=history.shape[1] if isinstance(history, torch.Tensor) and history.ndim == 2 else None,
+            dead=deaths.shape[1] if isinstance(deaths, torch.Tensor) and deaths.ndim == 2 else None,
+        )
         for field in MODEL_INPUT_FIELDS:
             if field.name not in batch:
                 raise ValueError(f"missing model input: {field.name}")
             # 数值入口固定为 FP32，禁止在投影之前提前量化。
             validate_tensor(field, batch[field.name], dimensions)
-        if (batch["scene_mask"].device.type == "cpu"
-                and not torch.onnx.is_in_onnx_export() and not torch.compiler.is_compiling()):
-            dead_mask = batch["history_dead_mask"]
-            dead_positions = batch["history_dead_positions"]
-            history_counts = batch["history_mask"].sum(dim=1)
-            if bool((dead_mask & ((dead_positions < 0) | (dead_positions > history_counts[:, None]))).any()):
-                raise ValueError("history dead positions must reference a visible action boundary")
-            # 忽略补齐位置，只检查有效标记的稳定顺序。
-            previous = dead_positions.masked_fill(~dead_mask, 0).cummax(dim=1).values
-            if bool((dead_mask & (dead_positions < previous)).any()):
-                raise ValueError("history dead positions must be nondecreasing")
-            token_counts = batch["scene_mask"].sum(dim=1) + 2 * history_counts + dead_mask.sum(dim=1) + 1
-            if bool((token_counts > self.config.context_capacity).any()):
-                raise ValueError("context token count exceeds model.context_capacity")
         if "action_legal_mask" in batch and batch["action_legal_mask"].shape != (
-            batch.get("decision_rows", batch["scene_vectors"]).shape[0], expected.num_actions,
+            batch.get("decision_rows", batch["scene_vectors"]).shape[0], self.data_spec.num_actions,
         ):
             raise ValueError("action legal mask does not match the data spec")
-
-
-def build_role_ids(
-    *, scene_mask: torch.Tensor, history_mask: torch.Tensor, prefix_width: int,
-    history_dead_positions: torch.Tensor | None = None, history_dead_mask: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """按真实 token 位置生成角色；死亡不改变普通状态/技能的配对。"""
-    if history_dead_positions is None:
-        history_dead_positions = torch.empty((scene_mask.shape[0], 0), dtype=torch.long, device=scene_mask.device)
-    if history_dead_mask is None:
-        history_dead_mask = torch.zeros_like(history_dead_positions, dtype=torch.bool)
-    valid, positions = source_layout(scene_mask, history_mask, history_dead_positions, history_dead_mask)
-    return _pack_role_ids(positions, valid, prefix_width, scene_mask, history_mask, history_dead_mask)
-
 
 def _pack_role_ids(positions, valid, prefix_width, scene_mask, history_mask, dead_mask):
     action_roles = torch.stack((torch.full_like(history_mask, ROLE_STATE, dtype=torch.long),

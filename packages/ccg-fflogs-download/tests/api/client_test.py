@@ -210,6 +210,14 @@ def test_get_encounter_rankings_normalizes_integer_strings(monkeypatch):
     assert "page: 2" in queries[0]
 
 
+def test_get_encounter_rankings_rejects_unknown_encounter(monkeypatch):
+    client = FFLogsV2Client("client-id", "client-secret")
+    monkeypatch.setattr(client, "query", lambda _gql: {"worldData": {"encounter": None}})
+
+    with pytest.raises(ValueError, match="副本不存在: 1079"):
+        client.get_encounter_rankings(1079)
+
+
 def test_get_encounter_rankings_keeps_valid_filters(monkeypatch):
     client = FFLogsV2Client("client-id", "client-secret")
     queries = []

@@ -1,0 +1,31 @@
+version: 1
+categories:
+  - id: dummy
+    folder: dummy
+    description: 八分钟单目标木桩，检验持续循环。
+    weight: 10
+  - id: movement
+    folder: movement
+    description: 每场十段不等长、间隔不均的强制移动，检验读条与瞬发资源的安排。
+    weight: 10
+  - id: untargetable
+    folder: untargetable
+    description: 每场十段长短不一的不可选中窗口，检验停手前后的资源安排。
+    weight: 10
+  - id: burst_fixed
+    folder: burst_fixed
+    description: 团辅固定每 120 秒开启，检验准时爆发。
+    weight: 10
+  - id: burst_delayed
+    folder: burst_delayed
+    description: 团辅出现不同程度的延迟，任意两次团辅至少间隔 120 秒。
+    weight: 20
+  - id: mixed
+    folder: mixed
+    description: 参考 FRU 和 Dancing Mad 的阶段节奏各设计六场，混合移动、停手、目标切换和团辅。
+    weight: 30
+  - id: opening_recovery
+    folder: opening_recovery
+    job_tag: black_mage
+    description: 给黑魔六种异常起手，观察魔泉状态和星极魂不同情况下如何恢复循环。
+    weight: 10

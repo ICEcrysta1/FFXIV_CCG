@@ -14,6 +14,7 @@ from ccg_contracts.game import decision_timing
 
 from .types import (
     ActionSubmissionResult,
+    DecisionObservation,
     ExternalEventResult,
     ObservationResult,
     PolicyDecisionResult,
@@ -268,6 +269,9 @@ class InProcessBackend:
         """完整保留历史时，只返回游标后的新增行。首次传 0，之后传上次的 history_cursor。"""
         receipt = self._require_session().observe_vector_delta_at(float(timestamp), after_sequence)
         return _decode_observation("vector", receipt)
+
+    def observe_decision_at(self, timestamp: float) -> DecisionObservation:
+        return DecisionObservation(*self._require_session().observe_decision_at(float(timestamp)))
 
     def replay_policy_sequence_packet(
         self,

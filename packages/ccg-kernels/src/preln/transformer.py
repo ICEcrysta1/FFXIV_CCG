@@ -177,7 +177,6 @@ class TraceableTransformerEncoderLayer(nn.TransformerEncoderLayer):
                     self.training
                     and torch.is_grad_enabled()
                     and not self._skip_activation_checkpoint
-                    and not torch.onnx.is_in_onnx_export()
                 )
                 if training and x.is_cuda:
                     hidden = project_gate(

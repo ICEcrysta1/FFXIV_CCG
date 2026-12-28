@@ -1,0 +1,50 @@
+{
+  "duration_seconds": 480.0,
+  "scene_context": {
+    "targetable_window_context": {
+      "feature_keys": [
+        "start_offset_seconds", "end_offset_seconds", "duration_seconds", "targetable",
+        "segment_kind.combat", "segment_kind.downtime", "segment_kind.combat_final"
+      ],
+      "tokens": [
+        [0.0, 18.0, 18.0, 1.0, 1.0, 0.0, 0.0],
+        [18.0, 32.5, 14.5, 0.0, 0.0, 1.0, 0.0],
+        [32.5, 93.5, 61.0, 1.0, 1.0, 0.0, 0.0],
+        [93.5, 119.5, 26.0, 0.0, 0.0, 1.0, 0.0],
+        [119.5, 149.0, 29.5, 1.0, 1.0, 0.0, 0.0],
+        [149.0, 172.5, 23.5, 0.0, 0.0, 1.0, 0.0],
+        [172.5, 296.0, 123.5, 1.0, 1.0, 0.0, 0.0],
+        [296.0, 336.0, 40.0, 0.0, 0.0, 1.0, 0.0],
+        [336.0, 480.0, 144.0, 1.0, 0.0, 0.0, 1.0]
+      ]
+    },
+    "forced_movement_context": {
+      "feature_keys": ["start_offset_seconds", "end_offset_seconds", "duration_seconds"],
+      "tokens": [
+        [7.0, 13.0, 6.0],
+        [40.0, 49.5, 9.5],
+        [122.0, 130.0, 8.0],
+        [183.0, 194.0, 11.0],
+        [221.0, 226.0, 5.0],
+        [349.0, 363.5, 14.5]
+      ]
+    },
+    "raid_buff_window_context": {
+      "feature_keys": ["start_offset_seconds", "end_offset_seconds", "duration_seconds", "source.amplifier"],
+      "tokens": [
+        [40.0, 60.0, 20.0, 1.0],
+        [177.0, 197.0, 20.0, 1.0],
+        [338.0, 358.0, 20.0, 1.0],
+        [459.0, 479.0, 20.0, 1.0]
+      ]
+    },
+    "target_count_window_context": {
+      "feature_keys": ["start_offset_seconds", "end_offset_seconds", "duration_seconds", "target_count"],
+      "tokens": [
+        [266.0, 281.5, 15.5, 2.0],
+        [342.0, 348.5, 6.5, 2.0],
+        [352.0, 361.0, 9.0, 2.0]
+      ]
+    }
+  }
+}

@@ -1,4 +1,4 @@
-"""跨 BC 与 GRPO 训练流程共用的 TensorBoard 写入工具。"""
+"""写入行为克隆训练的 TensorBoard 事件。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ def create_tensorboard_writer(
     config: TensorBoardConfig,
     output_dir: Path,
     *,
-    run_name: str,
     model_variant: str | None = None,
 ):
     """为一次训练创建独立事件目录；禁用时不导入 TensorBoard。"""
@@ -37,8 +36,7 @@ def create_tensorboard_writer(
         ) from exc
 
     root.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
-    base_name = f"{run_name}-{timestamp}"
+    base_name = datetime.now().astimezone().strftime("bc-%Y%m%d-%H%M%S-%f")
     log_dir = root / base_name
     suffix = 1
     while log_dir.exists():
@@ -66,16 +64,8 @@ def write_scalar_metrics(
     if writer is None:
         return
     for name, value in metrics.items():
-        try:
-            if hasattr(value, "detach"):
-                value = value.detach()
-            if hasattr(value, "item"):
-                value = value.item()
-            scalar = float(value)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if math.isfinite(scalar):
-            writer.add_scalar(tensorboard_tag(f"{prefix}/{name}"), scalar, global_step)
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            writer.add_scalar(tensorboard_tag(f"{prefix}/{name}"), value, global_step)
 
 
 def close_tensorboard_writer(writer) -> None:

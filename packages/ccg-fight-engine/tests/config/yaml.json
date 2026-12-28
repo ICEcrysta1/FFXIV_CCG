@@ -330,13 +330,13 @@
     {
       "name": "alias",
       "path": "config/default.yaml",
-      "search": "max_mp: 10000",
-      "replacement": "max_mp: *probe_amount",
-      "prefix": "probe_amount: &probe_amount 42\n",
+      "search": "    black_mage: config/skills/black_mage.yaml",
+      "replacement": "    alias_source: &job_config config/skills/black_mage.yaml\n    black_mage: *job_config",
+      "prefix": "",
       "suffix": "",
       "result": {
         "accepted": true,
-        "max_mp": 42,
+        "max_mp": 10000,
         "base_gcd": 2.5,
         "potion_enabled": true
       }
@@ -349,10 +349,18 @@
       "prefix": "",
       "suffix": "\n---\nignored: yes\n",
       "result": {
-        "accepted": true,
-        "max_mp": 10000,
-        "base_gcd": 2.5,
-        "potion_enabled": true
+        "accepted": false
+      }
+    },
+    {
+      "name": "unknown_skill_field",
+      "path": "config/system.yaml",
+      "search": "    behavior: grant_status",
+      "replacement": "    behavior: grant_status\n    legacy_value: 3",
+      "prefix": "",
+      "suffix": "",
+      "result": {
+        "accepted": false
       }
     },
     {

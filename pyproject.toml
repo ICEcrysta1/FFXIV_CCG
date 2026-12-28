@@ -3,6 +3,7 @@ name = "ffxiv-ccg"
 version = "0.2.0"
 requires-python = ">=3.12"
 dependencies = [
+    "ccg-benchmark",
     "ccg-cli",
     "ccg-config",
     "ccg-contracts",
@@ -12,8 +13,7 @@ dependencies = [
     "ccg-kernels",
     "ccg-models",
     "ccg-models-analysis",
-    "ccg-models-export",
-    "ccg-models-replay",
+    "ccg-models-inference",
     "ccg-runtime",
     "ccg-tensorboard",
     "ccg-training",
@@ -23,17 +23,13 @@ dependencies = [
 
 [dependency-groups]
 dev = ["ccg-fixtures", "pytest>=8.0", "ruff"]
-onnx = ["jsonschema==4.23.0", "onnx==1.22.0", "onnxscript==0.7.1"]
-onnx-cpu = [{ include-group = "onnx" }, "onnxruntime==1.27.0"]
-onnx-gpu = [{ include-group = "onnx" }, "onnxruntime-gpu==1.27.0"]
 
 [tool.uv]
 environments = ["sys_platform == 'linux'"]
-default-groups = ["dev", "onnx-gpu"]
-conflicts = [[{ group = "onnx-cpu" }, { group = "onnx-gpu" }]]
 
 [tool.uv.workspace]
 members = [
+    "packages/ccg-benchmark",
     "packages/ccg-cli",
     "packages/ccg-config",
     "packages/ccg-contracts",
@@ -44,14 +40,14 @@ members = [
     "packages/ccg-kernels",
     "packages/ccg-models",
     "packages/ccg-models-analysis",
-    "packages/ccg-models-export",
-    "packages/ccg-models-replay",
+    "packages/ccg-models-inference",
     "packages/ccg-runtime",
     "packages/ccg-tensorboard",
     "packages/ccg-training",
 ]
 
 [tool.uv.sources]
+ccg-benchmark = { workspace = true }
 ccg-cli = { workspace = true }
 ccg-config = { workspace = true }
 ccg-contracts = { workspace = true }
@@ -62,8 +58,7 @@ ccg-fixtures = { workspace = true }
 ccg-kernels = { workspace = true }
 ccg-models = { workspace = true }
 ccg-models-analysis = { workspace = true }
-ccg-models-export = { workspace = true }
-ccg-models-replay = { workspace = true }
+ccg-models-inference = { workspace = true }
 ccg-runtime = { workspace = true }
 ccg-tensorboard = { workspace = true }
 ccg-training = { workspace = true }

@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from ccg_config.versions import NORMALIZER_CONTRACT_VERSION, require_version
+from ccg_config.yaml import reject_unknown_keys
 from ccg_contracts import game
 from ccg_contracts.precision import FP32_MAX, FP32_MIN_NORMAL
 from ccg_data.encoding.normalization import (
@@ -145,9 +146,7 @@ class Normalizer:
                 "normalizer contract config is missing: "
                 + ", ".join(missing_config_keys)
             )
-        extra = config_payload.keys() - set(required_config_keys)
-        if extra:
-            raise ValueError("normalizer contract config has removed or unknown fields: " + ", ".join(sorted(extra)))
+        reject_unknown_keys(config_payload, required_config_keys, section="normalizer contract config")
         normalizer_config = NormalizerConfig(**config_payload)
         normalizer = cls(config=normalizer_config)
         normalizer.register_resource_limits(

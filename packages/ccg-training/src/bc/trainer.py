@@ -5,9 +5,18 @@ from __future__ import annotations
 import logging
 import math
 import random
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 
+from ccg_benchmark.evaluation import (
+    BenchmarkResult,
+    benchmark_fingerprint,
+    evaluate,
+    resolve_benchmark_batch_size,
+)
+from ccg_benchmark.suite import load_suite
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.game import resolve_registered_job_tags
 from ccg_contracts.training import MTPConfig, RunConfig
@@ -20,6 +29,7 @@ from ccg_kernels.pytorch.precision import load_tensor_dtypes, model_dtype
 from ccg_models.input_contract import ModelInputContract
 from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
+from ccg_models_inference.policy import PolicyInference
 from ccg_tensorboard.monitor import TensorBoardMonitor
 from ccg_tensorboard.writer import (
     close_tensorboard_writer,
@@ -31,18 +41,16 @@ from ..diagnostics import RuntimeDebugRecorder
 from ..optimizer import build_optimizer
 from .checkpoint import (
     _TRAINING_SUPERVISION,
-    _best_metric_key,
-    _epoch_checkpoint_name,
+    _benchmark_score,
     _load_resume_checkpoint,
-    _restore_best_state,
+    _restore_best_benchmark,
     _restore_rng_state,
     _save_checkpoint,
-    _top1_val_pps_average,
     _validate_resume_checkpoint,
 )
-from .dataloaders import build_dataloaders
-from .epochs import train_epoch, validate
-from .progress import format_metrics
+from .dataloaders import build_dataloader
+from .epochs import train_epoch
+from .progress import BenchmarkProgress
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +58,7 @@ logger = logging.getLogger(__name__)
 def run_training(
     config: RunConfig,
     *,
-    raw_paths: list[Path],
-    validation_paths: list[Path],
+    raw_paths: list[Path] | None = None,
     output_dir: Path | None = None,
     max_epochs: int | None = None,
     batch_size: int | None = None,
@@ -69,6 +76,8 @@ def run_training(
         config = replace(config, batch_size=batch_size)
     if learning_rate is not None:
         config = replace(config, learning_rate=learning_rate)
+    if config.max_epochs < 1:
+        raise ValueError("training.max_epochs must be >= 1")
 
     resume_checkpoint = _load_resume_checkpoint(resume_path) if resume_path is not None else None
 
@@ -76,21 +85,17 @@ def run_training(
     if device_name == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA is required by TRAINING_DEVICE=cuda, but torch.cuda.is_available() is false")
     device = torch.device(device_name)
-    if not raw_paths:
+    if raw_paths == []:
         raise FileNotFoundError("no prepared raw JSON files supplied for training")
     model_variant = config.model_variant
     if not isinstance(model_variant, str) or not model_variant.strip():
         raise ValueError("training model_variant must be configured before initialization")
     if model_variant != model_variant.strip():
         config = replace(config, model_variant=model_variant.strip())
-    if not validation_paths:
-        raise FileNotFoundError("no prepared VAL compiled caches supplied for validation")
-
     precision = load_tensor_dtypes()
-    train_loader, val_loader, train_dataset, val_dataset = build_dataloaders(
+    train_loader, train_dataset = build_dataloader(
         raw_paths,
         config,
-        validation_paths=validation_paths,
         int_dtype=precision.int_dtype,
         float_dtype=precision.float_dtype,
     )
@@ -134,6 +139,25 @@ def run_training(
     # 输入投影与 HC 保留 FP32；主干与输出头沿用既有参数和梯度精度。
     parameter_dtype = model_dtype(config.parameter_precision)
     set_parameter_dtype(model, parameter_dtype)
+    suite = load_suite()
+    benchmark_batch_size = resolve_benchmark_batch_size()
+    policy = PolicyInference.from_model(
+        model, data_spec=data_spec, input_contract=input_contract, precision=config.precision,
+    )
+    suite_fingerprint = benchmark_fingerprint(
+        suite, device=policy.input_device.type, precision=policy.precision, batch_size=benchmark_batch_size,
+    )
+
+    def score_benchmark(*, on_progress: Callable[[int, int], None] | None = None) -> BenchmarkResult:
+        was_training = model.training
+        model.eval()
+        try:
+            result = evaluate(policy, suite, batch_size=benchmark_batch_size, on_progress=on_progress)
+        finally:
+            model.train(was_training)
+        _benchmark_score(result.ppcd)
+        return result
+
     if resume_checkpoint is not None:
         model.load_state_dict(resume_checkpoint["model_state_dict"])
     if config.mtp.enabled:
@@ -193,12 +217,9 @@ def run_training(
         optimizer.load_state_dict(resume_checkpoint["optimizer_state_dict"])
         for group in optimizer.param_groups:
             group["weight_decay"] = config.weight_decay
-            if learning_rate is None:
-                group.setdefault("initial_lr", group["lr"])
-            else:
+            if learning_rate is not None:
                 group["initial_lr"] = config.learning_rate
-        schedule = resume_checkpoint.get("scheduler_state_dict") or {}
-        global_step = int(schedule.get("last_epoch", resume_epoch * steps_per_epoch))
+        global_step = resume_checkpoint["scheduler_state_dict"]["last_epoch"]
 
     # 延长训练或换数据后，续训首步就要用新终点计算学习率，旧计划可能已衰减到零。
     total_steps = global_step + steps_per_epoch * (config.max_epochs - resume_epoch)
@@ -218,26 +239,34 @@ def run_training(
     tensorboard_writer = create_tensorboard_writer(
         config.tensorboard,
         tensorboard_output_dir,
-        run_name="bc",
         model_variant=config.model_variant,
     )
-    tensorboard_monitor = None
-    last_train_metrics: dict[str, float] = {}
-    last_val_metrics: dict[str, float] = {}
     try:
         if tensorboard_writer is not None:
             logger.info("TensorBoard events: %s", tensorboard_writer.log_dir)
-        best_key: tuple[float, float, float, float] | None = None
-        best_val_metrics: dict[str, float] = {}
+        best_benchmark_ppcd: float | None = None
         start_epoch = resume_epoch + 1
         if resume_checkpoint is not None:
             sampler = getattr(train_loader, "batch_sampler", None)
             if isinstance(sampler, WindowBatchSampler):
                 sampler.set_epoch(resume_epoch)
-            best_key, best_val_metrics = _restore_best_state(
-                resume_checkpoint, Path(resume_path), pps_enabled=config.pps.enabled,
-            )
             _restore_rng_state(resume_checkpoint)
+
+            def score_previous_best(checkpoint: Mapping[str, object]) -> float:
+                # 策略权重已在续训校验中与当前模型对齐，MTP 权重单独保存。
+                strict = not config.mtp.enabled
+                try:
+                    model.load_state_dict(checkpoint["model_state_dict"], strict=strict)
+                    return score_benchmark().ppcd
+                finally:
+                    model.load_state_dict(resume_checkpoint["model_state_dict"], strict=strict)
+
+            best_benchmark_ppcd = _restore_best_benchmark(
+                resume_checkpoint, resume_path, config.output_dir / "best.pt",
+                suite_fingerprint=suite_fingerprint,
+                evaluate_resume=lambda: score_benchmark().ppcd, evaluate_best=score_previous_best,
+            )
+            logger.info("续训 Benchmark 综合 PPCD 基线 %.2f", best_benchmark_ppcd)
             logger.info(
                 "从 checkpoint=%s 的第 %d 轮继续训练，下一轮为 %d",
                 resume_path,
@@ -255,6 +284,7 @@ def run_training(
                 model=model,
                 vocab=vocab,
                 initial_step=global_step,
+                benchmark_categories=tuple(category.id for category in suite.categories_for_job(data_spec.job_tag)),
                 metadata={
                     "training": asdict(config),
                     "training_supervision": _TRAINING_SUPERVISION,
@@ -265,25 +295,11 @@ def run_training(
             if tensorboard_writer is not None
             else None
         )
+        mtp_schedule = (
+            partial(_mtp_weight, warmup_steps=config.warmup_steps, total_steps=total_steps, mtp=config.mtp)
+            if config.mtp.enabled else None
+        )
         for epoch in range(start_epoch, config.max_epochs + 1):
-            train_epoch_kwargs = {
-                "value_preference": config.value_preference,
-                "runtime_debug": debug_recorder,
-                "epoch": epoch,
-                "max_epochs": config.max_epochs,
-                "context_encoder": context_encoder,
-            }
-            if config.mtp.enabled:
-                train_epoch_kwargs["mtp_schedule"] = lambda step: _mtp_weight(
-                    step, config.warmup_steps, total_steps, config.mtp,
-                )
-            if tensorboard_writer is not None:
-                train_epoch_kwargs.update(
-                    tensorboard_writer=tensorboard_writer,
-                    tensorboard_monitor=tensorboard_monitor,
-                    tensorboard_log_every_steps=config.tensorboard.log_every_steps,
-                    global_step_offset=global_step,
-                )
             train_metrics = train_epoch(
                 model,
                 train_loader,
@@ -291,73 +307,33 @@ def run_training(
                 scheduler,
                 device,
                 config.precision,
-                **train_epoch_kwargs,
+                value_preference=config.value_preference,
+                mtp_schedule=mtp_schedule,
+                runtime_debug=debug_recorder,
+                epoch=epoch,
+                max_epochs=config.max_epochs,
+                tensorboard_writer=tensorboard_writer,
+                tensorboard_monitor=tensorboard_monitor,
+                tensorboard_log_every_steps=config.tensorboard.log_every_steps,
+                global_step_offset=global_step,
+                context_encoder=context_encoder,
             )
             global_step = scheduler.last_epoch
             last_train_metrics = train_metrics
-            validation_kwargs = {
-                "value_preference": config.value_preference,
-                "epoch": epoch,
-                "max_epochs": config.max_epochs,
-                "context_encoder": context_encoder,
-            }
-            if tensorboard_monitor is not None:
-                validation_kwargs.update(
-                    tensorboard_monitor=tensorboard_monitor,
-                    global_step=global_step,
-                )
-            val_metrics = validate(
-                model,
-                val_loader,
-                device,
-                config.precision,
-                **validation_kwargs,
-            )
-            last_val_metrics = val_metrics
-            if config.pps.enabled:
-                from ccg_models_replay.pps import evaluate_training_metrics
-
-                val_metrics.update(evaluate_training_metrics(
-                    model=model, dataset=val_dataset, data_spec=data_spec,
-                    vocab=vocab, config=config, device=device,
-                ))
-                val_metrics["top1_val_pps_average"] = _top1_val_pps_average(
-                    val_metrics["top1_accuracy"],
-                    val_metrics["val_pps_normalized"],
-                )
-            if tensorboard_writer is not None:
-                epoch_step = global_step
-                write_scalar_metrics(
-                    tensorboard_writer,
-                    train_metrics,
-                    prefix="train/epoch",
-                    global_step=epoch_step,
-                )
-                write_scalar_metrics(
-                    tensorboard_writer,
-                    val_metrics,
-                    prefix="validation",
-                    global_step=epoch_step,
-                )
-                write_scalar_metrics(
-                    tensorboard_writer, {"index": epoch}, prefix="epoch", global_step=epoch_step,
-                )
-                tensorboard_monitor.log_epoch(global_step=epoch_step)
-            if config.pps.enabled:
-                logger.info(
-                    "\n%s",
-                    format_metrics(val_metrics, epoch=f"{epoch}/{config.max_epochs}"),
-                )
-
-            current_key = _best_metric_key(val_metrics, pps_enabled=config.pps.enabled)
-            is_best = best_key is None or current_key > best_key
-            if is_best:
-                best_key = current_key
-                best_val_metrics = dict(val_metrics)
-
-            checkpoint_names = [_epoch_checkpoint_name(epoch, val_metrics)]
-            if is_best:
-                checkpoint_names.append("best.pt")
+            with BenchmarkProgress(epoch=epoch, max_epochs=config.max_epochs) as progress:
+                benchmark = score_benchmark(on_progress=progress.update)
+                progress.finish(benchmark.ppcd)
+            benchmark_ppcd = benchmark.ppcd
+            improves_best = best_benchmark_ppcd is None or benchmark_ppcd > best_benchmark_ppcd
+            if improves_best:
+                best_benchmark_ppcd = benchmark_ppcd
+            epoch_name = f"epoch_{epoch:03d}_ppcd_{benchmark_ppcd:.2f}.pt"
+            best_names = ("best.pt",) if improves_best else ()
+            if epoch == config.max_epochs:
+                # 末轮编号发布后不能继续优化，因此先保存 final 和更新后的 best。
+                checkpoint_names = ("final.pt", *best_names, epoch_name)
+            else:
+                checkpoint_names = (epoch_name, *best_names)
             for checkpoint_name in checkpoint_names:
                 _save_checkpoint(
                     config.output_dir / checkpoint_name,
@@ -366,44 +342,46 @@ def run_training(
                     epoch,
                     config,
                     data_spec,
-                    val_metrics,
+                    train_metrics,
                     input_contract=input_contract,
                     scheduler=scheduler,
-                    best_val_metrics=best_val_metrics,
+                    benchmark_ppcd=benchmark_ppcd,
+                    benchmark_suite_fingerprint=suite_fingerprint,
                 )
-
-        _save_checkpoint(
-            config.output_dir / "final.pt",
-            model,
-            optimizer,
-            config.max_epochs,
-            config,
-            data_spec,
-            last_val_metrics,
-            input_contract=input_contract,
-            scheduler=scheduler,
-            best_val_metrics=best_val_metrics,
-        )
-        return {
-            "data_spec": data_spec,
-            "best_val_score": None if best_key is None else best_key[0],
-            "best_val_top1_accuracy": best_val_metrics.get("top1_accuracy", 0.0),
-            "best_val_pps": best_val_metrics.get("val_pps", 0.0),
-            "last_val_metrics": last_val_metrics,
-            "output_dir": config.output_dir,
-        }
-    finally:
-        try:
             if tensorboard_monitor is not None:
-                tensorboard_monitor.finish(
-                    {
-                        **{f"train/epoch/{key}": value for key, value in last_train_metrics.items()},
-                        **{f"validation/{key}": value for key, value in last_val_metrics.items()},
-                    },
-                    global_step=scheduler.last_epoch,
+                write_scalar_metrics(
+                    tensorboard_writer, train_metrics, prefix="train/epoch", global_step=global_step,
                 )
-        finally:
+                write_scalar_metrics(
+                    tensorboard_writer, {"index": epoch}, prefix="epoch", global_step=global_step,
+                )
+                tensorboard_monitor.log_benchmark(
+                    ppcd=benchmark_ppcd,
+                    best_ppcd=best_benchmark_ppcd,
+                    category_ppcd={category.id: category.ppcd for category in benchmark.categories},
+                    global_step=global_step,
+                )
+                tensorboard_monitor.log_epoch(global_step=global_step)
+
+        if tensorboard_monitor is not None:
+            tensorboard_monitor.finish(
+                {f"train/epoch/{key}": value for key, value in last_train_metrics.items()}
+                | {"benchmark/ppcd": benchmark_ppcd},
+                global_step=global_step,
+            )
+    except BaseException as training_error:
+        try:
             close_tensorboard_writer(tensorboard_writer)
+        except Exception as close_error:  # noqa: BLE001 -- 清理异常不能替换训练失败。
+            training_error.add_note(f"关闭 TensorBoard 事件写入器时出错：{close_error}")
+        raise
+    close_tensorboard_writer(tensorboard_writer)
+    return {
+        "data_spec": data_spec,
+        "best_benchmark_ppcd": best_benchmark_ppcd,
+        "last_train_metrics": last_train_metrics,
+        "output_dir": config.output_dir,
+    }
 
 
 def _seed_everything(seed: int) -> None:

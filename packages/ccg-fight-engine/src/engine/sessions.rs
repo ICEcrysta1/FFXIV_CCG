@@ -46,6 +46,14 @@ pub struct SessionStatistics {
     pub pending_settlement_count: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecisionState {
+    pub gcd_remaining_seconds: f64,
+    pub cast_remaining_seconds: f64,
+    pub weave_window_seconds: f64,
+    pub total_potency: f64,
+}
+
 struct EngineState {
     next_id: u64,
     closed: bool,
@@ -293,10 +301,25 @@ impl SimulationSession {
             if format == "vector" {
                 runtime.policy.build_vector_context(&runtime.simulator)
             } else {
-                runtime
-                    .formatter
-                    .format(&runtime.simulator.get_state(), format)
+                runtime.formatter.format(runtime.simulator.state(), format)
             }
+        })
+    }
+
+    pub fn observe_decision_at(
+        &self,
+        timestamp: f64,
+    ) -> Result<SessionResult<DecisionState>, String> {
+        self.execute(|runtime| {
+            runtime.simulator.advance_clock_to(timestamp)?;
+            let state = runtime.simulator.state();
+            let now = state.time();
+            Ok(DecisionState {
+                gcd_remaining_seconds: state.window.gcd_remaining(now),
+                cast_remaining_seconds: state.window.cast_remaining(now),
+                weave_window_seconds: state.window.weave_window_remaining(now),
+                total_potency: state.cumulative_potency + state.cumulative_dot_potency,
+            })
         })
     }
 

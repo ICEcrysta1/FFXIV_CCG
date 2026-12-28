@@ -27,7 +27,7 @@ def plot_history_embeddings(
     embedding_rows: dict[str, list[np.ndarray]] = {"skill": [], "state": []}
     skill_id_rows: list[np.ndarray] = []
     with torch.no_grad():
-        for raw in analysis_batches(context.dataset, len(context.dataset), batch_size):
+        for raw in analysis_batches(context.dataset, batch_size, context.batch_encoder):
             batch = context.encode_batch(raw)
             with context.autocast():
                 encoded = context.model.input_encoder(batch)

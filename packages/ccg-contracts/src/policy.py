@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from ccg_config.project import (
@@ -18,25 +18,31 @@ from ccg_config.project import (
     resolve_project_model_variant,
     resolve_project_path,
 )
-from ccg_config.yaml import read_yaml
-from ccg_contracts.precision import FP32_MAX, FP32_MIN_NORMAL, normalize_model_precision
+from ccg_config.yaml import read_yaml, reject_unknown_keys
+from ccg_contracts.precision import (
+    FP32_MAX,
+    FP32_MIN_NORMAL,
+    PRECISION_FLOAT32,
+    normalize_model_precision,
+)
 
 POLICY_MODEL_ROOT = PROJECT_ROOT / "config" / "models"
 POLICY_MODEL_CHECKPOINT_ENV = "TRAINING_MODEL_CHECKPOINT"
 POLICY_DEVICE_ENV = "TRAINING_DEVICE"
 POLICY_CACHE_ROOT_ENV = "TRAINING_CACHE_ROOT"
+DEFAULT_CACHE_SHARD_SIZE = 512
+DEFAULT_CACHE_MAX_SHARDS = 8
 
 # Transformer 主干 FFN 的激活选项；独立输入编码只使用线性投影与归一化。
 TRANSFORMER_ACTIVATIONS = ("gelu", "relu", "swiglu")
 HYPER_CONNECTION_CONFIG_FIELDS = ("hc_mult", "hc_sinkhorn_iters", "hc_eps")
 
-
-_DATA_DERIVED_KEYS = {
-    "num_actions",
-    "state_dim",
-    "scene_dim",
-    "skill_feat_dim",
-    "num_scene_types",
+_POLICY_FIELDS = {"raw_data_dir", "output_dir", "precision", "model", "training", "optimizers"}
+_TRAINING_FIELDS = {
+    "activation_checkpoint_attention", "activation_checkpoint_attention_block", "activation_checkpoint_ffn",
+    "batch_size", "compiled_cache_max_shards", "compiled_cache_shard_size", "fp32_gradients",
+    "history_truncation", "max_epochs", "max_files", "mtp", "num_workers", "persistent_workers",
+    "pin_memory", "prefetch_factor", "repetition", "runtime_debug", "seed", "tensorboard", "value_preference",
 }
 
 
@@ -138,12 +144,9 @@ class ModelConfig:
         """权重和部署包必须保存影响前向结果的字段，不能用本地默认值补齐。"""
         if not isinstance(raw, Mapping):
             raise TypeError("checkpoint missing model_config")
-        missing = [key for key in HYPER_CONNECTION_CONFIG_FIELDS if key not in raw]
+        missing = cls.__dataclass_fields__.keys() - raw.keys()
         if missing:
-            raise ValueError("model_config missing hyper-connection fields: " + ", ".join(missing))
-        for key in ("context_capacity", "history_reset_keep", "qk_norm_scale", "logit_softcap", "swiglu_limit"):
-            if key not in raw:
-                raise ValueError(f"missing model.{key} in saved model_config")
+            raise ValueError("missing saved model_config fields: " + ", ".join(sorted(missing)))
         if isinstance(raw["hc_eps"], bool) or not isinstance(raw["hc_eps"], (int, float)):
             raise ValueError("model_config.hc_eps must be a finite positive number")  # noqa: TRY004
         return cls.from_mapping(raw)
@@ -152,43 +155,8 @@ class ModelConfig:
     def from_mapping(cls, raw: Mapping[str, object] | None = None) -> ModelConfig:
         """从 YAML 的 ``model`` mapping 解析共享架构配置。"""
         values = {} if raw is None else raw
-        if not isinstance(values, Mapping):
-            raise TypeError("model config section must be a mapping")
-        if "position_encoding" in values:
-            raise ValueError("model.position_encoding is removed; the model always uses RoPE")
-        if "max_sequence_length" in values:
-            raise ValueError(
-                "model.max_sequence_length is removed; configure model.context_capacity"
-            )
-        if "max_history" in values:
-            raise ValueError("model.max_history is removed; configure model.context_capacity")
-        if "max_history_actions" in values:
-            raise ValueError("model.max_history_actions is removed; configure model.context_capacity")
-        removed_capacities = {"scene_capacity", "history_capacity"}.intersection(values)
-        if removed_capacities:
-            raise ValueError(
-                "removed model capacity options: " + ", ".join(sorted(removed_capacities))
-                + "; configure model.context_capacity"
-            )
-        if "pair_embedding_dim" in values:
-            raise ValueError(
-                "model.pair_embedding_dim is removed; skill/state tokens use model.d_model directly"
-            )
-        removed = {
-            "pair_fusion", "output_adapter", "num_candidates", "scorer_use_raw_projection",
-            "scorer_use_candidate_hidden", "position_id_semantics", "time_delta_scale",
-            "residual_mix_r_start", "residual_mix_r_end",
-            "residual_mix_a_start", "residual_mix_a_end",
-        }.intersection(values)
-        if removed:
-            raise ValueError("removed model options: " + ", ".join(sorted(removed)))
-        derived_keys = sorted(_DATA_DERIVED_KEYS.intersection(values))
-        if derived_keys:
-            raise ValueError(
-                "model config must not declare cache-derived dimensions: "
-                + ", ".join(derived_keys)
-            )
-        options = {key: value for key, value in values.items() if key in cls.__dataclass_fields__}
+        reject_unknown_keys(values, cls.__dataclass_fields__.keys(), section="model")
+        options = dict(values)
         for key in ("d_model", "n_layers", "n_heads", "num_kv_heads", "ff_dim"):
             if key in options:
                 options[key] = int(options[key])
@@ -204,56 +172,36 @@ class ModelConfig:
         return cls(**options)
 
 
-def load_model_config(path: Path | None = None) -> ModelConfig:
-    """读取只包含策略模型架构部分的项目 YAML。"""
-    raw = load_policy_config(path)
-    return ModelConfig.from_mapping(raw.get("model"))
-
-
-@dataclass(frozen=True)
-class PolicyRunConfig:
-    """BC 与 GRPO 共用的运行参数。"""
-
-    raw_data_dir: Path
-    output_dir: Path
-    job_tag: str | None
-    max_files: int | None = None
-    model_variant: str | None = None
-    seed: int = 42
-    precision: str = "float32"
-    compiled_cache_shard_size: int = 512
-    compiled_cache_max_shards: int = 8
-    model: ModelConfig = field(default_factory=ModelConfig)
-    config_path: Path | None = None
-
-
 def resolve_policy_output_dir(raw: Mapping[str, object]) -> Path:
     """从已读取的策略配置定位 BC 的 checkpoint 目录。"""
     return resolve_project_path(raw.get("output_dir", "artifacts/checkpoints"))
 
 
 def parse_compiled_cache_settings(training: Mapping[str, object]) -> tuple[int, int]:
-    """训练与回放共用分片大小和内存缓存上限。"""
-    if "compiled_cache_workers" in training:
-        raise ValueError("training.compiled_cache_workers is removed; set CONVERT_FFLOGS_WORKERS in .env")
-    shard_size = int(training.get("compiled_cache_shard_size", PolicyRunConfig.compiled_cache_shard_size))
-    max_shards = int(training.get("compiled_cache_max_shards", PolicyRunConfig.compiled_cache_max_shards))
-    if shard_size < 1:
-        raise ValueError("training.compiled_cache_shard_size must be >= 1")
-    if max_shards < 1:
-        raise ValueError("training.compiled_cache_max_shards must be >= 1")
+    """读取训练分片大小和内存缓存上限。"""
+    shard_size = training.get("compiled_cache_shard_size", DEFAULT_CACHE_SHARD_SIZE)
+    max_shards = training.get("compiled_cache_max_shards", DEFAULT_CACHE_MAX_SHARDS)
+    if type(shard_size) is not int or shard_size < 1:
+        raise ValueError("training.compiled_cache_shard_size must be >= 1 and an integer")
+    if type(max_shards) is not int or max_shards < 1:
+        raise ValueError("training.compiled_cache_max_shards must be >= 1 and an integer")
     return shard_size, max_shards
+
+
+def policy_training_section(raw: Mapping[str, object]) -> dict[str, object]:
+    training = raw.get("training")
+    return {} if training is None else training
+
+
+def resolve_policy_precision(raw: Mapping[str, object]) -> str:
+    return normalize_model_precision(raw.get("precision", PRECISION_FLOAT32))
 
 
 def parse_policy_data_settings(
     raw: Mapping[str, object],
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """转换、BC 和 GRPO 共用数据目录、训练配额和分片配置。"""
-    training = raw.get("training")
-    if training is None:
-        training = {}
-    if not isinstance(training, dict):
-        raise TypeError("model and training config sections must be mappings")
+    """转换和训练共用数据目录、配额和分片配置。"""
+    training = policy_training_section(raw)
     shard_size, max_shards = parse_compiled_cache_settings(training)
     max_files = training.get("max_files")
     if max_files is not None:
@@ -269,68 +217,41 @@ def parse_policy_data_settings(
     }
 
 
-def parse_policy_run_settings(
-    raw: Mapping[str, object],
-    *,
-    config_path: Path,
-) -> tuple[dict[str, object], dict[str, object]]:
-    """校验共享配置，返回 training 节和构造运行配置所需的公共参数。"""
-    model = raw.get("model")
-    if model is not None and not isinstance(model, Mapping):
-        raise TypeError("model and training config sections must be mappings")
-    training, data = parse_policy_data_settings(raw)
-    return training, {
-        **data,
-        "output_dir": resolve_policy_output_dir(raw),
-        "job_tag": None if raw.get("job_tag") is None else str(raw["job_tag"]),
-        "seed": int(training.get("seed", PolicyRunConfig.seed)),
-        "precision": normalize_model_precision(
-            raw.get("precision", training.get("precision", PolicyRunConfig.precision))
-        ),
-        "model": ModelConfig.from_mapping(model),
-        "config_path": config_path,
-    }
-
-
-def _merge_policy_config(
-    base: Mapping[str, object],
-    overlay: Mapping[str, object],
-) -> dict[str, object]:
-    """递归合并拆分后的模型、训练与 GRPO 配置。"""
-    merged = dict(base)
-    for key, value in overlay.items():
-        previous = merged.get(key)
-        if isinstance(previous, Mapping) and isinstance(value, Mapping):
-            merged[key] = _merge_policy_config(previous, value)
-        else:
-            merged[key] = value
-    return merged
-
-
 def load_policy_config(
     path: Path | None = None,
     *,
     description: str = "policy model config",
 ) -> dict[str, object]:
-    """按清单顺序合并策略配置，子文件路径相对于声明它的 YAML。"""
+    """汇集清单和相对路径引用，每个顶层配置项只允许定义一次。"""
     resolved_path = resolve_policy_model()[0] if path is None else Path(path).resolve()
     raw = read_yaml(resolved_path, description=description)
     references = (
         "model_config",
         "training_config",
         "optimizer_config",
-        "grpo_config",
     )
     merged = {key: value for key, value in raw.items() if key not in references}
     for reference_key in references:
         reference = raw.get(reference_key)
         if reference is None:
             continue
-        if not isinstance(reference, (str, Path)) or not str(reference).strip():
+        if (
+            not isinstance(reference, (str, Path))
+            or not str(reference).strip()
+            or Path(reference).is_absolute()
+        ):
             raise ValueError(f"{reference_key} must be a non-empty relative path")
-        child_path = (resolved_path.parent / str(reference)).resolve()
+        child_path = (resolved_path.parent / reference).resolve()
         child = read_yaml(child_path, description=reference_key)
-        merged = _merge_policy_config(merged, child)
+        duplicates = merged.keys() & child.keys()
+        if duplicates:
+            raise ValueError(
+                f"{reference_key} duplicates policy settings: "
+                + ", ".join(sorted(map(str, duplicates)))
+            )
+        merged.update(child)
+    reject_unknown_keys(merged, _POLICY_FIELDS, section="policy")
+    reject_unknown_keys(policy_training_section(merged), _TRAINING_FIELDS, section="training")
     return merged
 
 
@@ -400,11 +321,6 @@ def resolve_policy_cache_dir(job_tag: str) -> Path:
     load_root_dotenv()
     raw_root = os.environ.get(POLICY_CACHE_ROOT_ENV, "data/human/job")
     return resolve_project_path(raw_root) / str(job_tag) / ".cache"
-
-
-def resolve_policy_grpo_dir(job_tag: str) -> Path:
-    """解析按职业隔离的 GRPO rollout 持久化目录。"""
-    return resolve_policy_cache_dir(job_tag).parent / "grpo"
 
 
 def resolve_policy_checkpoint_path(

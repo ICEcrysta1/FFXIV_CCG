@@ -1,6 +1,5 @@
 # 黑魔 Artzip 策略配置清单。
-# 模型契约、预训练、优化器、与 GRPO配置分别维护，加载时自动合并。
+# 模型、训练和优化器配置在加载时合并。
 model_config: model.yaml
 training_config: training.yaml
 optimizer_config: optimizer.yaml
-grpo_config: grpo.yaml

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::{assert_equivalent, project_root};
 
 #[test]
-fn yaml_scalars_aliases_and_documents_match_csharp() {
+fn yaml_values_and_configuration_fields_follow_current_contract() {
     let baseline: Value = serde_json::from_str(include_str!("yaml.json")).unwrap();
     let root = project_root();
     let unique = std::time::SystemTime::now()

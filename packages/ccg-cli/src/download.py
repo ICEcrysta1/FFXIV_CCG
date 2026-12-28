@@ -67,34 +67,33 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         )
         sys.exit(1)
 
-    clients = (
-        (FFLogsV2Client(client_id, client_secret, server_region="CN"),
-         FFLogsV2Client(client_id, client_secret, server_region="NA"))
-        if batch else (FFLogsV2Client(client_id, client_secret),)
-    )
+    client = FFLogsV2Client(client_id, client_secret, server_region="CN" if batch else None)
+    interrupted = False
 
-    def _on_interrupt(signum, frame):
+    def _on_interrupt(_signum, _frame):
+        nonlocal interrupted
+        interrupted = True
         logger.info("收到 Ctrl+C，正在停止...")
-        for client in clients:
-            client.cancel()
+        client.cancel()
 
     previous_handler = signal.signal(signal.SIGINT, _on_interrupt)
     try:
         if batch:
             download_batch(
-                *clients, encounter=encounter, output=output, spec_name=args.spec_name, count=args.count,
+                client, encounter=encounter, output=output, spec_name=args.spec_name, count=args.count,
                 metric=args.metric, partition=args.partition, bracket=args.bracket,
                 max_pages=args.max_pages, mode=args.mode,
             )
         elif args.command == "single":
             path = download_single(
-                clients[0], url=args.url, report=args.report, fight_id=args.fight, source_id=args.source,
+                client, url=args.url, report=args.report, fight_id=args.fight, source_id=args.source,
                 output=args.output, output_dir=args.output_dir, mode=args.mode,
             )
             print(f"输出文件: {path}")
         else:
-            _show_encounters(clients[0], zone=args.zone)
+            _show_encounters(client, zone=args.zone)
     finally:
         signal.signal(signal.SIGINT, previous_handler)
-        for client in clients:
-            client.close()
+        client.close()
+        if interrupted:
+            raise KeyboardInterrupt

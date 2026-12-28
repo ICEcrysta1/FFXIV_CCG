@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from ccg_runtime.engine.scheduler import DecisionScheduler, is_gcd_decision
+from ccg_runtime.engine.types import DecisionObservation
 
 
 class Timeline:
@@ -19,16 +20,15 @@ class Timeline:
             is_gcd=action != "ogcd",
         )
 
-    def observe_at(self, timestamp):
+    def observe_decision_at(self, timestamp):
         self.advances.append(timestamp)
-        return SimpleNamespace(
+        return DecisionObservation(
             timestamp=timestamp,
-            context={
-                "gcd_remaining_seconds": max(0, self.gcd_ready - timestamp),
-                "weave_window_seconds": max(0, self.gcd_ready - timestamp),
-                "cast_remaining_seconds": max(0, self.cast_end - timestamp),
-            },
             next_scheduled_event_time=None,
+            gcd_remaining_seconds=max(0, self.gcd_ready - timestamp),
+            weave_window_seconds=max(0, self.gcd_ready - timestamp),
+            cast_remaining_seconds=max(0, self.cast_end - timestamp),
+            total_potency=0.0,
         )
 
 
@@ -48,7 +48,7 @@ def test_gcd_completion_reserves_two_intervals(cast_end, gcd_ready, expected, we
     timeline = Timeline(gcd_ready=gcd_ready, cast_end=cast_end)
     scheduler = DecisionScheduler(timeline)
     state = scheduler.step(
-        timeline.observe_at(0),
+        timeline.observe_decision_at(0),
         "gcd",
     )
     assert state.timestamp == pytest.approx(expected, abs=1e-12)
@@ -59,7 +59,7 @@ def test_ogcd_waits_one_interval_then_checks_room_for_next():
     timeline = Timeline(gcd_ready=1.0)
     scheduler = DecisionScheduler(timeline)
     first = scheduler.step(
-        timeline.observe_at(0),
+        timeline.observe_decision_at(0),
         "ogcd",
     )
     assert first.timestamp == pytest.approx(0.5, abs=1e-12)
@@ -76,7 +76,7 @@ def test_queued_gcd_observes_cast_after_acceptance_and_respects_end_time():
     timeline = Timeline(gcd_ready=4.0, cast_end=3.0)
     scheduler = DecisionScheduler(timeline)
     state = scheduler.step(
-        timeline.observe_at(0.95),
+        timeline.observe_decision_at(0.95),
         "queued",
         end_time=2.0,
     )
@@ -102,7 +102,7 @@ def test_scene_facts_are_synchronized_before_advancing_across_boundary():
 def test_no_weave_candidate_advances_to_gcd_request_then_next_event():
     timeline = Timeline()
     scheduler = DecisionScheduler(timeline)
-    state = scheduler.step(timeline.observe_at(0.05), None)
+    state = scheduler.step(timeline.observe_decision_at(0.05), None)
     assert state.timestamp == pytest.approx(2.45)
     state = scheduler.step(state, None)
     assert state.timestamp == pytest.approx(2.5)
@@ -153,19 +153,19 @@ def test_scene_fp64_boundary_below_decision_epsilon_still_advances(request_time)
 def test_replay_event_timeline_advances_action_completion_and_gcd_window(cs_backend):
     cs_backend.init(initial_timestamp=0.0)
     scheduler = DecisionScheduler(cs_backend)
-    initial = cs_backend.observe_at(0.0)
+    initial = scheduler.observe_at(0.0)
     after_swiftcast = scheduler.step(initial, "swiftcast")
     assert after_swiftcast.timestamp == 0.5
 
     after_gcd = scheduler.step(after_swiftcast, "fire_iii")
     assert after_gcd.timestamp == pytest.approx(1.10, abs=1e-12)
-    assert after_gcd.context["gcd_remaining_seconds"] == pytest.approx(
+    assert after_gcd.gcd_remaining_seconds == pytest.approx(
         3.0 - after_gcd.timestamp
     )
 
     after_ogcd = scheduler.step(after_gcd, "amplifier")
     assert after_ogcd.timestamp - after_gcd.timestamp == pytest.approx(0.50, abs=1e-12)
-    assert after_ogcd.context["gcd_remaining_seconds"] == pytest.approx(
+    assert after_ogcd.gcd_remaining_seconds == pytest.approx(
         3.0 - after_ogcd.timestamp
     )
 

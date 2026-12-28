@@ -1,20 +1,20 @@
-"""按副本均分训练和验证配额，并保留失败文件的补位顺序。"""
+"""按副本均分训练配额，并保留失败文件的补位顺序。"""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
-from ccg_config.json_br import JSON_BROTLI_SUFFIX
 from ccg_runtime.data.layout import (
     DATASET_STAGES,
     PERCENTILE_BUCKETS,
     equal_quotas,
     find_dataset_json_files,
-    find_source_stage,
+    find_dataset_stage,
+    is_validation_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,11 +27,6 @@ class RawTrainingPathGroup:
     directory_name: str
     target_count: int
     candidates: tuple[Path, ...]
-
-    @property
-    def primary_paths(self) -> tuple[Path, ...]:
-        """返回首轮文件，剩余候选用于失败补位。"""
-        return self.candidates[: self.target_count]
 
     def select(self, valid: Callable[[Path], bool]) -> list[Path]:
         """只校验到本组配额满足为止。"""
@@ -51,12 +46,7 @@ def _encounter_and_bucket(root: Path, source: Path) -> tuple[str, str | None]:
     return encounter, bucket
 
 
-def _group_files(paths: Iterable[Path]) -> list[Path]:
-    """根目录已解析，只计入本组的真实文件，避免软链接跨组或重复占用配额。"""
-    return [path for path in paths if path.is_file() and path.resolve() == path]
-
-
-def evenly_spaced_paths(files: list[Path], count: int) -> tuple[Path, ...]:
+def _evenly_spaced_paths(files: list[Path], count: int) -> tuple[Path, ...]:
     """把有序候选分成等长区间，各取中点。"""
     return tuple(files[(2 * index + 1) * len(files) // (2 * count)] for index in range(count))
 
@@ -92,19 +82,17 @@ def select_training_raw_path_groups(
     max_files: int | None = None,
 ) -> tuple[RawTrainingPathGroup, ...]:
     """先按副本均分总额，再按已有区间均分。失败只在同区间补位。"""
-    data_dir = Path(data_dir).resolve()
-    stage = find_source_stage(data_dir)
-    if stage is not None and data_dir.is_relative_to(stage / "VAL"):
+    source_dir = Path(data_dir).absolute()
+    data_dir = source_dir.resolve()
+    if is_validation_path(source_dir) or is_validation_path(data_dir):
         raise ValueError(f"训练输入不能指向验证目录：{data_dir}")
-    discovered = find_dataset_json_files(data_dir)
-    if data_dir.name in DATASET_STAGES:
-        discovered = [
-            source for source in discovered
-            if source.relative_to(data_dir).parts[0] != "VAL"
-        ]
     by_encounter: dict[str, dict[str | None, list[Path]]] = {}
-    for source in _group_files(discovered):
-        encounter, bucket = _encounter_and_bucket(data_dir, source)
+    for source in find_dataset_json_files(data_dir):
+        if is_validation_path(source) or source.resolve() != source:
+            continue
+        stage = find_dataset_stage(source.parent)
+        root = stage if stage is not None and stage.is_relative_to(data_dir) else data_dir
+        encounter, bucket = _encounter_and_bucket(root, source)
         by_encounter.setdefault(encounter, {}).setdefault(bucket, []).append(source)
 
     if not by_encounter:
@@ -127,44 +115,10 @@ def select_training_raw_path_groups(
         for bucket, allocation in zip(ordered_buckets, bucket_targets, strict=True):
             name = encounter if bucket is None else f"{encounter}/{bucket}"
             files = buckets[bucket]
-            primary = evenly_spaced_paths(files, allocation)
+            primary = _evenly_spaced_paths(files, allocation)
             groups.append(RawTrainingPathGroup(name, allocation, tuple(dict.fromkeys((*primary, *files)))))
     logger.info(
         "按副本/区间选择 JSON: %s",
         ", ".join(f"{group.directory_name}={group.target_count}" for group in groups),
     )
     return tuple(groups)
-
-
-def select_training_raw_paths(data_dir: Path, max_files: int | None = None) -> list[Path]:
-    """按副本和区间配额选择首轮训练文件。"""
-    return [
-        path
-        for group in select_training_raw_path_groups(data_dir, max_files)
-        for path in group.primary_paths
-    ]
-
-
-def select_validation_raw_path_groups(
-    data_dir: Path, max_files: int,
-) -> tuple[RawTrainingPathGroup, ...]:
-    """按验证副本固定均分配额；只从各自 VAL 目录补位，不跨副本。"""
-    if isinstance(max_files, bool) or not isinstance(max_files, int) or max_files < 1:
-        raise ValueError("validation max_files must be a positive integer")
-    source = Path(data_dir).resolve()
-    stage = find_source_stage(source)
-    if stage is None:
-        raise ValueError(f"validation source must be under raw: {source}")
-    validation_root = stage / "VAL"
-    by_encounter: dict[str, list[Path]] = {}
-    for path in _group_files(sorted(validation_root.glob(f"*/*{JSON_BROTLI_SUFFIX}"))):
-        by_encounter.setdefault(path.parent.name, []).append(path)
-    if not by_encounter:
-        raise FileNotFoundError(f"没有验证副本日志：{validation_root}")
-    if max_files < len(by_encounter):
-        raise ValueError(f"validation_files={max_files} 小于验证副本数 {len(by_encounter)}")
-    quotas = equal_quotas(sorted(by_encounter), max_files)
-    return tuple(
-        RawTrainingPathGroup(f"VAL/{encounter}", target, tuple(by_encounter[encounter]))
-        for encounter, target in quotas.items()
-    )

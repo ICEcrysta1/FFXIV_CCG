@@ -21,10 +21,10 @@ def test_convert_fflogs_config_loads_default_values():
     assert config.movement_detection.minimum_window_gcds == 1.0
 
 
-def test_legacy_convert_worker_config_is_rejected(tmp_path):
+def test_convert_config_rejects_unknown_worker_field(tmp_path):
     path = tmp_path / "default.yaml"
     write_yaml(path, {"convert_fflogs": {"default_worker_count": 6}})
-    with pytest.raises(ValueError, match="CONVERT_FFLOGS_WORKERS"):
+    with pytest.raises(ValueError, match="convert_fflogs options: default_worker_count"):
         load_convert_fflogs_config(path)
 
 
@@ -92,5 +92,14 @@ def test_movement_detection_rejects_removed_expansion_parameter(tmp_path):
     payload["convert_fflogs"]["movement_detection"]["maximum_expansion_per_side_seconds"] = 0.5
     path = tmp_path / "default.yaml"
     write_yaml(path, payload)
-    with pytest.raises(ValueError, match="movement_detection unknown fields.*maximum_expansion"):
+    with pytest.raises(ValueError, match="movement_detection options: maximum_expansion"):
         load_convert_fflogs_config(path)
+
+
+def test_convert_fflogs_job_rejects_unknown_gcd_override(tmp_path):
+    write_yaml(tmp_path / "black_mage.yaml", {
+        "job": {"key": "black_mage"},
+        "gcd_detection": {"probe_skill_game_id": 3577, "min_probe_cast": 5},
+    })
+    with pytest.raises(ValueError, match="gcd_detection options: min_probe_cast"):
+        load_convert_fflogs_job_config("black_mage", job_dir=tmp_path)

@@ -218,15 +218,25 @@ impl ProjectConfig {
             .and_then(Path::parent)
             .ok_or_else(|| format!("invalid project config path: {context}"))?;
         let data = load_mapping(&config_path)?;
-        let runtime = require_mapping(&data, "runtime", &context)?;
-        let window_path = config_path.with_file_name("gcd-ogcd.yaml");
-        let windows = load_mapping(&window_path)?;
-        let timing = require_mapping(
-            &windows,
-            "engine_timing",
-            &window_path.display().to_string(),
+        reject_unknown_fields(
+            &data,
+            &["project", "runtime", "engine_resources"],
+            "project config",
+            &context,
         )?;
+        let runtime = require_mapping(&data, "runtime", &context)?;
+        reject_unknown_fields(
+            runtime,
+            &["strict_validation", "system_config", "job_configs"],
+            "runtime",
+            &context,
+        )?;
+        let window_path = config_path.with_file_name("gcd-ogcd.yaml");
+        let window_context = window_path.display().to_string();
+        let windows = load_gcd_ogcd_config(&window_path, &window_context)?;
+        let timing = require_mapping(&windows, "engine_timing", &window_context)?;
         let resources = require_mapping(&data, "engine_resources", &context)?;
+        reject_unknown_fields(resources, &["max_mp"], "engine_resources", &context)?;
         let configured_paths = require_mapping(runtime, "job_configs", &context)?;
         let configured_job = get(configured_paths, job_tag).ok_or_else(|| {
             let mut supported: Vec<_> = configured_paths.keys().map(to_text).collect();
@@ -244,6 +254,7 @@ impl ProjectConfig {
             JobConfig::from_mapping(&load_mapping(&job_path)?, &job_path.display().to_string())?;
         validate_definitions(&system, &job)?;
         let project = require_mapping(&data, "project", &context)?;
+        reject_unknown_fields(project, &["name", "version"], "project", &context)?;
         Ok(Self {
             name: to_text(require(project, "name", &context)?),
             version: to_text(require(project, "version", &context)?),
@@ -256,7 +267,7 @@ impl ProjectConfig {
                 action_queue_window_seconds: number(
                     timing,
                     "action_queue_window_seconds",
-                    &window_path.display().to_string(),
+                    &window_context,
                 )?,
             },
             engine_resources: EngineResourceConfig {
@@ -275,9 +286,43 @@ impl SystemConfig {
     }
 
     fn from_mapping(data: &Mapping, context: &str) -> Result<Self, String> {
+        reject_unknown_fields(
+            data,
+            &[
+                "timing",
+                "potency",
+                "raid_buff_window",
+                "mp_recovery",
+                "statuses",
+                "skills",
+                "description",
+            ],
+            "system config",
+            context,
+        )?;
         let timing = require_mapping(data, "timing", context)?;
+        reject_unknown_fields(
+            timing,
+            &["base_gcd", "skill_table_base_gcd"],
+            "timing",
+            context,
+        )?;
         let potency = optional_mapping(data, "potency", context)?;
+        if let Some(potency) = potency {
+            reject_unknown_fields(
+                potency,
+                &["burst_potion_multiplier", "raid_buff_window_multiplier"],
+                "potency",
+                context,
+            )?;
+        }
         let raid = require_mapping(data, "raid_buff_window", context)?;
+        reject_unknown_fields(
+            raid,
+            &["marker_skills", "duration_seconds"],
+            "raid_buff_window",
+            context,
+        )?;
         let marker_skills = string_list(require(raid, "marker_skills", context)?)?;
         if marker_skills.is_empty() {
             return Err("raid_buff_window.marker_skills must not be empty".to_owned());
@@ -290,6 +335,12 @@ impl SystemConfig {
             return Err("raid_buff_window.duration_seconds must be positive".to_owned());
         }
         let recovery = require_mapping(data, "mp_recovery", context)?;
+        reject_unknown_fields(
+            recovery,
+            &["tick_interval_seconds", "in_combat_amount", "revival_ratio"],
+            "mp_recovery",
+            context,
+        )?;
         let revival_ratio = number(
             recovery,
             "revival_ratio",
@@ -332,13 +383,29 @@ impl SystemConfig {
 
 impl JobConfig {
     fn from_mapping(data: &Mapping, context: &str) -> Result<Self, String> {
+        reject_unknown_fields(
+            data,
+            &[
+                "job",
+                "timing",
+                "resources",
+                "statuses",
+                "skills",
+                "description",
+            ],
+            "job config",
+            context,
+        )?;
         let job = require_mapping(data, "job", context)?;
+        reject_unknown_fields(job, &["key", "name"], "job", context)?;
         let timing = require_mapping(data, "timing", context)?;
         let mut resource_limits = BTreeMap::new();
         if let Some(resources) = optional_mapping(data, "resources", context)? {
             for (key, value) in resources {
                 let key = to_text(key);
-                let resource = as_mapping(value, &format!("job resource {key}"), context)?;
+                let section = format!("resources.{key}");
+                let resource = as_mapping(value, &section, context)?;
+                reject_unknown_fields(resource, &["max_value", "unit"], &section, context)?;
                 let value = get(resource, "max_value")
                     .ok_or_else(|| format!("job resource {key} is missing max_value"))?;
                 let limit = to_number(value, context)?;
@@ -371,7 +438,14 @@ fn build_statuses(
     let mut statuses = IndexMap::new();
     for (key, value) in data.into_iter().flatten() {
         let key = to_text(key);
-        let payload = as_mapping(value, &format!("status {key}"), context)?;
+        let section = format!("statuses.{key}");
+        let payload = as_mapping(value, &section, context)?;
+        reject_unknown_fields(
+            payload,
+            &["game_id", "duration", "max_stacks"],
+            &section,
+            context,
+        )?;
         statuses.insert(
             key.clone(),
             StatusDefinition {
@@ -389,7 +463,36 @@ fn build_skills(data: Option<&Mapping>, context: &str) -> Result<Vec<SkillDefini
     let mut skills = Vec::new();
     for (key, value) in data.into_iter().flatten() {
         let key = to_text(key);
-        let payload = as_mapping(value, &format!("skill {key}"), context)?;
+        let section = format!("skills.{key}");
+        let payload = as_mapping(value, &section, context)?;
+        reject_unknown_fields(
+            payload,
+            &[
+                "game_id",
+                "name",
+                "kind",
+                "behavior",
+                "potency",
+                "value",
+                "cast_time",
+                "recast_time",
+                "mp_cost",
+                "mp_cost_floor",
+                "cooldown",
+                "charges",
+                "enabled",
+                "max_targets",
+                "aoe_secondary_reduction",
+                "dot_potency",
+                "dot_duration",
+                "dot_key",
+                "requires_target",
+                "applies_statuses",
+                "tags",
+            ],
+            &section,
+            context,
+        )?;
         let mp_cost_is_full = matches!(get(payload, "mp_cost"), Some(Value::String(_)));
         let mp_cost = match get(payload, "mp_cost") {
             Some(Value::String(text)) if text == "full" => 0,
@@ -649,12 +752,19 @@ impl PolicyActionRegistry {
     pub fn load(project_root: impl AsRef<Path>, skill_book: &SkillBook) -> Result<Self, String> {
         let path = project_root.as_ref().join("config/gcd-ogcd.yaml");
         let context = path.display().to_string();
-        let data = load_mapping(&path)?;
+        let data = load_gcd_ogcd_config(&path, &context)?;
         let actions = require_mapping(&data, "policy_actions", &context)?;
         let mut definitions = Vec::new();
         for (key, value) in actions {
             let key = to_text(key);
-            let action = as_mapping(value, &format!("policy action {key}"), &context)?;
+            let section = format!("policy_actions.{key}");
+            let action = as_mapping(value, &section, &context)?;
+            reject_unknown_fields(
+                action,
+                &["raw_id", "name", "kind", "behavior", "value", "tags"],
+                &section,
+                &context,
+            )?;
             definitions.push(PolicyActionDefinition {
                 key,
                 raw_id: integer(action, "raw_id", &context)?,
@@ -712,18 +822,116 @@ pub struct SchemaConfig {
 }
 
 impl SchemaConfig {
+    pub(crate) const SCENE_WINDOW_TYPES: [&str; 4] =
+        ["targetable", "forced_movement", "raid_buff", "target_count"];
+    pub(crate) const STATE_VECTOR_FIELD_GROUPS: [&str; 5] = [
+        "player_state",
+        "buff_state",
+        "target_buff_dot_state",
+        "target_buff_fixed",
+        "skill_state",
+    ];
+
     pub fn load(project_root: impl AsRef<Path>) -> Result<Self, String> {
         let path = project_root.as_ref().join("config/schema.yaml");
         let context = path.display().to_string();
         let data = load_mapping(&path)?;
+        reject_unknown_fields(
+            &data,
+            &[
+                "schema_version",
+                "contracts",
+                "scene_context",
+                "canonical_output",
+                "state_vector_fields",
+                "description",
+            ],
+            "schema config",
+            &context,
+        )?;
         let contracts = require_mapping(&data, "contracts", &context)?;
+        reject_unknown_fields(
+            contracts,
+            &[
+                "slidecast_window_seconds",
+                "scene_epsilon",
+                "sidecar_contract_version",
+                "scene_context_absolute_mode",
+                "scene_context_keys",
+            ],
+            "contracts",
+            &context,
+        )?;
         let scene = require_mapping(&data, "scene_context", &context)?;
+        reject_unknown_fields(
+            scene,
+            &[
+                "window_time_fields",
+                "targetable_segment_kinds",
+                "raid_buff_window_source_keys",
+                "window_extra_fields",
+            ],
+            "scene_context",
+            &context,
+        )?;
+        let scene_context_keys = require_mapping(contracts, "scene_context_keys", &context)?;
+        reject_unknown_fields(
+            scene_context_keys,
+            &Self::SCENE_WINDOW_TYPES,
+            "contracts.scene_context_keys",
+            &context,
+        )?;
+        let window_extra_fields = require_mapping(scene, "window_extra_fields", &context)?;
+        reject_unknown_fields(
+            window_extra_fields,
+            &Self::SCENE_WINDOW_TYPES,
+            "scene_context.window_extra_fields",
+            &context,
+        )?;
         let output = require_mapping(&data, "canonical_output", &context)?;
+        reject_unknown_fields(
+            output,
+            &[
+                "schema_version",
+                "token_key",
+                "top_level_keys",
+                "state_vector_groups",
+                "state_snapshots",
+            ],
+            "canonical_output",
+            &context,
+        )?;
         let groups = require_mapping(output, "state_vector_groups", &context)?;
+        reject_unknown_fields(
+            groups,
+            &[
+                "player_state",
+                "buff_state",
+                "target_buff_state",
+                "resource_state",
+                "skill_state",
+            ],
+            "canonical_output.state_vector_groups",
+            &context,
+        )?;
+        let state_vector_fields = require_mapping(&data, "state_vector_fields", &context)?;
+        reject_unknown_fields(
+            state_vector_fields,
+            &Self::STATE_VECTOR_FIELD_GROUPS,
+            "state_vector_fields",
+            &context,
+        )?;
         let mut state_vector_groups = Vec::new();
         for (key, value) in groups {
             let key = to_text(key);
-            let group = as_mapping(value, &key, &context)?;
+            let section = format!("canonical_output.state_vector_groups.{key}");
+            let group = as_mapping(value, &section, &context)?;
+            reject_unknown_fields(
+                group,
+                &["encoding", "feature_keys_field", "context_key"],
+                &section,
+                &context,
+            )?;
             let encoding = to_text(require(group, "encoding", &context)?);
             if !matches!(encoding.as_str(), "anchored_delta" | "absolute_numeric") {
                 return Err(format!("{context}: unsupported state encoding {encoding}"));
@@ -760,7 +968,7 @@ impl SchemaConfig {
                 "scene_context_absolute_mode",
                 &context,
             )?),
-            scene_context_keys: require_mapping(contracts, "scene_context_keys", &context)?
+            scene_context_keys: scene_context_keys
                 .iter()
                 .map(|(key, value)| (to_text(key), to_text(value)))
                 .collect(),
@@ -775,21 +983,13 @@ impl SchemaConfig {
                 "raid_buff_window_source_keys",
                 &context,
             )?)?,
-            window_extra_fields: string_list_mapping(require_mapping(
-                scene,
-                "window_extra_fields",
-                &context,
-            )?)?,
+            window_extra_fields: string_list_mapping(window_extra_fields)?,
             canonical_schema_version: integer(output, "schema_version", &context)?,
             token_key: to_text(require(output, "token_key", &context)?),
             canonical_top_level_keys: string_list(require(output, "top_level_keys", &context)?)?,
             state_vector_groups,
             state_snapshots,
-            state_vector_fields: string_list_mapping(require_mapping(
-                &data,
-                "state_vector_fields",
-                &context,
-            )?)?,
+            state_vector_fields: string_list_mapping(state_vector_fields)?,
         })
     }
 
@@ -822,7 +1022,16 @@ impl PrecisionConfig {
         let path = project_root.as_ref().join("config/precision.yaml");
         let context = path.display().to_string();
         let data = load_mapping(&path)?;
+        reject_unknown_fields(&data, &["precision"], "precision config", &context)?;
         let precision = optional_mapping(&data, "precision", &context)?;
+        if let Some(precision) = precision {
+            reject_unknown_fields(
+                precision,
+                &["int_dtype", "index_dtype", "float_dtype"],
+                "precision",
+                &context,
+            )?;
+        }
         let int_dtype = match precision
             .and_then(|data| get(data, "int_dtype"))
             .map_or_else(|| "int32".to_owned(), to_text)
@@ -849,6 +1058,42 @@ impl PrecisionConfig {
             float_dtype,
         })
     }
+}
+
+fn load_gcd_ogcd_config(path: &Path, context: &str) -> Result<Mapping, String> {
+    let data = load_mapping(path)?;
+    reject_unknown_fields(
+        &data,
+        &["engine_timing", "decision_timing", "policy_actions"],
+        "gcd-ogcd config",
+        context,
+    )?;
+    if let Some(timing) = optional_mapping(&data, "engine_timing", context)? {
+        reject_unknown_fields(
+            timing,
+            &["action_queue_window_seconds"],
+            "engine_timing",
+            context,
+        )?;
+    }
+    Ok(data)
+}
+
+fn reject_unknown_fields(
+    mapping: &Mapping,
+    fields: &[&str],
+    section: &str,
+    context: &str,
+) -> Result<(), String> {
+    for key in mapping.keys() {
+        if !key.as_str().is_some_and(|key| fields.contains(&key)) {
+            return Err(format!(
+                "{context}: unknown field {section}.{}",
+                to_text(key)
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn get<'a>(mapping: &'a Mapping, key: &str) -> Option<&'a Value> {

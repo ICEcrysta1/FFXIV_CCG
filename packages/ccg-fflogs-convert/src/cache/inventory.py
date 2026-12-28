@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import pickle
 from pathlib import Path
 
 from ccg_config.versions import (
@@ -16,18 +18,16 @@ from ccg_data.cache.compiled_cache import (
 )
 from ccg_runtime.data.file_inventory import FileInventory
 
+logger = logging.getLogger(__name__)
+
 
 class ConversionCacheInventory:
-    """转换预检只缓存兼容性结论；正式读取仍走完整 CacheReader 校验。"""
+    """复用未改动源文件和分片的转换校验结果。"""
 
     def __init__(self, *, job_tag: str, cache_dir: Path, **load_options):
         self.job_tag = job_tag
         self.cache_dir = Path(cache_dir)
         self.load_options = load_options
-        # 回放只按模型契约读取，不能用它的结果覆盖转换配置的预检记录。
-        if load_options.get("expected_config") is None:
-            self.inventory = None
-            return
         actions = load_options["expected_action_space"]
         context = {
             **build_cache_signature(
@@ -45,16 +45,19 @@ class ConversionCacheInventory:
     def is_current(self, source: Path) -> bool:
         def validate():
             cached = load_compiled_cache_for_source(source, cache_dir=self.cache_dir, **self.load_options)
-            valid = cached is not None and cached.num_samples > 0 and cached.job_tag == self.job_tag
-            return valid, cached.shard_paths if valid else ()
+            if cached is None or cached.num_samples <= 0 or cached.job_tag != self.job_tag:
+                return False, ()
+            try:
+                cached.validate_shards()
+            except (EOFError, OSError, RuntimeError, ValueError, TypeError, LookupError, pickle.UnpicklingError) as error:
+                logger.warning("缓存分片不可读取 %s: %s", source, error)
+                return False, ()
+            return True, cached.shard_paths
 
-        if self.inventory is None:
-            return validate()[0]
         manifest = cache_path_for_source(self.cache_dir, source)
         return self.inventory.check(
             manifest, paths=[source, manifest], validate=validate,
         ) is True
 
     def save(self) -> None:
-        if self.inventory is not None:
-            self.inventory.save()
+        self.inventory.save()

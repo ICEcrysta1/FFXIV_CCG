@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from types import EllipsisType
 
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import ModelConfig
@@ -75,8 +76,6 @@ class CausalPolicyModel(nn.Module):
         )
         with torch.no_grad():
             self.output_head.weight.copy_(initial_weight)
-        self._kv_cache_enabled = False
-        self._kv_cache: TransformerKVCache | None = None
         self._runtime_debug = None
         self._training_graph = None
         self.mtp: MultiTokenPrediction | None = None
@@ -87,22 +86,6 @@ class CausalPolicyModel(nn.Module):
                 nn.init.xavier_uniform_(parameter)
         for residual_mix in self.encoder.residual_mix:
             residual_mix.reset_parameters()
-
-    def train(self, mode: bool = True):
-        """切换训练模式时清空推理缓存，避免缓存进入反向传播路径。"""
-        result = super().train(mode)
-        if mode:
-            self.reset_kv_cache()
-        return result
-
-    def enable_kv_cache(self, enabled: bool = True) -> None:
-        """开启或关闭模型内部的推理 KV-Cache。"""
-        self._kv_cache_enabled = bool(enabled)
-        self.reset_kv_cache()
-
-    def reset_kv_cache(self) -> None:
-        """清空当前战斗的运行时缓存。"""
-        self._kv_cache = None
 
     def enable_activation_checkpoint_ffn(self, enabled: bool = True) -> None:
         """开启或关闭训练时的 FFN activation checkpoint。"""
@@ -135,44 +118,46 @@ class CausalPolicyModel(nn.Module):
             return nullcontext()
         return self._runtime_debug.stage(name)
 
-    def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """执行前向传播；没有 label 时只返回 logits。"""
+    def forward(
+        self,
+        batch: dict[str, torch.Tensor],
+        *,
+        kv_cache: TransformerKVCache | EllipsisType | None = ...,
+    ) -> dict[str, torch.Tensor | TransformerKVCache]:
+        """执行前向传播。无梯度的单决策推理可显式传入缓存，None 表示从空缓存开始。"""
         with self._debug_stage("input_encoder"):
             packed = (
                 self._training_graph is not None and self.training and torch.is_grad_enabled()
                 and batch["history_mask"].is_cuda and torch.is_autocast_enabled("cuda")
-                and not torch.jit.is_tracing() and not torch.onnx.is_in_onnx_export()
+                and not torch.jit.is_tracing()
             )
-            encoded = self.input_encoder(batch, packed=True) if packed else self.input_encoder(batch)
+            encoded = self.input_encoder(batch, packed=packed)
             if "decision_rows" in batch:
                 encoded["decision_rows"] = batch["decision_rows"]
                 encoded["decision_offsets"] = batch["decision_offsets"]
         mtp = self.mtp if self.training or "mtp_targets" in batch else None
+        use_cache = (
+            kv_cache is not ... and not self.training and not torch.is_grad_enabled()
+            and mtp is None and "decision_rows" not in batch
+        )
         with self._debug_stage("encoder"):
-            if self.training or mtp is not None or "decision_rows" in batch or not self._kv_cache_enabled:
+            if use_cache:
+                hidden, updated_cache = encode_with_kv_cache(
+                    self.encoder, encoded, kv_cache,
+                    capacity=self.config.context_capacity - 1,
+                )
+                current_hidden = hidden[:, 0, :]
+            else:
                 result = run_causal_encoder(
                     self.encoder, encoded, current_only=True, training_graph=self._training_graph,
                     return_prefix=mtp is not None,
                 )
                 current_hidden = result.hidden
-            else:
-                with torch.no_grad():
-                    slots = batch.get("_kv_cache_slots")
-                    hidden, cache = encode_with_kv_cache(
-                        self.encoder,
-                        encoded,
-                        self._kv_cache if slots is None else TransformerKVCache.from_slots(slots),
-                        capacity=self.config.context_capacity - 1,
-                    )
-                    if slots is None:
-                        self._kv_cache = cache
-                    else:
-                        for i, slot in enumerate(slots):
-                            slot.batch, slot.row = cache, i
-                current_hidden = hidden[:, 0, :]
         with self._debug_stage("lm_head"):
             logits = self._score_current_hidden(current_hidden, batch)
-        output: dict[str, torch.Tensor] = {"logits": logits}
+        output: dict[str, torch.Tensor | TransformerKVCache] = {"logits": logits}
+        if use_cache:
+            output["kv_cache"] = updated_cache
 
         if "label_index" not in batch:
             return output
@@ -197,24 +182,10 @@ class CausalPolicyModel(nn.Module):
         return output
 
     @torch.no_grad()
-    def predict(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        output = self.forward(batch)
-        return output["logits"].argmax(dim=-1), output["logits"]
-
-    @torch.no_grad()
     def trace(self, batch: dict[str, torch.Tensor], *, collect_attention: bool = True) -> ModelTrace:
         """返回逐层隐藏状态，按需收集各注意力头的权重和可视化掩码。"""
         encoded = self.input_encoder(batch)
         return trace_encoder(self.encoder, encoded, collect_attention=collect_attention)
-
-    @torch.no_grad()
-    def encode_with_attention(
-        self,
-        batch: dict[str, torch.Tensor],
-    ) -> tuple[dict[str, torch.Tensor], torch.Tensor, list[torch.Tensor]]:
-        """返回编码结果、最终 hidden 和逐 head attention。"""
-        trace = self.trace(batch)
-        return trace.encoded, trace.hidden, list(trace.attentions)
 
     def score_hidden(
         self,
@@ -226,7 +197,7 @@ class CausalPolicyModel(nn.Module):
         return self._score_current_hidden(hidden[:, encoded["current_state_position"], :], batch)
 
     def compute_action_logits(self, current_hidden: torch.Tensor) -> torch.Tensor:
-        """训练、回放和 ONNX 共用独立动作头与 FP32 softcap，不含宿主后处理。"""
+        """计算独立动作头的分数并在 FP32 中执行 softcap。"""
         return softcap(self.output_head(current_hidden), self.config.logit_softcap)
 
     def _score_current_hidden(self, current_hidden, batch):

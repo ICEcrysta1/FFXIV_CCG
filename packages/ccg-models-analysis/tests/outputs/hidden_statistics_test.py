@@ -90,10 +90,10 @@ def test_model_analysis_outputs_generate_pngs(
             return make_history_input_encoding(values, values + 1.0, batch['history_mask'])
 
     context.model.input_encoder = FakeHistoryEncoder()
-    monkeypatch.setattr("ccg_models_analysis.context.TrainingCollator", lambda: (lambda samples: {
+    context.batch_encoder.collate = lambda samples: {
         "history_skill_ids": torch.tensor([[1, 2] for _ in samples], dtype=torch.int32),
         "history_mask": torch.ones((len(samples), 2), dtype=torch.bool),
-    }))
+    }
     history_paths = history_output.plot_history_embeddings(context, batch_size=1, max_points=2)
     assert all(path.is_file() for path in history_paths)
     with pytest.raises(ValueError, match="batch size"):

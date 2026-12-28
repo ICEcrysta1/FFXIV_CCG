@@ -215,6 +215,29 @@ def test_actual_cast_windows_include_cancelled_begins_and_estimated_prepull():
         (5.0, 8.0), (10.0, 11.0), (11.0, 13.0)]
 
 
+@pytest.mark.parametrize("fire,thunder,begincast,expected", [
+    (2900, 3525, None, "prepull_estimated"),
+    (2900, 5400, None, "instant_cast_inferred"),
+    (4100, 4725, None, "instant_cast_inferred"),
+    (2900, 3525, 1500, "begincast_duration"),
+])
+def test_late_opening_cast_requires_evidence_of_clipped_precast(cs_skill_book, fire, thunder, begincast, expected):
+    events = [
+        {"type": "cast", "sourceID": 10, "timestamp": fire, "abilityGameID": 152},
+        {"type": "cast", "sourceID": 10, "timestamp": thunder, "abilityGameID": 36986},
+    ]
+    if begincast is not None:
+        events.insert(0, {"type": "begincast", "sourceID": 10, "timestamp": begincast,
+                          "abilityGameID": 152, "duration": 1900})
+    actions, _ = extract_supported_actions(
+        {"fights": [{"start_time": 1000}], "events": events}, 10, cs_skill_book,
+        actual_base_gcd=2.5, skill_table_base_gcd=2.5, action_queue_window_seconds=0.6,
+    )
+    assert actions[0]["cast_timing_source"] == expected
+    if expected == "prepull_estimated":
+        assert actions[0]["request_timestamp"] == pytest.approx(-0.1)
+
+
 @pytest.mark.parametrize("payload,expected", [
     pytest.param({"events": [
         {"type": "begincast", "sourceID": 10, "timestamp": 1000, "duration": 1926,

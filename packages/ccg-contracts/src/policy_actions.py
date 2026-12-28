@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from ccg_config.yaml import reject_unknown_keys
+
 OGCD_WAIT_ACTION_KEY = "ogcd_wait"
 
 
@@ -29,12 +31,12 @@ def parse_policy_actions(payload: Mapping[str, object]) -> tuple[PolicyActionDef
 
     actions: list[PolicyActionDefinition] = []
     raw_ids: set[int] = set()
+    fields = PolicyActionDefinition.__dataclass_fields__.keys() - {"key"}
     for raw_key, raw_definition in raw_actions.items():
         key = str(raw_key).strip()
         if not key:
             raise ValueError("policy action key must not be empty")
-        if not isinstance(raw_definition, Mapping):
-            raise TypeError(f"policy action {key} must be a mapping")
+        reject_unknown_keys(raw_definition, fields, section=f"policy action {key}")
 
         raw_id = _require_int(raw_definition, "raw_id", action_key=key)
         if raw_id in raw_ids:

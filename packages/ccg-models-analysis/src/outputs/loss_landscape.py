@@ -11,12 +11,11 @@ from ccg_config.json import write_json
 from ccg_kernels.causal.encoder import run_causal_layer
 from ccg_kernels.pytorch.backend import F, nn, torch
 from ccg_kernels.pytorch.precision import model_dtype
-from ccg_models.repetition import build_repetition_penalty_mask
 from matplotlib import colormaps
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 
-from ..context import ModelAnalysisContext, analysis_batches
+from ..context import ModelAnalysisContext, analysis_batches, select_analysis_samples
 from ..plotting import (
     SUPTITLE_FONTSIZE,
     create_grid_figure,
@@ -59,24 +58,20 @@ def plot_loss_landscape(
     filter 内分别按 checkpoint 权重范数归一化并正交化；偏置和 LayerNorm
     这类一维参数保持不变，避免尺度很小的参数主导坐标轴。
     """
-    _validate_options(
+    validate_loss_landscape_options(
         resolution=resolution,
         radius=radius,
-        max_samples=max_samples,
         batch_size=batch_size,
     )
     layers = tuple(context.model.encoder.layers)
     if not layers:
         raise ValueError("loss landscape requires at least one Transformer layer")
 
-    sample_count = (
-        len(context.dataset)
-        if max_samples <= 0
-        else min(max_samples, len(context.dataset))
-    )
-    if sample_count <= 0:
+    dataset = select_analysis_samples(context.dataset, max_samples)
+    if not dataset:
         raise ValueError("dataset is empty, cannot compute loss landscape")
-    batches = tuple(analysis_batches(context.dataset, sample_count, batch_size))
+    batches = tuple(analysis_batches(dataset, batch_size, context.batch_encoder))
+    sample_count = len(dataset)
     coordinates = np.linspace(-radius, radius, resolution, dtype=np.float64)
     center_index = resolution // 2
     evaluated_points = len(layers) * (resolution * resolution - 1) + 1
@@ -147,10 +142,11 @@ def plot_loss_landscape(
         "total_seconds": perf_counter() - started,
         "prefix_cache": True,
         "batch_schedule": "one device transfer per batch per layer; GPU grid accumulation",
-        "checkpoint": str(getattr(context, "checkpoint_path", "")),
-        "source": str(getattr(context, "source_path", "")),
+        "checkpoint": str(context.checkpoint_path),
+        "scenario_id": context.scenarios[0].id,
         "method": "per-layer filter-normalized orthogonal parameter directions",
         "loss": "mean cross entropy",
+        "loss_target": "fixed model-selected rollout actions",
         "precision": context.precision,
         "loss_accumulation_dtype": "float64",
         # 前向精度由 autocast 配置决定，混合参数模型不能用首个参数代表整体精度。
@@ -172,11 +168,10 @@ def plot_loss_landscape(
     return [surface_path, contour_path, values_path, metadata_path]
 
 
-def _validate_options(
+def validate_loss_landscape_options(
     *,
     resolution: int,
     radius: float,
-    max_samples: int,
     batch_size: int,
 ) -> None:
     if resolution < 3 or resolution % 2 == 0:
@@ -284,12 +279,7 @@ class _LayerForward:
     def __init__(self, context, batch, layer_index: int):
         self.context = context
         self.layer_index = layer_index
-        # 重复动作惩罚只依赖固定输入，每批只构建并传输一次。
-        self.batch = dict(batch)
-        self.batch["repetition_penalty_mask"] = build_repetition_penalty_mask(
-            batch, context.model.repetition, device=context.device,
-        )
-        self.batch["repetition_penalty_config"] = context.model.repetition
+        self.batch = batch
         with context.autocast():
             self.encoded = context.model.input_encoder(batch)
             hidden, pre_mix = context.model.encoder.residual_mix[0].expand(self.encoded["tokens"])
@@ -485,7 +475,7 @@ def _plot_surface_grid(
         )
         ax.set_xlabel("direction x")
         ax.set_ylabel("direction y")
-        ax.set_zlabel("cross entropy")
+        ax.set_zlabel("rollout action cross entropy")
         ax.view_init(elev=28, azim=-58)
     hide_empty_tiles(axes, layer_count)
     scalar_map = ScalarMappable(norm=Normalize(0.0, 1.0), cmap=color_map)
@@ -501,7 +491,7 @@ def _plot_surface_grid(
     )
     fig.suptitle(
         "Per-layer Loss Landscape — Filter-normalized Orthogonal Directions\n"
-        "color normalized independently per layer; z axis shows absolute cross entropy",
+        "Colors normalize per layer. Height shows cross entropy against fixed rollout actions.",
         fontsize=SUPTITLE_FONTSIZE,
     )
     save_figure(fig, path, dpi=LOSS_LANDSCAPE_DPI)
@@ -565,7 +555,7 @@ def _plot_contour_grid(
     )
     fig.suptitle(
         "Per-layer Loss Landscape — Contours\n"
-        "color normalized independently per layer; titles show absolute cross entropy",
+        "Colors normalize per layer. Titles show cross entropy against fixed rollout actions.",
         fontsize=SUPTITLE_FONTSIZE,
     )
     save_figure(fig, path, dpi=LOSS_LANDSCAPE_DPI)

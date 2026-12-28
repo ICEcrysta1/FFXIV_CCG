@@ -13,6 +13,18 @@ class TimelinePoint:
     next_scheduled_event_time: float | None
 
 
+@dataclass(frozen=True, slots=True)
+class DecisionObservation:
+    """推进后直接读取调度时钟与已结算总威力。"""
+
+    timestamp: float
+    next_scheduled_event_time: float | None
+    gcd_remaining_seconds: float
+    cast_remaining_seconds: float
+    weave_window_seconds: float
+    total_potency: float
+
+
 @dataclass(frozen=True)
 class ActionSubmissionResult:
     """一次动作提交的轻量结果。

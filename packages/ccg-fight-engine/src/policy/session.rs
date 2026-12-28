@@ -244,7 +244,7 @@ impl PolicySession {
         simulator: &Simulator,
         history: HistoryWindow<'_>,
     ) -> Result<(Value, ModelStateSnapshot), String> {
-        let state = simulator.get_state();
+        let state = simulator.state();
         let (after_sequence, first_action, first_wait) = match &history {
             HistoryWindow::Full => (None, 0, 0),
             HistoryWindow::Delta(after, Some(cursor)) if *after >= cursor.sequence() => {
@@ -270,7 +270,7 @@ impl PolicySession {
                 .context
                 .insert(ContextCache::new(rules, &self.registry)?),
         };
-        let mut action_values = cache.rules.action_values(&state)?;
+        let mut action_values = cache.rules.action_values(state)?;
         // 真实技能已按 key 排序，只需在合并词表中的固定位置插入控制动作。
         for &(index, value) in &cache.policy_values {
             action_values.insert(index, value);
@@ -373,7 +373,7 @@ impl PolicySession {
         };
         let phase = simulator.decision_kind(self.timing);
         let mut output = cache.output.build_context(
-            &state,
+            state,
             &cache.action_keys,
             &action_values,
             &current,

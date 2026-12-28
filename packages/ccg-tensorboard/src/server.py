@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.request
 import webbrowser
 from contextlib import contextmanager
@@ -21,6 +20,7 @@ from ccg_config.json import read_json, write_json
 from ccg_config.project import resolve_project_path, resolve_tensorboard_port
 from ccg_contracts.policy import (
     load_policy_config,
+    policy_training_section,
     resolve_policy_model,
     resolve_policy_output_dir,
 )
@@ -34,7 +34,7 @@ def _is_ready(port: int) -> bool:
             f"http://127.0.0.1:{port}/data/plugins_listing", timeout=0.5
         ) as response:
             return isinstance(json.loads(response.read()), dict)
-    except (OSError, ValueError, urllib.error.URLError):
+    except (OSError, ValueError):
         return False
 
 
@@ -113,8 +113,6 @@ def _run_owned_worker(port: int, log_dir: Path) -> int:
 
 def _start_background(*, port: int, log_dir: Path, owned: bool = False) -> subprocess.Popen | None:
     if _check_existing_service(port, log_dir):
-        if owned:
-            raise RuntimeError(f"端口 {port} 已有其他入口启动的 TensorBoard")
         print(f"TensorBoard 已在 http://127.0.0.1:{port} 运行。", flush=True)
         return None
 
@@ -163,34 +161,34 @@ def _command(port: int, log_dir: Path) -> list[str]:
     ]
 
 
-def _settings(
+def _standalone_log_dir(
     *,
     config: Path | None = None,
     logdir: Path | None = None,
     if_enabled: bool = False,
-    scope: str = "bc",
-) -> tuple[int, Path] | None:
-    port = resolve_tensorboard_port()
+) -> Path | None:
+    if logdir is not None and not if_enabled:
+        return resolve_project_path(logdir)
     config_path, _, model_variant = resolve_policy_model(config)
     raw = load_policy_config(config_path)
-    section = "training" if scope == "bc" else "grpo"
-    stage = raw.get(section)
-    if stage is not None and not isinstance(stage, dict):
-        raise TypeError(f"{section} must be a mapping")
-    settings = TensorBoardConfig.from_mapping(stage.get("tensorboard") if stage else None)
-    if if_enabled and not settings.enabled:
-        print(f"当前模型未启用 {scope.upper()} TensorBoard，跳过 Web 监控。", flush=True)
-        return None
+    if if_enabled:
+        settings = TensorBoardConfig.from_mapping(policy_training_section(raw).get("tensorboard"))
+        if not settings.enabled:
+            print("当前模型未启用训练 TensorBoard，跳过 Web 监控。", flush=True)
+            return None
 
-    log_dir = (
+    return (
         resolve_project_path(logdir)
         if logdir is not None
         else resolve_tensorboard_root(resolve_policy_output_dir(raw), model_variant)
     )
+
+
+def _prepare_service(log_dir: Path) -> int:
+    port = resolve_tensorboard_port()
     log_dir.mkdir(parents=True, exist_ok=True)
-    print(f"TensorBoard 网页 http://127.0.0.1:{port}", flush=True)
     print(f"事件目录 {log_dir}", flush=True)
-    return port, log_dir
+    return port
 
 
 def start(
@@ -200,12 +198,11 @@ def start(
     background: bool = False,
     open_browser: bool = False,
     if_enabled: bool = False,
-    scope: str = "bc",
 ) -> int:
-    settings = _settings(config=config, logdir=logdir, if_enabled=if_enabled, scope=scope)
-    if settings is None:
+    log_dir = _standalone_log_dir(config=config, logdir=logdir, if_enabled=if_enabled)
+    if log_dir is None:
         return 0
-    port, log_dir = settings
+    port = _prepare_service(log_dir)
     if not background:
         return subprocess.call(_command(port, log_dir), cwd=project.PROJECT_ROOT)
     _start_background(port=port, log_dir=log_dir)
@@ -215,14 +212,13 @@ def start(
 
 
 @contextmanager
-def training_monitor(scope: str, *, config: Path | None = None):
+def training_monitor(config: TensorBoardConfig, log_dir: Path):
     """监控不可用时允许训练继续，退出时只回收本次启动的服务。"""
     worker = None
     try:
         try:
-            settings = _settings(scope=scope, config=config, if_enabled=True)
-            if settings is not None:
-                port, log_dir = settings
+            if config.enabled:
+                port = _prepare_service(log_dir)
                 worker = _start_background(port=port, log_dir=log_dir, owned=True)
                 webbrowser.open(f"http://127.0.0.1:{port}")
         except Exception as error:  # noqa: BLE001 -- 监控配置和服务启动失败都不阻断训练

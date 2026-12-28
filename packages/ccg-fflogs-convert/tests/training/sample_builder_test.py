@@ -105,6 +105,7 @@ def _batch_source():
         }
         samples.append({
             "step": index + 1, "source_step": index + 1, "time_offset": index + 0.25,
+            "request_time_offset": index + 0.25,
             "context": context,
             "label": {
                 "action_key": "ogcd_wait", "action_index": space.action_keys.index("ogcd_wait"),

@@ -1,63 +1,24 @@
-"""Linux 操作入口的菜单选择、续训和监控生命周期回归测试。"""
+"""Linux 操作入口的菜单选择和续训分发回归测试。"""
 
 from __future__ import annotations
 
 import pickle
 import subprocess
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ccg_cli import grpo, menu, training
+from ccg_cli import menu, training
+from ccg_config.yaml import write_yaml
 from ccg_kernels.pytorch.serialization import write_pt
 from ccg_models.checkpoint import checkpoint_epoch
-from ccg_tensorboard import server
 
 
-@pytest.fixture
-def monitor(monkeypatch):
-    calls = []
-
-    @contextmanager
-    def watch(scope, *, config=None):
-        calls.append(("start", scope))
-        try:
-            yield
-        finally:
-            calls.append(("stop", scope))
-
-    monkeypatch.setattr(server, "training_monitor", watch)
-    return calls
-
-
-def test_resume_reaps_monitor_on_training_error(monkeypatch, monitor):
-    selected = menu.CheckpointCandidate(Path("unused.pt"), 2, is_grpo=False)
-    monkeypatch.setattr(menu, "interactive_checkpoint", lambda **_kwargs: selected)
-
-    def run(args):
-        monitor.append(args.resume)
-        raise RuntimeError("训练失败")
-
-    monkeypatch.setattr(training, "run", run)
-    with pytest.raises(RuntimeError, match="训练失败"):
-        menu.invoke_tool("resume", interactive=True)
-    assert monitor == [("start", "bc"), selected.path, ("stop", "bc")]
-
-
-@pytest.mark.parametrize("action, scope", [("train", "bc"), ("grpo", "grpo")])
-def test_training_menu_uses_tensorboard_with_selected_scope(monkeypatch, monitor, action, scope):
-    monkeypatch.setattr(training, "run", lambda args: monitor.append("train"))
-    monkeypatch.setattr(grpo, "run", lambda **_kwargs: monitor.append("grpo"))
-    assert menu.invoke_tool(action) == 0
-    assert monitor == [("start", scope), action, ("stop", scope)]
-
-
-def test_resume_menu_accepts_changed_data_counts_without_confirmation(monkeypatch, monitor, tmp_path, capsys):
+def test_resume_menu_accepts_changed_data_counts_without_confirmation(monkeypatch, tmp_path, capsys):
     saved = tmp_path / "saved.pt"
-    write_pt(saved, {"epoch": 2, "run_config": {"max_files": 100, "validation_files": 5}})
-    write_pt(tmp_path / "grpo.pt", {"epoch": 1, "grpo_checkpoint": True})
-    config = SimpleNamespace(output_dir=tmp_path, max_files=200, validation_files=10, max_epochs=3)
+    write_pt(saved, {"epoch": 2, "run_config": {"max_files": 100}})
+    write_pt(tmp_path / "final.pt", {"epoch": 3})
+    config = SimpleNamespace(output_dir=tmp_path, max_files=200, max_epochs=3)
     monkeypatch.setattr(
         "ccg_contracts.policy.resolve_policy_model", lambda: (tmp_path / "config.yaml", "black_mage", "artzip"),
     )
@@ -65,61 +26,66 @@ def test_resume_menu_accepts_changed_data_counts_without_confirmation(monkeypatc
     choices = iter(("4", "1"))
     monkeypatch.setattr("builtins.input", lambda _prompt: next(choices))
     calls = []
-    monkeypatch.setattr(training, "run", calls.append)
+    monkeypatch.setattr(training, "run", lambda args, *, resume: calls.append((args.checkpoint, resume)))
     assert menu.main([]) == 0
-    assert calls[0].resume == saved
-    assert "grpo.pt" not in capsys.readouterr().out
+    assert calls == [(saved, True)]
+    assert "已跳过不可续训的 checkpoint：final.pt" in capsys.readouterr().out
 
 
-def test_noninteractive_resume_never_reads_stdin(monkeypatch, monitor, tmp_path):
+def test_noninteractive_resume_never_reads_stdin(monkeypatch, tmp_path):
     saved = tmp_path / "saved.pt"
     write_pt(saved, {"epoch": 2})
     monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("非交互 action 禁止读取 stdin"))
     calls = []
-    monkeypatch.setattr(training, "run", calls.append)
+    monkeypatch.setattr(training, "run", lambda args, *, resume: calls.append((args.checkpoint, resume)))
     assert menu.main(["--action", "resume", "--checkpoint", str(saved)]) == 0
-    assert calls[0].resume == saved
+    assert calls == [(saved, True)]
 
 
-@pytest.mark.parametrize("action, message", [("grpo", "后训练失败"),
-                                            ("export", "ONNX 图已导出，但 PT/ORT parity 门禁未通过")])
-def test_tool_failure_returns_one_and_reports_error(monkeypatch, capsys, action, message, monitor):
-    monkeypatch.setattr(menu, "run_export", lambda *_args, **_kwargs: 2)
-    def fail_grpo(**_kwargs):
-        raise RuntimeError("后训练失败")
+def test_training_rejects_checkpoint_without_resume(monkeypatch):
+    monkeypatch.setattr(training, "run", lambda _args: pytest.fail("拒绝参数应早于训练"))
+    with pytest.raises(SystemExit) as error:
+        menu.main(["--action", "train", "--checkpoint", "saved.pt"])
+    assert error.value.code == 2
 
-    monkeypatch.setattr(grpo, "run", fail_grpo)
-    assert menu.main(["--action", action]) == 1
-    assert f"执行失败：{message}" in capsys.readouterr().err
+
+def test_fflogs_requires_a_subcommand_in_noninteractive_mode(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("非交互 action 禁止读取 stdin"))
+    with pytest.raises(SystemExit) as error:
+        menu.main(["--action", "fflogs"])
+    assert error.value.code == 2
+
+
+def test_interactive_analysis_uses_model_directory_without_validating_training(monkeypatch, tmp_path):
+    config_path = tmp_path / "config.yaml"
+    write_yaml(config_path, {"output_dir": str(tmp_path), "training": {"max_files": 0, "max_epochs": 2}})
+    checkpoint = tmp_path / "epoch_002.pt"
+    write_pt(checkpoint, {"epoch": 2})
+    monkeypatch.setattr("ccg_contracts.policy.resolve_policy_model", lambda: (config_path, "black_mage", "artzip"))
+    choices = iter(("5", "1"))
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(choices))
+    calls = []
+    monkeypatch.setattr(menu, "run_analysis", calls.append)
+
+    assert menu.main([]) == 0
+    assert calls == [["--checkpoint", str(checkpoint)]]
 
 
 def test_checkpoint_unpickling_error_uses_unified_error_message(monkeypatch, capsys):
-    def load(_path, **kwargs):
+    def load(_args, *, resume):
         raise pickle.UnpicklingError("损坏的 checkpoint")
 
-    monkeypatch.setattr(menu, "configured_checkpoint", load)
+    monkeypatch.setattr(training, "run", load)
     assert menu.main(["--action", "resume"]) == 1
     assert capsys.readouterr().err == "执行失败：损坏的 checkpoint\n"
 
 
-def test_checkpoint_selection_sorts_best_last_and_keeps_grpo_namespace(monkeypatch, capsys):
-    candidates = [
-        menu.CheckpointCandidate(Path(name), 2, is_grpo=name == "grpo.pt")
-        for name in ("best.pt", "epoch_002.pt", "grpo.pt")
-    ]
-    monkeypatch.setattr("builtins.input", lambda _prompt: "A1")
-    assert menu.select_checkpoint(candidates) is candidates[2]
+def test_checkpoint_selection_sorts_best_last(monkeypatch, capsys):
+    candidates = tuple(menu.CheckpointCandidate(Path(name), 2) for name in ("best.pt", "epoch_002.pt"))
+    monkeypatch.setattr("builtins.input", lambda _prompt: "1")
+    assert menu.select_checkpoint(candidates) is candidates[1]
     output = capsys.readouterr().out
-    assert output.index("epoch_002.pt") < output.index("best.pt") < output.index("grpo.pt")
-    assert "a1." in output
-
-
-def test_grpo_checkpoint_is_rejected_for_bc_resume(monkeypatch, tmp_path):
-    saved = tmp_path / "grpo.pt"
-    write_pt(saved, {"grpo_checkpoint": True})
-    monkeypatch.setattr(training, "run", lambda *_args, **_kwargs: pytest.fail("检查来源应早于监控和训练"))
-    with pytest.raises(ValueError, match="仅支持 BC"):
-        menu.invoke_tool("resume", checkpoint=saved)
+    assert output.index("epoch_002.pt") < output.index("best.pt")
 
 
 def test_linux_shell_entrypoints_syntax_help_and_permissions(tmp_path):
@@ -140,40 +106,31 @@ def test_linux_shell_entrypoints_syntax_help_and_permissions(tmp_path):
         assert result.returncode == 0, result.stderr
         assert ("./setup.sh [--help]" if name == "setup.sh" else "--action") in result.stdout
 
-    for command in (["replay", "--precision", "float32"], ["export", "graph", "--precision", "bf16"], ["grpo"]):
-        result = subprocess.run(
-            [str(tmp_path / "ffxiv_ccg.sh"), "--action", *command, "--help"],
-            capture_output=True, text=True, check=True,
-        )
-        assert "--precision" in result.stdout and "--checkpoint" in result.stdout
+    result = subprocess.run(
+        [str(tmp_path / "ffxiv_ccg.sh"), "--action", "analysis", "--help"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "--raw-json" not in result.stdout
+    assert "Benchmark 混合场景" in result.stdout
 
 
 def test_collect_checkpoint_candidates_uses_payload_epoch(tmp_path):
-    """续训候选项按 checkpoint 载荷里的真实 epoch 判定，而不是文件名或命名约定。"""
+    """checkpoint 轮次由载荷确定。"""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    # best.pt 恰好在当前 max_epochs 生成时不可续训。
     write_pt(output_dir / "best.pt", {"epoch": 12})
-    # final.pt 的 epoch 是 8，把 max_epochs 提高到 12 后即可合法续训。
     write_pt(output_dir / "final.pt", {"epoch": 8})
-    # 文件名看起来是第 5 轮，载荷却是 20 轮，应按载荷判定。
-    write_pt(output_dir / "epoch_005_val_pps_500.00.pt", {"epoch": 20})
-    # 正常中间 checkpoint 仍然可续训。
-    write_pt(output_dir / "epoch_003_val_pps_480.00.pt", {"epoch": 3})
+    write_pt(output_dir / "epoch_005.pt", {"epoch": 20})
+    write_pt(output_dir / "epoch_003.pt", {"epoch": 3})
 
-    resumable, rejected, skipped = menu.collect_checkpoint_candidates(
-        output_dir,
-        max_epochs=12,
-    )
+    candidates, skipped = menu.collect_checkpoint_candidates(output_dir)
 
     assert skipped == ()
-    assert {item.path.name: item.epoch for item in resumable} == {
-        "epoch_003_val_pps_480.00.pt": 3,
+    assert {item.path.name: item.epoch for item in candidates} == {
+        "epoch_003.pt": 3,
         "final.pt": 8,
-    }
-    assert {item.path.name: item.epoch for item in rejected} == {
         "best.pt": 12,
-        "epoch_005_val_pps_500.00.pt": 20,
+        "epoch_005.pt": 20,
     }
 
 
@@ -189,7 +146,7 @@ def test_read_checkpoint_epoch_uses_mmap_without_loading_storages(tmp_path, monk
 
     checkpoint_path = tmp_path / "epoch_004.pt"
     checkpoint_path.touch()
-    candidates, _, _ = menu.collect_checkpoint_candidates(tmp_path, max_epochs=5)
+    candidates, _ = menu.collect_checkpoint_candidates(tmp_path)
     assert candidates[0].epoch == 4
     assert calls["path"] == checkpoint_path
     assert calls["mmap"] is True
@@ -197,23 +154,16 @@ def test_read_checkpoint_epoch_uses_mmap_without_loading_storages(tmp_path, monk
 
 
 def test_collect_checkpoint_candidates_rejects_invalid_inputs(tmp_path):
-    """非法 checkpoint 载荷不中断扫描，非法轮数上限要直接报错。"""
+    """非法 checkpoint 载荷不中断扫描。"""
     broken = tmp_path / "broken.pt"
     write_pt(broken, {"epoch": 0})
 
     with pytest.raises(ValueError, match="epoch must be >= 1"):
         checkpoint_epoch({"epoch": 0})
 
-    resumable, rejected, skipped = menu.collect_checkpoint_candidates(
-        tmp_path,
-        max_epochs=2,
-    )
+    candidates, skipped = menu.collect_checkpoint_candidates(tmp_path)
 
     # 单个不可读 `.pt` 只登记为跳过，菜单仍可继续列出其余候选项。
-    assert resumable == ()
-    assert rejected == ()
+    assert candidates == ()
     assert [item.path.name for item in skipped] == ["broken.pt"]
     assert "epoch must be >= 1" in skipped[0].error
-
-    with pytest.raises(ValueError, match="max_epochs must be >= 1"):
-        menu.collect_checkpoint_candidates(tmp_path, max_epochs=0)

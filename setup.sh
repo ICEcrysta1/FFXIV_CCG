@@ -34,7 +34,7 @@ header = Path(sysconfig.get_path("include")) / "Python.h"
 sys.exit(0 if header.is_file() else f"缺少 Python 开发头文件：{header}，请先安装 python{sys.version_info.major}.{sys.version_info.minor}-dev 后重新运行。")'
 # 扩展还依赖绑定目录之外的 Rust 源码和共享 schema。
 UV_PROJECT_ENVIRONMENT="$PROJECT_ROOT/.venv" uv sync --locked --python "$VENV_PYTHON" --reinstall-package fight-engine-native
-"$PROJECT_PYTHON" -c 'from ccg_kernels.pytorch.backend import torch; import onnxruntime; from ccg_runtime.engine.backend import InProcessEngine; engine = InProcessEngine("black_mage"); backend = engine.create_backend(max_history=0); backend.close(); engine.close(); print("torch:", torch.__version__, "CUDA:", torch.cuda.is_available()); print("ONNX providers:", onnxruntime.get_available_providers())'
+"$PROJECT_PYTHON" -c 'from ccg_kernels.pytorch.backend import torch; from ccg_runtime.engine.backend import InProcessEngine; engine = InProcessEngine("black_mage"); backend = engine.create_backend(max_history=0); backend.close(); engine.close(); print("torch:", torch.__version__, "CUDA:", torch.cuda.is_available())'
 if [[ ! -f .env ]]; then
     printf '请参考 .env.example 创建根目录 .env：cp .env.example .env\n'
 fi

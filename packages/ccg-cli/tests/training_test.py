@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import logging
 import subprocess
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from ccg_cli import menu
 from ccg_cli import training as train_cli
-from ccg_contracts.training import PpsConfig, RunConfig
+from ccg_contracts.tensorboard import TensorBoardConfig, resolve_tensorboard_root
+from ccg_contracts.training import RunConfig
 from ccg_tensorboard import server
 
 
@@ -31,16 +32,19 @@ def test_train_help_uses_shared_launcher(action):
 
 
 def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
-    """CLI 参数应覆盖职业配置，并先调用脚本层准备 cache。"""
+    """CLI 参数应覆盖职业配置后交给训练层。"""
 
     config_path = tmp_path / "job.yaml"
     raw_data_dir = tmp_path / "raw"
     output_dir = tmp_path / "checkpoints"
+    resume_path = tmp_path / "epoch_009.pt"
+    resume_path.touch()
     loaded_config = RunConfig(
         raw_data_dir=Path("configured-data"),
         output_dir=Path("configured-checkpoints"),
         job_tag=None,
         max_files=5,
+        tensorboard=TensorBoardConfig(enabled=True),
     )
     calls: dict[str, object] = {}
 
@@ -57,6 +61,7 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
         return "cuda:0"
 
     def fake_run_training(config, **kwargs):
+        assert calls["monitor"] == (loaded_config.tensorboard, resolve_tensorboard_root(loaded_config.output_dir, "artzip"))
         calls["config"] = config
         calls["training_kwargs"] = kwargs
         return {
@@ -70,20 +75,20 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
             "output_dir": output_dir,
         }
 
-    prepared_paths = [raw_data_dir / "prepared.json"]
-
-    def fake_load_training_sources(config):
-        calls["prepare_config"] = config
-        calls["prepare_max_files"] = config.max_files
-        return prepared_paths
-
     monkeypatch.setattr(train_cli, "resolve_policy_model", resolve_config)
     monkeypatch.setattr(train_cli, "load_run_config", load_config)
     monkeypatch.setattr(train_cli, "resolve_policy_device", resolve_device)
     monkeypatch.setattr(train_cli, "run_training", fake_run_training)
-    monkeypatch.setattr(train_cli, "load_training_sources", fake_load_training_sources)
-    monkeypatch.setattr(train_cli, "load_validation_sources", lambda _config: [Path("val.json.br")])
-    monkeypatch.setattr(menu, "configured_checkpoint", lambda path, **_kwargs: path)
+
+    @contextmanager
+    def watch(config, log_dir):
+        calls["monitor"] = config, log_dir
+        try:
+            yield
+        finally:
+            calls["closed_monitor"] = True
+
+    monkeypatch.setattr(server, "training_monitor", watch)
     argv = [
         "--action", "resume",
         "--config", str(config_path),
@@ -94,7 +99,7 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
         "--lr", "0.0005",
         "--max-files", "7",
         "--device", "cuda",
-        "--checkpoint", str(tmp_path / "epoch_009.pt"),
+        "--checkpoint", str(resume_path),
     ]
 
     with caplog.at_level(logging.INFO):
@@ -102,21 +107,18 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
 
     assert calls["config_arg"] == config_path
     assert calls["loaded_config_path"] == config_path
+    assert calls["closed_monitor"]
     assert calls["device_arg"] == "cuda"
     assert calls["config"].job_tag == "black_mage"
     assert calls["config"].raw_data_dir == raw_data_dir
-    assert calls["prepare_config"].raw_data_dir == raw_data_dir
-    assert calls["prepare_max_files"] == 7
     assert calls["config"].max_files == 7
     assert calls["training_kwargs"] == {
-        "raw_paths": prepared_paths,
-        "validation_paths": [Path("val.json.br")],
         "output_dir": output_dir,
         "max_epochs": 3,
         "batch_size": 64,
         "learning_rate": 0.0005,
         "device_name": "cuda:0",
-        "resume_path": tmp_path / "epoch_009.pt",
+        "resume_path": resume_path,
     }
     assert any(
         record.name == "ccg_cli.training"
@@ -130,8 +132,7 @@ def test_train_main_forwards_cli_overrides(monkeypatch, caplog, tmp_path):
     )
 
 
-@pytest.mark.parametrize("pps_enabled", [False, True])
-def test_train_main_uses_config_and_environment_defaults(monkeypatch, pps_enabled):
+def test_train_main_uses_config_and_environment_defaults(monkeypatch):
     """未提供 CLI 覆盖时，应把 None 和解析出的默认设备交给训练层。"""
 
     config_path = Path("config/models/machinist/artzip/config.yaml")
@@ -139,7 +140,6 @@ def test_train_main_uses_config_and_environment_defaults(monkeypatch, pps_enable
         raw_data_dir=Path("configured-data"),
         output_dir=Path("configured-checkpoints"),
         job_tag=None,
-        pps=PpsConfig(enabled=pps_enabled),
     )
     calls: dict[str, object] = {}
 
@@ -169,22 +169,14 @@ def test_train_main_uses_config_and_environment_defaults(monkeypatch, pps_enable
             "output_dir": Path("output"),
         }
 
-    monkeypatch.setattr(
-        train_cli,
-        "load_training_sources",
-        lambda config: [Path("prepared.json")],
-    )
     monkeypatch.setattr(train_cli, "run_training", fake_run_training)
-    monkeypatch.setattr(train_cli, "load_validation_sources", lambda _config: [Path("val.json.br")])
     assert menu.main(["--action", "train"]) == 0
 
     assert calls["config_arg"] is None
     assert calls["device_arg"] is None
     assert calls["config"].job_tag == "machinist"
-    assert calls["config"].pps.enabled == pps_enabled
+    assert calls["config"].raw_data_dir == loaded_config.raw_data_dir
     assert calls["training_kwargs"] == {
-        "raw_paths": [Path("prepared.json")],
-        "validation_paths": [Path("val.json.br")],
         "output_dir": None,
         "max_epochs": None,
         "batch_size": None,
@@ -206,9 +198,8 @@ def test_train_main_uses_config_max_files_when_cli_is_absent(monkeypatch, tmp_pa
     )
     calls: dict[str, object] = {}
 
-    def fake_run_training(config, **kwargs):
+    def fake_run_training(config, **_kwargs):
         calls["config"] = config
-        calls["training_kwargs"] = kwargs
         return {
             "data_spec": SimpleNamespace(
                 job_tag="black_mage",
@@ -220,29 +211,19 @@ def test_train_main_uses_config_max_files_when_cli_is_absent(monkeypatch, tmp_pa
             "output_dir": Path("output"),
         }
 
-    def fake_load_training_sources(config):
-        calls["prepare_max_files"] = config.max_files
-        return [Path("prepared.json")]
-
     monkeypatch.setattr(
         train_cli, "resolve_policy_model", lambda _value: (config_path, "black_mage", "artzip")
     )
     monkeypatch.setattr(train_cli, "load_run_config", lambda _path: loaded_config)
     monkeypatch.setattr(train_cli, "resolve_policy_device", lambda _value: "cuda")
-    monkeypatch.setattr(
-        train_cli, "load_training_sources", fake_load_training_sources
-    )
     monkeypatch.setattr(train_cli, "run_training", fake_run_training)
-    monkeypatch.setattr(train_cli, "load_validation_sources", lambda _config: [Path("val.json.br")])
     assert menu.main(["--action", "train"]) == 0
 
-    assert calls["prepare_max_files"] == 5
     assert calls["config"].max_files == 5
-    assert calls["training_kwargs"]["raw_paths"] == [Path("prepared.json")]
 
 
 def test_train_main_rejects_non_positive_cli_max_files(monkeypatch, tmp_path):
-    """显式传入非法的 --max-files 时应在准备 cache 前直接失败。"""
+    """显式传入非法的 --max-files 时应在启动训练前失败。"""
 
     config_path = tmp_path / "job.yaml"
     loaded_config = RunConfig(
@@ -250,19 +231,15 @@ def test_train_main_rejects_non_positive_cli_max_files(monkeypatch, tmp_path):
         output_dir=Path("configured-checkpoints"),
         job_tag=None,
     )
-    calls: dict[str, object] = {}
-
     monkeypatch.setattr(
         train_cli, "resolve_policy_model", lambda _value: (config_path, "black_mage", "artzip")
     )
     monkeypatch.setattr(train_cli, "load_run_config", lambda _path: loaded_config)
     monkeypatch.setattr(
         train_cli,
-        "load_training_sources",
-        lambda config: calls.update(max_files=config.max_files) or [],
+        "run_training",
+        lambda *_args, **_kwargs: pytest.fail("非法的 --max-files 不应启动训练"),
     )
 
     with pytest.raises(ValueError, match="--max-files must be >= 1"):
         menu.invoke_tool("train", action_args=["--max-files", "0"])
-
-    assert calls == {}

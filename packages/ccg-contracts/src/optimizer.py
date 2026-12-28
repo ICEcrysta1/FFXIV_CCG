@@ -1,12 +1,13 @@
-"""BC 与 GRPO 共用的优化器配置校验，两个阶段独立选择算法和超参数。"""
+"""BC 优化器的算法与超参数校验。"""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
 from ccg_config.project import parse_positive_number
+from ccg_config.yaml import reject_unknown_keys
 
 
 @dataclass(frozen=True)
@@ -44,67 +45,35 @@ class OptimizerConfig:
     @classmethod
     def from_mapping(cls, raw: object) -> OptimizerConfig:
         """严格读取算法配置，避免拼错字段后静默使用默认值。"""
-        if not isinstance(raw, Mapping):
-            raise TypeError("optimizer must be a mapping")
-        allowed = {item.name for item in fields(cls)}
-        unknown = set(raw) - allowed
-        if unknown:
-            raise ValueError(
-                "optimizer contains unknown fields: "
-                + ", ".join(sorted(str(key) for key in unknown))
-            )
+        reject_unknown_keys(raw, cls.__dataclass_fields__.keys(), section="optimizers.bc")
         return cls(**raw)
 
 
 def parse_optimizer_settings(
     policy_config: Mapping[str, object],
     *,
-    stage: str,
-    legacy: Mapping[str, object],
     default_learning_rate: float,
     default_weight_decay: float,
     default_warmup_steps: int,
 ) -> dict[str, object]:
-    """读取阶段专属配置，兼容旧单文件并拒绝同阶段的两份配置权威。"""
-    if stage not in {"bc", "grpo"}:
-        raise ValueError("optimizer stage must be bc or grpo")
+    """读取 optimizers.bc 中的优化器和学习率调度参数。"""
     optimizers = policy_config.get("optimizers", {})
-    if not isinstance(optimizers, Mapping):
-        raise TypeError("optimizers must be a mapping")
-    unknown_stages = set(optimizers) - {"bc", "grpo"}
-    if unknown_stages:
-        raise ValueError(
-            "optimizers contains unknown stages: "
-            + ", ".join(sorted(str(key) for key in unknown_stages))
-        )
+    reject_unknown_keys(optimizers, {"bc"}, section="optimizers")
     shared_fields = {"learning_rate", "weight_decay", "warmup_steps"}
-    if stage in optimizers:
-        values = optimizers[stage]
-        if not isinstance(values, Mapping):
-            raise ValueError(f"optimizers.{stage} must be a mapping")
-        duplicate = set(legacy) & (shared_fields | {"optimizer"})
-        if duplicate:
-            legacy_section = "training" if stage == "bc" else "grpo"
-            raise ValueError(
-                f"optimizers.{stage} conflicts with {legacy_section} optimizer settings: "
-                + ", ".join(sorted(duplicate))
-            )
-        algorithm_values = {key: value for key, value in values.items() if key not in shared_fields}
-        label = f"optimizers.{stage}"
-    else:
-        values = legacy
-        algorithm_values = values.get("optimizer", {})
-        label = "training" if stage == "bc" else "grpo"
+    values = optimizers.get("bc", {})
+    if not isinstance(values, Mapping):
+        raise TypeError("optimizers.bc must be a mapping")
+    algorithm_values = {key: value for key, value in values.items() if key not in shared_fields}
     optimizer = OptimizerConfig.from_mapping(algorithm_values)
     learning_rate = parse_positive_number(
-        values.get("learning_rate", default_learning_rate), f"{label}.learning_rate"
+        values.get("learning_rate", default_learning_rate), "optimizers.bc.learning_rate"
     )
     weight_decay = parse_positive_number(
-        values.get("weight_decay", default_weight_decay), f"{label}.weight_decay", allow_zero=True,
+        values.get("weight_decay", default_weight_decay), "optimizers.bc.weight_decay", allow_zero=True,
     )
     warmup_steps = values.get("warmup_steps", default_warmup_steps)
     if isinstance(warmup_steps, bool) or not isinstance(warmup_steps, int) or warmup_steps < 0:
-        raise ValueError(f"{label}.warmup_steps must be an integer >= 0")
+        raise ValueError("optimizers.bc.warmup_steps must be an integer >= 0")
     return {
         "optimizer": optimizer,
         "learning_rate": learning_rate,

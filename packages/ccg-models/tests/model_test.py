@@ -36,7 +36,7 @@ from ccg_kernels.pytorch.precision import model_dtype
 from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.model import CausalPolicyModel
 from ccg_models.precision import set_parameter_dtype
-from ccg_models.repetition import apply_repetition_penalty
+from ccg_models.repetition import apply_repetition_penalty, prepare_repetition_penalty
 from ccg_training.optimizer import build_optimizer
 
 
@@ -227,12 +227,13 @@ def test_eval_mtp_requires_targets_and_preserves_main_logits_with_kv_cache():
     labeled = dict(batch, mtp_targets=torch.tensor([[1, -100]]))
     baseline = model(batch)
     assert "mtp_logits" not in baseline
-    model.enable_kv_cache()
-    validation = model(labeled)
+    validation = model(labeled, kv_cache=None)
+    assert "kv_cache" not in validation
     assert validation["mtp_logits"].shape == (1, 2, spec.num_actions)
     torch.testing.assert_close(validation["logits"], baseline["logits"])
-    replay = model(batch)
+    replay = model(batch, kv_cache=None)
     assert "mtp_logits" not in replay
+    assert "kv_cache" in replay
     torch.testing.assert_close(replay["logits"], baseline["logits"])
 
 
@@ -257,8 +258,8 @@ def test_common_model_uses_pt_dimensions_and_job_route(tmp_path):
     assert output["top3_accuracy"].ndim == 0
 
     inference_batch = {key: value for key, value in batch.items() if key != "label_index"}
-    predictions, logits = model.predict(inference_batch)
-    assert predictions.shape == (2,)
+    with torch.inference_mode():
+        logits = model(inference_batch)["logits"]
     assert logits.shape == (2, data_spec.num_actions)
 
 
@@ -410,7 +411,7 @@ def test_causal_attention_mask_allows_only_current_and_earlier_tokens():
     assert not mask[-1].any()
 
 
-def test_model_encode_with_attention_returns_per_head_weights():
+def test_model_trace_returns_per_head_weights():
     data_spec = make_data_spec(
         base_state_dim=3, scene_dim=2, skill_feature_dim=1,
         action_keys=("fire_iii", "fire_iv"),
@@ -431,7 +432,8 @@ def test_model_encode_with_attention_returns_per_head_weights():
     batch["history_state_reset_mask"] = torch.zeros_like(batch["history_state_reset_mask"])
     batch.pop("label_index")
 
-    encoded, hidden, attentions = model.encode_with_attention(batch)
+    trace = model.trace(batch)
+    encoded, hidden, attentions = trace.encoded, trace.hidden, trace.attentions
 
     assert hidden.shape == encoded["tokens"].shape
     assert len(attentions) == 2
@@ -587,6 +589,7 @@ def test_repetition_is_applied_after_cap_and_action_legality_stays_external():
     hidden = torch.ones((1, 8)) * 20
     batch = make_batch(model.data_spec)
     batch["history_action_keys"] = [["action_0", "action_0"]]
+    batch = prepare_repetition_penalty(batch, repetition)
     capped = model.compute_action_logits(hidden)
     expected = apply_repetition_penalty(capped, batch, repetition)
     actual = model._score_current_hidden(hidden, batch)
@@ -661,8 +664,7 @@ def test_model_and_trace_helpers_cover_error_and_norm_paths():
     ):
         checkpoint = make_checkpoint()
         checkpoint["model_config"][removed_key] = raw_value
-        message = "model.pair_embedding_dim is removed" if removed_key == "pair_embedding_dim" else "removed model options"
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(ValueError, match=removed_key):
             ModelConfig.from_saved(checkpoint.get("model_config"))
     restored_config = ModelConfig.from_saved(make_checkpoint()["model_config"])
     assert restored_config.num_kv_heads == 1

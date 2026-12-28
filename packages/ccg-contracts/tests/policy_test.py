@@ -11,13 +11,13 @@ from ccg_contracts import policy
 from ccg_contracts.policy import (
     HYPER_CONNECTION_CONFIG_FIELDS,
     ModelConfig,
-    load_model_config,
     load_policy_config,
+    parse_compiled_cache_settings,
     resolve_policy_cache_dir,
     resolve_policy_checkpoint_path,
     resolve_policy_device,
-    resolve_policy_grpo_dir,
     resolve_policy_model,
+    resolve_policy_precision,
 )
 from ccg_training.bc.config import load_run_config
 
@@ -34,15 +34,15 @@ def _round_trip(tmp_path: Path, config: ModelConfig) -> ModelConfig:
 
 
 def test_artzip_manifest_loads_raw_training_quota():
-    root = PROJECT_ROOT
-    config = load_policy_config(root / "config/models/black_mage/artzip/config.yaml")
+    directory = PROJECT_ROOT / "config/models/black_mage/artzip"
+    config = load_policy_config(directory / "config.yaml")
+    training = read_yaml(directory / "training.yaml")["training"]
 
-    assert {"model", "training", "grpo"} <= config.keys()
+    assert {"model", "training"} <= config.keys()
     assert "optimizer_config" not in config
     assert config["raw_data_dir"] == "data/human/job/black_mage/raw"
-    assert config["training"]["max_files"] == 6600
+    assert config["training"]["max_files"] == training["max_files"]
     assert config["optimizers"]["bc"]["name"] == "muon"
-    assert config["optimizers"]["grpo"]["name"] == "adamw"
 
 
 def test_optimizer_reference_resolves_relative_to_manifest_and_merges_training(tmp_path, monkeypatch):
@@ -53,7 +53,6 @@ def test_optimizer_reference_resolves_relative_to_manifest_and_merges_training(t
     write_yaml(config_dir / "optimizer.yaml", {
         "optimizers": {
             "bc": {"name": "muon", "learning_rate": 0.0002},
-            "grpo": {"name": "adamw", "learning_rate": 0.000003},
         },
     })
     monkeypatch.chdir(tmp_path)
@@ -62,7 +61,6 @@ def test_optimizer_reference_resolves_relative_to_manifest_and_merges_training(t
         "training": {"batch_size": 4},
         "optimizers": {
             "bc": {"name": "muon", "learning_rate": 0.0002},
-            "grpo": {"name": "adamw", "learning_rate": 0.000003},
         },
     }
 
@@ -92,11 +90,54 @@ def test_optimizer_reference_rejects_non_mapping_file(tmp_path):
         load_policy_config(manifest)
 
 
+def test_manifest_rejects_unknown_training_fields_from_referenced_config(tmp_path):
+    manifest = tmp_path / "config.yaml"
+    write_yaml(manifest, {"training_config": "training.yaml"})
+    write_yaml(tmp_path / "training.yaml", {"training": {"precision": "bf16"}})
+
+    with pytest.raises(ValueError, match="unknown training options: precision"):
+        load_policy_config(manifest)
+
+
+def test_manifest_rejects_sections_overwritten_by_a_reference(tmp_path):
+    manifest = tmp_path / "config.yaml"
+    write_yaml(manifest, {
+        "model_config": "model.yaml",
+        "training_config": "training.yaml",
+        "raw_data_dir": "raw",
+    })
+    write_yaml(tmp_path / "model.yaml", {"model": {"d_model": 256}})
+    write_yaml(tmp_path / "training.yaml", {"model": {"ff_dim": 2048}, "raw_data_dir": "other"})
+    with pytest.raises(ValueError, match=r"training_config duplicates policy settings: model, raw_data_dir"):
+        load_policy_config(manifest)
+
+
+def test_manifest_rejects_absolute_references(tmp_path):
+    manifest = tmp_path / "config.yaml"
+    training = tmp_path / "training.yaml"
+    write_yaml(manifest, {"training_config": str(training)})
+    write_yaml(training, {"training": {}})
+    with pytest.raises(ValueError, match="training_config must be a non-empty relative path"):
+        load_policy_config(manifest)
+
+
+def test_model_precision_has_one_configuration_authority():
+    assert resolve_policy_precision({"precision": "bf16"}) == "bf16"
+    assert resolve_policy_precision({}) == "float32"
+
+
+@pytest.mark.parametrize("value", [True, 2.5, "4"])
+@pytest.mark.parametrize("field", ["compiled_cache_shard_size", "compiled_cache_max_shards"])
+def test_compiled_cache_settings_reject_nonintegers(field, value):
+    with pytest.raises(ValueError, match=rf"{field} must be >= 1 and an integer"):
+        parse_compiled_cache_settings({field: value})
+
+
 def test_qk_norm_scale_defaults_and_artzip_architecture():
     assert ModelConfig().qk_norm_scale == 1.2
     assert ModelConfig.from_mapping({}).qk_norm_scale == 1.2
     root = PROJECT_ROOT
-    config = load_model_config(root / "config/models/black_mage/artzip/model.yaml")
+    config = ModelConfig.from_mapping(load_policy_config(root / "config/models/black_mage/artzip/config.yaml")["model"])
     assert config.qk_norm_scale == 1.2
     assert config.logit_softcap == 15.0
     assert (config.swiglu_limit, config.hc_mult, config.hc_sinkhorn_iters, config.hc_eps) == (
@@ -146,7 +187,7 @@ def test_removed_residual_mix_fields_are_rejected_from_yaml(tmp_path):
     config_path = tmp_path / "model.yaml"
     write_yaml(config_path, {"model": {"residual_mix_r_start": True}})
     with pytest.raises(ValueError, match="residual_mix_r_start"):
-        load_model_config(config_path)
+        load_run_config(config_path)
 
 
 def test_hyper_connection_and_swiglu_config_round_trip(tmp_path):
@@ -303,14 +344,6 @@ def test_training_cache_dir_is_scoped_by_job(monkeypatch, tmp_path):
     assert resolve_policy_cache_dir("black_mage") == tmp_path / "black_mage" / ".cache"
 
 
-def test_grpo_directory_follows_env_cache_root_and_job(monkeypatch, tmp_path):
-    monkeypatch.setenv("TRAINING_CACHE_ROOT", str(tmp_path / "data" / "human" / "job"))
-
-    assert resolve_policy_grpo_dir("black_mage") == (
-        tmp_path / "data" / "human" / "job" / "black_mage" / "grpo"
-    ).resolve()
-
-
 @pytest.mark.parametrize("field,value", [("history_reset_keep", True), ("history_reset_keep", 8.5),
                                        ("history_reset_keep", "8"), ("history_reset_keep", 0),
                                        ("history_capacity", 7), ("time_delta_scale", 270)])
@@ -347,7 +380,7 @@ def test_checkpoint_rejects_unknown_activation():
 def test_residual_composition_requires_saved_hyper_connection_fields(field):
     config = asdict(ModelConfig())
     config.pop(field)
-    with pytest.raises(ValueError, match="missing hyper-connection fields"):
+    with pytest.raises(ValueError, match=rf"missing saved model_config fields: {field}"):
         ModelConfig.from_saved(config)
 
 

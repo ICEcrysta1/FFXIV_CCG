@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-import pickle
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -28,7 +27,7 @@ from ccg_contracts.context_fields import (
 )
 from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.game import decision_timing
-from ccg_contracts.policy import PolicyRunConfig
+from ccg_contracts.policy import DEFAULT_CACHE_MAX_SHARDS, DEFAULT_CACHE_SHARD_SIZE
 from ccg_contracts.schema import (
     TrainingSchema,
     read_history_markers,
@@ -42,8 +41,6 @@ from ..encoding.normalizer import Normalizer
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CACHE_SHARD_SIZE = PolicyRunConfig.compiled_cache_shard_size
-DEFAULT_CACHE_MAX_SHARDS = PolicyRunConfig.compiled_cache_max_shards
 _TENSOR_COLUMNS = ("action_values", "action_legal_mask", *(field.name for field in CURRENT_STATE_RAW_FIELDS))
 _SCALAR_COLUMNS = ("history_end", "history_length", "label_index", "label_action_key", "raw_event_index")
 
@@ -201,7 +198,6 @@ class CompiledCacheReader:
         self.history_bank_id = object()
         self._schema = TrainingSchema.from_dict(payload["schema"])
         self._job_tag = str(payload["job_tag"])
-        self._fight_id = str(payload.get("fight_id", ""))
         self._num_samples = int(payload["num_samples"])
         if self._num_samples < 0:
             raise ValueError("compiled cache num_samples must be >= 0")
@@ -237,7 +233,6 @@ class CompiledCacheReader:
         if not all(isinstance(action_key, str) for action_key in action_keys):
             raise ValueError("compiled cache history_bank action_keys must contain strings")
         bank_size = len(action_keys)
-        self._timeline = payload["timeline"]
         max_bank_size = max(1, self._num_samples)
         if not 1 <= bank_size <= max_bank_size:
             raise ValueError(
@@ -291,10 +286,6 @@ class CompiledCacheReader:
         return self._job_tag
 
     @property
-    def fight_id(self) -> str:
-        return self._fight_id
-
-    @property
     def num_samples(self) -> int:
         return self._num_samples
 
@@ -323,16 +314,10 @@ class CompiledCacheReader:
         """返回 manifest 引用的分片，供调用方监测文件失效。"""
         return self._shard_paths
 
-    def has_readable_shards(self) -> bool:
-        """逐片验证列式数据，避免在预检时还原所有样本或占用训练 LRU。"""
-        for index, path in enumerate(self._shard_paths):
-            try:
-                self._load_shard(index)
-            except (OSError, RuntimeError, ValueError, TypeError, LookupError,
-                    EOFError, pickle.UnpicklingError) as error:
-                logger.warning("缓存分片不可读取 %s: %s", path, error)
-                return False
-        return True
+    def validate_shards(self) -> None:
+        """逐片复用正式解码校验；不向训练 LRU 保留预检内容。"""
+        for index in range(len(self._shard_paths)):
+            self._load_shard(index)
 
     @property
     def skill_feature_names(self) -> tuple[str, ...]:
@@ -347,20 +332,6 @@ class CompiledCacheReader:
         """返回 source 级历史 bank；调用方只读，不得原地修改其 tensor。"""
         return self._history_bank
 
-    def step_metadata(self, sample_idx: int) -> dict[str, object]:
-        sample = self.sample(sample_idx)
-        metadata = sample["metadata"]
-        return {
-            "fight_id": self.fight_id,
-            "job_tag": self.job_tag,
-            "step": metadata["step"],
-            "source_step": metadata["source_step"],
-            "time_offset": metadata["time_offset"],
-            "request_time_offset": metadata["request_time_offset"],
-            "percentile": metadata.get("percentile"),
-            "percentile_bucket": metadata.get("percentile_bucket"),
-        }
-
     def history_markers(self, sample_idx: int, *, sample=None) -> tuple[dict[str, object], ...]:
         """按首次可见样本返回标记前缀，不能从相同技能历史长度推断可见性。"""
         if sample is None:
@@ -371,26 +342,6 @@ class CompiledCacheReader:
             self._history_markers, sample_idx,
             step=sample["metadata"].get("step"), history_length=sample["history_end"] - 1,
         )
-
-    @property
-    def base_gcd(self) -> float:
-        value = self._timeline.get("base_gcd")
-        if type(value) is not float or not math.isfinite(value) or value <= 0.0:
-            raise ValueError("validation PPS requires a positive FP64 base GCD in the cache timeline")
-        return value
-
-    def scene_tokens(self, sample_idx: int, *, float_dtype, int_dtype):
-        from ccg_kernels.pytorch.backend import torch
-
-        sample = self.sample(sample_idx)
-        values = sample["scene_vectors"]
-        if float_dtype == torch.float64:
-            timeline = self._timeline.get("scene")
-            if (not isinstance(timeline, torch.Tensor) or timeline.dtype != torch.float64
-                    or timeline.shape != values.shape or not timeline.float().equal(values)):
-                raise ValueError("invalid FP64 scene timeline, recompile raw source")
-            values = timeline
-        return values.to(dtype=float_dtype), sample["scene_types"].to(dtype=int_dtype)
 
     def sample(self, sample_idx: int) -> dict[str, object]:
         if not 0 <= sample_idx < self._num_samples:

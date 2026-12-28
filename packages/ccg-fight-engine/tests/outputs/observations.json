@@ -11598,7 +11598,7 @@
         "events": [
           {
             "timestamp": 3,
-            "kind": "boss_targetable_changed",
+            "event_kind": "boss_targetable_changed",
             "value": false,
             "target_count": null,
             "remaining_seconds": null,
@@ -11606,7 +11606,7 @@
           },
           {
             "timestamp": 3,
-            "kind": "movement_changed",
+            "event_kind": "movement_changed",
             "value": true,
             "target_count": null,
             "remaining_seconds": null,
@@ -11614,7 +11614,7 @@
           },
           {
             "timestamp": 3,
-            "kind": "raid_buff_window_changed",
+            "event_kind": "raid_buff_window_changed",
             "value": true,
             "target_count": null,
             "remaining_seconds": 7,
@@ -11622,7 +11622,7 @@
           },
           {
             "timestamp": 3,
-            "kind": "target_count_changed",
+            "event_kind": "target_count_changed",
             "value": null,
             "target_count": 3,
             "remaining_seconds": null,

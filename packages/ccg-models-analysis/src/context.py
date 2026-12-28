@@ -1,36 +1,46 @@
-"""加载分析用模型、输入契约和数据集，按样本顺序提供批次。"""
+"""加载分析模型并从合成场景的自回归轨迹采集模型输入。"""
 
 from __future__ import annotations
 
-import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
-from ccg_config.project import (
-    resolve_env_path,
-    resolve_project_job_tag,
-)
-from ccg_contracts.action_space import ActionSpace
+from ccg_benchmark.evaluation import resolve_benchmark_batch_size, rollout_cases
+from ccg_benchmark.inputs import BenchmarkBatchEncoder
+from ccg_benchmark.suite import load_category_cases
 from ccg_contracts.data_spec import DataSpec
+from ccg_contracts.game import load_project_config
 from ccg_contracts.policy import validate_policy_model_variant
-from ccg_contracts.repetition import repetition_config_from_checkpoint
 from ccg_contracts.skill_vocab import SkillVocab
-from ccg_data.cache.scene_source import find_prepared_scene_source
-from ccg_data.collator import TrainingCollator
-from ccg_data.dataset import TrainingDataset
-from ccg_data.encoding.context_encoding import ContextEncoder
-from ccg_data.encoding.normalizer import Normalizer
 from ccg_kernels.pytorch.backend import torch
-from ccg_kernels.pytorch.execution import autocast_context, move_batch
-from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_kernels.pytorch.execution import (
+    autocast_context,
+    move_batch,
+    preferred_torch_device,
+)
 from ccg_kernels.pytorch.serialization import safe_torch_load
 from ccg_models.checkpoint import ModelCheckpoint
 from ccg_models.model import CausalPolicyModel
-from ccg_models.precision import checkpoint_parameter_dtype
+from ccg_models_inference.policy import PolicyInference
 
-logger = logging.getLogger(__name__)
-MODEL_ANALYSIS_SCENE_JSON_ENV = "MODEL_ANALYSIS_SCENE_JSON"
+
+@dataclass(frozen=True)
+class AnalysisAction:
+    timestamp: float
+    action_key: str
+
+
+@dataclass(frozen=True)
+class AnalysisScenario:
+    id: str
+    duration_seconds: float
+    base_gcd_seconds: float
+    ppcd: float
+    actions: tuple[AnalysisAction, ...]
+    sample_count: int
 
 
 @dataclass
@@ -38,22 +48,23 @@ class ModelAnalysisContext:
     """所有模型分析输出共享的运行时契约。"""
 
     checkpoint_path: Path
-    source_path: Path
     output_dir: Path
     model: CausalPolicyModel
-    dataset: TrainingDataset
+    dataset: tuple[dict[str, object], ...]
     data_spec: DataSpec
     vocab: SkillVocab
     device: torch.device
     precision: str
-    context_encoder: ContextEncoder
+    batch_encoder: BenchmarkBatchEncoder
+    rollout_batch_size: int
+    scenarios: tuple[AnalysisScenario, ...]
 
     def encode_batch(self, batch):
-        """在模型外以 FP32 统一编码 raw 输入，再进入激活精度前向。"""
-        return self.context_encoder.encode(move_batch(batch, self.device))
+        """沿用自回归推理的 FP32 上下文编码。"""
+        return move_batch(self.batch_encoder.encode(batch), self.device)
 
     def autocast(self):
-        """按模型 YAML 的 precision 控制前向计算。"""
+        """按设备实际采用的精度执行前向计算。"""
         return autocast_context(self.device, self.precision)
 
 
@@ -66,167 +77,96 @@ class AnalysisContext(ModelAnalysisContext):
     decision_metadata: dict[str, np.ndarray]
 
 
-def analysis_batches(dataset: TrainingDataset, sample_count: int, batch_size: int):
-    """通过 DataLoader 复用训练数据集的分片批量读取，按原顺序分批编码。"""
-    return torch.utils.data.DataLoader(
-        dataset, batch_size=batch_size, sampler=range(sample_count),
-        collate_fn=TrainingCollator(), generator=torch.Generator(),
-    )
+def select_analysis_samples(dataset: Sequence[dict[str, object]], sample_count: int) -> Sequence[dict[str, object]]:
+    if not 0 < sample_count < len(dataset):
+        return dataset
+    indices = np.linspace(0, len(dataset) - 1, sample_count, dtype=int)
+    return tuple(dataset[index] for index in indices)
+
+
+def analysis_batches(dataset: Sequence[dict[str, object]], batch_size: int, encoder: BenchmarkBatchEncoder):
+    """将同一轨迹采样中的输入和模型选择的动作重新合批。"""
+    remaining = iter(dataset)
+    while rows := list(islice(remaining, batch_size)):
+        yield {
+            **encoder.collate(rows),
+            "label_index": torch.tensor([sample["label_index"] for sample in rows], dtype=torch.long, device="cpu"),
+            "step_index": [sample["step_index"] for sample in rows],
+        }
 
 
 def load_model_analysis_context(
     *,
     checkpoint_path: Path,
+    job_tag: str,
     model_variant: str,
-    source_path: Path | None,
-    raw_root: Path,
-    cache_dir: Path,
-    max_history: int | None,
-    cache_shard_size: int,
-    cache_max_shards: int,
     output_dir: Path,
     device_name: str,
     precision: str,
+    batch_size: int,
+    max_samples: int,
 ) -> ModelAnalysisContext:
-    """同训练计算精度时恢复参数精度；覆盖计算精度时同步转换参数。"""
+    """在 Benchmark 混合场景中自主选技，保留完整序列和分析采样。"""
+    batch_size = resolve_benchmark_batch_size(batch_size)
     checkpoint_path = Path(checkpoint_path)
-    device = _resolve_device(device_name)
-    if precision != "float32" and device.type != "cuda":
-        raise RuntimeError(f"model analysis precision {precision} requires CUDA")
     checkpoint = safe_torch_load(checkpoint_path)
-    if not isinstance(checkpoint, dict):
+    if not isinstance(checkpoint, Mapping):
         raise TypeError(f"checkpoint must be a mapping: {checkpoint_path}")
     validate_policy_model_variant(checkpoint, model_variant, artifact_name="checkpoint")
     saved = ModelCheckpoint.from_mapping(checkpoint)
-    data_spec, input_contract, model_config = saved.data_spec, saved.input_contract, saved.config
-    parameter_dtype = checkpoint_parameter_dtype(
-        checkpoint, precision=precision, use_saved=checkpoint.get("training_precision", precision) == precision,
-    )
-    job_tag = resolve_project_job_tag()
-    if job_tag != data_spec.job_tag:
+    if job_tag != saved.data_spec.job_tag:
         raise ValueError(
-            f"configured job_tag {job_tag!r} does not match checkpoint job_tag {data_spec.job_tag!r}"
+            f"configured job_tag {job_tag!r} does not match checkpoint job_tag {saved.data_spec.job_tag!r}"
         )
-    vocab = input_contract.create_skill_vocab()
-    normalizer = input_contract.create_normalizer()
-    action_space = ActionSpace.from_data_spec(data_spec)
-    source_path = _resolve_analysis_source(
-        source_path, raw_root=raw_root, cache_dir=cache_dir,
-        job_tag=job_tag, cache_shard_size=cache_shard_size,
-        expected_action_space=action_space,
-        normalizer=normalizer, skill_vocab=vocab,
-    )
-    model = saved.load_model(
-        parameter_dtype=parameter_dtype, device=device, repetition=repetition_config_from_checkpoint(checkpoint),
-    )
+    device = preferred_torch_device() if device_name in ("auto", "cuda") else torch.device(device_name)
+    model, precision = saved.load_model(device=device, precision=precision)
+    policy = PolicyInference.from_model(model, data_spec=saved.data_spec, input_contract=saved.input_contract,
+                                        precision=precision)
     del checkpoint, saved
-    dataset = _load_analysis_dataset(
-        source_path=source_path,
-        cache_dir=cache_dir,
-        context_capacity=model_config.context_capacity,
-        max_history=max_history,
-        history_reset_keep=model_config.history_reset_keep,
-        cache_shard_size=cache_shard_size,
-        cache_max_shards=cache_max_shards,
-        job_tag=job_tag,
-        skill_vocab=vocab,
-        normalizer=normalizer,
-        expected_action_space=action_space,
+
+    cases = load_category_cases("mixed", job_tag=job_tag)
+    base_gcd = load_project_config(job_tag=job_tag).system.skill_table_base_gcd
+    actions: list[list[AnalysisAction]] = [[] for _ in cases]
+    samples: list[dict[str, object]] = []
+    last_slot = -1
+
+    def observe(index, _gcd, timestamp, batch, action):
+        nonlocal last_slot
+        sequence = actions[index]
+        sequence.append(AnalysisAction(timestamp, policy.data_spec.action_keys[action]))
+        if index:
+            return
+        if max_samples > 0:
+            # 图表采样覆盖首场的整段时间轴，包括停手后的恢复。
+            slot = min(max_samples - 1, int(timestamp * max_samples / cases[0].duration_seconds))
+            if slot == last_slot:
+                return
+            last_slot = slot
+        samples.append({
+            **{key: value.clone() for key, value in batch.items()},
+            "label_index": action,
+            "step_index": len(sequence),
+        })
+
+    rollout = rollout_cases(policy, cases, (base_gcd,), batch_size, on_decision=observe)
+    if not samples:
+        raise ValueError(f"benchmark scenario {cases[0].id} produced no model decisions")
+    scenarios = tuple(
+        AnalysisScenario(case.id, case.duration_seconds, result.base_gcd_seconds, result.ppcd,
+                         tuple(sequence), len(samples) if index == 0 else 0)
+        for index, (case, (result,), sequence) in enumerate(zip(cases, rollout.results, actions, strict=True))
     )
-    if len(dataset) == 0:
-        raise ValueError("dataset is empty, cannot load model analysis context")
-    dataset_spec = DataSpec.from_dataset(dataset)
-    data_spec.assert_compatible_with(dataset_spec)
-    input_contract.schema.assert_compatible_with(dataset.schema)
     output_dir.mkdir(parents=True, exist_ok=True)
     return ModelAnalysisContext(
         checkpoint_path=checkpoint_path,
-        source_path=source_path,
         output_dir=output_dir,
         model=model,
-        dataset=dataset,
-        data_spec=data_spec,
-        vocab=vocab,
-        device=device,
-        precision=precision,
-        context_encoder=ContextEncoder(normalizer, input_contract.schema,
-                                       layout=input_contract.schema.state_layout(data_spec.action_keys)).to(device=device),
+        dataset=tuple(samples),
+        data_spec=policy.data_spec,
+        vocab=rollout.encoder.vocab,
+        device=policy.input_device,
+        precision=policy.precision,
+        batch_encoder=rollout.encoder,
+        rollout_batch_size=rollout.batch_size,
+        scenarios=scenarios,
     )
-
-
-
-
-def _resolve_analysis_source(
-    explicit: Path | None, *, raw_root: Path, cache_dir: Path,
-    job_tag: str, cache_shard_size: int,
-    expected_action_space: ActionSpace,
-    normalizer: Normalizer,
-    skill_vocab: SkillVocab,
-) -> Path:
-    """显式参数优先，其次分析专用环境变量，最后选择已有缓存。"""
-    path = resolve_env_path(MODEL_ANALYSIS_SCENE_JSON_ENV, explicit=explicit)
-    if path is not None:
-        return path
-    return find_prepared_scene_source(
-        raw_root, cache_dir=cache_dir, job_tag=job_tag,
-        cache_shard_size=cache_shard_size,
-        expected_action_space=expected_action_space,
-        normalizer=normalizer, expected_skill_vocab=skill_vocab,
-    )
-
-
-def _load_analysis_dataset(
-    *,
-    source_path: Path,
-    cache_dir: Path,
-    max_history: int | None,
-    context_capacity: int,
-    history_reset_keep: int,
-    cache_shard_size: int,
-    cache_max_shards: int,
-    job_tag: str,
-    skill_vocab: SkillVocab,
-    normalizer: Normalizer,
-    expected_action_space: ActionSpace,
-) -> TrainingDataset:
-    """读取分析缓存，缺失或过期时补编译后重试。"""
-    precision = load_tensor_dtypes()
-    cache_options = {
-        "job_tag": job_tag,
-        "normalizer": normalizer,
-        "expected_action_space": expected_action_space,
-        "int_dtype": precision.int_dtype,
-        "float_dtype": precision.float_dtype,
-        "cache_dir": cache_dir,
-    }
-
-    def load():
-        return TrainingDataset(
-            [source_path], skill_vocab=skill_vocab, max_history=max_history,
-            context_capacity=context_capacity, history_reset_keep=history_reset_keep,
-            compiled_cache_shard_size=cache_shard_size, compiled_cache_max_shards=cache_max_shards,
-            **cache_options,
-        )
-
-    try:
-        return load()
-    except FileNotFoundError:
-        from ccg_fflogs_convert.cache.compiler import (
-            precompile_raw_training_caches,
-        )
-
-        logger.info("模型分析缓存缺失或过期，补编译 %s", source_path)
-        if not precompile_raw_training_caches(
-            [source_path], expected_skill_vocab=skill_vocab, shard_size=cache_shard_size,
-            max_shards=cache_max_shards, **cache_options,
-        ):
-            raise RuntimeError(f"failed to compile cache for raw source: {source_path}") from None
-        return load()
-
-
-def _resolve_device(device_name: str) -> torch.device:
-    if device_name == "cuda" and torch.cuda.is_available():
-        return torch.device("cuda")
-    if device_name == "cuda":
-        return torch.device("cpu")
-    return torch.device(device_name)

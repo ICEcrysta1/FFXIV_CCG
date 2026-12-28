@@ -3,8 +3,6 @@
 from types import SimpleNamespace
 
 from ccg_config.json_br import write_json_br
-from ccg_contracts.action_space import ActionSpace
-from ccg_contracts.skill_vocab import SkillVocab
 from ccg_data.cache.compiled_cache import (
     cache_path_for_source,
 )
@@ -31,13 +29,6 @@ def test_conversion_inventory_only_reloads_changed_and_new_caches(scene_cache, m
                 "int_dtype": precision.int_dtype, "float_dtype": precision.float_dtype,
                 "engine": SimpleNamespace(job_tag="black_mage", capacity=2)}
     assert compiler.precompile_raw_training_caches(sources, **args) == sources
-    index = cache_dir / ".conversion-inventory.json"
-    before = index.read_bytes()
-    assert compiler.precompile_raw_training_caches(
-        sources[:1], expected_action_space=ActionSpace.from_job_tag("black_mage"),
-        expected_skill_vocab=SkillVocab.build_from_job_tag("black_mage"), **args,
-    ) == sources[:1]
-    assert index.read_bytes() == before
     original_load = inventory.load_compiled_cache_for_source
     reads, compiled = [], []
 

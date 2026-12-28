@@ -31,7 +31,7 @@ packages/ccg-fight-engine/
 │   ├── config/
 │   │   ├── mod.rs                                   声明配置子模块，导出配置类型
 │   │   ├── project.rs                               配置装配、通用定义、技能索引、策略配置与输出 schema
-│   │   └── yaml.rs                                  保留标量样式、别名和多文档校验的 YAML 读取
+│   │   └── yaml.rs                                  保留标量样式和锚点引用的单文档 YAML 读取
 │   ├── contracts.rs                                 职业接口、惰性注册、职业状态装配与死亡清理、计时回调与资源投影
 │   ├── engine/
 │   │   ├── mod.rs                                   声明引擎子模块，导出规则和动作请求
@@ -149,7 +149,7 @@ with InProcessEngine("black_mage", capacity=16) as engine:
 
 ## Python 桥接
 
-`packages/ccg-fight-engine-python/` 只装配职业并转换边界值，所有核心执行、锁等待和观测编码均在 PyO3 `detach` 中释放 GIL；独立队列可以并行准备数据。原生扩展返回 `bytes`，Python 通过标准库 `pickle.loads` 批量还原现有 dict/list 契约。编码器只产生基础值指令，输入仅来自当前扩展生成的观测，不读取外部 pickle 文件。Python 容器还原及后续 Python 逻辑仍受 GIL 约束，不能把多线程等同于整条转换流程完全并行。不同原生观测包各自持有独立容器。批量回放的 `windows_only=True` 在独立分支返回每次请求的执行结果和窗口边界。正式回放逐条执行输入的动作并返回增量帧。
+`packages/ccg-fight-engine-python/` 只装配职业并转换边界值，所有核心执行、锁等待和观测编码均在 PyO3 `detach` 中释放 GIL；独立队列可以并行准备数据。决策调度直接读取原生时间、占用及总威力。完整观测由原生扩展返回 `bytes`，Python 通过标准库 `pickle.loads` 批量还原现有 dict/list 契约。编码器只产生基础值指令，输入仅来自当前扩展生成的观测，不读取外部 pickle 文件。Python 容器还原及后续 Python 逻辑仍受 GIL 约束，不能把多线程等同于整条转换流程完全并行。不同原生观测包各自持有独立容器。批量回放的 `windows_only=True` 在独立分支返回每次请求的执行结果和窗口边界。正式回放逐条执行输入的动作并返回增量帧。
 
 原生扩展在编译时嵌入 `config/schema.yaml` 的运行时契约版本；Python 首次使用时惰性导入并核对该版本，拒绝旧构建产物。修改 Rust 或 schema 后运行 `uv sync --locked --reinstall-package fight-engine-native` 并重启已加载扩展的进程。转换的 spawn worker 只导入适配器，通过父进程 RPC 使用共享引擎，不加载原生扩展。
 

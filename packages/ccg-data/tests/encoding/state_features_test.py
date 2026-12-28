@@ -36,6 +36,7 @@ def test_reader_preserves_fp32_base_null_and_absolute_skill_state():
 @pytest.mark.parametrize("index,bad", [
     *((0, value) for value in (None, True, "1", .5, -1, 2, float("nan"), float("inf"))),
     (1, .5), (1, -1), (2, -1), (2, float("inf")), (2, 1e40),
+    (15, 1.00000001), (16, 1.00000001),
 ])
 def test_reader_rejects_invalid_skill_state(index, bad):
     layout = make_state_layout()

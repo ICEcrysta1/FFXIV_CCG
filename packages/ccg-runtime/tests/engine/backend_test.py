@@ -97,6 +97,21 @@ def test_inprocess_backend_accepts_observed_cast_duration_override(cs_backend):
     assert state["gcd_remaining_seconds"] == 2.5
 
 
+def test_decision_observation_matches_full_timing_and_settled_potency(cs_backend):
+    submitted = cs_backend.submit_action(0.0, "fire_iii")
+    assert submitted.accepted and submitted.effect_timestamp > 0.0
+    for at in (0.0, submitted.effect_timestamp):
+        compact = cs_backend.observe_decision_at(at)
+        full = cs_backend.observe_at(at)
+        assert compact.timestamp == full.timestamp
+        assert compact.next_scheduled_event_time == full.next_scheduled_event_time
+        for key in ("gcd_remaining_seconds", "cast_remaining_seconds", "weave_window_seconds"):
+            assert getattr(compact, key) == full.context[key]
+        metrics = full.context["execution_metrics"]
+        assert compact.total_potency == metrics["cumulative_potency"] + metrics["cumulative_dot_potency"]
+    assert compact.total_potency > 0.0
+
+
 def test_inprocess_backend_never_launches_a_host_process(monkeypatch):
     """进程内状态机首次装载原生扩展也不得启动子进程。"""
     require_inprocess_backend()

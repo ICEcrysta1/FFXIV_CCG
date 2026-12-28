@@ -11,13 +11,12 @@ def test_tensorboard_config_rejects_invalid_values():
         TensorBoardConfig.from_mapping({"log_every_steps": 0})
 
 
-@pytest.mark.parametrize("name", ["graph", "pr_curves"])
-def test_config_requires_real_booleans(name):
-    with pytest.raises(TypeError, match=f"{name} must be a boolean"):
-        TensorBoardConfig.from_mapping({name: 1})
+def test_config_requires_real_graph_boolean():
+    with pytest.raises(TypeError, match="graph must be a boolean"):
+        TensorBoardConfig.from_mapping({"graph": 1})
 
 
-@pytest.mark.parametrize("name", ["histogram_every_steps", "embedding_every_epochs", "max_histogram_values", "pr_curve_max_samples"])
+@pytest.mark.parametrize("name", ["histogram_every_steps", "embedding_every_epochs", "max_histogram_values"])
 def test_diagnostic_config_requires_positive_integers(name):
     for value, exception in ((0, ValueError), (True, TypeError), (1.5, TypeError)):
         with pytest.raises(exception, match=name):

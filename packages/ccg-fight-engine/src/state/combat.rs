@@ -50,7 +50,7 @@ pub enum ExternalEventKind {
 #[serde(deny_unknown_fields)]
 pub struct ExternalCombatEvent {
     pub timestamp: f64,
-    #[serde(alias = "event_kind")]
+    #[serde(rename = "event_kind")]
     pub kind: ExternalEventKind,
     pub value: Option<bool>,
     pub target_count: Option<i32>,

@@ -10,7 +10,6 @@ class MetricAccumulator:
 
     def __init__(self, names: Sequence[str], *, device):
         self.names = tuple(names)
-        self.display_names = self.names
         # 与原来的 Python float 累加精度一致，避免长 epoch 的低精度累计误差。
         self.totals = torch.zeros(len(self.names), dtype=torch.float64, device=device)
         self.weight = 0

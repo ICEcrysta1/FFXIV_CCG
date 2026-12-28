@@ -15,7 +15,6 @@ from ccg_models.input_encoder import (
     ROLE_SCENE,
     ROLE_SKILL,
     ROLE_STATE,
-    build_role_ids,
 )
 from ccg_models_analysis.token_metadata import ROLE_CURRENT_STATE
 
@@ -78,10 +77,11 @@ def make_analysis_context():
         model.input_encoder.skill_embed.weight.data.copy_(torch.arange(20, dtype=torch.float32).reshape(5, 4))
         return SimpleNamespace(
             checkpoint_path=tmp_path / "checkpoint.pt",
-            source_path=tmp_path / "data.json",
             output_dir=tmp_path / "plots",
             model=model,
-            dataset=[object(), object()],
+            dataset=[{"label_index": 0, "step_index": index} for index in (1, 2)],
+            batch_encoder=SimpleNamespace(),
+            scenarios=(),
             data_spec=SimpleNamespace(job_tag="black_mage", action_keys=("fire_iii", "fire_iv")),
             vocab=SkillVocab(),
             device=torch.device("cpu"),
@@ -116,7 +116,6 @@ def make_history_input_encoding():
             'scene_length': scene_length, 'history_length': history_length,
             'history_token_length': 2 * history_length, 'prefix_length': current,
             'position_ids': build_position_ids(prefix_valid=prefix_valid),
-            'role_ids': build_role_ids(scene_mask=scene_mask, history_mask=history_mask, prefix_width=current),
             'history_skill_positions': skill_positions, 'history_state_positions': state_positions,
             'current_state_position': current,
             'current_state_positions': torch.full((batch_size,), current, dtype=torch.long),

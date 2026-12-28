@@ -80,13 +80,7 @@ impl StateTokens {
         system: &SystemRules,
         job: &dyn JobStateMachine,
     ) -> Result<Self, String> {
-        for group in [
-            "player_state",
-            "buff_state",
-            "target_buff_dot_state",
-            "target_buff_fixed",
-            "skill_state",
-        ] {
+        for group in SchemaConfig::STATE_VECTOR_FIELD_GROUPS {
             schema.require_state_vector_fields(group)?;
         }
         let mut statuses = Vec::new();

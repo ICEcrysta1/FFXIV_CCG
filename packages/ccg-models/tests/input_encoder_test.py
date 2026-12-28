@@ -179,9 +179,6 @@ def test_shared_capacity_counts_scene_state_and_action_tokens(history_length):
     encoded = model.input_encoder(batch)
     assert model.config.context_capacity == capacity
     assert encoded["tokens"].shape[1] == capacity
-    excessive = make_batch(model.data_spec, history_length=history_length + 1, scene_length=4)
-    with pytest.raises(ValueError, match="model.context_capacity"):
-        model.input_encoder(excessive)
 
 
 @pytest.mark.parametrize("scene_length,history_length", [(7, 0), (1, 3), (3, 2)])
@@ -198,8 +195,6 @@ def test_current_state_is_included_in_scene_only_budget():
     model = _model(context_capacity=5)
     encoded = model.input_encoder(make_batch(model.data_spec, scene_length=4, history_length=0))
     assert encoded["tokens"].shape[1] == 5
-    with pytest.raises(ValueError, match="model.context_capacity"):
-        model.input_encoder(make_batch(model.data_spec, scene_length=5, history_length=0))
 
 
 def test_complementary_batch_padding_is_compacted_within_shared_budget():
@@ -241,20 +236,22 @@ def test_complementary_batch_padding_is_compacted_within_shared_budget():
     torch.testing.assert_close(masked["tokens"], encoded["tokens"], atol=0, rtol=0)
 
 
+@torch.no_grad()
 def test_packed_shared_budget_matches_full_forward_with_kv_cache():
     torch.manual_seed(916)
     model = _model(context_capacity=8)
     batch = make_batch(model.data_spec, batch_size=2, scene_length=7, history_length=3)
     batch["scene_mask"][1, 1:] = False
     batch["history_mask"][0] = False
-    model.enable_kv_cache(True)
+    cache = None
     for offset in (0.0, 0.2):
         batch["current_state_vectors"].fill_(offset)
         expected = model.trace(batch)
         expected_logits = model.score_hidden(expected.encoded, expected.hidden, batch)
-        actual = model(batch)["logits"]
-        torch.testing.assert_close(actual, expected_logits, atol=2e-6, rtol=2e-6)
-        assert model._kv_cache.prefix_tokens.shape[1] == 7
+        actual = model(batch, kv_cache=cache)
+        torch.testing.assert_close(actual["logits"], expected_logits, atol=2e-6, rtol=2e-6)
+        cache = actual["kv_cache"]
+        assert cache.prefix_tokens.shape[1] == 7
 
 
 @pytest.mark.parametrize("history_length", [0, 2])
@@ -302,16 +299,6 @@ def test_multiple_deaths_without_any_action_have_independent_tokens():
     assert torch.count_nonzero(model.input_encoder.dead_embed.weight.grad) > 0
 
 
-@pytest.mark.parametrize("positions", [[-1], [3], [1, 0]])
-def test_invalid_death_boundaries_are_rejected(positions):
-    model = _model()
-    batch = make_batch(model.data_spec)
-    batch["history_dead_positions"] = torch.tensor([positions])
-    batch["history_dead_mask"] = torch.ones((1, len(positions)), dtype=torch.bool)
-    with pytest.raises(ValueError, match="history dead positions"):
-        model(batch)
-
-
 def test_death_tokens_count_towards_capacity_and_ignore_padded_boundaries():
     model = _model(context_capacity=8)
     batch = make_batch(model.data_spec)
@@ -319,10 +306,6 @@ def test_death_tokens_count_towards_capacity_and_ignore_padded_boundaries():
     batch["history_dead_mask"] = torch.tensor([[True, True, False]])
     encoded = model.input_encoder(batch)
     assert encoded["valid"].sum() == 8
-    batch["history_dead_positions"][0, 2] = 2
-    batch["history_dead_mask"].fill_(True)
-    with pytest.raises(ValueError, match="context_capacity"):
-        model(batch)
 
 
 def test_death_embedding_only_affects_its_token_and_later_context():
@@ -341,17 +324,19 @@ def test_death_embedding_only_affects_its_token_and_later_context():
                               model.score_hidden(changed.encoded, changed.hidden, batch))
 
 
+@torch.no_grad()
 def test_death_prefix_append_and_insertion_match_uncached_forward():
     model = _model()
     batch = make_batch(model.data_spec)
-    model.enable_kv_cache(True)
+    cache = None
     for positions in ([], [2], [2, 2], [0, 1, 2]):
         batch["history_dead_positions"] = torch.tensor([positions], dtype=torch.long)
         batch["history_dead_mask"] = torch.ones((1, len(positions)), dtype=torch.bool)
         trace = model.trace(batch)
         expected = model.score_hidden(trace.encoded, trace.hidden, batch)
-        actual = model(batch)["logits"]
-        torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-6)
+        actual = model(batch, kv_cache=cache)
+        torch.testing.assert_close(actual["logits"], expected, atol=2e-6, rtol=2e-6)
+        cache = actual["kv_cache"]
 
 
 def test_death_padding_and_action_padding_match_standalone_samples():
@@ -386,8 +371,7 @@ def test_death_bf16_cuda_preserves_fp32_embedding_gradients_and_cached_logits():
     model.eval()
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         expected = model(batch)["logits"]
-        model.enable_kv_cache(True)
-        actual = model(batch)["logits"]
+        actual = model(batch, kv_cache=None)["logits"]
     torch.testing.assert_close(actual, expected, atol=0.02, rtol=0.02)
 
 
@@ -698,4 +682,4 @@ def test_input_encoder_handles_null_state_and_rejects_bad_shapes():
         batch["history_state_reset_mask"] = torch.zeros_like(batch["history_state_reset_mask"])
         batch[key] = value
         with pytest.raises(ValueError, match=message):
-            encoder._validate_batch(batch)
+            encoder(batch)

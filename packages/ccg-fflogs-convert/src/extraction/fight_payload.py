@@ -13,7 +13,7 @@ from ..scene.builders import (
     build_targetable_window_context,
 )
 from ..scene.queries import compute_downtime_total, resolve_anchor
-from .actions import _request_timestamp, extract_gcd_cast_windows, get_ability_id
+from .actions import extract_gcd_cast_windows, get_ability_id
 from .downtime import (
     DOWNTIME_BOUNDARY_MARGIN,
     _collect_party_cast_actions,
@@ -48,7 +48,7 @@ def _extract_lifecycle_events(fight_actions, raw_events, *, source_id, fight_sta
     if not deaths:
         return []
     requests = {
-        action["raw_event_index"]: _request_timestamp(action)
+        action["raw_event_index"]: float(action["request_timestamp"])
         for action in fight_actions if action.get("raw_event_index") is not None
     }
     protections, activities, lb3_casts = [], [], []
@@ -157,7 +157,7 @@ def build_fight_payload(
     """把一场完整战斗动作转成以最早请求为 0 的训练输入载荷。"""
     # 请求时刻可能因开怪预读落在首个 cast 之前。整场只做一次仿射平移，动作、
     # 场景事实和战斗终点共用同一原点；持续时间与任意两个事件的间隔保持不变。
-    fight_start = min(map(_request_timestamp, fight_actions))
+    fight_start = min(float(action["request_timestamp"]) for action in fight_actions)
     fight_end = float(fight_actions[-1]["timestamp"])
     duration = fight_end - fight_start
 
@@ -220,7 +220,7 @@ def build_fight_payload(
         normalized_actions.append(
             {
                 "time_offset": time_offset,
-                "request_time_offset": _request_timestamp(action) - fight_start,
+                "request_time_offset": float(action["request_timestamp"]) - fight_start,
                 "action_key": action["action_key"],
                 "skill_id": int(action["skill_id"]),
                 "raw_event_index": action.get("raw_event_index"),

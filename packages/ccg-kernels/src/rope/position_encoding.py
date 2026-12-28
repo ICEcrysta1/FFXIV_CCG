@@ -80,7 +80,7 @@ class RotaryPositionEncoding(nn.Module):
                 f"{tuple(position_ids.shape)} != {(values.shape[0], values.shape[2])}"
             )
 
-        # 模型可以整体转换为 BF16/FP16，但三角函数在 ONNX/ORT 中必须
+        # 模型可以整体转换为 BF16/FP16，RoPE 的三角函数仍需
         # 保持 FP32；只把最终 cos/sin 结果转换到 activation dtype。
         if cosine_sine is None:
             cosine_sine = self._cos_sin(position_ids)

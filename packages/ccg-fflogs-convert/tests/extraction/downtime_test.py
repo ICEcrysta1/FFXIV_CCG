@@ -39,7 +39,7 @@ def _party_report(events):
 
 def test_single_attack_separates_adjacent_downtime_windows():
     windows = detect_downtime_windows(
-        [{"timestamp": t, "is_damaging": True} for t in (0, 10, 20)],
+        [{"timestamp": t, "request_timestamp": t, "is_damaging": True} for t in (0, 10, 20)],
         fight_start=0, fight_end=20, gap_seconds=6, boundary_margin=0.6,
     )
     assert [(window["start"], window["end"]) for window in windows] == [(0.6, 9.4), (10.6, 19.4)]
@@ -60,6 +60,14 @@ def test_party_downtime_uses_cast_boundaries_independently_of_damage(damage_amou
         cast(8000, sourceID=99), cast(9000, sourceID=98), cast(10000, sourceID=97),
         cast(11000, sourceID=96), cast(12000, targetID=200), cast(13000, targetID=12),
         cast(14000, fight=8), cast(15000, targetID=300),
+        cast(16000, targetID=-1, packetID=77),
+        cast(16100, type="damage", amount=0, packetID=77),
+        cast(16100, type="calculateddamage", amount=100, packetID=77),
+        cast(16200, type="damage", amount=100, tick=True, packetID=77),
+        cast(16300, type="damage", amount=100, targetID=12, targetIsFriendly=False, packetID=77),
+        cast(16400, type="damage", amount=100, fight=8, packetID=77),
+        cast(16500, type="damage", amount=100, sourceID=10, packetID=77),
+        cast(16600, type="damage", amount=100, abilityGameID=998, packetID=77),
         cast(8000, type="damage", amount=100),
         cast(10000, type="damage", amount=100, tick=True),
         cast(12000, type="calculateddamage", amount=100),
@@ -83,7 +91,10 @@ def test_party_downtime_uses_cast_boundaries_independently_of_damage(damage_amou
     assert windows == [{"start": 5.5, "end": 16.5, "duration": 11.0}]
 
 
-def test_report_downtime_preserves_resumed_request_and_completes_training_conversion():
+@pytest.mark.parametrize("cast_target, hit_target, hit_kind", [
+    (100, 100, "damage"), (-1, 100, "damage"), (101, 101, "calculateddamage"),
+])
+def test_report_downtime_preserves_resumed_request_and_completes_training_conversion(cast_target, hit_target, hit_kind):
     """恢复首个读条在日志请求时刻通过完整转换，不为迁就停机窗口移动动作。"""
 
     events = [
@@ -95,8 +106,10 @@ def test_report_downtime_preserves_resumed_request_and_completes_training_conver
          "abilityGameID": 152, "duration": 4000, "fight": 7},
         {"type": "cast", "sourceID": 11, "targetID": 100, "timestamp": 20000,
          "abilityGameID": 999, "fight": 7},
-        {"type": "cast", "sourceID": 10, "targetID": 100, "timestamp": 20500, "abilityGameID": 152,
+        {"type": "cast", "sourceID": 10, "targetID": cast_target, "timestamp": 20500, "abilityGameID": 152,
          "packetID": 42, "fight": 7},
+        {"type": hit_kind, "sourceID": 10, "targetID": hit_target, "targetIsFriendly": False,
+         "timestamp": 20700, "abilityGameID": 152, "packetID": 42, "amount": 100, "fight": 7},
     ]
     project = load_project_config(job_tag="black_mage")
     skill_book = SkillBook.from_project_config(project)

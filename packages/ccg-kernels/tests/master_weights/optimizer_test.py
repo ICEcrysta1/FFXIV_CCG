@@ -1,4 +1,4 @@
-"""验证小更新的累计、低精度梯度生命周期及新旧 checkpoint 的完整恢复。"""
+"""验证小更新的累计、低精度梯度生命周期及 checkpoint 恢复。"""
 
 from copy import deepcopy
 
@@ -116,29 +116,12 @@ def test_checkpoint_preserves_updates_smaller_than_bf16_and_scheduler(tmp_path, 
 
 
 @pytest.mark.parametrize("name", ["adamw", "muon"])
-def test_legacy_state_migrates_from_restored_weights_and_upcasts_moments(name, caplog):
-    legacy = _TinyModel()
-    native = _native(legacy, name, lr=0.01)
-    _step(legacy, native)
-    saved = deepcopy(native.state_dict())
+def test_native_state_cannot_restore_fp32_master_weights(name):
     model = _TinyModel()
     optimizer = _build(model, name)
-    model.load_state_dict(legacy.state_dict())
-    optimizer.load_state_dict(saved)
-    assert "旧 optimizer checkpoint" in caplog.text
-    reference = deepcopy(legacy).float()
-    reference_optimizer = _native(reference, name)
-    # 原生 load 对同 dtype 的 step 张量可能保留引用；参考优化器必须使用独立状态。
-    reference_optimizer.load_state_dict(deepcopy(saved))
-    for _ in range(3):
-        _step(model, optimizer)
-        _step(reference, reference_optimizer)
-        _assert_model_equal(model, reference)
-    assert all(
-        value.dtype == torch.float32
-        for state in optimizer.state.values() for value in state.values()
-        if isinstance(value, torch.Tensor) and value.is_floating_point()
-    )
+    native = _native(model, name)
+    with pytest.raises(ValueError, match="FP32 master optimizer state format mismatch"):
+        optimizer.load_state_dict(native.state_dict())
 
 
 @pytest.mark.parametrize("set_to_none", [False, True])

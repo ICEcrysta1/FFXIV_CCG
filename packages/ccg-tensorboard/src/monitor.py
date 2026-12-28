@@ -1,4 +1,4 @@
-"""BC 与 GRPO 共用的模型诊断；只观察已有训练数据，不参与优化。"""
+"""记录行为克隆训练的模型诊断。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from dataclasses import asdict, is_dataclass
 from ccg_kernels.pytorch.backend import nn, torch
 
 from .labels import tensorboard_tag
+from .writer import write_scalar_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,10 @@ def _metadata_cell(value) -> str:
     return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
 
 
+def _benchmark_category_metric(category_id: str) -> str:
+    return f"categories/{category_id}/ppcd"
+
+
 class _GraphModel(nn.Module):
     """用张量位置参数和单张量输出适配 TensorBoard 的 JIT tracer。"""
 
@@ -60,7 +65,10 @@ class _GraphModel(nn.Module):
 class TensorBoardMonitor:
     """有界、确定性的诊断采样，禁用时不额外前向或读取设备标量。"""
 
-    def __init__(self, writer, config, *, model, vocab=None, metadata=None, initial_step=0):
+    def __init__(
+        self, writer, config, *, model, vocab=None, metadata=None, initial_step=0,
+        benchmark_categories: tuple[str, ...] = (),
+    ):
         self.writer = writer
         self.config = config
         self.model = model
@@ -70,13 +78,13 @@ class TensorBoardMonitor:
         self._finished = False
         self._epoch = 0
         self._last_embedding_step = None
+        self._last_parameter_step = None
         self.action_keys = tuple(getattr(getattr(model, "data_spec", None), "action_keys", ()))
         self._run_config = {
             "model": _serializable(getattr(model, "config", {})),
             "data_spec": _serializable(getattr(model, "data_spec", {})),
             "run": dict(metadata or {}),
         }
-        self.begin_validation()
         if not self.enabled:
             return
         if self._supports("add_text"):
@@ -89,50 +97,44 @@ class TensorBoardMonitor:
             self.writer.add_text(
                 tensorboard_tag("run/metric_semantics"),
                 "步号表示累计优化器更新次数。训练损失和实际学习率按记录区间内的样本数加权平均。"
-                "PPS 为直伤和 DoT 总威力除以实际模拟秒数。真实副本模拟总时长为多场合计，GCD 次数仅供诊断。"
                 "行为克隆的 GCD 和 oGCD Top-1 按真实动作分组，ogcd_wait 只计入 oGCD。"
                 "启用 MTP 时，各级 Top-1 和 Top-3 按该级有效的未来动作标签统计，包含等待动作。"
-                "验证混淆矩阵覆盖全部有效验证样本，"
-                "拒绝的非有限输出或无效标签由 diagnostic_rejected_samples 单独计数。"
-                "行为克隆 PR 曲线使用有界确定性样本。Embedding 分别展示输入技能表和独立输出头，排除 padding 行。"
+                "Benchmark 各类别曲线记录每轮 PPCD，综合曲线按清单的类别权重汇总。"
+                "Embedding 分别展示输入技能表和独立输出头，排除 padding 行。"
                 "Graph 是首个真实编码样本的 eval 前向静态图，形状与分支只代表该样本。",
                 initial_step,
             )
         if self._supports("add_custom_scalars"):
-            run = self._run_config["run"]
-            if run.get("stage") == "grpo":
-                category = "GRPO训练"
-                panels = {
-                    "损失": ["grpo/update/loss", "grpo/update/policy_loss", "grpo/update/kl"],
-                    "回放PPS": ["grpo/iteration/greedy_pps_before", "grpo/iteration/greedy_pps_after"],
-                    "学习率": ["grpo/update/learning_rate", "grpo/update/next_learning_rate"],
-                }
-            else:
-                category = "行为克隆训练"
-                training = run.get("training", {})
-                prefixes = ("train/step", "train/epoch", "validation")
-                panels = {
-                    "损失": [f"{prefix}/loss" for prefix in prefixes],
-                    "准确率": ["train/step/top1_accuracy", "validation/top1_accuracy", "validation/top3_accuracy"],
-                    "学习率": ["train/step/learning_rate"],
-                }
-                if training.get("pps", {}).get("enabled", True):
-                    panels["回放PPS"] = ["validation/val_pps", "validation/none_pps"]
-                for name in ("gcd_top1_accuracy", "ogcd_top1_accuracy"):
-                    panels[tensorboard_tag(name)] = [f"{prefix}/{name}" for prefix in prefixes]
-                mtp = training.get("mtp", {})
-                if mtp.get("enabled"):
-                    for level in range(1, mtp["depth"] + 1):
-                        panels[f"MTP第{level}级准确率"] = [
-                            f"{prefix}/mtp_{level}_top{k}_accuracy"
-                            for prefix in prefixes for k in (1, 3)
-                        ]
-            self.writer.add_custom_scalars({
-                category: {
+            training = self._run_config["run"].get("training", {})
+            prefixes = ("train/step", "train/epoch")
+            panels = {
+                "损失": [f"{prefix}/loss" for prefix in prefixes],
+                "准确率": [f"{prefix}/{name}" for prefix in prefixes for name in ("top1_accuracy", "top3_accuracy")],
+                "学习率": ["train/step/learning_rate"],
+            }
+            for name in ("gcd_top1_accuracy", "ogcd_top1_accuracy"):
+                panels[tensorboard_tag(name)] = [f"{prefix}/{name}" for prefix in prefixes]
+            mtp = training.get("mtp", {})
+            if mtp.get("enabled"):
+                for level in range(1, mtp["depth"] + 1):
+                    panels[f"MTP第{level}级准确率"] = [
+                        f"{prefix}/mtp_{level}_top{k}_accuracy"
+                        for prefix in prefixes for k in (1, 3)
+                    ]
+            layout = {
+                "行为克隆训练": {
                     title: ["Multiline", [tensorboard_tag(tag) for tag in tags]]
                     for title, tags in panels.items()
                 },
-            })
+            }
+            if benchmark_categories:
+                layout["Benchmark"] = {
+                    "综合 PPCD 和历史最佳": ["Multiline", ["benchmark/ppcd", "benchmark/best_ppcd"]],
+                    "各类别 PPCD": [
+                        "Multiline", [f"benchmark/{_benchmark_category_metric(category)}" for category in benchmark_categories],
+                    ],
+                }
+            self.writer.add_custom_scalars(layout)
         self._log_embeddings(global_step=initial_step)
 
     def _supports(self, name):
@@ -142,7 +144,7 @@ class TensorBoardMonitor:
         return self.enabled and (global_step == 1 or global_step % self.config.histogram_every_steps == 0)
 
     def log_graph(self, batch) -> None:
-        """仅追踪一次真实输入；完整恢复模式、随机数、KV 与运行时诊断状态。"""
+        """仅追踪一次真实输入，完整恢复模式、随机数与运行时诊断状态。"""
         if self._graph_attempted or not self.config.graph or not self._supports("add_graph"):
             return
         self._graph_attempted = True
@@ -159,11 +161,10 @@ class TensorBoardMonitor:
         }
         modules = list(self.model.modules())
         training_modes = [module.training for module in modules]
-        saved = [
-            (module, name, getattr(module, name))
+        saved_debug = [
+            (module, module._runtime_debug)
             for module in modules
-            for name in ("_kv_cache_enabled", "_kv_cache", "_runtime_debug")
-            if hasattr(module, name)
+            if hasattr(module, "_runtime_debug")
         ]
         devices = sorted({tensor.device.index for tensor in inputs.values() if tensor.is_cuda})
         parameter = next(self.model.parameters(), None)
@@ -181,8 +182,8 @@ class TensorBoardMonitor:
         try:
             with torch.random.fork_rng(devices=devices), torch.no_grad(), autocast:
                 self.model.eval()
-                for module, name, _value in saved:
-                    setattr(module, name, False if name == "_kv_cache_enabled" else None)
+                for module, _value in saved_debug:
+                    module._runtime_debug = None
                 with warnings.catch_warnings():
                     # 静态图固定真实样本的形状；shape 分支警告不代表训练路径错误。
                     warnings.simplefilter("ignore", torch.jit.TracerWarning)
@@ -193,8 +194,8 @@ class TensorBoardMonitor:
             if self._supports("add_text"):
                 self.writer.add_text(tensorboard_tag("diagnostics/graph_error"), str(exc), 0)
         finally:
-            for module, name, value in saved:
-                setattr(module, name, value)
+            for module, value in saved_debug:
+                module._runtime_debug = value
             for module, training in zip(modules, training_modes):
                 module.training = training
 
@@ -226,25 +227,24 @@ class TensorBoardMonitor:
             if parameter.grad is not None:
                 self._histogram(f"gradients/{name}", parameter.grad, global_step)
 
-    def log_step(self, logits, *, global_step: int, prefix="train", labels=None) -> None:
+    def log_step(self, logits, *, global_step: int, labels=None) -> None:
         if not self.should_log_histograms(global_step):
             return
         logits = logits.detach().float()
-        self.log_distributions({
-            "logits": logits,
-            "probabilities": logits.softmax(dim=-1),
-            "predicted_action": logits.argmax(dim=-1),
-            **({"label_action": labels} if labels is not None else {}),
-        }, global_step=global_step, prefix=prefix)
+        self._histogram("train/logits", logits, global_step)
+        self._histogram("train/probabilities", logits.softmax(dim=-1), global_step)
+        self._histogram("train/predicted_action", logits.argmax(dim=-1), global_step)
+        if labels is not None:
+            self._histogram("train/label_action", labels, global_step)
+        self._log_parameters(global_step)
+
+    def _log_parameters(self, global_step: int) -> None:
+        # 区间末步和轮末可能是同一次更新，只记录一份权重分布。
+        if self._last_parameter_step == global_step or not self._supports("add_histogram"):
+            return
         for name, parameter in self.model.named_parameters():
             self._histogram(f"parameters/{name}", parameter, global_step)
-
-    def log_distributions(self, metrics: Mapping, *, global_step: int, prefix="rollout") -> None:
-        if not self.enabled:
-            return
-        for name, values in metrics.items():
-            if values is not None:
-                self._histogram(f"{prefix}/{name}", values, global_step)
+        self._last_parameter_step = global_step
 
     def _log_embeddings(self, *, global_step):
         if not self._supports("add_embedding") or self._last_embedding_step == global_step:
@@ -283,97 +283,22 @@ class TensorBoardMonitor:
         if not self.enabled:
             return
         self._epoch += 1
-        for name, parameter in self.model.named_parameters():
-            self._histogram(f"parameters/{name}", parameter, global_step)
+        self._log_parameters(global_step)
         if self._epoch % self.config.embedding_every_epochs == 0:
             self._log_embeddings(global_step=global_step)
 
-    def begin_validation(self) -> None:
-        count = len(self.action_keys)
-        self._confusion = torch.zeros((count, count), dtype=torch.int64)
-        self._validation_seen = 0
-        self._validation_rejected = 0
-        self._pr_labels = torch.empty(0, dtype=torch.int64)
-        self._pr_probs = torch.empty((0, count))
-        self._pr_priorities = torch.empty(0, dtype=torch.int64)
-
-    def update_validation(self, logits, labels) -> None:
-        if not self.enabled or not self.action_keys:
-            return
-        count = len(self.action_keys)
-        logits = logits.detach().float().cpu()
-        labels = labels.detach().long().cpu().reshape(-1)
-        if logits.shape != (labels.numel(), count):
-            raise ValueError("TensorBoard validation logits must match labels and action_keys")
-        valid = (labels >= 0) & (labels < count) & torch.isfinite(logits).all(dim=-1)
-        self._validation_rejected += int((~valid).sum())
-        logits, labels = logits[valid], labels[valid]
-        predictions = logits.argmax(dim=-1)
-        self._confusion += torch.bincount(labels * count + predictions, minlength=count * count).reshape(count, count)
-        start = self._validation_seen
-        self._validation_seen += labels.numel()
-        if not self.config.pr_curves:
-            return
-        # 索引的可逆整数混合构成确定性 bottom-k reservoir，不占用训练 RNG，
-        # 并避免仅保留前 N 个样本导致的副本/动作顺序偏差。
-        priorities = torch.arange(start, self._validation_seen, dtype=torch.int64)
-        for _ in range(2):
-            priorities = ((priorities ^ (priorities >> 16)) * 0x45D9F3B) & 0xFFFFFFFF
-        priorities ^= priorities >> 16
-        priorities = torch.cat((self._pr_priorities, priorities))
-        labels = torch.cat((self._pr_labels, labels))
-        probs = torch.cat((self._pr_probs, logits.softmax(dim=-1)))
-        keep = priorities.topk(min(priorities.numel(), self.config.pr_curve_max_samples), largest=False).indices
-        self._pr_priorities, self._pr_labels, self._pr_probs = priorities[keep], labels[keep], probs[keep]
-
-    def end_validation(self, *, global_step: int) -> None:
+    def log_benchmark(
+        self, *, ppcd: float, best_ppcd: float, category_ppcd: Mapping[str, float], global_step: int,
+    ) -> None:
         if not self.enabled:
             return
-        if self._supports("add_scalar"):
-            self.writer.add_scalar(tensorboard_tag("validation/diagnostic_samples"), self._validation_seen, global_step)
-            self.writer.add_scalar(tensorboard_tag("validation/diagnostic_rejected_samples"), self._validation_rejected, global_step)
-            self.writer.add_scalar(tensorboard_tag("validation/pr_sample_count"), self._pr_labels.numel(), global_step)
-        if not self._validation_seen:
-            return
-        support = self._confusion.sum(dim=1)
-        recall = self._confusion.diag().float() / support.clamp_min(1)
-        precision = self._confusion.diag().float() / self._confusion.sum(dim=0).clamp_min(1)
-        if self._supports("add_scalar"):
-            for index, key in enumerate(self.action_keys):
-                for name, values in (("support", support), ("recall", recall), ("precision", precision)):
-                    self.writer.add_scalar(tensorboard_tag(f"validation/actions/{key}/{name}"), float(values[index]), global_step)
-        if self._supports("add_text"):
-            rows = ["| 真实动作 / 预测动作 | " + " | ".join(self.action_keys) + " |", "|---|" + "---|" * len(self.action_keys)]
-            rows.extend("| " + key + " | " + " | ".join(map(str, row.tolist())) + " |" for key, row in zip(self.action_keys, self._confusion))
-            self.writer.add_text(tensorboard_tag("validation/confusion_counts"), "\n".join(rows), global_step)
-        if self._supports("add_figure"):
-            from matplotlib import font_manager
-            from matplotlib.figure import Figure
-
-            # 仅为本图选择中文字体，不修改训练进程的全局绘图设置。
-            available_fonts = {font.name for font in font_manager.fontManager.ttflist}
-            family = next((name for name in (
-                "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "WenQuanYi Micro Hei",
-            ) if name in available_fonts), None)
-            figure = Figure(figsize=(max(6, len(self.action_keys) * 0.32), max(5, len(self.action_keys) * 0.30)))
-            axis = figure.subplots()
-            image = axis.imshow(self._confusion.float() / support.clamp_min(1).unsqueeze(1), vmin=0, vmax=1, cmap="Blues")
-            axis.set_xticks(range(len(self.action_keys)), self.action_keys, rotation=90, fontsize=7)
-            axis.set_yticks(range(len(self.action_keys)), self.action_keys, fontsize=7)
-            axis.set_xlabel("预测动作" if family else "Predicted action", fontfamily=family)
-            axis.set_ylabel("真实动作" if family else "True action", fontfamily=family)
-            axis.set_title(
-                "验证动作混淆矩阵（按真实动作归一化）" if family else "Validation confusion matrix (row-normalized)",
-                fontfamily=family,
-            )
-            figure.colorbar(image, ax=axis)
-            figure.tight_layout()
-            self.writer.add_figure(tensorboard_tag("validation/confusion_matrix"), figure, global_step, close=True)
-        if self.config.pr_curves and self._supports("add_pr_curve"):
-            for index, key in enumerate(self.action_keys):
-                targets = self._pr_labels == index
-                if targets.any() and not targets.all():
-                    self.writer.add_pr_curve(tensorboard_tag(f"validation/actions/{key}"), targets, self._pr_probs[:, index], global_step)
+        write_scalar_metrics(
+            self.writer,
+            {"ppcd": ppcd, "best_ppcd": best_ppcd}
+            | {_benchmark_category_metric(category): value for category, value in category_ppcd.items()},
+            prefix="benchmark",
+            global_step=global_step,
+        )
 
     def finish(self, metrics: Mapping, *, global_step: int) -> None:
         """只结束一次 HParams session，沿用当前 run，避免额外生成伪 run。"""

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
+import pickle
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from pathlib import Path
 
@@ -12,7 +14,6 @@ from ccg_contracts.policy import ModelConfig, validate_policy_model_variant
 from ccg_contracts.training import RunConfig
 from ccg_kernels.pytorch.backend import torch
 from ccg_kernels.pytorch.serialization import (
-    read_checkpoint_metadata,
     safe_torch_load,
     stringify_paths,
     write_pt,
@@ -21,38 +22,6 @@ from ccg_models.checkpoint import checkpoint_epoch
 from ccg_models.input_contract import ModelInputContract
 
 _TRAINING_SUPERVISION = "dense"
-
-
-def _top1_val_pps_average(top1_accuracy: float, normalized_val_pps: float) -> float:
-    """把 top1 与独立验证集 PPS（已归一）合成主评分。"""
-    return (float(top1_accuracy) + float(normalized_val_pps)) / 2.0
-
-
-def _best_metric_key(
-    metrics: dict[str, float],
-    *,
-    pps_enabled: bool,
-) -> tuple[float, float, float, float]:
-    """按主评分、top1、top3、value loss 构造可直接比较的排序键。"""
-    score = (
-        metrics["top1_val_pps_average"]
-        if pps_enabled
-        else metrics["top1_accuracy"]
-    )
-    return (
-        float(score),
-        float(metrics["top1_accuracy"]),
-        float(metrics["top3_accuracy"]),
-        -float(metrics.get("value_preference_loss", 0.0)),
-    )
-
-
-def _epoch_checkpoint_name(epoch: int, metrics: dict[str, float]) -> str:
-    """生成包含本轮 PPS 的 checkpoint 文件名。"""
-    pps = metrics.get("val_pps")
-    if pps is None:
-        return f"epoch_{epoch:03d}.pt"
-    return f"epoch_{epoch:03d}_val_pps_{float(pps):.2f}.pt"
 
 
 def _load_resume_checkpoint(path: Path) -> dict[str, object]:
@@ -67,8 +36,8 @@ def _load_resume_checkpoint(path: Path) -> dict[str, object]:
 
 
 def _validate_resume_optimizer(checkpoint_run_config: Mapping[str, object], config: RunConfig) -> None:
-    """续训必须保持优化器契约，旧 checkpoint 只按历史 AdamW 解释。"""
-    saved_optimizer = checkpoint_run_config.get("optimizer", {"name": "adamw"})
+    """续训须沿用同一优化器及其生效参数。"""
+    saved_optimizer = checkpoint_run_config.get("optimizer")
     if not isinstance(saved_optimizer, Mapping):
         raise TypeError("resume checkpoint run_config.optimizer must be a mapping")
     saved_name = saved_optimizer.get("name")
@@ -128,11 +97,11 @@ def _validate_resume_checkpoint(
             "密集监督改变了批次划分和优化器步数，请开始新训练。"
         )
 
-    checkpoint_run_config = checkpoint.get("run_config", {})
+    checkpoint_run_config = checkpoint.get("run_config")
     if not isinstance(checkpoint_run_config, Mapping):
         raise TypeError("resume checkpoint run_config must be a mapping")
     _validate_resume_optimizer(checkpoint_run_config, config)
-    saved_mtp = checkpoint_run_config.get("mtp", {"enabled": False})
+    saved_mtp = checkpoint_run_config.get("mtp")
     if not isinstance(saved_mtp, Mapping):
         raise TypeError("resume checkpoint run_config.mtp must be a mapping")
     if not isinstance(saved_mtp.get("enabled"), bool):
@@ -148,7 +117,7 @@ def _validate_resume_checkpoint(
         if not isinstance(checkpoint.get("mtp_state_dict"), Mapping):
             raise TypeError("resume checkpoint missing mtp_state_dict")
 
-    saved_fp32_gradients = checkpoint_run_config.get("fp32_gradients", False)
+    saved_fp32_gradients = checkpoint_run_config.get("fp32_gradients")
     if not isinstance(saved_fp32_gradients, bool):
         raise TypeError("resume checkpoint run_config.fp32_gradients must be a boolean")
     if saved_fp32_gradients != config.fp32_gradients:
@@ -158,9 +127,10 @@ def _validate_resume_checkpoint(
             "梯度精度变更需要开始新训练，不能使用 --action resume。"
         )
 
-    checkpoint_precision = checkpoint.get("training_precision")
-    if checkpoint_precision is not None and str(checkpoint_precision) != config.precision:
+    if checkpoint.get("training_precision") != config.precision:
         raise ValueError("resume checkpoint training precision mismatch")
+    if checkpoint.get("training_parameter_precision") != config.parameter_precision:
+        raise ValueError("resume checkpoint parameter precision mismatch")
     if not isinstance(checkpoint.get("model_state_dict"), Mapping):
         raise TypeError("resume checkpoint missing model_state_dict")
     if not isinstance(checkpoint.get("optimizer_state_dict"), Mapping):
@@ -169,44 +139,88 @@ def _validate_resume_checkpoint(
     return checkpoint_epoch(checkpoint)
 
 
-def _metric_state_from_checkpoint(
-    checkpoint: Mapping[str, object],
-    *,
-    pps_enabled: bool,
-) -> tuple[tuple[float, float, float, float] | None, dict[str, float]]:
-    metrics = checkpoint.get("best_val_metrics")
-    if not isinstance(metrics, Mapping):
-        metrics = checkpoint.get("metrics")
-    if not isinstance(metrics, Mapping):
-        return None, {}
-    normalized_metrics = {str(key): float(value) for key, value in metrics.items()}
-    try:
-        key = _best_metric_key(normalized_metrics, pps_enabled=pps_enabled)
-    except KeyError:
-        return None, {}
-    return key, normalized_metrics
+def _benchmark_score(score: float) -> float:
+    if type(score) not in (int, float) or not math.isfinite(score) or score < 0.0:
+        raise ValueError("benchmark_ppcd must be finite and non-negative")
+    return float(score)
 
 
-def _restore_best_state(
+def _restore_best_benchmark(
     checkpoint: Mapping[str, object],
     resume_path: Path,
+    best_path: Path,
     *,
-    pps_enabled: bool,
-) -> tuple[tuple[float, float, float, float] | None, dict[str, float]]:
-    """恢复 best 指标；兼容尚未保存 best 元数据的 epoch checkpoint。"""
-    # 旧排序键不标记评分单位，须按当前指标名重建，缺失 PPS 时重新建立基线。
-    if isinstance(checkpoint.get("best_val_metrics"), Mapping):
-        return _metric_state_from_checkpoint(checkpoint, pps_enabled=pps_enabled)
+    suite_fingerprint: str,
+    evaluate_resume: Callable[[], float],
+    evaluate_best: Callable[[Mapping[str, object]], float],
+) -> float:
+    """用当前 Benchmark 比较续训权重和同目录已有的最佳权重。"""
+    def saved_score(candidate: Mapping[str, object]) -> float | None:
+        score = _benchmark_score(candidate["benchmark_ppcd"])
+        return score if candidate["benchmark_suite_fingerprint"] == suite_fingerprint else None
 
-    resume_path = resume_path.resolve()
-    best_path = resume_path.with_name("best.pt")
-    if best_path != resume_path and best_path.is_file():
-        best_checkpoint = read_checkpoint_metadata(best_path)
-        restored = _metric_state_from_checkpoint(best_checkpoint, pps_enabled=pps_enabled)
-        if restored[0] is not None:
-            return restored
+    def publish(candidate: Mapping[str, object], score: float) -> None:
+        write_pt(best_path, {
+            **candidate, "benchmark_ppcd": score, "benchmark_suite_fingerprint": suite_fingerprint,
+        })
 
-    return _metric_state_from_checkpoint(checkpoint, pps_enabled=pps_enabled)
+    resume_file = Path(resume_path).resolve()
+    same_output_directory = resume_file.parent == best_path.parent.resolve()
+    resume_score = saved_score(checkpoint)
+    if same_output_directory and resume_file == best_path.resolve():
+        if resume_score is None:
+            resume_score = _benchmark_score(evaluate_resume())
+            publish(checkpoint, resume_score)
+        return resume_score
+
+    incumbent = None
+    if same_output_directory and best_path.is_file():
+        try:
+            incumbent = safe_torch_load(best_path, mmap=True)
+        except (EOFError, OSError, RuntimeError, TypeError, ValueError, pickle.UnpicklingError):
+            pass
+
+    fields = (
+        "model_config", "data_spec", "input_contract", "model_variant",
+        "training_supervision", "training_precision", "training_parameter_precision",
+    )
+    weights = incumbent.get("model_state_dict") if isinstance(incumbent, Mapping) else None
+    resume_weights = checkpoint.get("model_state_dict")
+    compatible = (
+        isinstance(incumbent, Mapping)
+        and all(incumbent.get(field) == checkpoint.get(field) for field in fields)
+        and isinstance(weights, Mapping) and isinstance(resume_weights, Mapping)
+        and bool(weights) and weights.keys() == resume_weights.keys()
+        and all(isinstance(tensor, torch.Tensor) and tensor.shape == resume_weights[key].shape
+                for key, tensor in weights.items())
+    )
+    best_score = saved_score(incumbent) if compatible else None
+
+    # 同轮的编号文件和 best.pt 可持有完全相同的策略权重。
+    same_weights = (
+        compatible and (resume_score is None or best_score is None)
+        and incumbent.get("epoch") == checkpoint.get("epoch")
+        and all(
+            tensor.dtype == resume_weights[key].dtype
+            and tensor.layout == resume_weights[key].layout == torch.strided
+            and torch.equal(tensor, resume_weights[key])
+            for key, tensor in weights.items()
+        )
+    )
+    if same_weights and best_score is not None:
+        return best_score
+    if resume_score is None:
+        resume_score = _benchmark_score(evaluate_resume())
+    if compatible:
+        best_evaluated = best_score is None
+        if best_evaluated:
+            best_score = resume_score if same_weights else _benchmark_score(evaluate_best(incumbent))
+        if best_score >= resume_score:
+            if best_evaluated:
+                publish(incumbent, best_score)
+            return best_score
+    publish(checkpoint, resume_score)
+    return resume_score
 
 
 def _capture_rng_state() -> dict[str, object]:
@@ -220,13 +234,9 @@ def _capture_rng_state() -> dict[str, object]:
 
 
 def _restore_rng_state(checkpoint: Mapping[str, object]) -> None:
-    state = checkpoint.get("rng_state")
-    if not isinstance(state, Mapping):
-        return
-    if state.get("python") is not None:
-        random.setstate(state["python"])
-    if state.get("torch") is not None:
-        torch.set_rng_state(state["torch"])
+    state = checkpoint["rng_state"]
+    random.setstate(state["python"])
+    torch.set_rng_state(state["torch"])
     cuda_state = state.get("cuda")
     if (
         cuda_state is not None
@@ -251,13 +261,14 @@ def _save_checkpoint(
     epoch,
     config,
     data_spec,
-    metrics,
+    train_metrics,
     *,
     input_contract: ModelInputContract,
-    scheduler=None,
-    best_val_metrics: Mapping[str, float] | None = None,
+    benchmark_ppcd: float,
+    benchmark_suite_fingerprint: str,
+    scheduler,
 ) -> None:
-    model_variant = getattr(config, "model_variant", None)
+    model_variant = config.model_variant
     if not isinstance(model_variant, str) or not model_variant.strip():
         raise ValueError("checkpoint model_variant must be configured before saving")
     model_variant = model_variant.strip()
@@ -266,6 +277,7 @@ def _save_checkpoint(
         "epoch": epoch,
         "model_state_dict": model_state,
         "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": scheduler.state_dict(),
         "model_config": asdict(config.model),
         "data_spec": asdict(data_spec),
         "job_tag": data_spec.job_tag,
@@ -275,11 +287,13 @@ def _save_checkpoint(
         "training_precision": config.precision,
         "training_parameter_precision": config.parameter_precision,
         "run_config": stringify_paths(asdict(config)),
-        "metrics": metrics,
+        "train_metrics": train_metrics,
+        "benchmark_ppcd": _benchmark_score(benchmark_ppcd),
+        "benchmark_suite_fingerprint": benchmark_suite_fingerprint,
         "rng_state": _capture_rng_state(),
     }
     if config.mtp.enabled:
-        # 回放、导出和 GRPO 仍然严格加载不含训练辅助模块的策略权重。
+        # 推理严格加载不含训练辅助模块的策略权重。
         payload["model_state_dict"] = {
             key: value for key, value in model_state.items() if not key.startswith("mtp.")
         }
@@ -287,8 +301,4 @@ def _save_checkpoint(
             key.removeprefix("mtp."): value
             for key, value in model_state.items() if key.startswith("mtp.")
         }
-    if scheduler is not None:
-        payload["scheduler_state_dict"] = scheduler.state_dict()
-    if best_val_metrics is not None:
-        payload["best_val_metrics"] = dict(best_val_metrics)
     write_pt(path, payload)

@@ -30,11 +30,6 @@ def get_ability_id(event: dict[str, object]) -> int:
     return int(ability.get("guid", 0)) if isinstance(ability, dict) else 0
 
 
-def _request_timestamp(action: dict[str, object]) -> float:
-    """手工构造的动作可能只记录生效时刻。"""
-    return float(action["request_timestamp"] if "request_timestamp" in action else action["timestamp"])
-
-
 def extract_supported_actions(
     report_payload: dict[str, object],
     source_id: int,
@@ -61,7 +56,11 @@ def extract_supported_actions(
         _collect_begincasts(events, source_id),
         actual_base_gcd=actual_base_gcd,
         skill_table_base_gcd=skill_table_base_gcd,
-        prepull_cutoff=_prepull_cutoff(report_payload),
+        prepull_cutoff=_prepull_cutoff(
+            report_payload, actions, skill_book, actual_base_gcd=actual_base_gcd,
+            skill_table_base_gcd=skill_table_base_gcd,
+            action_queue_window_seconds=action_queue_window_seconds,
+        ),
         begincast_match_tolerance_seconds=action_queue_window_seconds,
     )
     _stabilize_request_order(
@@ -86,7 +85,7 @@ def extract_gcd_cast_windows(
 ) -> list[tuple[float, float]]:
     """保留含滑步的实际 GCD 读条和开怪预读。取消时刻未知时以下次起读为上界。"""
     prepulls = (
-        (_request_timestamp(action), int(action["skill_id"]), float(action["actual_cast_seconds"]))
+        (float(action["request_timestamp"]), int(action["skill_id"]), float(action["actual_cast_seconds"]))
         for action in actions if action.get("cast_timing_source") == "prepull_estimated"
     )
     windows = sorted(
@@ -102,19 +101,37 @@ def extract_gcd_cast_windows(
     ]
 
 
-def _prepull_cutoff(report_payload: dict[str, object]) -> float:
-    """战斗开始后仍可能出现预读的窗口末端绝对秒。
-
-    事件时间戳以整份 report 为原点，首个 cast 通常就落在战斗起点上；
-    预读动作的 begincast 发生在开怪前并被战斗窗口裁掉，因此只能靠
-    "紧邻开怪 + 硬读条 + 无 begincast" 三个条件推断它是预读。
-    """
+def _prepull_cutoff(
+    report_payload: dict[str, object], actions: list[dict[str, object]], skill_book, *,
+    actual_base_gcd: float, skill_table_base_gcd: float, action_queue_window_seconds: float,
+) -> float:
+    """只有下一发 GCD 明显来不及在瞬发后转好时，才延长预读检测范围。"""
     fights = report_payload.get("fights", [])
-    if isinstance(fights, list) and fights and isinstance(fights[0], dict):
-        start_time = fights[0].get("start_time")
-        if isinstance(start_time, (int, float)):
-            return float(start_time) / 1000.0 + _PREPULL_WINDOW_SECONDS
-    return float("inf")
+    if not isinstance(fights, list) or not fights or not isinstance(fights[0], dict):
+        return math.inf
+    start_time = fights[0].get("start_time")
+    if not isinstance(start_time, (int, float)):
+        return math.inf
+    fight_start = float(start_time) / 1000.0
+    cutoff = fight_start + _PREPULL_WINDOW_SECONDS
+    first = actions[0]
+    first_effect = float(first["timestamp"])
+    if first_effect <= cutoff or skill_book.get(first["skill_id"]).kind != ActionKind.GCD:
+        return cutoff
+    cast_seconds = _scale_nominal_cast(
+        float(first["cast_time"]), actual_base_gcd=actual_base_gcd,
+        skill_table_base_gcd=skill_table_base_gcd,
+    )
+    if first_effect - cast_seconds + SLIDECAST_WINDOW_SECONDS >= fight_start - SCENE_EPSILON:
+        return cutoff
+    next_gcd = next((
+        action for action in actions[1:] if skill_book.get(action["skill_id"]).kind == ActionKind.GCD
+    ), None)
+    if next_gcd is not None:
+        gap = float(next_gcd["timestamp"]) - first_effect
+        if 0 < gap < actual_base_gcd - action_queue_window_seconds:
+            return first_effect
+    return cutoff
 
 
 def _collect_actions(

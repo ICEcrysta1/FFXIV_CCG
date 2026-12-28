@@ -40,7 +40,6 @@ class TrainingCollator:
         self.history_truncation_probability = float(history_truncation_probability)
         self.history_min_recent = int(history_min_recent)
         self._plan_packing = plan_packing
-        # forkserver 要序列化合批器，默认随机数模块在 worker 内取用。
         self._rng = rng
         self._index_dtype = index_dtype if index_dtype is not None else load_tensor_dtypes().index_dtype
 
@@ -48,7 +47,13 @@ class TrainingCollator:
         if not samples:
             return {}
 
-        windows = [self._truncate_early_history(sample) for sample in samples]
+        windows = samples
+        if self.history_truncation_enabled and self.history_truncation_probability > 0.0:
+            crop_seed = samples[0].get("_crop_seed")
+            rng = random if self._rng is None else self._rng
+            if crop_seed is not None:
+                rng = random.Random(crop_seed)
+            windows = [self._truncate_early_history(sample, rng) for sample in samples]
         dense = "_decisions" in windows[0]
         decisions = [decision for window in windows for decision in window["_decisions"]] if dense else windows
         action_keys = tuple(decisions[0]["action_keys"])
@@ -121,18 +126,12 @@ class TrainingCollator:
             )
         return batch
 
-    def _truncate_early_history(self, sample: dict[str, object]) -> dict[str, object]:
+    def _truncate_early_history(self, sample: dict[str, object], rng) -> dict[str, object]:
         """仅截掉早期历史，保留最近状态；scene 和当前请求状态保持原样。"""
         # 只有首个待预测状态之前的历史可裁短，窗口内所有决策必须保留。
         protected = len(sample["_decisions"]) - 1 if "_decisions" in sample else 0
         history_length = int(sample["history_length"]) - protected
-        rng = random if self._rng is None else self._rng
-        if (
-            history_length <= self.history_min_recent
-            or not self.history_truncation_enabled
-            or self.history_truncation_probability <= 0.0
-            or rng.random() >= self.history_truncation_probability
-        ):
+        if history_length <= self.history_min_recent or rng.random() >= self.history_truncation_probability:
             return sample
 
         keep_length = rng.randint(self.history_min_recent, history_length - 1)

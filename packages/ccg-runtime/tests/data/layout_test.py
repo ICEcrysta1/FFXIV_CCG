@@ -17,7 +17,7 @@ def test_conversion_layout_preserves_every_bucket(tmp_path):
     for percentile in range(0, 101, 10):
         bucket = percentile_bucket(percentile)
         source = percentile_directory(raw_root / "FRU", bucket) / f"fight_{percentile}.json.br"
-        output = map_dataset_output_path(source, source_root=raw_root, output_root=cache_root)
+        output = map_dataset_output_path(source, output_root=cache_root)
         assert output == cache_root / "FRU" / bucket / source.name
         assert output.with_suffix(".pt").parent == output.parent
     assert PERCENTILE_BUCKETS[0] == "90-100"
@@ -32,13 +32,13 @@ def test_invalid_bucket_cannot_change_output_directory(tmp_path, bucket):
         percentile_directory(tmp_path / "FRU", bucket)
 
 
-@pytest.mark.parametrize("source", ["../outside.json.br", "."])
-def test_mapping_requires_source_inside_input_root(tmp_path, source):
+def test_mapping_rejects_output_link_outside_cache_root(tmp_path):
+    output_root = tmp_path / ".cache"
+    output_root.mkdir()
+    (output_root / "FRU").symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError):
         map_dataset_output_path(
-            tmp_path / "raw" / source,
-            source_root=tmp_path / "raw",
-            output_root=tmp_path / ".cache",
+            tmp_path / "raw/FRU/90-100/fight.json.br", output_root=output_root,
         )
 
 
@@ -46,15 +46,18 @@ def test_mapping_requires_source_inside_input_root(tmp_path, source):
 def test_mapping_preserves_existing_layout_and_filename(tmp_path, relative):
     output = map_dataset_output_path(
         tmp_path / "raw" / relative,
-        source_root=tmp_path / "raw",
         output_root=tmp_path / ".cache",
     )
     assert output == tmp_path / ".cache" / relative
 
 
-def test_dataset_discovery_ignores_plain_json(tmp_path):
+def test_dataset_discovery_ignores_plain_json_and_directories(tmp_path):
     write_json(tmp_path / "old.json", {})
-    assert find_dataset_json_files(tmp_path) == []
+    compressed_name = tmp_path / "directory.json.br"
+    compressed_name.mkdir()
+    source = compressed_name / "fight.json.br"
+    source.touch()
+    assert find_dataset_json_files(tmp_path) == [source]
 
 
 @pytest.mark.parametrize("stage", ["raw", ".cache"])
@@ -64,9 +67,6 @@ def test_stage_root_is_inferred_without_each_script_deciding_layout(tmp_path, st
     assert output == tmp_path / ".cache/FRU/00-10/fight.json.br"
 
 
-def test_standalone_input_remains_flat_and_custom_source_root_is_supported(tmp_path):
+def test_standalone_input_remains_flat(tmp_path):
     source = tmp_path / "custom/FRU/00-10/fight.json.br"
     assert map_dataset_output_path(source, output_root=tmp_path / ".cache") == tmp_path / ".cache/fight.json.br"
-    assert map_dataset_output_path(
-        source, source_root=tmp_path / "custom", output_root=tmp_path / ".cache",
-    ) == tmp_path / ".cache/FRU/00-10/fight.json.br"

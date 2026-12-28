@@ -6,16 +6,21 @@
 
 ### Added
 
-- BC 在训练和验证中按真实标签分别记录 GCD 与 oGCD Top-1，等待计入 oGCD。启用 MTP 时还会按各级有效标签记录 Top-1 与 Top-3。
+- BC 在训练中按真实标签分别记录 GCD 与 oGCD Top-1，等待计入 oGCD。启用 MTP 时还会按各级有效标签记录 Top-1 与 Top-3。
 - 状态机支持外部 `player_death`。同刻旧效果及周期结算完成后，死亡中断读条并取消排队，清零 MP 和公共增益。黑魔与机工共用职业增益、量谱和计时器的重置逻辑，保留 DoT、GCD、技能冷却和历史。
 - 死亡事件成功提交后，Rust `ExternalEventResult.token`／Python `result.token` 返回独立的 `<dead/>`，普通外部事实返回空值。标记不占用技能 ID，不扩展状态数值或 25 个可选动作。
 - FFLogs 转换器读取当前玩家的 `death` 日志，按统一时间线向状态机提交死亡重置事实，支持初始时刻死亡及与场景事实同刻结算。转换后的 PT 独立保存 `history_markers`，记录 `<dead/>` 的时间、已生效历史插入位置和首次可见样本步号；读取器只返回当前样本可见的标记前缀，不扩展技能词表和数值状态。
-- `<dead/>` 通过独立可训练的 FP32 embedding 和死亡角色进入模型历史，按已落实动作边界插入状态／技能对之间，支持零动作历史及同边界多次死亡；训练按首次可见样本步号读取标记，在线回放与 GRPO 读取原生观测中可见的死亡标记，历史消融快照保留当时可见的事件。ONNX 输入、验收矩阵及模型分析同步识别死亡 token，技能输出集合保持不变。
+- `<dead/>` 通过独立可训练的 FP32 embedding 和死亡角色进入模型历史，按已落实动作边界插入状态／技能对之间，支持零动作历史及同边界多次死亡；训练按首次可见样本步号读取标记，历史消融快照保留当时可见的事件。模型分析同步识别死亡 token，技能输出集合保持不变。
 
 ### Breaking Changes
 
+- `ccg-models-replay` 原地改名为 `ccg-models-inference`。调用方提供模型路径和输入张量，统一加载 PyTorch checkpoint，优先使用 CUDA。移除自回归回放、回放环境变量及其训练和发布入口。
+- 移除 GRPO 在线采样、离线更新、轨迹存储和专属配置。
+- 移除 ONNX 导出与推理、部署校验、命令入口和相关安装依赖。
+- BC 每轮只训练并保存，`best.pt` 按训练交叉熵最低更新。默认转换按训练配额准备缓存，分析使用显式 `--raw-json`。批量下载按国服训练配额下载。
+
 - 转换清单和分片按日志相对目录及文件名定位，删除路径摘要和 PT 内的历史库路径。旧文件名需要迁移，或从原始日志重新转换。下载和转换的预检索引只记录相对文件名和本轮配置，共用配置只保存一次。
-- BC 续训使用当前训练和验证配额，移除份数确认及 `--force-resume-data-mismatch`。恢复优化器与历史步数后，首步学习率即按当前剩余批次计算。
+- BC 续训使用当前训练配额，移除份数确认及 `--force-resume-data-mismatch`。恢复优化器与历史步数后，首步学习率即按当前剩余批次计算。
 
 - `CombatState.window` 是唯一的 GCD 和 oGCD 窗口。Rust 包 `ccg-gcd-ogcd` 负责动作排队、读条、插入上限、窗口推进、死亡复活和死亡标记的插入时机。窗口内待执行的 oGCD 占用插入名额。等待关闭本轮插入，复活后的单独 oGCD 不会重开旧窗口。日志回放与自主推理共用 `Simulator::submit_action`，回执提供技能类型。
 - BC 保留状态机接受的每次日志请求。无法对齐到决策时钟时使用实际请求前的观测，在线动作掩码不筛除训练标签。爆发药按同一玩家、事件包和物品匹配施放时刻，仅在缺少配对施放时使用药效时刻。MTP 按决策顺序预测，到死亡或战斗结束时截断。续训时按已完成步数和剩余批次计算学习率和 MTP 权重的衰减终点。在线死亡标记随向量观测返回。
@@ -23,29 +28,26 @@
 - 原生桥接契约升至 `22`，训练样本升至 `13`。引擎创建时传入决策时钟，批量回放支持窗口预览，只执行显式提交的动作。日志与回放时间保留 FP64，PT 单独保存基础 GCD 和场景时间线，模型浮点特征与监督值统一为 FP32。请重建原生扩展，再用本地原始日志重新转换缓存。
 
 - 移除离线动作质量标注、XIVanalysis 依赖和 BC 标注降权。黑魔 Artzip 默认从 raw 编译，训练日志上限为 `6600` 份。compiled cache 升至 v27，列式分片升至 `columns_v2`，旧缓存须从 raw 重建。可选的技能价值偏好继续使用状态机提供的价值，默认关闭。
-- 主干固定使用 mHC，BC 每轮只采样每个决策一次。checkpoint 输入契约升至 `27`，ONNX 部署契约升至 `30`，manifest 升至 `18`。旧 mHC 检查点需更新契约后加载，部署包与 GRPO 轨迹需重新生成。现有训练缓存可复用。
-- BC 验证、回放报告、GRPO 奖励与贪心保护统一采用每秒威力 PPS。训练配置改为 `training.pps`，木桩按 `duration_seconds` 运行。验证回放的 KV 开关改为 `TRAINING_VAL_PPS_USE_KV_CACHE`。GRPO 轨迹格式升级为 8，旧轨迹需要重新采样。BC 缓存可复用，旧评分不参与 PPS 最佳模型比较。
+- 主干固定使用 mHC，BC 每轮只采样每个决策一次。checkpoint 输入契约升至 `27`。旧 mHC 检查点需更新契约后加载。现有训练缓存可复用。
 - 删除 `scripts/` 目录，所有 `python3 -m scripts.*` 命令停止支持。请改用 `./ffxiv_ccg.sh --action <操作名>`。旧数据的一次性压缩迁移工具一并移除，现有 `.json.br` 文件仍可正常读写。
-- TensorBoard 服务迁到 `packages/ccg-tensorboard`。手动启动请使用 `./ffxiv_ccg.sh --action tensorboard`。BC 训练、续训与 GRPO 仍按各自配置自动启停监控。
-- 主干普通残差由逐层 `r*x+a*x0` 替换为四路 Hyper-Connections：attention／FFN 各自学习动态 pre、post 与 Sinkhorn 残差混合，pre 交给下一子层，末端按最后 pre 加权读出；移除四个 `residual_mix_*` 配置，主干统一要求 PreNorm。SwiGLU 在 FP32 中将 up 裁剪至 `[-10, 10]`，gate 在 SiLU 前仅裁剪上界 `10`。checkpoint 输入契约一次由 `25` 升至 `26`，旧 checkpoint 需重新训练，部署包和 GRPO 轨迹需重新生成；本次不改变 raw bank、归一化或 compiled cache，可复用既有数据缓存。
-- 模型基础状态仅战斗时间保留重锚与 DELTA 编码，MP、布尔、层数、量谱及有上限的剩余时长均逐步使用归一化绝对值；场景起止时间继续相对编码，持续时长使用绝对值。相对时间与绝对时长分别保存 `time_scale`、`duration_scale`，默认均为 `270` 秒；旧归一化和输入描述不再兼容，缓存、checkpoint、GRPO 轨迹及部署包需重新生成，本分支契约版本不重复递增。
-- 模型状态移除可由 MP 与上限推导的 `mp_ratio`，黑魔基础状态及 null/reset mask 由 `82` 维缩减为 `80` 维，总状态由 `232` 维缩减为 `230` 维；旧缓存需从 raw 重建，checkpoint 需重新训练，部署包与 GRPO 轨迹需重新生成。通用 seconds/GCD 展示输出保留该比例；本分支已升级的契约版本不重复递增，需重装修改后的原生扩展。
-- 死亡历史新增 `history_dead_positions`／`history_dead_mask` 两项模型输入，checkpoint 输入契约由 `23` 升至 `24`，ONNX 部署契约由 `27` 升至 `28`，图输入由 `12` 项增至 `14` 项；旧 checkpoint 需重新训练，部署包需重新导出，旧 GRPO 轨迹需重新生成。本次独立技能状态表改造要求旧 compiled PT 从 raw 重新转换。
-- 模型容量配置由 `model.scene_capacity`／`model.history_capacity` 改为统一的 `model.context_capacity`，旧字段不再接受。checkpoint 输入描述和 ONNX 部署容量契约同步调整，旧 checkpoint 与部署包明确拒绝复用，需重新训练、导出；本次读取侧窗口调整不要求重新转换已符合当前缓存契约的完整 PT。
+- TensorBoard 服务迁到 `packages/ccg-tensorboard`。手动启动请使用 `./ffxiv_ccg.sh --action tensorboard`。BC 训练和续训按训练配置自动启停监控。
+- 主干普通残差由逐层 `r*x+a*x0` 替换为四路 Hyper-Connections：attention／FFN 各自学习动态 pre、post 与 Sinkhorn 残差混合，pre 交给下一子层，末端按最后 pre 加权读出；移除四个 `residual_mix_*` 配置，主干统一要求 PreNorm。SwiGLU 在 FP32 中将 up 裁剪至 `[-10, 10]`，gate 在 SiLU 前仅裁剪上界 `10`。checkpoint 输入契约一次由 `25` 升至 `26`，旧 checkpoint 需重新训练；本次不改变 raw bank、归一化或 compiled cache，可复用既有数据缓存。
+- 模型基础状态仅战斗时间保留重锚与 DELTA 编码，MP、布尔、层数、量谱及有上限的剩余时长均逐步使用归一化绝对值；场景起止时间继续相对编码，持续时长使用绝对值。相对时间与绝对时长分别保存 `time_scale`、`duration_scale`，默认均为 `270` 秒；旧归一化和输入描述不再兼容，缓存与 checkpoint 需重新生成，本分支契约版本不重复递增。
+- 模型状态移除可由 MP 与上限推导的 `mp_ratio`，黑魔基础状态及 null/reset mask 由 `82` 维缩减为 `80` 维，总状态由 `232` 维缩减为 `230` 维；旧缓存需从 raw 重建，checkpoint 需重新训练。通用 seconds/GCD 展示输出保留该比例；本分支已升级的契约版本不重复递增，需重装修改后的原生扩展。
+- 死亡历史新增 `history_dead_positions`／`history_dead_mask` 两项模型输入，checkpoint 输入契约由 `23` 升至 `24`；旧 checkpoint 需重新训练。本次独立技能状态表改造要求旧 compiled PT 从 raw 重新转换。
+- 模型容量配置由 `model.scene_capacity`／`model.history_capacity` 改为统一的 `model.context_capacity`，旧字段不再接受。checkpoint 输入描述同步调整，旧 checkpoint 明确拒绝复用，需重新训练。本次读取侧窗口调整不要求重新转换已符合当前缓存契约的完整 PT。
 - 状态机不再提供旧 `FightEngine.dll` 接口。安装需 Rust stable、Cargo 和 C 编译器；修改 Rust 或共享 schema 后，需执行 `uv sync --locked --reinstall-package fight-engine-native` 并重启已加载扩展的进程。
 - 时间、计算及 canonical 数值使用 `f64`，取消四位小数舍入；模型 tensor 仍为 FP32／INT32，模型维度与既有数据契约保持不变。
 
 ### Changed
 
 - 控制动作随项目配置一次解析，统一从 `ProjectConfig.policy_actions` 读取。`build_training_samples(backend, fight_payload)` 不再接收 `skill_book`，按动作键和输出索引生成标签。已有 PT 缓存可继续使用。
-- ONNX 导出、部署契约和发布校验迁到 `packages/ccg-models-export`。回放包共用部署契约。菜单第 7 项和 `./ffxiv_ccg.sh --action export` 默认执行完整发布流程，新增的 `graph` 子命令只导出并验证整图。
-- 模型自回归回放迁到 `packages/ccg-models-replay`，训练验证、GRPO 和 ONNX 导出共用该包。`./ffxiv_ccg.sh --action replay` 支持多场景回放、历史消融和一致性验收参数。
 - 模型分析迁到 `packages/ccg-models-analysis`。统一入口 `./ffxiv_ccg.sh --action analysis` 支持分析参数，默认输出目录保持不变。分析图和损失地形的元数据使用原子写入。
 - `packages/ccg-runtime` 统一提供原生战斗引擎适配、场景处理、数据文件读写和文件清单。下载、转换、分析和回放等工具共用这些实现。已有环境运行 `uv sync --locked` 即可安装新包。
 - FFLogs 下载器迁到 `packages/ccg-fflogs-download`。菜单第 1 项保留交互下载，`./ffxiv_ccg.sh --action fflogs` 也可直接接 `single`、`batch` 或 `encounters`。
-- 菜单和命令分发迁到 `packages/ccg-cli`，FFLogs 转换逻辑迁到 `packages/ccg-fflogs-convert`。运行 `./ffxiv_ccg.sh --action convert` 默认按训练和验证配额选取文件，显式传入目录可转换其中的全部数据。
+- 菜单和命令分发迁到 `packages/ccg-cli`，FFLogs 转换逻辑迁到 `packages/ccg-fflogs-convert`。运行 `./ffxiv_ccg.sh --action convert` 默认按训练配额选取文件，显式传入目录可转换其中的全部数据。
 - 状态机核心、黑魔、机工和 Python 绑定迁到 `packages/` 下的四个平级目录，共用根目录的 Cargo 工作区和 `Cargo.lock`。Rust 包名和 Python 导入名保持不变，已有环境运行 `uv sync --locked` 即可切换到新路径。
-- Python 依赖改由 uv 管理。`setup.sh` 按 `uv.lock` 同步项目环境，默认安装开发工具和 GPU 版 ONNX Runtime。PyTorch 和 ONNX 相关依赖的版本由 uv 锁定，BF16 导出保留设备和执行提供程序检查，部署包记录实际导出版本。
+- Python 依赖改由 uv 管理。`setup.sh` 按 `uv.lock` 同步项目环境，默认安装开发工具。PyTorch 依赖版本由 uv 锁定。
 - 四路 mHC 的首层和读流融合支持不同主干宽度，投影反向可处理不足一个分块的尾列。变长注意力根据设备能力选择执行路径，非对齐头宽补零后仍按原始维度缩放。CUDA Muon 对同形矩阵分批更新，限制深层模型的临时显存占用。
 - 黑魔 Artzip 的 BC 训练批量由 `20` 调整为 `32`，内存中最多驻留的编译缓存分片由 `16` 增至 `32`。既有数据缓存可继续使用，每轮优化器更新次数随批量改变。
 - 新写入的训练缓存分片改用列式 PT，按列校验张量，同一分片内相同的场景只保存一份。组批时复用相同场景的窗口终点。样本顺序、原始精度和完整历史保持不变，仍可读取原行式分片。
@@ -72,9 +74,8 @@
 - 新增独立 `SkillStateRegistry`，仿照量谱注册但不并入量谱；按快照、动作、可用性／当前充能层数／下一层恢复秒数自动展开。三项保持绝对值，分别按 1、注册上限、绝对时长尺度编码；移除冗余 MP 比例后，黑魔总状态为 `230` 维，null/reset mask 为 `80` 维。历史技能移除充能与恢复时间数值列，`18` 维改为 `16` 维，原始执行 metadata 保留。
 - 从模型状态输入中移除累计直接与 DoT 威力及冗余 `mp_ratio`，真实执行统计和完整历史 metadata 继续保留；黑魔基础状态由 `86` 维缩减为 `80` 维，独立技能状态表扩维后的总宽度为 `230` 维，技能数值特征为 `16` 维。原始状态和上下文编码继续使用 FP32，模型精度配置保持原样。
 - 技能、状态和场景数值输入、输入投影、token 合成与统一 RMSNorm 固定使用 FP32，输入编码器权重也保留 FP32，避免 BF16／FP16 提前舍入合并细微数值差异；BC 训练、回放和模型分析同步采用这一精度边界，主干与独立动作头沿用原参数和计算精度配置。
-- ONNX 的数值输入统一为 FP32，输入编码器权重在导出时保留 FP32，主干权重与输出继续采用部署目标精度；BF16 部署仍使用 FP32 计算影子模型。同步更新输入契约描述、manifest schema 和参数精度审计，覆盖匿名转置权重与折叠后的角色 embedding 常量，不再次提升本分支已升级的契约版本。
 - 黑魔 23 个技能统一为相同顺序的 20 个 YAML 字段，补全耗蓝、冷却、充能、DoT、目标与状态定义的既有默认值，不增加 `enabled` 字段；悖论仅备注其耗蓝由职业状态机按元素态计算，保留原有执行规则。
-- 同步升级 canonical 输出到 `17`、状态机运行时契约到 `20`、checkpoint 输入契约到 `25`、归一化契约到 `4`、训练样本 schema 到 `12`、compiled cache 到 `v26`／转换版本到 `v29`、ONNX deployment contract 到 `29`／manifest 到 `17`。部署版本与 Schema 同步区分共享容量结构和死亡事件输入，拒绝旧版部署包。旧 PT 必须从 raw 重新转换为独立技能状态三元组；旧 checkpoint 与部署包明确拒绝复用，需重新训练和导出。
+- 同步升级 canonical 输出到 `17`、状态机运行时契约到 `20`、checkpoint 输入契约到 `25`、归一化契约到 `4`、训练样本 schema 到 `12`、compiled cache 到 `v26`／转换版本到 `v29`。旧 PT 必须从 raw 重新转换为独立技能状态三元组；旧 checkpoint 明确拒绝复用，需重新训练。
 - 黑魔 Artzip 训练文件上限由 `1280` 调整为 `1430`，验证文件数由 `30` 调整为 `44`；同步更新项目结构说明与契约升级协作约定。
 
 ### Fixed
@@ -86,7 +87,6 @@
 - 修复 BC 续训恢复优化器状态后，旧参数组的权重衰减覆盖当前 `optimizer.yaml` 配置的问题；恢复后重新应用当前 `weight_decay`，保留检查点的学习率、动量与 scheduler 步号。
 - GRPO 的 KL 项改用 `expm1(x) - x`，避免 FP32 下近零对数比的非零 KL 被舍入为零；KL 指标、损失及梯度的浮点结果可能变化，后续 GRPO 训练权重不保证与旧实现逐位复现。
 - 修正绝望的最低施放 MP 为 YAML 配置的 `800`，与核爆相同；补充 Python／Rust 真实状态机在 AF1／AF3 下的 `799` 拒绝、`800` 接受、技能可用性及拒绝无副作用回归。
-- 回放 PPG 改从秒制观测的独立真实执行 metadata 读取累计威力，避免模型累计字段移除后指标失效，并覆盖最后一次请求之后的 DoT 结算。补充缓存、在线上下文、checkpoint 和 ONNX 契约回归，保留旧非状态 token 基线，仅允许本次明确调整的归一化尺度变化。
 - 修复低精度缓存配置下历史技能 bank 仍生成 BF16／FP16 特征、导致正式 ContextEncoder 拒绝训练输入的问题：技能原料、归一化及 padding 行统一为 FP32，真实执行统计保留配置精度；缓存读取器拒绝旧低精度技能 bank，转换预检重新校验旧结论并进入重编译路径。补充 FP32／BF16／FP16 数值差异、合批及上下文编码回归，同步修正 BF16 模型测试的输入权重初始化。
 
 ## [0.2.0] - 2026-10-14

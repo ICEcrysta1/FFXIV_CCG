@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from types import MappingProxyType
 from typing import Literal
 
 
@@ -24,14 +23,6 @@ class TensorField:
     @property
     def sequence_axis(self) -> int | None:
         return next((index for index, axis in enumerate(self.axes) if axis in {"scene", "history", "bank", "dead"}), None)
-
-    @property
-    def sequence_group(self) -> Literal["scene", "history", "dead"] | None:
-        if "scene" in self.axes:
-            return "scene"
-        if "dead" in self.axes:
-            return "dead"
-        return "history" if "history" in self.axes or "bank" in self.axes else None
 
     def resolve_shape(self, dimensions: Mapping[str, int | str], *, stage: str | None = None) -> tuple[int | str, ...]:
         axes = self.cache_axes if stage == "cache" and self.cache_axes is not None else self.axes
@@ -83,24 +74,22 @@ RAW_SCENE_FIELDS = (
 )
 _RAW_FIELDS_BY_NAME = {field.name: field for field in (*HISTORY_RAW_FIELDS, *CURRENT_STATE_RAW_FIELDS, *RAW_SCENE_FIELDS)}
 
-# 顺序就是部署图的公开输入顺序；技能表并入状态值，不增加图输入。
+# 技能表并入状态值，与基础状态共享输入张量。
 MODEL_INPUT_FIELDS = (
-    TensorField("scene_vectors", ("model", "onnx"), "float32", ("batch", "scene", "scene_feature"), semantic="scene"),
-    replace(_RAW_FIELDS_BY_NAME["scene_types"], stages=("model", "onnx")),
-    TensorField("scene_mask", ("raw", "model", "onnx"), "bool", ("batch", "scene"), False, semantic="mask"),
-    replace(_RAW_FIELDS_BY_NAME["history_skill_ids"], stages=("model", "onnx")),
-    replace(_RAW_FIELDS_BY_NAME["history_skill_features"], stages=("model", "onnx")),
-    TensorField("history_state_vectors", ("model", "onnx"), "float32", ("batch", "history", "state")),
-    replace(_RAW_FIELDS_BY_NAME["history_state_null_mask"], stages=("model", "onnx"), padding_value=True),
-    TensorField("history_mask", ("raw", "model", "onnx"), "bool", ("batch", "history"), False, semantic="mask"),
-    TensorField("current_state_vectors", ("model", "onnx"), "float32", ("batch", "state")),
-    replace(_RAW_FIELDS_BY_NAME["current_state_null_mask"], stages=("model", "onnx")),
-    TensorField("history_state_reset_mask", ("model", "onnx"), "bool", ("batch", "history", "base_state"), False),
-    TensorField("current_state_reset_mask", ("model", "onnx"), "bool", ("batch", "base_state"), False),
-    TensorField("history_dead_positions", ("raw", "model", "onnx"), "index", ("batch", "dead")),
-    TensorField("history_dead_mask", ("raw", "model", "onnx"), "bool", ("batch", "dead"), False, semantic="mask"),
+    TensorField("scene_vectors", ("model",), "float32", ("batch", "scene", "scene_feature"), semantic="scene"),
+    replace(_RAW_FIELDS_BY_NAME["scene_types"], stages=("model",)),
+    TensorField("scene_mask", ("raw", "model"), "bool", ("batch", "scene"), False, semantic="mask"),
+    replace(_RAW_FIELDS_BY_NAME["history_skill_ids"], stages=("model",)),
+    replace(_RAW_FIELDS_BY_NAME["history_skill_features"], stages=("model",)),
+    TensorField("history_state_vectors", ("model",), "float32", ("batch", "history", "state")),
+    replace(_RAW_FIELDS_BY_NAME["history_state_null_mask"], stages=("model",), padding_value=True),
+    TensorField("history_mask", ("raw", "model"), "bool", ("batch", "history"), False, semantic="mask"),
+    TensorField("current_state_vectors", ("model",), "float32", ("batch", "state")),
+    replace(_RAW_FIELDS_BY_NAME["current_state_null_mask"], stages=("model",)),
+    TensorField("history_state_reset_mask", ("model",), "bool", ("batch", "history", "base_state"), False),
+    TensorField("current_state_reset_mask", ("model",), "bool", ("batch", "base_state"), False),
+    TensorField("history_dead_positions", ("raw", "model"), "index", ("batch", "dead")),
+    TensorField("history_dead_mask", ("raw", "model"), "bool", ("batch", "dead"), False, semantic="mask"),
 )
-MODEL_INPUT_FIELDS_BY_NAME = MappingProxyType({field.name: field for field in MODEL_INPUT_FIELDS})
-CONTEXT_FIELDS_BY_NAME = MappingProxyType({**_RAW_FIELDS_BY_NAME, **MODEL_INPUT_FIELDS_BY_NAME})
 MODEL_INPUT_NAMES = tuple(field.name for field in MODEL_INPUT_FIELDS)
 RAW_ONLY_FIELD_NAMES = frozenset(_RAW_FIELDS_BY_NAME).difference(MODEL_INPUT_NAMES)

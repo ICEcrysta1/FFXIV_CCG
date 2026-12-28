@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import Path, PosixPath, PurePath, PureWindowsPath
+from pathlib import Path, PurePath
 from typing import Any
 
 from ccg_config import pt
@@ -28,12 +28,10 @@ def safe_torch_load(
     mmap: bool = False,
     map_location: str | Path = "cpu",
 ) -> Any:
-    """以 `weights_only=True` 读取 checkpoint 和编译缓存，兼容旧配置中的路径。"""
+    """以 `weights_only=True` 读取 checkpoint 和编译缓存。"""
     import torch
 
-    # Linux 无法实例化 WindowsPath，读取旧路径时只解析路径文本。
-    with torch.serialization.safe_globals([Path, PosixPath, (PureWindowsPath, "pathlib.WindowsPath")]):
-        return pt.read_pt(path, torch, map_location=map_location, weights_only=True, mmap=mmap)
+    return pt.read_pt(path, torch, map_location=map_location, weights_only=True, mmap=mmap)
 
 
 def write_pt(path: str | Path, payload: object) -> None:

@@ -48,12 +48,13 @@ class FileInventory:
 
     @staticmethod
     def snapshot(paths: Iterable[Path]) -> dict[str, list[int] | None]:
-        """供转换发布和回放复用检查文件是否变化。"""
+        """记录文件状态，供转换发布前核对源文件。"""
         return {os.path.abspath(path): _stamp(Path(path)) for path in paths}
 
     def check(
         self, key: Path, *, paths: Iterable[Path],
         validate: Callable[[], tuple[object, Iterable[Path]]],
+        validate_cached: Callable[[object], bool] | None = None,
     ) -> object:
         """源文件按调用顺序比较，索引内只保存相对文件名。"""
         paths = tuple(paths)
@@ -64,7 +65,8 @@ class FileInventory:
         if (isinstance(entry, dict) and entry.get("inputs") == inputs
                 and isinstance(entry.get("files"), dict)
                 and all(_stamp(root / path) == stamp for path, stamp in entry["files"].items())
-                and "value" in entry):
+                and "value" in entry
+                and (validate_cached is None or validate_cached(entry["value"]))):
             return entry["value"]
 
         value, extra_paths = validate()

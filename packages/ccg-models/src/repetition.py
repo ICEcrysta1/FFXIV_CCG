@@ -32,14 +32,8 @@ def _build_repetition_mask_cpu(batch: dict[str, Any], config: RepetitionConfig):
     from ccg_kernels.pytorch.backend import torch
 
     shape = batch["action_legal_mask"].shape[:2]
-    actions = batch.get("action_keys")
-    histories = batch.get("history_action_keys")
-    if (
-        not config.enabled
-        or not isinstance(actions, (list, tuple))
-        or not isinstance(histories, (list, tuple))
-    ):
-        return torch.zeros(shape, dtype=torch.bool, device="cpu")
+    actions = batch["action_keys"]
+    histories = batch["history_action_keys"]
     if len(histories) != len(actions):
         raise ValueError("history_action_keys and action_keys batch lengths differ")
     counts = batch.get("decision_counts", (1,) * len(histories))
@@ -87,33 +81,11 @@ def prepare_repetition_penalty(
     return {
         **batch,
         "repetition_penalty_mask": _build_repetition_mask_cpu(batch, config),
-        "repetition_penalty_config": config,
     }
-
-
-def build_repetition_penalty_mask(
-    batch: dict[str, Any],
-    config: RepetitionConfig,
-    *,
-    device,
-):
-    """返回 `[batch, action]` 的连续重复输出掩码。"""
-    from ccg_kernels.pytorch.backend import torch
-
-    mask = batch.get("repetition_penalty_mask")
-    if isinstance(mask, torch.Tensor) and batch.get("repetition_penalty_config") == config:
-        if mask.shape != batch["action_legal_mask"].shape or mask.dtype != torch.bool:
-            raise ValueError(
-                "repetition_penalty_mask must be boolean and match action_legal_mask"
-            )
-        return mask.to(device=device)
-    # 独立推理/旧调用方仍可直接传字符串元数据，共用同一策略实现。
-    return _build_repetition_mask_cpu(batch, config).to(device=device)
 
 
 def apply_repetition_penalty(logits, batch: dict[str, Any], config: RepetitionConfig):
     """对不允许连续重复的输出动作降低 logits，不改变其合法性。"""
-    if not config.enabled:
+    if "action_legal_mask" not in batch or not config.enabled:
         return logits
-    mask = build_repetition_penalty_mask(batch, config, device=logits.device)
-    return logits - mask.to(dtype=logits.dtype) * config.penalty
+    return logits - batch["repetition_penalty_mask"].to(dtype=logits.dtype) * config.penalty

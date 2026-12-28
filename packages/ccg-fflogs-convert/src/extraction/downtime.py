@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from .actions import (
     _collect_begincasts,
-    _request_timestamp,
     _take_begincast,
     get_ability_id,
 )
@@ -17,7 +16,7 @@ def _collect_party_cast_actions(
     report: dict[str, object], *, fight_start: float, fight_end: float,
     match_tolerance_seconds: float,
 ) -> list[dict[str, object]] | None:
-    """收集本场玩家对敌方的 cast，恢复请求优先使用配对的 begincast。"""
+    """收集本场敌对施法，停手边界使用施法和配对的起读时刻。"""
     friendlies, enemies = report.get("friendlies"), report.get("enemies")
     fight_id = report.get("fight_id")
     if fight_id is None:
@@ -36,24 +35,52 @@ def _collect_party_cast_actions(
                and actor.get("petOwner") is None}
     targets = {actor["id"] for actor in enemies if in_fight(actor)
                and actor.get("type") != "Pet" and actor.get("petOwner") is None}
+    friends = {actor["id"] for actor in friendlies}
+    friends.update(actor["id"] for actor in report.get("friendlyPets", ()))
     events_by_player = {actor_id: [] for actor_id in players}
+    attack_packets = set()
+    settled_hits = set()
+    calculated_hits = set()
     for event in report.get("events", []):
-        if (not isinstance(event, dict) or event.get("type") not in {"cast", "begincast"}
-                or event.get("sourceID") not in players
+        if (not isinstance(event, dict) or event.get("sourceID") not in players
                 or event.get("fight", fight_id) != fight_id):
             continue
-        events_by_player[event["sourceID"]].append(event)
+        source = event["sourceID"]
+        kind = event.get("type")
+        if kind in {"cast", "begincast"}:
+            events_by_player[source].append(event)
+        elif kind in {"damage", "calculateddamage"} and not event.get("tick"):
+            packet = event.get("packetID")
+            target = event.get("targetID")
+            amount = event.get("amount")
+            if (packet is not None and type(target) is int and target > 0 and target not in friends
+                    and (target in targets or event.get("targetIsFriendly") is False)
+                    and type(amount) in {int, float}
+                    and (skill_id := get_ability_id(event))):
+                cast_key = (source, skill_id, packet)
+                hit = (*cast_key, target)
+                if kind == "damage":
+                    settled_hits.add(hit)
+                    if amount > 0:
+                        attack_packets.add(cast_key)
+                elif amount > 0:
+                    calculated_hits.add(hit)
+
+    # 最终结算覆盖同一目标的计算伤害。
+    attack_packets.update(hit[:3] for hit in calculated_hits - settled_hits)
 
     result = []
     for actor_id, events in events_by_player.items():
         begincasts = _collect_begincasts(events, actor_id)
         for event in sorted(events, key=lambda item: item["timestamp"]):
-            if event.get("type") != "cast" or event.get("targetID") not in targets:
+            if event.get("type") != "cast":
                 continue
             timestamp = float(event["timestamp"]) / 1000.0
             if not fight_start <= timestamp <= fight_end:
                 continue
             skill_id = get_ability_id(event)
+            if event.get("targetID") not in targets and (actor_id, skill_id, event.get("packetID")) not in attack_packets:
+                continue
             begin = _take_begincast(
                 begincasts.get(skill_id),
                 effect_timestamp=timestamp, match_tolerance_seconds=match_tolerance_seconds,
@@ -100,7 +127,7 @@ def detect_downtime_windows(
     for phase in phases:
         # 恢复段第一发完成的动作未必最早起读。即使只有一次攻击，也必须保留它两侧的可选中区间。
         if float(phase[0]["timestamp"]) - previous > gap_seconds:
-            add_window(previous, min(map(_request_timestamp, phase)))
+            add_window(previous, min(float(action["request_timestamp"]) for action in phase))
         previous = float(phase[-1]["timestamp"])
     if not phases or fight_end - previous > gap_seconds:
         add_window(previous, fight_end)

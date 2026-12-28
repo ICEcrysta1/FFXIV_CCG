@@ -6,111 +6,58 @@ import logging
 from pathlib import Path
 
 from ccg_contracts.action_space import ActionSpace
-from ccg_contracts.data_spec import DataSpec
 from ccg_contracts.policy import resolve_policy_cache_dir
 from ccg_contracts.training import RunConfig
-from ccg_data.cache.prepared_sources import select_prepared_validation_sources
 from ccg_data.collator import TrainingCollator
 from ccg_data.dataset import TrainingDataset
 from ccg_data.encoding.normalizer import Normalizer
-from ccg_data.sampler import build_batch_sampler
-from ccg_kernels.pytorch.backend import DataLoader
-from ccg_kernels.pytorch.precision import load_tensor_dtypes
+from ccg_data.sampler import WindowBatchSampler
+from ccg_kernels.pytorch.backend import DataLoader, torch
 
 logger = logging.getLogger(__name__)
 
 
-def load_validation_sources(config: RunConfig) -> list[Path]:
-    """只从职业 compiled cache 的 VAL 目录选择固定数量的验证文件。"""
-    if config.job_tag is None:
-        raise ValueError("training job_tag is required for validation cache loading")
-    precision = load_tensor_dtypes()
-    return select_prepared_validation_sources(
-        resolve_policy_cache_dir(config.job_tag),
-        data_dir=config.raw_data_dir,
-        max_files=config.validation_files,
-        job_tag=config.job_tag,
-        int_dtype=precision.int_dtype,
-        float_dtype=precision.float_dtype,
-        shard_size=config.compiled_cache_shard_size,
-        max_shards=config.compiled_cache_max_shards,
-    )
-
-
-def build_dataloaders(
-    raw_paths: list[Path],
+def build_dataloader(
+    raw_paths: list[Path] | None,
     config: RunConfig,
     *,
-    validation_paths: list[Path],
     int_dtype,
     float_dtype,
     cache_dir: Path | None = None,
-) -> tuple[DataLoader, DataLoader, TrainingDataset, TrainingDataset]:
-    """分别读取训练与 VAL 的 compiled cache，保持两套文件独立。"""
-    if not raw_paths:
-        raise ValueError("no raw JSON files found")
-    if not validation_paths:
-        raise ValueError("no VAL compiled caches found")
-
-    train_paths = [Path(path).resolve() for path in raw_paths]
-    val_paths = [Path(path).resolve() for path in validation_paths]
-    if set(train_paths) & set(val_paths):
-        raise ValueError("training and VAL sources must not overlap")
-
+) -> tuple[DataLoader, TrainingDataset]:
     action_space, skill_vocab = ActionSpace.from_job_tag_with_vocab(config.job_tag)
-    dataset_options = {
-        "normalizer": Normalizer(),
-        "job_tag": config.job_tag,
-        "expected_action_space": action_space,
-        "skill_vocab": skill_vocab,
-        "context_capacity": config.model.context_capacity,
-        "history_reset_keep": config.model.history_reset_keep,
-        "int_dtype": int_dtype,
-        "float_dtype": float_dtype,
-        "cache_dir": cache_dir if cache_dir is not None else resolve_policy_cache_dir(config.job_tag),
-        "compiled_cache_shard_size": config.compiled_cache_shard_size,
-        "compiled_cache_max_shards": config.compiled_cache_max_shards,
-        "mtp_depth": config.mtp.depth if config.mtp.enabled else 0,
-    }
-    train_dataset = TrainingDataset(train_paths, **dataset_options)
-    val_dataset = TrainingDataset(val_paths, **dataset_options)
-    DataSpec.from_dataset(train_dataset).assert_compatible_with(DataSpec.from_dataset(val_dataset))
+    dataset = TrainingDataset(
+        config.raw_data_dir if raw_paths is None else raw_paths,
+        max_files=config.max_files,
+        normalizer=Normalizer(),
+        job_tag=config.job_tag,
+        expected_action_space=action_space,
+        skill_vocab=skill_vocab,
+        context_capacity=config.model.context_capacity,
+        history_reset_keep=config.model.history_reset_keep,
+        int_dtype=int_dtype,
+        float_dtype=float_dtype,
+        cache_dir=cache_dir if cache_dir is not None else resolve_policy_cache_dir(config.job_tag),
+        compiled_cache_shard_size=config.compiled_cache_shard_size,
+        compiled_cache_max_shards=config.compiled_cache_max_shards,
+        mtp_depth=config.mtp.depth if config.mtp.enabled else 0,
+    )
 
-    plan_packing = config.precision != "float32"
-    train_collator = TrainingCollator(
-        plan_packing=plan_packing,
+    collator = TrainingCollator(
+        plan_packing=config.precision != "float32",
         history_truncation_enabled=config.history_truncation_enabled,
         history_truncation_probability=config.history_truncation_probability,
         history_min_recent=config.history_min_recent,
     )
-    val_collator = TrainingCollator(plan_packing=plan_packing)
-    loader_options = _dataloader_options(config)
-    loaders = []
-    for dataset, collator, shuffle in (
-        (train_dataset, train_collator, True),
-        (val_dataset, val_collator, False),
-    ):
-        batch_sampler = build_batch_sampler(
-            dataset,
-            batch_size=config.batch_size,
-            seed=config.seed,
-            shuffle=shuffle,
-        )
-        batch_options = (
-            {"batch_size": config.batch_size, "shuffle": shuffle}
-            if batch_sampler is None
-            else {"batch_sampler": batch_sampler}
-        )
-        loaders.append(DataLoader(
-            dataset,
-            collate_fn=collator,
-            **batch_options,
-            **loader_options,
-        ))
-    train_loader, val_loader = loaders
-    logger.info("训练文件: %d，验证文件: %d", len(train_paths), len(val_paths))
-    logger.info("训练样本: %d，验证样本: %d", len(train_dataset), len(val_dataset))
-    return train_loader, val_loader, train_dataset, val_dataset
+    windows = dataset.supervision_windows()
+    batch_sampler = WindowBatchSampler(windows, batch_size=config.batch_size, seed=config.seed)
+    # 启动 worker 时使用独立随机源，避免推进模型的随机状态。
+    loader = DataLoader(
+        dataset, collate_fn=collator, batch_sampler=batch_sampler,
+        generator=torch.Generator().manual_seed(config.seed), **_dataloader_options(config),
+    )
+    logger.info("训练文件: %d，样本: %d", len(windows), len(dataset))
+    return loader, dataset
 
 
 def _dataloader_options(config: RunConfig) -> dict[str, object]:

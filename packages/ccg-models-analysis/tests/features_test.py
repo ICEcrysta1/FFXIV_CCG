@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 from ccg_kernels.pytorch.backend import torch
 from ccg_models.input_encoder import ROLE_SCENE, ROLE_SKILL, ROLE_STATE
-from ccg_models_analysis import context as analysis_context
 from ccg_models_analysis import features, token_metadata
 from ccg_models_analysis.features import pca_projection, skill_name_by_vocab_id
 from ccg_models_analysis.outputs import pca_layers as pca_output
@@ -77,35 +76,27 @@ def test_empty_features_keep_shape_and_dtype():
 
 
 def test_real_causal_trace_loads_metadata_and_keeps_current_query_under_token_cap(
-    monkeypatch, tmp_path, make_analysis_schema,
+    tmp_path, make_analysis_schema,
 ):
     """完整分析入口必须兼容真实 trace 和附加历史身份元数据。"""
     from ccg_fixtures.model import make_kv_batch, make_kv_model
 
     model = make_kv_model()
-    sample = {"metadata": {"fight_id": "real-trace", "step": 0}}
+    sample = {"label_index": 0, "step_index": 1}
     batch = make_kv_batch(1)
     batch["current_state_abs_values"] = batch["current_state_vectors"][:, :model.data_spec.base_state_dim]
     schema = make_analysis_schema(model.data_spec.action_keys, include_mp=False)
     layout = schema.state_layout(model.data_spec.action_keys)
     batch["label_index"] = torch.tensor([0])
-    batch["metadata"] = [sample["metadata"]]
+    batch["step_index"] = [sample["step_index"]]
     runtime = SimpleNamespace(
-        model=model, dataset=SimpleNamespace(schema=schema),
+        model=model, dataset=[sample],
         data_spec=model.data_spec, device=torch.device("cpu"),
-        checkpoint_path=tmp_path / "checkpoint.pt", source_path=tmp_path / "source.json",
+        checkpoint_path=tmp_path / "checkpoint.pt",
         output_dir=tmp_path, vocab=SimpleNamespace(), precision="float32", autocast=nullcontext,
-        encode_batch=lambda batch: batch, context_encoder=SimpleNamespace(layout=layout),
+        encode_batch=lambda batch: batch, batch_encoder=SimpleNamespace(layout=layout, collate=lambda _rows: batch),
+        rollout_batch_size=1, scenarios=(),
     )
-    class Dataset:
-        def __init__(self):
-            self.schema = schema
-        def __len__(self):
-            return 1
-        def __getitem__(self, _index):
-            return sample
-    runtime.dataset = Dataset()
-    monkeypatch.setattr(analysis_context, "TrainingCollator", lambda: (lambda _samples: batch))
     context = features.extract_layer_features(runtime, max_samples=1, max_tokens=1, batch_size=1)
     expected_logit = model(batch)["logits"][0, 0].item()
     assert context.token_roles.tolist() == [token_metadata.ROLE_CURRENT_STATE]
@@ -146,18 +137,19 @@ def test_analysis_token_budget_covers_late_decisions_and_keeps_metadata_aligned(
         score_hidden=lambda _encoded, hidden, _batch: torch.zeros((len(hidden), 2)),
     )
     runtime = SimpleNamespace(
-        checkpoint_path=tmp_path / "checkpoint.pt", source_path=tmp_path / "source.json",
-        output_dir=tmp_path, model=model, dataset=[{"id": index} for index in range(4)],
+        checkpoint_path=tmp_path / "checkpoint.pt",
+        output_dir=tmp_path, model=model,
+        dataset=[{"id": index, "label_index": 0, "step_index": index + 1} for index in range(4)],
         data_spec=SimpleNamespace(job_tag="black_mage", action_keys=("a", "b"), action_is_gcd=(True, False)),
         vocab=None, device=torch.device("cpu"),
         precision="float32", autocast=nullcontext,
-        encode_batch=lambda batch: batch, context_encoder=SimpleNamespace(layout=None),
+        encode_batch=lambda batch: batch, batch_encoder=SimpleNamespace(layout=None, collate=collate),
+        rollout_batch_size=1, scenarios=(),
     )
     monkeypatch.setattr(features, "load_project_config", lambda **_kwargs: SimpleNamespace(
         system=SimpleNamespace(skills=()), policy_actions=(),
         job=SimpleNamespace(skills=(SimpleNamespace(key="a", potency=100), SimpleNamespace(key="b", potency=200))),
     ))
-    monkeypatch.setattr(analysis_context, "TrainingCollator", lambda: collate)
     monkeypatch.setattr(features, "build_decision_metadata", lambda batch, **_kwargs: {
         feature: batch["sample_ids"].numpy() for feature in token_metadata.ANALYSIS_FEATURES
     })
